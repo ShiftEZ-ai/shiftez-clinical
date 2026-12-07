@@ -107,11 +107,11 @@ def reference_preparation(monkeypatch):
     categories, capabilities, absences = v.categories_for, v.capabilities_for, ce._absence_exclusions
     init = finding_causes.FindingCauses.__init__
 
-    def category(context, *args):
-        return categories({**context, '_categories_cache': None}, *args)
+    def category(context, *args, **kwargs):
+        return categories({**context, '_categories_cache': None}, *args, **kwargs)
 
-    def capability(context, *args):
-        return capabilities({**context, '_capabilities_cache': None}, *args)
+    def capability(context, *args, **kwargs):
+        return capabilities({**context, '_capabilities_cache': None}, *args, **kwargs)
 
     def absence(context, *args):
         return absences({**context, '_candidate_absence_cache': None}, *args)

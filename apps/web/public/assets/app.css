@@ -565,7 +565,7 @@ td small{font-size:12px;color:var(--muted)}
 .field input:disabled,.field select:disabled,.field textarea:disabled{background:var(--sub);color:var(--muted)}
 .field input[readonly]{background:var(--sub);color:var(--muted)}
 .field>label{text-wrap:balance}
-.field input:user-invalid,.field select:user-invalid,.field textarea:user-invalid,[aria-invalid=true]:is(input,select,textarea){border-color:var(--err)}
+.field input:user-invalid,.field select:user-invalid,.field textarea:user-invalid,[aria-invalid=true]:is(input,select,textarea),.pick-button[aria-invalid=true],.multi-field:has([aria-invalid=true]){border-color:var(--err)}
 /* Every dropdown opens the shared searchable picker (picker.ts), so it looks like one: the picker's caret, no native chrome. */
 :is(.field,.np-list,.dn-table) select:not([multiple]):not(.cond-line select,.cond-join select){appearance:none;-webkit-appearance:none;padding-right:30px;
   background-image:var(--caret-left),var(--caret-right);background-position:calc(100% - 17px) 55%,calc(100% - 12px) 55%;background-size:5px 5px;background-repeat:no-repeat}
@@ -2640,7 +2640,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .subscription{display:flex;flex-direction:column;gap:10px}
 /* In a window (Schedule tools, search) the window is the panel and names it. */
 .dialog-body>.subscription{border:0;padding:0;margin:0}.dialog-body>.subscription .panel-title{display:none}
-.subscription .subscription-apps,.subscription .subscription-link{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.subscription .subscription-apps,.subscription .subscription-link,.subscription .subscription-detail{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .subscription .feed-url{min-width:260px;flex:1 1 320px;font:12px var(--mono);padding:6px 8px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--sub)}
 .toast.with-action{display:flex;align-items:center;gap:12px}
 /* maintenance: a message whose action is saving: the spinner in the message's own colour (as a busy button's). */
@@ -4134,7 +4134,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .dt-saved{font-weight:600}.dt-saved>.icon:last-child{width:14px;height:14px}
 .dt-tool.dt-glyph,.dt-tool:not(:has(>.dt-tool-label)){padding:0;width:32px;justify-content:center}
 /* The Schedule's View settings popover and its pages (ViewSettings / ViewProps mockups). */
-.dt-pop.vs-pop{width:340px;max-width:calc(100vw - 16px);padding:0;max-height:min(640px,calc(100vh - var(--status-footer-height,0px) - 16px))}
+.dt-pop.vs-pop{width:368px;max-width:calc(100vw - 16px);padding:0;max-height:min(640px,calc(100vh - var(--status-footer-height,0px) - 16px))}
 .vs-name,.vs-back{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
 .vs-name>.icon{width:16px;height:16px;color:var(--muted);flex:none}
 .vs-name input{flex:1;min-width:0;height:30px;font-weight:600}
@@ -4151,12 +4151,24 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .vs-row>.hint{text-align:right;min-width:0}
 .vs-foot{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:8px}
 .vs-foot>.hint{padding-inline:11px}  /* starts where a ghost button's content does (1 px border, 10 px padding), wrapped or not */
-.vs-prop{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:6px;padding:3px 4px 3px 2px;border-radius:var(--r-sm);font-size:13px}
-.vs-prop>span{display:flex;flex-direction:column;min-width:0}
+.vs-prop{display:flex;align-items:center;gap:4px;padding:3px 4px 3px 2px;border-radius:var(--r-sm);font-size:13px}
+.vs-prop>.vs-prop-label{display:flex;flex-direction:column;flex:1;min-width:0}
 .vs-prop small{color:var(--muted);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vs-prop.off>span{color:var(--muted)}
+.vs-prop.off>.vs-prop-label{color:var(--muted)}
+.vs-prop .icon-button{width:28px;height:28px}
 .vs-prop .grip{cursor:grab;color:var(--muted)}  /* an operable handle, not decoration: 3:1 (SC 1.4.11) */
+.vs-prop .grip:disabled{cursor:not-allowed}
+.vs-moves{flex:none}
 .vs-eye[aria-pressed=true]{color:var(--accent-text)}
+@media(max-width:720px){
+  .vs-prop{flex-wrap:wrap;gap:4px;padding:6px 4px}
+  .vs-prop+.vs-prop{border-top:1px solid var(--line-soft)}
+  .vs-prop>.vs-prop-label{order:-1;flex:1 1 100%;padding-inline:6px}
+  .vs-prop>.vs-prop-label small{white-space:normal;overflow-wrap:anywhere}
+  .vs-prop .grip{margin-right:auto}
+  .vs-prop .vs-as-field{flex:1 1 auto;min-width:0}
+  .vs-prop .vs-as{max-width:none;width:100%;height:auto}
+}
 .vs-fields{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:6px 8px 2px}
 /* Times of day (times_of_day.ts): the code in its colour (settings rows, the key); on a chip, the code before its words. */
 .tod-code{display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 2px;box-sizing:border-box;border:1px solid var(--duty,currentColor);border-radius:4px;background:var(--duty-bg,transparent);color:var(--duty-ink,inherit);font-family:var(--mono);font-size:10px;font-weight:700;line-height:1;flex:none}
@@ -4193,8 +4205,9 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @media(max-width:720px){.wk-grid.mo.mine{--wk-head:76px;--wk-col:38px}.wk-grid.mo.mine .wk-cell{padding:3px 2px}.wk-grid.mo.mine .pchip{padding:0 3px;justify-content:center}.wk-grid.mo.mine .wk-rowhead{padding:6px 4px 6px 6px}.wk-grid.mo.mine .wk-rowhead>.clamp-2{font-size:11.5px}.wk-grid.mo.mine .wk-head>.wk-day{padding:6px 4px}.wk-grid.mo.mine .mo-wk>.wk-day:not(.mo-out) .wk-day-top>strong,.wk-grid.mo.mine .mo-wk>.mo-out .wk-day-top>span{display:none}}  /* SW3-C-17: a phone Month of my duties: codes in seven columns that fit */
 .vs-days,.rc-days{display:flex;gap:4px;padding:0 8px 4px;flex-wrap:wrap}
 .rc-days{padding:0}
-.vs-days button,.rc-days button{min-width:38px;height:30px;border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--surface);color:var(--muted);font:inherit;font-size:12.5px;cursor:pointer}
+.vs-days button,.rc-days button{min-width:38px;height:30px;border:1px solid var(--control-line);border-radius:var(--r-sm);background:var(--surface);color:var(--muted);font:inherit;font-size:12.5px;cursor:pointer}
 .vs-days button[aria-pressed=true],.rc-days button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-text);font-weight:600}
+.rc-days[aria-invalid=true] button{border-color:var(--err)}
 .vs-days button:disabled,.rc-days button:disabled{cursor:not-allowed}
 .vs-inline{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px}
 .vs-sec>.vs-custom{margin:8px 8px 0}
@@ -4230,7 +4243,6 @@ b.tl-more{color:var(--accent-text)}
 .vs-as{height:26px;font-size:12px;padding:0 4px;max-width:90px}
 .vs-as-field{margin:0;gap:0}
 .vs-as-field>label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-.vs-prop:has(.vs-as){grid-template-columns:auto 1fr auto auto}
 
 /* Session panel tabs (Session | Why | Rules) and the Why tab. The open panel's subject is ringed on the schedule and its
    header carries the same accent edge, so it is always clear what opened the panel. */
@@ -4545,6 +4557,10 @@ tr.is-explained>td{background:var(--accent-soft)}
 .issue-reason{display:flex;flex-direction:column;align-items:flex-start;gap:2px;white-space:normal;min-width:min(22rem,60vw)}
 /* Published versions: a version's "What changed" entry sits under it (SR-35) */
 .menu-item.menu-sub{padding-left:32px;font-size:12.5px}
+.pub-version-group-start{border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
+.pub-version-item{align-items:flex-start;justify-content:space-between;gap:4px 10px}
+.pub-version-item .issue-text{flex:1 1 180px;min-width:0}
+.pub-version-badge{flex:0 0 auto;white-space:normal;text-align:left}
 .issues-list td[data-col=fix]>span.muted:has(.icon){white-space:nowrap}
 .issues-list .dt-table td[data-col=fix]{white-space:normal;min-inline-size:160px}  /* "Replaced by <name>" wraps, never clipped */
 .dt-more-row>td{padding:4px 8px!important}
@@ -5075,7 +5091,7 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .date-list-count{margin-left:auto}
 .date-paste{width:min(360px,80vw);font-family:var(--mono,ui-monospace,monospace);font-size:12.5px}
 .popover p.warn{color:var(--warn-text)}
-.field-error{display:block;margin-top:4px;color:var(--err-text);font-size:12px}
+.field-error{display:block;margin-top:4px;color:var(--err-text);font-size:12.5px;font-weight:500}
 .field-error[hidden]{display:none}
 /* A wrapped control's message stays in its label (dom.ts namingLabel) on a line of its own, under the control. */
 label.checkbox:has(>.field-error:not([hidden])){flex-wrap:wrap}  /* row labels only: a column never wraps into columns */
@@ -6385,7 +6401,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
    tests/test_browser_icon_alignment.py measures every visible target at 390. */
 @media(max-width:720px){
   :root{--target:44px}
-  :root :is(.button,.icon-button,.dt-tool,.segmented button,.dt-search-opt,.dt-search-ref-x,.dt-search-wrap,.menu-item,.pv-tab,.mobile-account,
+  :root :is(.button,.icon-button,.dt-tool,.segmented button,.rc-days button,.dt-search-opt,.dt-search-ref-x,.dt-search-wrap,.menu-item,.pv-tab,.mobile-account,
     .pick-button,.rota-switcher,.dt-group-toggle,.fix-chip,.fix-more,.skip-link,[role=tab],.nav button,.search-trigger,.brand-home,
     .link-button:not(.person-link),summary,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden],.dt-search)):not(.app-footer *){
     min-width:var(--target);min-height:var(--target)}

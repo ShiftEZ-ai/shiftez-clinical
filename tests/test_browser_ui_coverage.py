@@ -1,16 +1,24 @@
 """Hosted inventory of the configurations the role coverage contract can open."""
+import os
+from pathlib import Path
 import re
 from urllib.parse import urlsplit
+import uuid
 
+import httpx
 import pytest
 from playwright.sync_api import expect
 
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_NAMES
 from .browser_seed import seeded
-from .test_browser import ROOT, browser, live_server, navigate, new_context, open_app, sign_in  # noqa: F401
-from .test_browser_operator_role_coverage import NAV_HIDDEN, PAGES, ROLE_PAGES, ROLE_TABS, all_roles  # noqa: F401
-from .test_browser_operator_role_coverage import unread_item
+from .conftest import TEST_PASSWORD, sqlite_harness
+from .governance_support import identity
+from .test_browser import (  # noqa: F401
+    PAGE_LOAD_MS, ROOT, _live_server_env, _live_server_event, _wait_for_live_server,
+    browser, expect_loaded, live_server, navigate, new_context, open_app,
+)
+from .test_browser_operator_role_coverage import NAV_HIDDEN, PAGES, ROLE_PAGES, ROLE_TABS, unread_item
 from .test_browser_requests import leave
 from .ui_coverage import DESKTOP_WIDTH, PHONE_WIDTH
 
@@ -34,6 +42,9 @@ def viewport(width):
     return {'width': width, 'height': 900}
 
 
+WRITE_BLOCKED_BODY = '{"error":{"code":"READ_ONLY_PROBE","message":"Writes are blocked during read-only inventory probes."}}'
+
+
 def read_request(method, path):
     return method in {'GET', 'HEAD', 'OPTIONS'} or method == 'POST' and bool(READ_POSTS.fullmatch(path))
 
@@ -43,7 +54,9 @@ def prevent_writes(context):
         if read_request(route.request.method, urlsplit(route.request.url).path):
             route.fallback()
         else:
-            route.abort()
+            # A definite 4xx refusal stops api.ts immediately instead of entering its 150 s
+            # network-uncertainty confirmation loop (e.g. Mark all as read on Inbox).
+            route.fulfill(status=405, content_type='application/json', body=WRITE_BLOCKED_BODY)
     context.route('**/*', guard)
 
 
@@ -54,12 +67,127 @@ def seed_inventory(h):
     leave(h, kind='meeting')
 
 
-@pytest.fixture
-def populated_inventory(h, request, role):
-    seed_inventory(h)
-    request.getfixturevalue('all_roles')
-    with transaction(h.app.state.engine, write=True) as db:
-        unread_item(db, h, h.seed['identities'][role], 'Fictional inventory item')
+@pytest.fixture(scope='module')
+def inventory_server(tmp_path_factory, database_template):
+    """One read-only seeded SQLite server and cached role cookies for the module's inventory walks."""
+    import logging
+    import multiprocessing
+    import socket
+    import threading
+    import uvicorn
+    from starlette.responses import JSONResponse
+    from apps.api.main import create_app
+    from apps.api.settings import Settings
+
+    tmp_dir = tmp_path_factory.mktemp('inventory')
+    for harness in sqlite_harness(tmp_dir, database_template):
+        seed_inventory(harness)
+        for extra_role in ('programme_lead', 'installation_admin'):
+            identity(harness, extra_role, [extra_role])
+        with transaction(harness.app.state.engine, write=True) as db:
+            for role_name in ROLE_NAMES:
+                unread_item(db, harness, harness.seed['identities'][role_name], 'Fictional inventory item')
+        harness.app.state.engine.dispose()
+
+        log_dir = Path(os.getenv('PW_API_LOG_DIR', str(tmp_dir)))
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / f'inventory-server-{uuid.uuid4().hex[:8]}.log'
+        sock = socket.socket()
+        sock.bind(('127.0.0.1', 0))
+        origin = f'http://127.0.0.1:{sock.getsockname()[1]}'
+        forked = 'fork' in multiprocessing.get_all_start_methods()
+        backend = 'process' if forked else 'thread'
+
+        def server():
+            _live_server_event(log_path, 'before_create_app', backend=backend, pid=os.getpid())
+            app = create_app(Settings.from_env())
+
+            def without_job_worker(inner):
+                async def serve(scope, receive, send):
+                    if scope['type'] == 'http' and scope['path'] == '/health/service':
+                        await JSONResponse({'status': 'unavailable'}, status_code=503)(scope, receive, send)
+                    else:
+                        await inner(scope, receive, send)
+                return serve
+
+            app.add_middleware(without_job_worker)
+            _live_server_event(log_path, 'app_constructed', backend=backend, pid=os.getpid())
+            instance = uvicorn.Server(uvicorn.Config(
+                app, log_level='warning', access_log=False, timeout_graceful_shutdown=1,
+                headers=[('connection', 'close')]))
+            _live_server_event(log_path, 'server_start', backend=backend, pid=os.getpid())
+            logging.getLogger('rota.test_server').info('api_server_start', extra={'pid': os.getpid()})
+            return instance
+
+        process = None
+        stop = None
+        mp = pytest.MonkeyPatch()
+        for env_key, env_value in _live_server_env(harness, origin).items():
+            mp.setenv(env_key, env_value)
+        try:
+            if forked:
+                process = multiprocessing.get_context('fork').Process(
+                    target=lambda: server().run(sockets=[sock]), daemon=True)
+                process.start()
+                alive = process.is_alive
+
+                def stop():
+                    process.terminate()
+                    process.join(15)
+                    if process.is_alive():
+                        process.kill()
+                        process.join()
+            else:
+                instance = server()
+                thread = threading.Thread(
+                    target=instance.run, kwargs={'sockets': [sock]}, name='inventory-live-server', daemon=True)
+                thread.start()
+                alive = thread.is_alive
+
+                def stop():
+                    instance.should_exit = True
+                    thread.join(15)
+                    instance.config.app.state.engine.dispose()
+            _wait_for_live_server(origin, alive, log_path, process=process)
+        except BaseException:
+            mp.undo()
+            if stop is not None:
+                stop()
+            sock.close()
+            raise
+        mp.undo()
+
+        try:
+            cookies = {}
+            for role_name in ROLE_NAMES:
+                with httpx.Client(base_url=origin, timeout=15) as client:
+                    reply = client.post(
+                        '/auth/login',
+                        json={'username': role_name, 'password': TEST_PASSWORD},
+                        headers={'origin': origin},
+                    )
+                    assert reply.status_code < 400, f'Sign-in failed for {role_name} (HTTP {reply.status_code})'
+                    cookies[role_name] = dict(client.cookies)
+            yield origin, cookies
+        finally:
+            stop()
+            sock.close()
+
+
+def open_inventory_screen(browser, inventory_server, role, width, key, *, phone_notice=False):
+    origin, cookies = inventory_server
+    context = new_context(browser, viewport(width), coverage_inventory=True,
+                          phone_notice=phone_notice, reduced_motion='reduce')
+    try:
+        context.add_init_script("try{localStorage.setItem('rota.prefs', JSON.stringify({forms:'all'}))}catch(e){}")
+        context.add_cookies([{'name': name, 'value': value, 'url': origin} for name, value in cookies[role].items()])
+        prevent_writes(context)
+        page = open_app(context, f'{origin}/#{key}')
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
+        return context, page
+    except BaseException:
+        context.close()
+        raise
 
 
 def snapshot(browser, page, role):
@@ -159,15 +287,15 @@ def test_inventory_page_contract_lists_every_route():
 
 @pytest.mark.parametrize('width', WIDTHS)
 @pytest.mark.parametrize('role,key', ROLE_SCREENS)
-def test_inventory_role_screen_and_controls(browser, populated_inventory, live_server, role, width, key):
-    context, page = sign_in(browser, live_server, role, viewport(width), coverage_inventory=True, reduced_motion='reduce')
-    prevent_writes(context)
+def test_inventory_role_screen_and_controls(browser, inventory_server, role, width, key):
+    context, page = open_inventory_screen(browser, inventory_server, role, width, key)
     try:
+        expect_loaded(page, key)
+        expect(page.locator('#main [role=alert]')).to_have_count(0)
         if key == 'home':
             nav = set(page.locator('#department-nav [data-route]').evaluate_all('nodes => nodes.map(n => n.dataset.route)'))
             required = ROLE_PAGES[role] - {'inbox'} - {hidden for held, hidden in NAV_HIDDEN if held == role}
             assert required <= nav <= ROLE_PAGES[role]
-        navigate(page, key)
         tabs = page.locator('#main [role=tab][id^=page-tab-]')
         names = tabs.evaluate_all('nodes => nodes.map(window.__uiCoverage.describe).map(n => n.name)')
         if key in ROLE_TABS.get(role, {}):
@@ -192,14 +320,11 @@ def test_inventory_role_screen_and_controls(browser, populated_inventory, live_s
 
 
 @pytest.mark.parametrize('role,key', ROLE_SCREENS)
-def test_inventory_employee_phone_view(browser, populated_inventory, live_server, role, key):
-    context, page = sign_in(browser, live_server, role, viewport(PHONE_WIDTH), coverage_inventory=True,
-                            phone_notice=True, reduced_motion='reduce')
-    prevent_writes(context)
+def test_inventory_employee_phone_view(browser, inventory_server, role, key):
+    context, page = open_inventory_screen(browser, inventory_server, role, PHONE_WIDTH, key, phone_notice=True)
     try:
-        page.evaluate('key => { location.hash = key; }', key)
         main = page.locator('#main')
-        expect(main).to_have_attribute('data-loaded-view', re.compile(f'^(?:{key}|desktop-only)$'))
+        expect(main).to_have_attribute('data-loaded-view', re.compile(f'^(?:{key}|desktop-only)$'), timeout=PAGE_LOAD_MS)
         if main.get_attribute('data-loaded-view') == 'desktop-only':
             expect(page.get_by_role('button', name='Continue anyway', exact=True)).to_be_visible()
             snapshot(browser, page, role)
@@ -320,3 +445,37 @@ def test_inventory_probes_allow_reads_and_block_writes():
     assert not any(read_request('POST', path) for path in (
         '/api/commands', '/auth/logout', '/api/feedback', '/api/admin/auth-config/undo', '/api/account-onboarding/apply'))
     assert not any(read_request(method, '/api/commands/preview') for method in ('PUT', 'PATCH', 'DELETE'))
+
+    handlers = []
+
+    class FakeContext:
+        def route(self, pattern, handler):
+            handlers.append((pattern, handler))
+
+    class FakeRoute:
+        def __init__(self, method, url):
+            self.request = type('Request', (), {'method': method, 'url': url})()
+            self.calls = []
+
+        def fallback(self):
+            self.calls.append(('fallback',))
+
+        def fulfill(self, **kw):
+            self.calls.append(('fulfill', kw))
+
+        def abort(self):
+            self.calls.append(('abort',))
+
+    prevent_writes(FakeContext())
+    assert len(handlers) == 1 and handlers[0][0] == '**/*'
+    guard = handlers[0][1]
+
+    read_route = FakeRoute('GET', 'http://127.0.0.1:8000/api/notifications')
+    guard(read_route)
+    assert read_route.calls == [('fallback',)]
+
+    write_route = FakeRoute('POST', 'http://127.0.0.1:8000/api/commands')
+    guard(write_route)
+    assert len(write_route.calls) == 1 and write_route.calls[0][0] == 'fulfill'
+    assert write_route.calls[0][1]['status'] == 405
+    assert write_route.calls[0][1]['content_type'] == 'application/json'
