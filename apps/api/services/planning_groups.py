@@ -31,6 +31,17 @@ def load_groups(db, department_id, *, starts_on, ends_on):
         first < b, or_(last.is_(None), last > a), ~dominates).order_by(cls.group_id, cls.revision))]
 
 
+def _groups_use_roles(versions):
+    return any('roles' in s.Conditions.model_validate(row['definition']['membership']).fields() for row in versions)
+
+
+def _live_group_resolver(db, workspace, data, versions):
+    if _groups_use_roles(versions):
+        from apps.api.snapshots import generation_role_bindings
+        data = {**data, 'generation_role_bindings': generation_role_bindings(db, workspace)}
+    return GroupResolver(data, versions)
+
+
 def default_rota_id(db, workspace):
     key = workspace.department_id, workspace.starts_on, workspace.ends_on
     cache = db.info.setdefault('default_rotas', {})
@@ -309,7 +320,7 @@ def _guard_scoped_change_authority(db, actor, workspace, before, *, review_rejec
                 deltas.extend((pid, shift, person) for shift, person in
                     ((old[sid], previous.get(pid)), (new[sid], proposed.get(pid))) if person is not None)
     data = domain_snapshot(db, workspace, include_fairness=False)
-    resolver = GroupResolver(data, versions)
+    resolver = _live_group_resolver(db, workspace, data, versions)
     for field in ('target_overrides', 'rule_adjustments'):
         was, now = before['workspace'].get(field, []), current['workspace'].get(field, [])
         for entry in [row for row in was if row not in now] + [row for row in now if row not in was]:
@@ -448,8 +459,7 @@ def guard_generation(db, actor, workspace, snapshot, value, *, frozen=False, req
         return metadata
     scope = (s.GenerationScope(conditions=selected_group['definition']['membership'])
              if default_scope else value.generation_scope)
-    uses_roles = (scope is not None and 'roles' in scope.conditions.fields()) or any(
-        'roles' in s.Conditions.model_validate(row['definition']['membership']).fields() for row in versions or ())
+    uses_roles = (scope is not None and 'roles' in scope.conditions.fields()) or _groups_use_roles(versions or ())
     roles = None
     if uses_roles:
         from apps.api.snapshots import generation_role_bindings
@@ -636,7 +646,8 @@ def record_group_changes(db, workspace, change, before, data):
     if access_record(db, workspace)['purpose'] != 'integrated':
         return
     from packages.domain.workspace_merge import definition, assignment, adjustment_key
-    resolver = GroupResolver(data, load_groups(db, workspace.department_id, starts_on=workspace.starts_on, ends_on=workspace.ends_on))
+    versions = load_groups(db, workspace.department_id, starts_on=workspace.starts_on, ends_on=workspace.ends_on)
+    resolver = _live_group_resolver(db, workspace, data, versions)
     old = {row['id']: row for row in before['shifts']}
     focus = set(data['focus_ids'])
     current = {row['id']: row for row in data['shifts'] if row['id'] in focus}

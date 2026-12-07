@@ -1034,8 +1034,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             pass
         return evidence
 
-    generation_admission = (prepare_generation_admission() if generation_queue and
-        (command.payload.get('planning_group_version_id') or command.payload.get('generation_scope')) else {})
+    # Admission can depend on the saved run or the rota's group configuration.
+    generation_admission = prepare_generation_admission() if generation_queue else {}
     planning_plan = None
     background_merge = command.kind in {'workspace.merge.preview', 'workspace.merge.apply'} and command.payload.get('background', True)
     # Batch checks and overlap projections share one final preparation calculation.

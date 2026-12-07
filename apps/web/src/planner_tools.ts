@@ -246,7 +246,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
         cell.addEventListener('click',()=>{if(open.length===1&&fill){fill(open[0]);return;}popover(cell,(panel,close)=>{panel.classList.add('cov-popover');panel.append(el('div',{class:'popover-head'},el('strong',{},row.name),el('small',{},formatDate(day,zone)+' · '+what)),
           ...(fill&&open.length?[el('div',{class:'cov-fill'},...open.map(s=>button(`Fill ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id))}`,()=>{close();fill(s);},'primary small')))]:[]),
           // The cell's sessions, each the one session item (sessionItems), with its own key; one opens the session panel.
-          ...(()=>{const k=legend('Key'),item=sessionItems(ctx,hooks,{data,days:[day],key:k});
+          ...(()=>{const k=legend('Key'),item=sessionItems(ctx,hooks,{data,days:[day],key:k,sessions:items});
             return [el('ul',{class:'ag-list cov-list'},...items.map(s=>{const n=item(s,day);n.addEventListener('click',close);return el('li',{},n);})),k.root];})());},{label:`${row.name} sessions on ${formatDate(day,zone)}`});});
         td.append(cell);
       }

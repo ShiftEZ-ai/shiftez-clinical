@@ -1620,13 +1620,15 @@ def quota_goal_reports(data, report=None, *, include_bounds=False):
                    'status': 'within' if costs[pid] == 0 else 'above' if actual > expected else 'below'}
                   for pid, (actual, expected) in sorted(values.items())]
         first = rows[0]
-        # A retained publication quota can outlive the active policy row. Keep the
-        # score/report readable; the row still carries its immutable name and target.
-        policy = next((policy for policy in data['policies'] if policy['id'] == first['policy_id']), None)
+        # A retained publication quota can outlive the policy row and may lack its issued name.
+        policy_id = first['policy_id']
+        policy = next((policy for policy in data['policies'] if policy['id'] == policy_id), None)
+        issued_name = first.get('policy_name') or ''
+        policy_name = issued_name if issued_name.strip() else policy_id
         source_ids = sorted({source['goal_id'] for person in sources.values() for source in person})
-        goals.append({'policy_id': first['policy_id'], 'goal_id': quota_goal_id(first['policy_id'], key),
+        goals.append({'policy_id': policy_id, 'goal_id': quota_goal_id(policy_id, key),
                       'audience_label': _goal_audience_label(data, policy) if policy else 'Configured group',
-                      'name': first['policy_name'] + _QUOTA_TARGET_SUFFIX, 'metric': first['metric'], 'aim': 'target',
+                      'name': policy_name + _QUOTA_TARGET_SUFFIX, 'metric': first['metric'], 'aim': 'target',
                       'unit': first['metric'].replace('_', ' '), 'period': 'custom',
                       'starts_on': first['starts_on'], 'ends_on': first['ends_on'], 'strength': first.get('strength', 'medium'),
                       'balance_between_people': first.get('balance_between_people', True), 'quota_target': True,
@@ -1650,8 +1652,11 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False):
     for report in goal_reports(data, groups) + quota_goal_reports(data, quota_report, include_bounds=True):
         policy_id = report['policy_id']
         policy = policies.get(policy_id)
-        # Retained quota goals carry the issued name even after the policy row is gone.
-        policy_name = policy['name'] if policy is not None else report['name'].removesuffix(_QUOTA_TARGET_SUFFIX)
+        if policy is not None:
+            policy_name = policy['name']
+        else:
+            issued_name = (report.get('name') or '').removesuffix(_QUOTA_TARGET_SUFFIX)
+            policy_name = issued_name if issued_name.strip() else policy_id
         rule_id = None if policy is not None and policy.get('builtin') else policy_id
         reports.append(report)
         if report.get('applies_to_nobody'):
