@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
-from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
@@ -1010,6 +1010,8 @@ def source_edits(copies):
             if kind == 'block_quota':
                 # These copies are already split into bounds/targets; schema normalization can re-add empty fields.
                 d = {**d, 'rule': {k: v for k, v in d['rule'].items() if k not in ('target_amount', 'target_strength')}}
+                # Destination lines reach here unchecked when unedited; no quota is read past its authoring bounds.
+                BlockQuota.model_validate(d['rule'])
             item['definition'] = d
             if kind == 'block_quota' and level != 'mandatory' and line.get('apply_max_deficit') is not None:
                 item['_apply_quality'] = _apply_quality_line(copy, line)

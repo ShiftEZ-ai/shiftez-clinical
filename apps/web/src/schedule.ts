@@ -3,12 +3,12 @@
  *  reuse the planner renderers unchanged. */
 import {grants,type Capability,announce,el,icon,legend,legendMark,markTag,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {fullNameOf} from './person_label.js';
-import {get} from './api.js';
+import {get,keptRead,pageReadSignal,request} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
-import type {ScheduleWindow} from './generated.js';
-import {periodNav,dutyColour,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,markWeekend,type WeekHooks} from './planner_week.js';
+import {AVAILABILITY_RANGE_MAX_DAYS,type AvailabilityList,type PublishedScheduleSource,type ScheduleWindow} from './generated.js';
+import {periodNav,dutyColour,ownDutyNotice,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,markWeekend,type WeekHooks} from './planner_week.js';
 import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type PropKey} from './schedule_item.js';
 import {personPill} from './person_pill.js';
 import {issueGlyph} from './issue_marker.js';
@@ -19,7 +19,7 @@ import {mustWords,couldWords} from './fix_list.js';
 import {teamGroups,teamText} from './planner_teams.js';
 import {teamView,teamProblem,rankOn,BOX_CODES} from './team_view.js';
 import type {Context} from './forms.js';
-import type {PlannerSession,Row,WorkspaceData,Evaluation} from './types.js';
+import type {Me,PlannerSession,Row,WorkspaceData,Evaluation,DutyRevisions} from './types.js';
 import {dateInput,dateValue,lastIncludedDate} from './date_picker.js';
 import {sidePanel,panelResizeButton} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
@@ -142,11 +142,30 @@ export const chunkStarts=(days:string[],chunk:'week'|'month',weekStart:number)=>
 /** [start, end) cut into pieces of at most `max` days, in order: one read of the published sessions each. */
 export const sessionPieces=(start:string,end:string,max:number)=>{const out:[string,string][]=[];
   for(let a=start;a<end;a=addDays(a,max))out.push([a,[addDays(a,max),end].sort()[0]]);return out;};
+
+const LEAVE_READS={cap:1,scopes:['availability','catalogue','access','settings']} as const;
+/** One shared leave read for the drawn days. Large export ranges use the same bounded pieces as session reads. */
+export function scheduleLeave(me:Me,start:string,end:string,source:DutyRevisions){
+  const key=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.organisation.timezone,
+    Math.max(me.organisation.input_revision,source.current_input_revision),
+    Math.max(me.organisation.availability_revision,source.current_availability_revision),start,end]);
+  return keptRead(key,()=>{
+    const reads=sessionPieces(start,end,AVAILABILITY_RANGE_MAX_DAYS).map(([start,end])=>
+      request<AvailabilityList>('/api/availability?'+new URLSearchParams({start,end}),{signal:pageReadSignal()}));
+    return reads.length===1?reads[0]:Promise.all(reads).then(parts=>({
+      availability:[...new Map(parts.flatMap(p=>p.availability.map(a=>[a.id,a] as const))).values()],
+      availability_partial:parts.some(p=>p.availability_partial),
+    }));
+  },LEAVE_READS);
+}
+
 /** Windows read in pieces (sessionPieces) as one: a session across a cut, its checks and its sources kept once. The
  *  pieces' counts are left out: a session across a cut would count twice, and they feed the footer, not the drawing. */
 export function joinWindows(parts:ScheduleWindow[]):ScheduleWindow{
   const once=<T,>(rows:T[],key:(r:T)=>string)=>[...new Map(rows.map(r=>[key(r),r] as const)).values()],json=(r:unknown)=>JSON.stringify(r);
   return {starts_on:parts[0].starts_on,ends_on:parts.at(-1)!.ends_on,timezone:parts[0].timezone,
+    current_input_revision:Math.max(...parts.map(p=>p.current_input_revision)),
+    current_availability_revision:Math.max(...parts.map(p=>p.current_availability_revision)),
     sources:once(parts.flatMap(p=>p.sources),r=>String(r.id)),shifts:once(parts.flatMap(p=>p.shifts),r=>String(r.id)),
     coverage:once(parts.flatMap(p=>p.coverage),json),findings:once(parts.flatMap(p=>p.findings),json),events:once(parts.flatMap(p=>p.events),r=>r.id),
     people:Object.assign({},...parts.map(p=>p.people)),colleague_people:Object.assign({},...parts.map(p=>p.colleague_people)),locations:Object.assign({},...parts.map(p=>p.locations)),
@@ -216,7 +235,7 @@ export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:s
 }
 
 /** The render layer also accepts a stored publication, whose rows use the snapshot format. */
-export type ScheduleLayer=Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'|'colleague_people'> & Pick<WorkspaceData,'date_set_markers'|'shifts'> &
+export type ScheduleLayer=DutyRevisions & Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'|'colleague_people'> & Pick<WorkspaceData,'date_set_markers'|'shifts'> &
   {sources:Array<Row|ScheduleWindow['sources'][number]>;coverage:ScheduleWindow['coverage']|Row[];
     findings:ScheduleWindow['findings']|Row[];people:ScheduleWindow['people']|Record<string,Row>;
     locations:ScheduleWindow['locations']|Record<string,Row>;services:ScheduleWindow['services']|Record<string,Row>};
@@ -228,15 +247,18 @@ export function layered(draft:WorkspaceData|null,win:ScheduleLayer|null,mode:Lay
     const validation=live||(win?.coverage.length&&{valid:!win.findings.some(f=>f.severity==='error'),error_count:win.findings.filter(f=>f.severity==='error').length,
       warning_count:win.findings.filter(f=>f.severity!=='error').length,findings:win.findings,coverage:win.coverage} as unknown as Evaluation)||null;
     return {workspace:{id:'published',revision:0,status:'published',starts_on:period.days[0],ends_on:addDays(period.days.at(-1)!,1),validation},shifts:published,date_set_markers:win?.date_set_markers,
-      current_fingerprint:'',current_input_revision:0,current_availability_revision:0,approvals:[],review_progress:{route:null,steps:[],pending_step:null,complete:true}};
+      current_fingerprint:'',current_input_revision:win?.current_input_revision??0,current_availability_revision:win?.current_availability_revision??0,approvals:[],review_progress:{route:null,steps:[],pending_step:null,complete:true}};
   }
   const w=draft.workspace,inDraft=(s:Row)=>{const d=toLocal(s.start,zone).slice(0,10);return d>=w.starts_on&&d<w.ends_on;};
   const spans=(win?.sources||[]).filter(s=>s.kind!=='draft').map(s=>[s.starts_on,s.in_force_until||s.ends_on] as [string,string]);
-  return {...draft,context:true,published:spans,date_set_markers:win?.date_set_markers,shifts:[...draft.shifts,...published.filter(s=>mode==='overlay'||!inDraft(s))]};
+  return {...draft,current_input_revision:Math.max(draft.current_input_revision,win?.current_input_revision??0),
+    current_availability_revision:Math.max(draft.current_availability_revision,win?.current_availability_revision??0),
+    context:true,published:spans,date_set_markers:win?.date_set_markers,shifts:[...draft.shifts,...published.filter(s=>mode==='overlay'||!inDraft(s))]};
 }
 
 // ---- Year and Month: one dot per day from the day summaries (GET /api/schedule/days) ----
-type Source={id:string;kind:'published'|'draft';workspace_id:string;name:string;status:string;starts_on:string;ends_on:string;in_force_until:string|null;checked:boolean};
+type DraftScheduleSource={id:string;kind:'draft';workspace_id:string;name:string;status:string;starts_on:string;ends_on:string;in_force_until:null;sequence:null;checked:boolean};
+type Source=PublishedScheduleSource|DraftScheduleSource;
 // `open`: sessions with a gap (legacy); `places_open`: open places, the rota summary's unit that the labels say.
 // A session short of a skill (not of people) has a gap but no open place: then the sessions are said.
 const placesOf=(e:{open:number;places_open?:number})=>e.places_open?plural(e.places_open,'open place'):plural(e.open,'session')+' short';
@@ -251,6 +273,8 @@ export interface CalendarOptions{
   read?:(path:string)=>Promise<unknown>;
   /** false: check facts are withheld from this reader (/api/schedule/days staff view). */
   checks?:boolean;
+  /** Reports published sources loaded by `/api/schedule/days` (carrying `sequence` and `in_force_until`). */
+  onSources?:(sources:PublishedScheduleSource[])=>void;
 }
 const MONTHS=Array.from({length:12},(_,i)=>new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'}).format(new Date(Date.UTC(2026,i,15))));
 /** Draws Year or Month; resolves with the number of days that need attention (for the footer). */
@@ -259,6 +283,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   const first=o.view==='year'?o.anchor.slice(0,4)+'-01-01':weekOf(monthStart(o.anchor),ws);
   const end=o.view==='year'?`${Number(o.anchor.slice(0,4))+1}-01-01`:addDays(first,42);
   const path=`/api/schedule/days?start=${first}&end=${end}`,data=await (o.read?o.read(path):get(path)) as Days;
+  o.onSources?.(data.sources.filter((s):s is PublishedScheduleSource=>s.kind==='published'));
   const sources=new Map(data.sources.map(s=>[s.id,s]));
   const shown=(e:DayEntry)=>{const s=sources.get(e.source);return !!s&&(s.kind==='published'||o.drafts.includes(s.id));};
   const entriesOf=(day:string)=>(data.days[day]||[]).filter(shown);
@@ -420,13 +445,14 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       // The same issue marks as the Week grid (S-15): blocking rule findings and double bookings, in icon, count and words.
       const issues=sessionErrs.length+clashesOf(s).length;
       const layer=s.context||data.workspace.status==='published'?'published':'draft';
+      const notice=ownDutyNotice(s,ctx.me.person_id,layer==='published');
       const parts=itemParts(ctx,s,'',zone,props,{only:words}),time=parts.find(x=>x.key==='time'),said=itemWords(parts.filter(x=>x!==time&&x.key!=='duty'));  // the name says both
       const text=itemNodes(parts.filter(x=>x!==time),key,()=>'sd-part');
       const who0=on('people')&&!(boxed.length&&!rest.length&&!hidden)?[el('span',{class:'sd-part','data-part':'people'},who)]:[];
       text.splice(peopleAfter(parts.filter(x=>x!==time)),0,...who0);
       const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}`,
-        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${s.type_snapshot.name}, ${formatTime(s.start,zone)} to ${formatTime(s.end,zone)}${said.map(x=>', '+x).join('')}${on('people')?', '+fullWho:''}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${change?', '+change.toLowerCase():''}`},
-        time?el('time',{'data-part':'time'},time.text):null,text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,
+        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${s.type_snapshot.name}, ${formatTime(s.start,zone)} to ${formatTime(s.end,zone)}${said.map(x=>', '+x).join('')}${on('people')?', '+fullWho:''}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
+        notice?el('strong',{},notice):null,time?el('time',{'data-part':'time'},time.text):null,text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,
         ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?hooks.name(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
         issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',2);})():null,
         open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',3):gap<0&&!told?badge('Needs role','warn'):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',3):null);
@@ -439,7 +465,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       if(s.cancelled)key.mark(bar,'closed',el('span',{class:'sd-bar key cancelled lg-mark duty-'+hue,'aria-hidden':'true'},'08:00'),'Session closed',3);
       bar.style.setProperty('--lane',String(lane));bar.style.setProperty('left',`calc(${(a/span*100).toFixed(2)}% + 3px)`);bar.style.setProperty('width',`calc(${((b-a)/span*100).toFixed(2)}% - 6px)`);
       bar.addEventListener('click',()=>s.context||hooks.open?(s.context?readOnly(s):hooks.open!(s)):hooks.details(s));
-      hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(locations.get(s.location_id))}`))),el('ul',{class:'hc-people'},...teamGroups(s.participants as Row[]).map(t=>el('li',{},teamView(t,{density:'card',nameOf:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,
+      hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(locations.get(s.location_id))}`))),...(notice?[el('p',{},notice)]:[]),el('ul',{class:'hc-people'},...teamGroups(s.participants as Row[]).map(t=>el('li',{},teamView(t,{density:'card',nameOf:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,
         problem:teamProblem(t,s.participants as Row[],errs),layout:teamLayout(),member:e=>personPill({label:fullNameOf(people.get(e.p.person_id))+tl(e.p)})}))))]);
       track.append(bar);
     }
