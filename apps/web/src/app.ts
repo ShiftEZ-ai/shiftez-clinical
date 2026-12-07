@@ -65,7 +65,7 @@ import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,s
 import {stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
 import {sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
-import {dataTable,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableAsOfReady,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
+import {dataTable,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,SETTING_LABELS,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
@@ -6446,14 +6446,15 @@ const extensions=(value:unknown)=>{const parts=String(value||'').split(/\s*[-,;/
 async function peoplePage(target:HTMLElement){
   // The list's As of day ('' = today), as its shared View holds it: ranks, programmes, clinics and skills are read on
   // that day, as the server's resolver reads them for Select by condition and Show their… (what you see is what gets selected).
-  // The day the list opens on is waited for (a remembered named view on a reload, a default view): the page draws once,
-  // for it. On a phone the list is the pinned Where is everyone, with its own state: the page reads that state's day.
+  // Every catalogue is already in memory, so People never blocks under a page skeleton while saved views load: dataTable
+  // keeps its own toolbar in place (drawn disabled with "Loading saved views…") and updates dated facts in place when
+  // the day changes. On a phone the list is the pinned Where is everyone, with its own state.
   const full=!peopleDirectory(),manager=permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),cred=permits(CAPABILITY.CREDENTIALER);
   // People › Timeline (View settings › Layout): planners' lists, once the server has the person timeline. Only roles the
   // server lets read it (GET /api/timeline: staff and team readers) ask, so a credentialer's People never draws a 403.
   const timelineOn=full&&(may('schedule.read_team')||permits(CAPABILITY.STAFF))&&await timelineAvailable();
   const pinned=timelineOn&&phoneLite()?'Where is everyone':undefined,listState=tableStateId('people',pinned);
-  const peopleDay=full?await tableAsOfReady('people',pinned):tableAsOf(listState);
+  let peopleDay=tableAsOf(listState);
   const people:Row[]=full?rows('people'):(directoryRows=(await get<DirectoryResponse>('/api/directory')).people as (DirectoryPerson & Row)[]);
   // One primary action: New person for whoever manages people, Authorise eligibility for a credentialer.
   // Ranks and skills for one person are row actions (several people: bulk); the programme roster acts on a whole programme, so it stays here.
@@ -6461,27 +6462,62 @@ async function peoplePage(target:HTMLElement){
   const desk=!phoneLite();
   target.append(sectionHead('People','',manager&&desk?button('New person',()=>newPerson(),'primary'):null,
     cred&&!manager&&desk?button('Authorise eligibility',()=>relationshipForm(ctx(),'eligibility'),'primary'):null,cred&&desk?button('Authorise programme',()=>programmeEligibilityForm(ctx()),'secondary'):null));
-  const on=peopleDay||toLocal(new Date().toISOString(),zone()).slice(0,10),current=(r:Row)=>!r.revoked&&r.active!==false&&r.starts_on<=on&&(!r.ends_on||r.ends_on>on);
-  // Everything a row needs, worked out once per person: each record list is grouped by person in one pass.
+  // Everything a row needs, worked out once per person per As of day: each record list is grouped by person in one pass.
   const byPerson=(kind:string)=>{const m=new Map<string,Row[]>();for(const r of rows(kind)){const l=m.get(r.person_id);if(l)l.push(r);else m.set(r.person_id,[r]);}return m;};
   const eligibleOf=byPerson('eligibilities'),grantsOf=byPerson('grants'),ranksOf=byPerson('memberships'),programmesOf=byPerson('programme_memberships');
-  const info=new Map(people.map(p=>{
-    // Current rank and programmes are the server's (packages/domain/people.py: the department's local day, the same
-    // dated facts as rules), so Home's "without a rank" count and this column agree.
-    // Another day: the dated memberships themselves, on that day.
-    const ranks:string[]=peopleDay?(ranksOf.get(p.id)||[]).filter(current).map(r=>String(r.category_id)):p.current_category_ids||[];
-    const programmes:string[]=peopleDay?(programmesOf.get(p.id)||[]).filter(current).map(r=>String(r.programme_id)):p.current_programme_ids||[];
-    const services=[...new Set((eligibleOf.get(p.id)||[]).filter(current).map(r=>String(r.service_id)))];
-    const skills=(grantsOf.get(p.id)||[]).filter(current).map(r=>String(r.capability_id));
-    // What blocks scheduling (warning) or is missing from the record (neutral): the "Details to review" filter.
-    const gaps:[string,string,Tone|''][]=[];
-    if(full&&p.active!==false&&!ranks.length)gaps.push(['No rank','No current rank or department membership','warn']);
-    if(full&&p.active!==false&&!services.length)gaps.push(['No clinic eligibility','Required before assigning clinical duties','warn']);
-    // A withheld number (employee_number_redacted) is not a missing one.
-    if(full&&p.employee_number_redacted===false&&!p.staff_number)gaps.push(['No employee number','Employee number not provided','']);
-    return [p.id,{ranks,services,skills,programmes,gaps}];
-  }));
-  const of=(p:Row)=>info.get(p.id)!;
+  const infoFor=(day:string)=>{
+    const on=day||toLocal(new Date().toISOString(),zone()).slice(0,10),current=(r:Row)=>!r.revoked&&r.active!==false&&r.starts_on<=on&&(!r.ends_on||r.ends_on>on);
+    return new Map(people.map(p=>{
+      // Current rank and programmes are the server's (packages/domain/people.py: the department's local day, the same
+      // dated facts as rules), so Home's "without a rank" count and this column agree.
+      // Another day: the dated memberships themselves, on that day.
+      const ranks:string[]=day?(ranksOf.get(p.id)||[]).filter(current).map(r=>String(r.category_id)):p.current_category_ids||[];
+      const programmes:string[]=day?(programmesOf.get(p.id)||[]).filter(current).map(r=>String(r.programme_id)):p.current_programme_ids||[];
+      const services=[...new Set((eligibleOf.get(p.id)||[]).filter(current).map(r=>String(r.service_id)))];
+      const skills=(grantsOf.get(p.id)||[]).filter(current).map(r=>String(r.capability_id));
+      // What blocks scheduling (warning) or is missing from the record (neutral): the "Details to review" filter.
+      const gaps:[string,string,Tone|''][]=[];
+      if(full&&p.active!==false&&!ranks.length)gaps.push(['No rank','No current rank or department membership','warn']);
+      if(full&&p.active!==false&&!services.length)gaps.push(['No clinic eligibility','Required before assigning clinical duties','warn']);
+      // A withheld number (employee_number_redacted) is not a missing one.
+      if(full&&p.employee_number_redacted===false&&!p.staff_number)gaps.push(['No employee number','Employee number not provided','']);
+      return [p.id,{ranks,services,skills,programmes,gaps}];
+    }));
+  };
+  let info=infoFor(peopleDay);
+  const activeDay=()=>peopleDay||toLocal(new Date().toISOString(),zone()).slice(0,10);
+  let awayPeople:Set<string>|null=null,awayDay='',awayLoading=false;
+  const supFor=(day:string)=>{
+    if(!full)return (_p:Row)=>false;
+    const on=day||toLocal(new Date().toISOString(),zone()).slice(0,10);
+    const activeTypes=rows('assignment_types').filter(t=>activeOn(t,on));
+    const supCaps=new Set(activeTypes.map(t=>t.definition?.supervision?.capability_id).filter(Boolean).map(String));
+    const trees:Conditions[]=[];
+    for(const t of activeTypes){
+      const lead=t.definition?.lead;
+      if(lead){const c=scopeAsConditions({capability_ids:lead.capability_ids,category_ids:lead.category_ids,conditions:lead.conditions});if(c)trees.push(c);}
+    }
+    for(const pol of rows('policies').filter(p=>p.status==='active'&&activeOn(p,on))){
+      const r=pol.definition?.rule;if(!r)continue;
+      if(r.kind==='team_lead_requirement'||r.kind==='supervision_limit'){
+        const c=scopeAsConditions(pol.definition.scope);if(c)trees.push(c);
+      }else if(r.kind==='catalogue'&&(r.id==='team_lead'||r.id==='supervision')){
+        for(const line of (r.lines||[]) as Row[]){if(line.who)trees.push(line.who as Conditions);}
+      }
+    }
+    const mentors=new Set(rows('mentorships').filter(m=>activeOn(m,on)).map(m=>String(m.mentor_id)));
+    return (p:Row)=>{
+      if(p.active===false)return false;
+      const facts=of(p);
+      if(facts.skills.some(id=>supCaps.has(id))||mentors.has(p.id))return true;
+      if(!trees.length)return false;
+      const have=(k:string):unknown[]=>k==='person_ids'?[p.id]:k==='category_ids'?facts.ranks:k==='capability_ids'?facts.skills:k==='programme_ids'?facts.programmes:k==='eligible_service_ids'?facts.services:k==='tags'?(p.tags||[]) as string[]:[];
+      return trees.some(t=>holds(t,have));
+    };
+  };
+  let isSup=supFor(peopleDay);
+  const syncDay=()=>{const day=tableAsOf(listState);if(day===peopleDay)return false;peopleDay=day;info=infoFor(day);isSup=supFor(day);awayPeople=null;awayDay='';return true;};
+  const of=(p:Row)=>{syncDay();return info.get(p.id)!;};
   // Rows stay one line (pillList): the first chips, then "+N" with the whole list; Wrap this column shows them all.
   // Chips keep the list's own order (Configuration), the same on every row.
   const chipsOf=(kind:string,ids:string[],label:MoreNoun,cls='role-chip')=>{const at=new Map(rows(kind).map((r,i)=>[r.id,i]));
@@ -6555,10 +6591,11 @@ async function peoplePage(target:HTMLElement){
   // Built-in People presets: each is gated strictly to roles permitted to read its underlying data.
   const canSeeAway=full&&!!timeline&&may('schedule.read_team');
   const canSeeAccountInvite=full&&permits(CAPABILITY.ADMIN);
-  let awayPeople:Set<string>|null=null,awayLoading=false;
   const loadAway=()=>{
-    if(!canSeeAway||awayPeople||awayLoading)return;
-    awayLoading=true;
+    syncDay();
+    const on=activeDay();
+    if(!canSeeAway||(awayPeople&&awayDay===on)||awayLoading)return;
+    awayLoading=true;awayDay=on;
     const end=addDays(on,1);
     const readAll=async()=>{
       const first=await get<TimelineResponse>(`/api/timeline?start=${on}&end=${end}&layers=&bucket=day&limit=200`);
@@ -6566,7 +6603,7 @@ async function peoplePage(target:HTMLElement){
       while(next.has_more){next=await get<TimelineResponse>(`/api/timeline?start=${on}&end=${end}&layers=&bucket=day&limit=200&offset=${next.offset+next.people.length}`);all.push(...next.people);}
       return new Set(all.filter(tp=>(tp.segments||[]).some(g=>!!awayOf(g))).map(tp=>tp.id));
     };
-    void readAll().then(set=>{awayPeople=set;awayLoading=false;if(alive(table.root))table.refresh();},()=>{awayLoading=false;if(alive(table.root))table.refresh();});
+    void readAll().then(set=>{if(awayDay===on)awayPeople=set;awayLoading=false;if(alive(table.root))table.refresh();},()=>{awayLoading=false;if(alive(table.root))table.refresh();});
   };
   let linkedPeople:Set<string>|null=null,accessLoading=false;
   const loadAccountLinks=()=>{
@@ -6577,33 +6614,7 @@ async function peoplePage(target:HTMLElement){
       accessLoading=false;if(alive(table.root))table.refresh();
     },()=>{accessLoading=false;if(alive(table.root))table.refresh();});
   };
-  const isSupervisorOrLead=(():((p:Row)=>boolean)=>{
-    if(!full)return ()=>false;
-    const activeTypes=rows('assignment_types').filter(t=>activeOn(t,on));
-    const supCaps=new Set(activeTypes.map(t=>t.definition?.supervision?.capability_id).filter(Boolean).map(String));
-    const trees:Conditions[]=[];
-    for(const t of activeTypes){
-      const lead=t.definition?.lead;
-      if(lead){const c=scopeAsConditions({capability_ids:lead.capability_ids,category_ids:lead.category_ids,conditions:lead.conditions});if(c)trees.push(c);}
-    }
-    for(const pol of rows('policies').filter(p=>p.status==='active'&&activeOn(p,on))){
-      const r=pol.definition?.rule;if(!r)continue;
-      if(r.kind==='team_lead_requirement'||r.kind==='supervision_limit'){
-        const c=scopeAsConditions(pol.definition.scope);if(c)trees.push(c);
-      }else if(r.kind==='catalogue'&&(r.id==='team_lead'||r.id==='supervision')){
-        for(const line of (r.lines||[]) as Row[]){if(line.who)trees.push(line.who as Conditions);}
-      }
-    }
-    const mentors=new Set(rows('mentorships').filter(m=>activeOn(m,on)).map(m=>String(m.mentor_id)));
-    return (p:Row)=>{
-      if(p.active===false)return false;
-      const facts=of(p);
-      if(facts.skills.some(id=>supCaps.has(id))||mentors.has(p.id))return true;
-      if(!trees.length)return false;
-      const have=(k:string):unknown[]=>k==='person_ids'?[p.id]:k==='category_ids'?facts.ranks:k==='capability_ids'?facts.skills:k==='programme_ids'?facts.programmes:k==='eligible_service_ids'?facts.services:k==='tags'?(p.tags||[]) as string[]:[];
-      return trees.some(t=>holds(t,have));
-    };
-  })();
+  const isSupervisorOrLead=(p:Row)=>{syncDay();return isSup(p);};
   const peoplePresets=[
     ...(timeline?[{label:'Where is everyone',definition:{layout:'timeline' as const,group:'rank',filters:{status:['Active']},
       timeline:{one_line:true,zoom:'year' as const,bar_label:'short' as const,hidden:['short'],density:'comfortable' as const}}}]:[]),
@@ -6613,7 +6624,7 @@ async function peoplePage(target:HTMLElement){
     ...(canSeeAccountInvite?[{label:'Needs account invite',definition:{layout:'table' as const,filters:{status:['Active']}},onApply:loadAccountLinks,where:(p:Row)=>p.active!==false&&(linkedPeople?!linkedPeople.has(p.id):false)}]:[]),
   ];
   // SW3-D-25: rows are named by the person's name; the name column's text also holds every alias (for search).
-  const table=dataTable<Row>({id:'people',noun:['person','people'],rows:people,rowId:p=>p.id,rowLabel:p=>String(p.display_name||''),...(full?{collection:'people',afterChange:()=>refresh(),asOf:()=>{if(tableAsOf(listState)===peopleDay)return false;void renderPage();return true;}}:{}),
+  const table=dataTable<Row>({id:'people',noun:['person','people'],rows:people,rowId:p=>p.id,rowLabel:p=>String(p.display_name||''),...(full?{collection:'people',afterChange:()=>refresh(),asOf:()=>{if(syncDay())queueMicrotask(()=>{if(alive(table.root))table.fieldsChanged();});return false;}}:{}),
     ...(timeline?{timeline,pinned}:{}),...(peoplePresets.length?{presets:peoplePresets}:{}),
     loading:()=>awayLoading||accessLoading,
     searchLabel:'Search people',searchKey:compactSearch,searchPlaceholder:full?'Name, code, rank or tag':'Name, title, phone or extension',
