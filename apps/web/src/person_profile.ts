@@ -15,6 +15,7 @@ import {wishesPanel} from './wishes.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {personFacts} from './person_facts.js';
 import {whereWhen} from './rule_view.js';
+import {prorated} from './findings.js';
 import {personTimelineTab} from './person_timeline.js';
 import type {Row,Catalogues} from './types.js';
 
@@ -237,7 +238,7 @@ function periodCards(ctx:Context,p:Row,period:Period,fair:PersonFairness|null,ro
   const lines=[...goals.flatMap(g=>[...g.people.flatMap(r=>[aimLine(g.name,`${aimOf(g)} · ${span(ctx,g.starts_on,g.ends_on)}`,r.actual,r.expected,r.status==='within'?'':'warn','',standing(g,r)),...parts(r)]),
       ...g.pairs.map(r=>aimLine(g.name,`With ${r.partner_name} · ${span(ctx,g.starts_on,g.ends_on)}`,r.actual,r.expected,r.status==='within'?'':'warn','',standing(g,r)))]),
     // A target that counts only some duties says which (its clinics and days), so "0 / 2" beside 32 duties reads right.
-    ...(period.quotas as Row[]).map(q=>aimLine(String(q.policy_name),[`${COMPARE[q.comparison]||'Target'} ${num(q.amount)}`,whereWhen(q.scope,named),span(ctx,q.starts_on,q.ends_on)].filter(Boolean).join(' · '),Number(q.actual),Number(q.amount),/^(above|below)/.test(String(q.status))?'warn':''))];
+    ...(period.quotas as Row[]).map(q=>aimLine(String(q.policy_name),[`${COMPARE[q.comparison]||'Target'} ${num(q.amount)}${prorated(q.proration)}`,whereWhen(q.scope,named),span(ctx,q.starts_on,q.ends_on)].filter(Boolean).join(' · '),Number(q.actual),Number(q.amount),/^(above|below)/.test(String(q.status))?'warn':''))];
   const goalList=lines.length?profileSection('Balance goals and targets','',el('ul',{class:'ph-rows'},...lines)):'';
   goalList&&goalList.classList.add('pr-card');
   // Hour and duty ceilings in this period, each in its own window (a week, or a month).
