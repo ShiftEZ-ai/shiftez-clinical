@@ -298,6 +298,13 @@ def test_changes_by_cause_name_the_cause_each_change_clears(client_modules):
     assert gone == ['Other changes1 change']  # a cause the before list no longer names is never a blank row
     empty = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,0)));", {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': []}})
     assert empty == ''
+    # A legacy stored breakdown whose rows sum to more/less than the deduplicated total is omitted so the caller falls
+    # back to the deduplicated change list instead of showing contradictory numbers.
+    mismatch = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,2)));", {'facts': facts})
+    assert mismatch == ''
+    zero_total = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,0)));",
+                     {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': [{'cause_id': None, 'changes': 0}]}})
+    assert zero_total == ''
 
 
 def test_still_to_fix_prefers_the_kept_absence_card(client_modules):
