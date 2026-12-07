@@ -107,7 +107,20 @@ def test_new_session_uses_setup_added_after_draft_capture(request, database, sta
     assert [row['person_id'] for row in shift['participants']] == ([person_id] if staffed else [])
     after = h.get('coordinator', drift_path)
     assert after['baseline']['snapshot_hash'] == drift['baseline']['snapshot_hash']
-    assert after['changes'] == drift['changes']
+    if preview_only:
+        assert after['changes'] == drift['changes']
+    else:
+        changes = copy.deepcopy(after['changes'])
+        booked_ids = {duty['id'], place['id'], service['id']}
+        reviewed = {record['id']: record['fields'] for group in changes
+                    for record in group.get('catalogue_changes', []) if record['id'] in booked_ids}
+        assert reviewed.keys() == booked_ids
+        for fields in reviewed.values():
+            assert any(field['department'] is not None for field in fields)
+            for field in fields:
+                assert field['baseline'] is None and field['draft'] == field['department']
+                field['draft'] = None
+        assert changes == drift['changes']
 
 
 def test_changed_inputs_block_apply_and_keep_preview_from_becoming_authority(h):

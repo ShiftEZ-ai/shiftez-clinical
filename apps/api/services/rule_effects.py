@@ -194,7 +194,7 @@ def draft_line_effect(db, actor, catalogue_id, value):
         previous = workspace.validation
         if not complete_check(previous, before, before['department'].get('generation_defaults')):
             previous = evaluate(before, session_parts=True)
-        after = line_trial_snapshot(before, workspace, proposed_policy, organisation.timezone)
+        after = line_trial_snapshot(before, workspace, proposed_policy, organisation.timezone, shared)
         if after is None:
             after = domain_snapshot(db, workspace, policy_overrides=[proposed_policy], mandatory_rules=False,
                                     include_manifest=False, shared_inputs=shared)
@@ -217,7 +217,7 @@ def check_result(job):
     return (job.result_summary or {}).get('result')
 
 
-def receipt_current(job, receipt, currency, source_hashes, checked_hashes):
+def receipt_current(job, receipt, currency, source_hashes, checked_hashes, *, safety_selectors=None):
     """Review and activation accept only the same current, unmodified rule bindings."""
     bindings = receipt.get('bindings', [])
     return (input_current(job.input_fingerprint, currency) is True
@@ -226,6 +226,7 @@ def receipt_current(job, receipt, currency, source_hashes, checked_hashes):
         and {b.get('policy_id') for b in bindings} == source_hashes.keys()
         and all(b.get('source_hash') == source_hashes[b['policy_id']]
             and b.get('checked_hash') == checked_hashes[b['policy_id']]
+            and b.get('safety_selector_currency') == (safety_selectors or {}).get(b['policy_id'])
             and not b.get('temporary_change') for b in bindings))
 
 
@@ -493,6 +494,12 @@ def review(db, actor, policy_id, *, decision=None):
         frozen['bindings'][0]['temporary_change'].as_boolean().is_(False),
         frozen['bindings'][1]['policy_id'].as_string().is_(None),
         frozen['compiler_version'].as_string() == COMPILER_VERSION]
+    safety_selectors = {}
+    if s.safety_rule(policy.definition):
+        from apps.api.workspace_baselines import safety_selector_currency
+        selector_currency = safety_selector_currency(db, actor)
+        safety_selectors[policy.id] = selector_currency
+        candidate.append(frozen['bindings'][0]['safety_selector_currency'].as_string() == selector_currency)
     # Read the latest matching job and just its baseline manifest, leaving both large job columns deferred.
     jobs, checks = {}, {}
     if workspaces:
@@ -530,7 +537,8 @@ def review(db, actor, policy_id, *, decision=None):
             metadata = (matching.read_metadata or {}).get('input_snapshot') or {}
             if (not current_hint(workspace.id, metadata.get('currency_hint'))
                     or not receipt_current(matching, result or metadata, currencies.get(workspace.id),
-                                           {policy.id: source_hash}, {policy.id: checked_hash})):
+                                           {policy.id: source_hash}, {policy.id: checked_hash},
+                                           safety_selectors=safety_selectors)):
                 matching = None
         from .policies import context_check_blocker
         if matching and matching.status == 'succeeded':
