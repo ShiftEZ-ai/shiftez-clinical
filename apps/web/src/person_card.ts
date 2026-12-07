@@ -11,7 +11,7 @@ import {teamView,rankOn} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,personName} from './person_label.js';
 import {activeOn,type Context} from './forms.js';
-import {contactAutocomplete,contactVisibleTo} from './contacts.js';
+import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
 
@@ -129,13 +129,13 @@ function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],typ
   if(!shown.length&&!empty.length)return {list:null,add:null};
   const copy=async(c:VisibleContact)=>{try{await navigator.clipboard.writeText(c.value);notify('Copied.');}catch{notify(`Copying is blocked here. ${c.name} ${c.value}`,'info');}};
   // Like a native contact card: label over the value (tap it to copy), then Copy and the kind's action on the right.
-  const row=(c:VisibleContact)=>{const t=types.find(x=>x.id===c.contact_type_id),act=actionOf(c);
-    const value=el('button',{type:'button',class:'pc-value','aria-label':`Copy ${c.name} ${c.value}`,'data-tip':'Copy'},el('small',{},c.name),el('span',{class:'mono'},c.value));
+  const row=(c:VisibleContact)=>{const t=types.find(x=>x.id===c.contact_type_id),act=actionOf(c),label=contactTypeLabel(c);
+    const value=el('button',{type:'button',class:'pc-value','aria-label':`Copy ${label} ${c.value}`,'data-tip':'Copy'},el('small',{},label),el('span',{class:'mono'},c.value));
     value.addEventListener('click',()=>void copy(c));
     return el('li',{class:'pc-contact'},value,el('span',{class:'pc-contact-actions'},
-      c.can_edit&&t?iconButton('Edit '+c.name,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'}):'',
-      iconButton('Copy '+c.name,'copy',()=>void copy(c),{class:'pc-act'}),
-      act?el('a',{class:'icon-button pc-act pc-dial',href:c.dial_target!,'aria-label':`${act.verb} ${name}, ${c.name} ${c.value}`,'data-tip':`${act.verb} ${c.name}`},icon(act.icon)):''));};
+      c.can_edit&&t?iconButton('Edit '+label,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'}):'',
+      iconButton('Copy '+label,'copy',()=>void copy(c),{class:'pc-act'}),
+      act?el('a',{class:'icon-button pc-act pc-dial',href:c.dial_target!,'aria-label':`${act.verb} ${name}, ${label} ${c.value}`,'data-tip':`${act.verb} ${label}`},icon(act.icon)):''));};
   return {list:shown.length?el('ul',{class:'pc-contacts','aria-label':'Contact'},...shown.map(row)):null,
     add:empty.length?button('Add contact',()=>contactForm(p,empty,own),'',{class:'link-button'}):null};
 }

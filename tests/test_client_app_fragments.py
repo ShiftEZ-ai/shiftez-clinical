@@ -18,6 +18,47 @@ def node(script):
     return json.loads(out.stdout)
 
 
+def test_succeeded_sequence_step_has_no_standalone_review_controls(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    linked = cut(source, r'\n(const LINKED_STEP_RESULT = .*?;\nconst sequenceStepResult = .*?;)\n')
+    current = cut(source, r'\n(const currentGeneration = .*?;)\n')
+    waiting = cut(source, r'\n(function waitingJob\(data\) \{.*?\n\})\n')
+    finish = cut(source, r'\n\s*(const finishLive = async \(id\) => \{.*?\n\s*\};)\n')
+    panel = cut(source, r'else (if \(latestRead && sequenceStepResult\(latestRead\)\) \{.*?\}\s*)else if \(latestRead\)')
+    got = node(r"""
+const data={workspace:{id:'draft',status:'draft'}},editable=true,target={hidden:true};
+const currency=()=>'',nothingToApply=()=>false,dismissedJobs=new Set(),DONE_JOB=['succeeded','applied'];
+let job,lastJobs,finished,wasRunning;
+const ours=x=>x,get=async()=>({job}),liveHooks=()=>({}),scoreDelta=()=>0;
+const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
+""" + '\n'.join((linked, current, waiting, finish)) + r"""
+function panelActions(latestRead){
+  const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
+  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label,outcome=(_tone,_label,action)=>action;
+  let latestRun,staleNote;
+""" + panel + r"""
+  return actions;
+}
+async function controls(status,bound){
+  job={id:'run',kind:'generation',status,outcome:'complete',sequence_bound:bound,
+    result:{status:'candidate_feasible',validation:{valid:true},additions:[{}]}};
+  lastJobs={id:'draft',jobs:{jobs:[job]}};
+  await finishLive(job.id);
+  return {panel:currentGeneration(job,data),panelActions:panelActions(job),proposalBadge:!!waitingJob(data),
+    cardReview:!!finished?.review,cardApply:!!finished?.apply};
+}
+console.log(JSON.stringify({
+  standalone:await controls('succeeded',false),linked:await controls('succeeded',true),
+  applied:await controls('applied',true)
+}));""")
+    hidden = dict.fromkeys(('panel', 'proposalBadge', 'cardReview', 'cardApply'), False)
+    assert got == {
+        'standalone': {**dict.fromkeys(hidden, True), 'panelActions': []},
+        'linked': {**hidden, 'panelActions': ['View run details']},
+        'applied': {**hidden, 'panelActions': []},
+    }
+
+
 def test_model_proven_stop_hides_continue_search(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     allowed = cut(source, r'const continuationAllowed\s*=\s*(.*?);')
@@ -186,13 +227,13 @@ def test_schedule_does_not_choose_its_opening_rota_from_a_kept_list(client_modul
 const planner=true, memo=null, listAhead=null, workspaceListOffset=0;
 const get=async()=>({workspaces:[{status:'draft'}]});
 const background=async()=>({workspaces:[{status:'submitted'}]});
-async function read(workspaceId='',draftNone=false,sourcePublication=''){
+async function read(workspaceId='',draftNone=false,sourcePublication='',bareSchedule=false){
 """ + read_list + r"""
   return page.workspaces[0].status;
 }
-console.log(JSON.stringify([await read(),await read('selected'),await read('',true),await read('',false,'version')]));
+console.log(JSON.stringify([await read(),await read('selected'),await read('',true),await read('',false,'version'),await read('',false,'',true)]));
 """)
-    assert got == ['submitted', 'draft', 'draft', 'draft']
+    assert got == ['submitted', 'draft', 'draft', 'draft', 'draft']
 
 
 def test_the_auto_schedule_panel_starts_from_the_settings_captured_with_the_rota(client_modules):
