@@ -6,7 +6,7 @@ import {dataTable,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing} from './table_menu.js';
 import {catalogueForm,peopleChoices,staffNeeded,activeOn,type Context} from './forms.js';
 import {nameText,personName,fullNameOf} from './person_label.js';
-import {dateRange,lastDayIncluded,showDay} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,showDay} from './date_picker.js';
 import type {BulkAction} from './bulk.js';
 import type {Row} from './types.js';
 import {menu} from './dom.js';  // the shared menu (UX › controls S2b)
@@ -150,12 +150,12 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
     const from=field('Effective from','date',g.starts_on,{required:true}),until=field('Effective until (included)','date',g.ends_on||'');lastDayIncluded(until.input);
     until.input.placeholder='No end date';
     const range=dateRange('Dates',from,until);
-    const check=inlineCheck(until,()=>{const a=from.input.value,b=until.input.value;if(!a||!b)return '';const n=Math.round((Date.parse(b)-Date.parse(a))/864e5);
+    const check=inlineCheck(until,()=>{const a=dateValue(from.input),b=dateValue(until.input);if(!a||!b)return '';const n=Math.round((Date.parse(b)-Date.parse(a))/864e5);
       return n<1?'Choose a last day on or after the first day.':n>366?`More than one year: choose ${showDay(new Date(Date.parse(a)+365*864e5).toISOString().slice(0,10))} or earlier.`:'';});
     from.input.addEventListener('change',check);
     const node=el('div',{class:'sr-dates-edit'},range,el('p',{class:'hint'},'Up to one year per version; leave the last day empty for no end date.'));
     node.addEventListener('keydown',e=>{if(e.key==='Enter'&&!(e.target as HTMLElement).closest('.date-inline')){e.preventDefault();if(from.input.reportValidity()&&until.input.reportValidity())finish(true);}});
-    return {node,read:()=>probeValidity(from.input)&&probeValidity(until.input)?[from.input.value,until.input.value||null]:[g.starts_on,g.ends_on]};
+    return {node,read:()=>probeValidity(from.input)&&probeValidity(until.input)?[dateValue(from.input),dateValue(until.input)||null]:[g.starts_on,g.ends_on]};
   },g=>[g.starts_on,g.ends_on],(g,[starts,ends]:[string,string|null])=>g.series.map(s=>update(s,{starts_on:starts,ends_on:ends})));
   const activeEdit:EditSpec<SeriesGroup>|undefined=deps.editable?{kind:'toggle',value:g=>g.active,afterSave:deps.refresh,
     // Switching on is checked for double bookings like any edit (all the rows together); switching off cannot clash.

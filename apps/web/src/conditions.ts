@@ -2,7 +2,7 @@ import {el,select,multiPick,iconButton,button,armed,icon,menu as openMenu,opens,
 import type {Condition,Conditions,RelativeOperand,ConditionDateParseResult} from './generated.js';
 import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE,TABLE_CONDITION_DEFINITIONS} from './generated.js';
 import {openPicker} from './picker.js';
-import {dateInput,parseDay,showDay,lastIncludedDate} from './date_picker.js';
+import {dateInput,dateValue,parseDay,showDay,lastIncludedDate} from './date_picker.js';
 import {background,request,sessionKey,sessionChanged,onSessionReset} from './api.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -337,7 +337,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
       const words=q.toLowerCase();
       return [...found,...own,...(found.length||own.length?[]:choices.filter(x=>x.label.toLowerCase().includes(words)))];};
     const exact=kind==='date'&&!within?(()=>{const input=el('input',{'aria-label':`${f.label}: exact date`,value:String(absolute(Array.isArray(c.value)?null:c.value)??'').slice(0,10)}) as HTMLInputElement;
-      const box=dateInput(input);input.addEventListener('change',()=>{if(input.value){closeIt();set({kind:'absolute',value:input.value} as Operand);}});
+      const box=dateInput(input);input.addEventListener('change',()=>{const v=dateValue(input);if(v){closeIt();set({kind:'absolute',value:v} as Operand);}});
       return el('div',{class:'picker-exact'},el('div',{class:'picker-group'},el('span',{},'Exact date')),box);})():undefined;
     const footer=kind!=='date'?undefined:rule?'Rules check each duty on its own day, so only dates relative to the duty — or an exact date — can be used here.':'Last / Next N always include today.';
     const closeIt=openPicker(anchor,anchor.parentElement||root,{label:`${f.label} value`,choices,multiple:false,selected:new Set(),query,lookup,extra:exact,footer,

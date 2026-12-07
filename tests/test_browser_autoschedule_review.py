@@ -8,7 +8,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from apps.worker.main import process_one
-from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS
+from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS, WEB_KEPT_READS
 from .browser_seed import seeded
 from .test_browser import (
     auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
@@ -983,6 +983,10 @@ def test_applied_run_says_why_undo_is_gone(browser, cp_server, h):
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         expect(_undo(panel)).to_be_visible()
         h.shift(h.detail(w)['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
+        # The edit comes from elsewhere: the forked SQLite server pushes no pulse for it (_process_and_poll), and a kept
+        # reply younger than fresh_ms is shown without a check (api.ts keptReply). Age the kept draft so the reopened
+        # page reads it again, instead of racing the real clock.
+        page.clock.fast_forward(WEB_KEPT_READS['fresh_ms'])
         open_rota(page, w['id'])
         auto_result(page.locator('#auto-panel'))  # Recent runs
         row = page.locator('#auto-panel .run-list li').filter(has_text='Auto-schedule')

@@ -39,6 +39,7 @@ from packages.contracts import schemas as s
 from packages.domain.generation import MANIFEST
 from packages.domain.recurrence import stored_series_definition
 from packages.domain.reports import workload, report_csv, assignments_csv, calendar
+from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
@@ -245,6 +246,10 @@ def create_app(settings: Settings | None = None, engine=None):
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"] if not secure else [urlparse(settings.public_origin).hostname])
 
     session_header = "X-Session-Id"
+
+    def limit_exports(request):
+        enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
+                "Too many reports or exports in a short time; wait a minute and try again")
 
     def actor_for(request, db, write=False):
         actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
@@ -1193,6 +1198,19 @@ def create_app(settings: Settings | None = None, engine=None):
             return Response(status_code=304, headers={"ETag": tag})
         return JSONResponse(jsonable_encoder(body), headers={"ETag": tag})
 
+    @app.post(s.SCHEDULE_EXPORT_PATH, response_class=Response, responses={200: {"content": {
+        media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)
+    }}})
+    def schedule_download(request: Request, value: s.ScheduleExportInput):
+        from .services.schedule_export import download
+        limit_exports(request)
+        admit_before_writer(request, csrf=True)
+        reader = engine.execution_options(isolation_level="REPEATABLE READ") if engine.dialect.name == "postgresql" else engine
+        with transaction(reader, write=True, serialize=False) as db:
+            actor = actor_for(request, db, write=True)
+            require(not request.query_params, "SCHEMA_INVALID", "Put the download scope in the request body")
+            return download(db, actor, value, request.state.correlation_id)
+
     @app.get("/api/content", response_model=s.DepartmentContentPage)
     def department_content(request: Request, page: int = Query(default=1, ge=1, le=100000),
                            page_size: int = Query(default=4, ge=1, le=s.CONTENT_PAGE_SIZE)):
@@ -1920,6 +1938,14 @@ def create_app(settings: Settings | None = None, engine=None):
             log.info("catalogue_preview_recapture", extra={"correlation_id": request.state.correlation_id})
             prepared = prepare()
         return evaluate_preview(build_preview(engine, prepared))
+
+    @app.get("/api/rules/duty-staffing-proposals")
+    def duty_staffing_proposals(request: Request, duty_type_id: s.ID | None = None):
+        from .services import duty_staffing
+
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return {"proposals": duty_staffing.pending(db, actor, duty_type_id)}
 
     @app.get("/api/catalogues/{kind}/{object_id}/history")
     def catalogue_history(kind: str, object_id: str, request: Request):
@@ -2812,7 +2838,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if not postgres:
                 db.execute(text('BEGIN'))
             actor = actor_for(request, db)
-            require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
+            require_permission(actor, "planning.read")
             from .services.conditional_reads import conditional_json, conditional_response, revision_etag
             from .services.workspace_reads import fast_etag
             from .snapshots import fingerprints as read_fingerprints
@@ -3141,10 +3167,6 @@ def create_app(settings: Settings | None = None, engine=None):
                     "input_revision": org.input_revision, "availability_revision": org.availability_revision,
                     "as_of": m.now().isoformat(),
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance."}
-
-    def limit_exports(request):
-        enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
-                "Too many reports or exports in a short time; wait a minute and try again")
 
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,

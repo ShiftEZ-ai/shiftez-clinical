@@ -2,8 +2,11 @@
 import hashlib
 import json
 import base64
+import contextlib
+import gc
 import gzip
 import io
+import threading
 
 from ortools import __version__ as solver_version
 from ortools.sat.python import cp_model
@@ -11,7 +14,7 @@ from ortools.sat.python import cp_model
 from .solver_rules import COMPILER_VERSION
 
 
-PREPARATION_FORMAT = 19
+PREPARATION_FORMAT = 20
 JSON_SCALAR_TYPES = (str, int, float, bool, type(None))
 # Private keys are transient unless they carry rule semantics or approved source provenance.
 SEMANTIC_PREPARATION_KEYS = frozenset({
@@ -36,6 +39,32 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
 _PREPARATION_SEMANTICS = {'scoped_cover_format': 2}
 
 
+# The worker's check lane and main thread pack and read checkpoints concurrently; GC state is process-wide.
+_pause_lock = threading.Lock()
+_pause_count = 0
+_gc_was_enabled = False
+
+
+@contextlib.contextmanager
+def _paused_cycle_collection():
+    """Checkpoints build and read millions of acyclic containers; cyclic GC passes there doubled the CPU cost."""
+    global _pause_count, _gc_was_enabled
+    with _pause_lock:
+        if _pause_count == 0:
+            # Only the first pause records the caller's setting; the last one out restores it.
+            _gc_was_enabled = gc.isenabled()
+            gc.disable()
+        _pause_count += 1
+    try:
+        yield
+    finally:
+        with _pause_lock:
+            _pause_count -= 1
+            if _pause_count == 0 and _gc_was_enabled:
+                _gc_was_enabled = False
+                gc.enable()
+
+
 def compress_state(state):
     """Encode the immutable preparation as JSON inside the existing gzip envelope."""
     buffer = io.BytesIO()
@@ -58,7 +87,9 @@ def decompress_state(state, *, check=None):
     else:
         if state['encoding'] != 'gzip':
             raise ValueError('Unsupported prepared-state encoding')
-        with gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(state['data'], validate=True))) as compressed:
+        # Only the JSON read builds the large container graph; plain and empty states skip the pause.
+        with (_paused_cycle_collection(),
+              gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(state['data'], validate=True))) as compressed):
             restored = json.load(compressed)
         if not isinstance(restored, dict) or restored.get('key') != state.get('key'):
             raise ValueError('Prepared-state envelope does not match its contents')
@@ -150,6 +181,36 @@ def pack(value):
     raise TypeError(f'Unsupported prepared-model data: {type(value).__name__}')
 
 
+class _NotPlain(Exception):
+    pass
+
+
+def _plain(value):
+    """Copy a subtree that is already JSON, minus transient keys, without pack()'s per-node wrappers."""
+    kind = type(value)
+    if kind is dict:
+        if not all(type(key) is str for key in value):
+            raise _NotPlain
+        return {key: item if type(item) in JSON_SCALAR_TYPES else _plain(item) for key, item in value.items()
+                if not key.startswith('_') or key in SEMANTIC_PREPARATION_KEYS}
+    if kind is list:
+        return [item if type(item) in JSON_SCALAR_TYPES else _plain(item) for item in value]
+    if kind in JSON_SCALAR_TYPES:
+        return value
+    # Solver objects, tuples, sets and subclasses keep pack()'s typed encoding.
+    raise _NotPlain
+
+
+def pack_field(value):
+    """Encode one top-level preparation field; a JSON-only field is one string that restore parses afresh."""
+    if type(value) in JSON_SCALAR_TYPES:
+        return value
+    try:
+        return {'json': json.dumps(_plain(value), ensure_ascii=False, separators=(',', ':'))}
+    except _NotPlain:
+        return pack(value)
+
+
 def unpack(value, model, *, check=None):
     # One wrapper per referenced variable, scoped to this restore (never shared between models).
     return _unpack(value, model, {}, check, {})
@@ -178,6 +239,11 @@ def _unpack(value, model, variables, check, strings):
         indices, coefficients, offset = value['expression']
         return cp_model.LinearExpr.weighted_sum(
             [_variable(index, model, variables, check) for index in indices], coefficients) + offset
+    if 'json' in value:
+        # A string never aliases the caller's checkpoint, so restored data may be changed.
+        if type(value['json']) is not str:
+            raise ValueError('Invalid prepared-model data')
+        return json.loads(value['json'])
     if 'mapping' in value:
         mapping = value['mapping']
         if isinstance(mapping, dict):
@@ -192,13 +258,19 @@ def _unpack(value, model, variables, check, strings):
     raise ValueError('Invalid prepared-model data')
 
 
+@_paused_cycle_collection()
 def prepared_state(key, prepared):
     model = prepared['model']
-    return {'key': key, 'model': str(model.proto),
-            'prepared': pack({name: value for name, value in prepared.items() if name != 'model'}),
-            'hint': [], 'has_solution': False}
+    fields = {name: value for name, value in prepared.items() if name != 'model'}
+    if all(isinstance(name, str) for name in fields):
+        packed = {'mapping': {name: pack_field(value) for name, value in fields.items()
+                              if not name.startswith('_') or name in SEMANTIC_PREPARATION_KEYS}}
+    else:
+        packed = pack(fields)
+    return {'key': key, 'model': str(model.proto), 'prepared': packed, 'hint': [], 'has_solution': False}
 
 
+@_paused_cycle_collection()
 def restore(state, key, *, check=None):
     if check is not None:
         check()
