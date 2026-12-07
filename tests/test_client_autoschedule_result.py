@@ -662,6 +662,20 @@ def test_a_timed_out_safe_subset_check_says_it_ran_out_of_time_not_that_nothing_
     assert 'The check ran out of time, so it was not applied and may still fit.' in late
 
 
+def test_cleared_must_fix_banner_omits_all_for_singular_count_and_keeps_it_for_plural(client_modules):
+    """Issue 2967: drop 'all' for 1 cleared must-fix cause, keep 'all' for 2 or more."""
+    one = {**FACTS, 'before': {**FACTS['before'], 'must': 1}}
+    two = {**FACTS, 'before': {**FACTS['before'], 'must': 2}}
+    out = run(client_modules, """
+        const read = facts => m.resultHead(facts, {changes: 1, scoreDelta: null, optimality: 'Best proposal for these priorities'}).nodes[0].querySelector('.auto-outcome-text').children[0].textContent;
+        console.log(JSON.stringify({one: read(a.one), two: read(a.two)}));
+    """, {'one': one, 'two': two})
+    assert out == {
+        'one': 'Better: 1 must-fix cause cleared',
+        'two': 'Better: all 2 must-fix causes cleared',
+    }
+
+
 def test_inputs_changed_offers_clickable_actions_for_remaining_facts_and_omitted_placements(client_modules):
     """More than 8 changed facts and more than 3 omitted/conflicting placements expose clickable buttons to open paged
     lists; <=8 facts and <=3 conflicts render no remaining buttons."""
@@ -768,4 +782,3 @@ def test_pre_apply_drift_action_and_reconciliation_page_readers(client_modules):
     assert out['pre']['total'] == 30 and out['pre']['has_more'] is False and len(out['pre']['rows']) == 1
     assert out['factsPage']['receipt_id'] == 'rec-1' and out['factsPage']['has_more'] is True and len(out['factsPage']['rows']) == 1
     assert out['conflictsPage']['receipt_id'] == 'rec-1' and out['conflictsPage']['total'] == 28 and len(out['conflictsPage']['rows']) == 1
-
