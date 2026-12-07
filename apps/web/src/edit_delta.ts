@@ -1,5 +1,5 @@
 import type {Row,WorkspaceData} from './types.js';
-import {SCHEDULE_DETAIL_FIELDS,type LiveChange,type ScheduleParticipant,type ScheduleSession} from './generated.js';
+import {SCHEDULE_DETAIL_FIELDS,type LiveChange,type LiveScope,type ScheduleParticipant,type ScheduleSession} from './generated.js';
 
 function withoutDetail(row:Row,fields:readonly string[]):Row{
   const kept={...row};
@@ -29,6 +29,47 @@ export function withoutOwnCheck(changes:LiveChange[]|null,own:(c:LiveChange)=>bo
   if(!changes)return {changes,skip:false};
   const rest=changes.filter(c=>!own(c));
   return {changes:rest,skip:rest.length<changes.length&&!rest.length&&!moved};
+}
+
+/** Whether a live pulse touches any catalogue list scope (`listScopes`) outside this tab's own writes (or an
+ *  unspecified activity move where anything may have changed). Used to mark held catalogues stale when the open page
+ *  does not reload them immediately. */
+export function hasListChange(
+  changes:readonly LiveChange[]|null,
+  own:(c:LiveChange)=>boolean,
+  listScopes:readonly LiveScope[],
+  moved:boolean,
+):boolean{
+  if(!changes)return moved;
+  return changes.some(c=>!own(c)&&listScopes.includes(c.scope));
+}
+
+/** Catalogue keys (`<kind>:<id>`) referenced by schedule shifts that are absent from `catalogues` and not already
+ *  recorded in `checked` as absent or inaccessible for this session. */
+export function missingCatalogueRefs(
+  shifts:readonly Pick<ScheduleSession,'service_ids'|'location_id'|'assignment_type_id'|'participants'>[],
+  catalogues:Partial<Record<'services'|'locations'|'assignment_types'|'people',readonly {id:string}[]>>,
+  checked?:ReadonlySet<string>,
+):string[]{
+  if(!shifts.length)return [];
+  const have=(kind:'services'|'locations'|'assignment_types'|'people')=>new Set((catalogues[kind]||[]).map(r=>r.id));
+  const services=have('services'),locations=have('locations'),types=have('assignment_types'),people=have('people');
+  const missing=new Set<string>();
+  const need=(kind:string,id:string|null|undefined,known:Set<string>)=>{
+    if(!id||known.has(id))return;
+    const key=`${kind}:${id}`;
+    if(!checked?.has(key))missing.add(key);
+  };
+  for(const s of shifts){
+    need('locations',s.location_id,locations);
+    need('assignment_types',s.assignment_type_id,types);
+    for(const sid of s.service_ids||[])need('services',sid,services);
+    for(const p of s.participants||[]){
+      need('people',p.person_id,people);
+      need('people',p.supervisor_person_id,people);
+    }
+  }
+  return [...missing];
 }
 
 /** A draft edit's delta (edit, Undo and Redo replies: build/handoff/EDIT-DELTA.md): what changed from `base_revision`

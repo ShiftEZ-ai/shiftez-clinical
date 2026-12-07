@@ -2936,7 +2936,7 @@ export type JobResult = {
   "allocation_quality"?: Array<AllocationQualityReceipt> | null;
   "conflict"?: SolverConflictExplanation | null;
   "on_conflict"?: "report" | "continue_flagged";
-  "stop_reason"?: "optimal" | "time_limit" | "plateau" | "target_gap" | "target_score" | "stop_by" | "slice_limit" | "operator_stop" | "conflict" | null;
+  "stop_reason"?: "optimal" | "time_limit" | "plateau" | "target_gap" | "target_score" | "stop_by" | "slice_limit" | "operator_stop" | "conflict" | "failed" | null;
   "search_stop"?: GenerationSearchStop | null;
   "breaks"?: Array<SolverConflictBreak>;
   "continuation"?: GenerationContinuation | null;
@@ -2982,7 +2982,8 @@ export type LeadContext = {
 export type LeadContextFailure = {
   "start": string;
   "end": string;
-  "code": "LEAD_NOT_QUALIFIED" | "LEAD_NOT_ENABLED";
+  "code": "LEAD_NOT_QUALIFIED" | "LEAD_NOT_ENABLED" | "NOT_ELIGIBLE" | "EXTERNAL_ROTATION" | "UNAVAILABLE" | "RESTRICTION";
+  "message": string;
   "sources": Array<LeadSource>;
 };
 

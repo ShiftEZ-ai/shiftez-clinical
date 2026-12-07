@@ -11,7 +11,7 @@ import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
-import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
+import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
 import {teamView,teamProblem,teamLabel,teamIssue,rankOn,BOX_CODES,statesShortfall,TEAM_LAYOUT_DEFAULT,type TeamProblem,type TeamLayout} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {timesOfDay,timeOfDayAt} from './times_of_day.js';
@@ -1529,7 +1529,6 @@ function helpPanel(close:()=>void){
   aside.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();close();}});return sidePanel(aside,{key:'schedule',dismiss:close});
 }
 
-const LEAD_FAILURE:Record<string,string>={LEAD_NOT_QUALIFIED:'Does not meet who may lead this duty',LEAD_NOT_ENABLED:'This duty has no team lead at that time'};
 /** TL-02: every place is filled but no one (qualified) leads. Name a person already on the session as team lead: the
  *  server's dated lead context says who may (TL-03, rotation/cohort/programme dates included); the change is the
  *  ordinary validated session edit with Undo, which checks it again. Pending, failed and out-of-date answers enable nothing. */
@@ -1546,11 +1545,11 @@ function leadPicker(ctx:Context,data:WorkspaceData,shift:Row,hooks:WeekHooks,peo
     const need=leadNeed(st.context);
     const sources=[...new Map(st.context.segments.filter(x=>x.enabled).flatMap(x=>x.sources).filter(x=>x.policy_id).map(x=>[x.policy_id+'/'+(x.line_id||''),x])).values()];
     const rows=ids.map(pid=>{const who=fullNameOf(people.get(pid))||'Unnamed',me=st.context.people.find(x=>x.person_id===pid),leads=(shift.participants as Row[]).some(p=>p.person_id===pid&&p.team_lead);
-      const why=me&&!me.can_lead?[...new Set(me.failures.map(f=>LEAD_FAILURE[f.code]||f.code))].join(' · '):'';
+      const why=me&&!me.can_lead?leadFailureText(me.failures):'';
       const pick=me?.can_lead&&!leads&&hooks.editable&&!shift.locked?button('Make team lead',()=>void choose(pid,who,pick!,need.maximum),'primary small'):null;
       return el('li',{class:'wk-cand '+(me?.can_lead?'ok':'warn')},el('div',{class:'wk-cand-top'},avatar(who,'duty'),el('strong',{},who),
         leads?markTag('lead'):'',pick||''),
-        why||!me?el('p',{class:'wk-why'},why||'Not checked'):leads?el('p',{class:'wk-why'},'Leads now · does not meet who may lead'):'');});
+        why||!me?el('p',{class:'wk-why'},why||'Not checked'):leads?el('p',{class:'wk-why'},'Leads now'):'');});
     body.replaceChildren(
       el('p',{class:'wk-intro'},need.wholeDuty?'One person leads the whole duty.':'A lead is needed throughout the duty.',' ',need.maximum===1?'Choosing someone replaces any current lead.':''),
       need.conflict?note('The lead rules for this duty contradict each other or nobody may lead it. Check the rule.','warning'):'',

@@ -1,0 +1,93 @@
+{
+  "id": "I-PARTIAL-DRAFT-CONTEXT-01",
+  "check": "check_partial_draft_context",
+  "revision": 1,
+  "title": "A partial earlier draft retains uncovered published duties",
+  "intent": "Check and schedule the next rota using both the selected draft and uncovered published duties.",
+  "pressure": "The preferred clinician worked a published evening duty absent from the earlier draft. Adding the next morning would breach rest, a next-day rule and a maximum duty quota.",
+  "covers": {
+    "kind.min_rest": [
+      "findings"
+    ],
+    "kind.forbidden_transition": [
+      "findings"
+    ],
+    "kind.block_quota": [
+      "findings"
+    ]
+  },
+  "commands": [
+    {"key": "rank", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "categories", "value": {"name": "I-PARTIAL-DRAFT-CONTEXT-01 Clinician (eligible rank)", "starts_on": "2020-01-01"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "service", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "services", "value": {"name": "I-PARTIAL-DRAFT-CONTEXT-01 Clinic (cover pressure)", "starts_on": "2020-01-01"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "location_kind", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "location_types", "value": {"name": "I-PARTIAL-DRAFT-CONTEXT-01 Room (clinical space)", "starts_on": "2020-01-01"}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "location", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "locations", "value": {"name": "I-PARTIAL-DRAFT-CONTEXT-01 Clinic (several eligible people)", "starts_on": "2020-01-01", "location_type_id": "$location_kind", "capacity": 4}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "p0", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "I-PARTIAL-DRAFT-CONTEXT-01 Clinician 1 (eligible alternative)", "tags": ["golden"]}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "m0", "role": "admin", "kind": "membership.create", "payload": {"person_id": "$p0", "category_id": "$rank", "starts_on": "2020-01-01"}},
+    {"key": "e0", "role": "admin", "kind": "eligibility.create", "payload": {"person_id": "$p0", "service_id": "$service", "starts_on": "2020-01-01"}},
+    {"key": "p1", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "I-PARTIAL-DRAFT-CONTEXT-01 Clinician 2 (eligible alternative)", "tags": ["golden"]}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "m1", "role": "admin", "kind": "membership.create", "payload": {"person_id": "$p1", "category_id": "$rank", "starts_on": "2020-01-01"}},
+    {"key": "e1", "role": "admin", "kind": "eligibility.create", "payload": {"person_id": "$p1", "service_id": "$service", "starts_on": "2020-01-01"}},
+    {"key": "night_type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "Earlier duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "maximum": 1}]}}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "early_type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "Boundary clinic", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "maximum": 1}]}}, "reason": "Reviewed synthetic golden scenario"}},
+    {"key": "official", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Published earlier rota", "starts_on": "2027-01-03", "ends_on": "2027-01-04"}},
+    {"key": "published_covered", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$early_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-01-03T07:00:00+03:00", "end": "2027-01-03T08:00:00+03:00", "participants": [{"person_id": "$p1", "start": "2027-01-03T07:00:00+03:00", "end": "2027-01-03T08:00:00+03:00"}]}},
+    {"key": "published_uncovered", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$night_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-01-03T20:00:00+03:00", "end": "2027-01-03T23:00:00+03:00", "participants": [{"person_id": "$p0", "start": "2027-01-03T20:00:00+03:00", "end": "2027-01-03T23:00:00+03:00"}]}},
+    {"key": "submit", "role": "coordinator", "kind": "workspace.submit", "target": "$workspace", "revision": "$workspace.revision", "payload": {"reason": "Reviewed synthetic golden scenario"}},
+    {"key": "approve", "role": "approver", "kind": "workspace.approve", "target": "$workspace", "revision": "$workspace.revision", "payload": {"reason": "Reviewed synthetic golden scenario"}},
+    {"key": "publish", "role": "coordinator", "kind": "workspace.publish", "target": "$workspace", "revision": "$workspace.revision", "payload": {"reason": "Reviewed synthetic golden scenario"}},
+    {"key": "partial", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Partial earlier draft", "starts_on": "2027-01-03", "ends_on": "2027-01-04"}},
+    {"key": "draft_covered", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$early_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-01-03T07:00:00+03:00", "end": "2027-01-03T08:00:00+03:00", "participants": [{"person_id": "$p0", "start": "2027-01-03T07:00:00+03:00", "end": "2027-01-03T08:00:00+03:00"}]}},
+    {"key": "workspace", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Later planning draft", "starts_on": "2027-01-04", "ends_on": "2027-01-10", "context_draft_id": "$partial"}},
+    {"key": "rest", "role": "coordinator", "kind": "policy.create", "payload": {"name": "Rest (golden binding pressure)", "owner": "Golden scenario fixture", "source": "Synthetic reviewed expectation", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "min_rest", "hours": 11}, "scope": {"person_id": "$p0"}, "severity": "mandatory", "workspace_id": "$workspace"}}},
+    {"key": "rest_active", "role": "approver", "kind": "policy.activate", "payload": {"reason": "Independent synthetic scenario approval"}, "target": "$rest", "revision": "$rest.revision"},
+    {"key": "transition", "role": "coordinator", "kind": "policy.create", "payload": {"name": "Next-day combination", "owner": "Golden scenario fixture", "source": "Synthetic reviewed expectation", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "forbidden_transition", "from_type_ids": ["$night_type"], "to_type_ids": ["$early_type"]}, "scope": {"person_id": "$p0"}, "severity": "mandatory", "workspace_id": "$workspace"}}},
+    {"key": "transition_active", "role": "approver", "kind": "policy.activate", "payload": {"reason": "Independent synthetic scenario approval"}, "target": "$transition", "revision": "$transition.revision"},
+    {"key": "quota", "role": "coordinator", "kind": "policy.create", "payload": {"name": "Boundary duty quota", "owner": "Golden scenario fixture", "source": "Synthetic reviewed expectation", "starts_on": "2027-01-03", "definition": {"rule": {"kind": "block_quota", "starts_on": "2027-01-03", "ends_on": "2027-01-10", "window_alignment": "calendar_week", "metric": "duties", "comparison": "maximum", "amount": 2}, "scope": {"person_id": "$p0"}, "severity": "mandatory", "workspace_id": "$workspace"}}},
+    {"key": "quota_active", "role": "approver", "kind": "policy.activate", "payload": {"reason": "Independent synthetic scenario approval"}, "target": "$quota", "revision": "$quota.revision"},
+    {"key": "bait", "role": "coordinator", "kind": "policy.create", "payload": {"name": "Bait (golden binding pressure)", "owner": "Golden scenario fixture", "source": "Synthetic reviewed expectation", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "allocation_preference", "priority": 9}, "scope": {"person_id": "$p0"}, "severity": "advisory", "workspace_id": "$workspace"}}},
+    {"key": "bait_active", "role": "approver", "kind": "policy.activate", "payload": {"reason": "Independent synthetic scenario approval"}, "target": "$bait", "revision": "$bait.revision"},
+    {"key": "early", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$early_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": [{"person_id": "$p0", "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00"}]}}
+  ],
+  "expect": {
+    "binding_rules": [
+      "rest",
+      "transition",
+      "quota"
+    ],
+    "context_draft": {
+      "included": [
+        "draft_covered",
+        "published_uncovered"
+      ],
+      "replaced": "published_covered"
+    },
+    "findings": {
+      "rest": "MIN_REST",
+      "transition": "FORBIDDEN_TRANSITION",
+      "quota": "QUOTA_ABOVE_MAXIMUM"
+    },
+    "seed_robustness": {
+      "seeds": [
+        11,
+        29,
+        47
+      ],
+      "workers": 1
+    }
+  },
+  "inputs": {
+    "generation_options": {
+      "mode": "rebalance",
+      "shortlist_width": 0,
+      "scoring": {
+        "weights": {
+          "coverage": 0,
+          "rules": 0,
+          "fairness": 0,
+          "preferences": 100,
+          "stability": 1
+        }
+      }
+    }
+  }
+}

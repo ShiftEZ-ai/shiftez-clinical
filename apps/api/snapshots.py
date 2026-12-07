@@ -647,7 +647,8 @@ def context_draft_hints(db, workspaces):
         return {}
     sources = {row.id: row for row in db.execute(select(W.id, W.department_id, W.starts_on, W.ends_on, W.content_revision)
         .where(W.id.in_({w.context_draft_id for w in linked}), *context_draft_clauses()))}
-    return {w.id: {'context_draft': {'id': source.id, 'content_revision': source.content_revision,
+    # Invalidate receipts made when an earlier draft masked every published duty on its dates.
+    return {w.id: {'context_draft': {'id': source.id, 'content_revision': source.content_revision, 'coverage_version': 1,
                                    'starts_on': source.starts_on.isoformat(), 'ends_on': source.ends_on.isoformat()}}
             for w in linked if (source := sources.get(w.context_draft_id)) is not None
             and source.department_id == w.department_id and source.ends_on <= w.starts_on}
@@ -1337,25 +1338,31 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
 
 
 def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None):
-    """Neighbouring duties, with the selected draft replacing its days for planning."""
-    from .services.schedule import current_publications, in_force_clause
+    """Neighbouring duties, with the selected draft replacing matched published duties."""
+    from .services.schedule import current_publications, in_force_clause, until
     publications = [p for p in current_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
                     if p.workspace_id != workspace.id and p.id != workspace.base_publication_id]
-    clauses = []
+    clauses = {p.workspace_id: in_force_clause(p, zone, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
+               for p in publications}
+    replaced = set()
     if context_draft:
-        start = local_midnight(date.fromisoformat(context_draft['starts_on']), zone)
-        end = local_midnight(date.fromisoformat(context_draft['ends_on']), zone)
-        draft_days = and_(m.Shift.start >= start, m.Shift.start < end)
-        clauses.append(and_(m.Shift.workspace_id == context_draft['id'], draft_days))
-    for publication in publications:
-        before = workspace.starts_on if publication.id == workspace.replaces_publication_id else None
-        clause = in_force_clause(publication, zone, before)
-        if context_draft and publication.department_id == workspace.department_id:
-            clause = and_(clause, ~draft_days)
-        clauses.append(clause)
-    query = select(m.Shift).where(or_(*clauses) if clauses else false(),
+        first, last = (date.fromisoformat(context_draft[key]) for key in ('starts_on', 'ends_on'))
+        draft_days = and_(m.Shift.start >= local_midnight(first, zone), m.Shift.start < local_midnight(last, zone))
+        draft_id = context_draft['id']
+        clauses[draft_id] = and_(m.Shift.workspace_id == draft_id, draft_days)
+        competing = [clauses[p.workspace_id] for p in publications if p.department_id == workspace.department_id
+                     and p.starts_on < last and until(p) > first]
+        if competing:
+            from .services.published_changes import pairs
+            # Match across the draft period before applying the check window or quota row limit.
+            query = select(m.Shift).where(draft_days, or_(clauses[draft_id], *competing)).order_by(m.Shift.start, m.Shift.id)
+            candidates = shift_records(db, db.scalars(query))
+            issued = [row for row in candidates if row['workspace_id'] != draft_id]
+            draft_rows = [row for row in candidates if row['workspace_id'] == draft_id]
+            replaced = {old['id'] for old, new in pairs(issued, draft_rows) if old is not None and new is not None}
+    query = select(m.Shift).where(or_(*clauses.values()) if clauses else false(),
                                  m.Shift.start < hi, m.Shift.end > lo).order_by(m.Shift.start, m.Shift.id)
-    return publications, query
+    return publications, query.where(m.Shift.id.not_in(replaced)) if replaced else query
 
 
 def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources):

@@ -29,7 +29,8 @@ def test_the_session_card_keys_its_duty_hue_teams_and_their_markers(browser, liv
         navigate(page, f"schedule/coverage/2026-10-04?edit={teams['id']}")
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
         # Staffed cells open their sessions' cards (a cell with one open place goes straight to filling it instead).
-        cells = page.locator('#schedule-view button.cov-cell.full')
+        # Fully staffed or Overfilled (#2979): neither is short, so both open their sessions' cards.
+        cells = page.locator('#schedule-view button.cov-cell:is(.full,.over)')
         expect(cells.first).to_be_visible()
         pop, names = page.locator('.popover.cov-popover'), set()
         for i in range(cells.count()):

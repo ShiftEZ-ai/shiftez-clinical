@@ -123,6 +123,9 @@ _RECORD_EXCLUSIONS = {
 }
 
 
+_PUBLIC_SEARCH_CONTROL = ('minutes', 'stop', 'requeued_at', 'attempts_before_requeue')
+
+
 def _record_fields(mapper, exclude):
     if private := _RECORD_EXCLUSIONS.get(mapper.local_table.name):
         exclude = (*exclude, *private)
@@ -139,7 +142,8 @@ def _finish_record(table, value, row=None):
     if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
     if table == 'jobs' and value.get('search_control') is not None:
-        value['search_control'] = {key: value['search_control'][key] for key in ('minutes', 'stop')
+        # The requeue marks let the planner time a continued run's new queue wait and count its restarts per phase.
+        value['search_control'] = {key: value['search_control'][key] for key in _PUBLIC_SEARCH_CONTROL
                                    if key in value['search_control']}
     if table == "rotations":
         # Bulk rows were detached and never loaded the attachment relationship.
