@@ -8,7 +8,6 @@ from apps.api import models as m, snapshots
 from apps.api.db import transaction
 from packages.domain.quotas import METRIC_VERSION
 from .clock_support import freeze_clock
-from .test_backend_scale import measure
 from .test_home import big_department
 
 
@@ -85,7 +84,7 @@ def test_cold_home_does_not_rebuild_stale_amendments_at_department_scale(pg, mon
         return build(db, workspace, *args, **kwargs)
 
     monkeypatch.setattr(snapshots, '_domain_snapshot', counted)
-    home, _ = measure(pg, 'home_cold_stale_amendments', lambda: pg.get('coordinator', '/api/home'))
+    home = pg.get('coordinator', '/api/home')
     print(f'Amendment snapshot builds: {len(builds)}')
     assert not builds
     items = {item['rota_id']: item for item in home['attention'] if item['key'] == 'unchecked'}
