@@ -5,12 +5,13 @@ import subprocess
 import sys
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import delete, event, select
 from sqlalchemy.orm import defer
 
 from apps.api import models as m, snapshots
 from apps.api.db import transaction
 from apps.api.services import planning, rota_summary
+from apps.api.services.read_projections import CANONICAL_AUDIENCE
 from apps.api.services.read_projection_warming import warm_all, warm_one
 from tests.clock_support import freeze_clock
 from tests.test_fix_list_performance import backend
@@ -79,6 +80,48 @@ def test_after_one_shift_edit_first_read_needs_no_snapshot_or_evaluation(backend
     assert listed['health'] == {**expected, 'fresh': True}
     assert h.get('coordinator', f'/api/workspaces/{w["id"]}/fix-list')['summary']['must']
     h.get('coordinator', '/api/home')
+
+
+@pytest.mark.parametrize('view', ['', '?view=compact', '/fix-list', '/summary'])
+def test_amendment_edit_first_read_reuses_saved_check(backend, monkeypatch, view):
+    h = backend
+    freeze_clock(monkeypatch)
+    neighbor = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
+                       '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00')
+    draft = h.command('coordinator', 'shift.action', {'workspace_id': neighbor['workspace']['id'],
+        'shift_ids': [neighbor['shift_id']], 'action': 'cancel', 'reason': 'Cancel the neighbouring session'},
+        revision=neighbor['workspace']['revision'])['workspace']
+    h.publish(draft)
+    issued = h.shift(h.workspace())
+    publication_id = h.publish(issued['workspace'])['publication_id']
+
+    checks = []
+    evaluate = planning.evaluate
+
+    def counted(data, *args, **kwargs):
+        if '_published_session_checks' in data:
+            checks.append(data['fingerprint'])
+        return evaluate(data, *args, **kwargs)
+
+    monkeypatch.setattr(planning, 'evaluate', counted)
+    changed = h.command('coordinator', 'publication.change', {'kind': 'cancel', 'shift_id': issued['shift_id'],
+        'reason': 'Cancel the issued session'}, target=publication_id)
+    amendment = changed['workspace']
+    saved = changed['validation']
+    assert saved['scope'] == 'published_changes'
+    assert {row['shift_id'] for row in saved['coverage']} == {changed['change']['sessions'][0]['id'], neighbor['shift_id']}
+    with transaction(h.app.state.engine, write=True) as db:
+        projection = m.WorkspaceReadProjection
+        db.execute(delete(projection).where(projection.workspace_id == amendment['id'],
+            projection.audience == CANONICAL_AUDIENCE, projection.kind.in_(('fingerprint', 'summary_check'))))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('A current amendment check still rebuilt the scheduling snapshot')
+
+    monkeypatch.setattr(snapshots, '_domain_snapshot', forbidden)
+    reply = h.get('coordinator', f'/api/workspaces/{amendment["id"]}{view}')
+    assert (reply.get('current_fingerprint') or reply['fingerprint']) == saved['fingerprint']
+    assert checks == [saved['fingerprint']]
 
 
 def test_preparation_reuse_still_reacquires_under_final_writer_lock(h, monkeypatch):

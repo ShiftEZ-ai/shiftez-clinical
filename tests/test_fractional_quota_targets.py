@@ -232,6 +232,52 @@ def test_quota_report_and_finding_keep_the_policy_label(has_policy, label):
     assert (source, report) == before
 
 
+@pytest.fixture
+def retained_quota(cause_data):
+    source, pid = cause_data
+    target = add_quota(source, pid, starts_on='2026-10-04', ends_on='2026-10-11',
+                       window_alignment='rolling', comparison='target', amount=1)
+    report = evaluate(source, quota_only=True)['quota_report']
+    source['policies'].remove(target)
+    return source, report
+
+
+@pytest.mark.parametrize('name_fields', [{}, {'policy_name': None}, {'policy_name': ''}, {'policy_name': '  '}],
+                         ids=['missing', 'null', 'empty', 'whitespace'])
+def test_unnamed_retained_quota_row_uses_policy_id(retained_quota, name_fields):
+    source, report = retained_quota
+    [row] = report['rows']
+    row.pop('policy_name')
+    row.update(name_fields)
+    before = deepcopy((source, report))
+
+    [goal] = quota_goal_reports(source, report)
+
+    assert goal['name'] == f"{row['policy_id']} target"
+    assert (source, report) == before
+
+
+@pytest.mark.parametrize('name_fields', [{}, {'name': None}, {'name': ''}, {'name': '  '}, {'name': ' target'}],
+                         ids=['missing', 'null', 'empty', 'whitespace', 'suffix-only'])
+def test_unnamed_retained_quota_goal_finding_uses_policy_id(retained_quota, name_fields, monkeypatch):
+    from packages.domain import fairness
+
+    source, report = retained_quota
+    [goal] = quota_goal_reports(source, report)
+    goal.pop('name')
+    goal.update(name_fields)
+    monkeypatch.setattr(fairness, 'quota_goal_reports', lambda *args, **kwargs: [goal])
+    findings = []
+
+    evaluate_goals(source, lambda code, message, **detail: findings.append((code, message, detail)),
+                   report, quota_only=True)
+
+    [(code, message, detail)] = findings
+    assert code == 'BALANCE_GOAL'
+    assert message.startswith(f"{goal['policy_id']}: ")
+    assert detail['rule'] == goal['policy_id']
+
+
 def test_retained_quota_target_keeps_mandatory_validation_and_score(cause_data, monkeypatch):
     source, pid = cause_data
     type_definition(source, requirements=[{'minimum': 1}])

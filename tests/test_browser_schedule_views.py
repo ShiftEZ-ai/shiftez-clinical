@@ -693,15 +693,17 @@ def test_published_schedule_agrees_with_approval_after_draft_qualifications_chan
 
 
 def test_personal_week_properties_say_row_details_and_keep_the_time_and_place_label(browser, live_server, h):
-    """C4-F03: on your own read-only Week a duty's chip keeps its time and place (S-12); Time, Location, Service and Hours are
-    row details there and View settings says so. Hide all and showing Time again only change the row."""
+    """C4-F03: on your own read-only Week a duty's chip avoids repeating the row header's time prefix when Time is shown
+    on the row, and shows time clearly when Time is hidden; Time, Location, Service and Hours are row details there."""
     from .test_browser_requests import published, day
     published(h)
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page, f'schedule/week/{day()}')
         chip = page.locator('.wk-grid .pchip:not(.gap) .pchip-name').first
-        expect(chip).to_contain_text('08:00')
+        expect(page.locator('.wk-rowhead .wk-fact-time').first).to_contain_text('08:00')
+        expect(chip).to_contain_text('North consulting room')
+        expect(chip).not_to_contain_text('08:00')
         bar = page.locator('.planner-toolbar')
         panel = view_settings(bar, 'Properties')
         expect(panel).to_contain_text('On each card or row · drag to reorder')
@@ -709,11 +711,13 @@ def test_personal_week_properties_say_row_details_and_keep_the_time_and_place_la
         panel.get_by_role('button', name='Hide all', exact=True).click()
         close_popover(page)
         expect(page.locator('.wk-rowhead .wk-fact')).to_have_count(0)
-        expect(chip).to_contain_text('08:00')  # the label, not a property: it stays
+        expect(chip).to_contain_text('08:00')  # non-redundant when row details are hidden
+        expect(chip).to_contain_text('North consulting room')
         view_settings(bar, 'Properties').get_by_role('button', name='Show Time · row detail', exact=True).click()
         close_popover(page)
         expect(page.locator('.wk-rowhead .wk-fact-time').first).to_be_visible()
-        expect(chip).to_contain_text('08:00')
+        expect(chip).to_contain_text('North consulting room')
+        expect(chip).not_to_contain_text('08:00')
     finally:
         context.close()
 

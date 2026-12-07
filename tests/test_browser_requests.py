@@ -21,7 +21,7 @@ from .governance_support import add_department_people, identity, swap_automation
 from .test_staff_wishes import department_settings
 from .test_browser import (browser, live_server, new_context, PAGE_LOAD_MS, sign_in, navigate, expect_loaded, wait_held,  # noqa: F401
                            filter_by, toolbar, close_popover, route_fetch, choose)
-from .test_browser import whole_list, reconnect, wait_until
+from .test_browser import whole_list, reconnect, wait_until, holding
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
@@ -670,9 +670,13 @@ def test_new_request_layout_and_a_kind_with_nothing_to_send(browser, live_server
         dialog.get_by_role('radio', name=re.compile('^Swap a duty')).check()
         expect(dialog.get_by_text('No colleague can receive a swap offer yet: offers go to colleagues whose staff sign-in is linked to their profile.')).to_be_visible()
         expect(dialog.get_by_role('button', name='Ask your coordinator instead', exact=True)).to_be_visible()
-        expect(dialog.get_by_role('button', name='Send offer', exact=True)).to_be_disabled()
+        send_offer = dialog.get_by_role('button', name='Send offer', exact=True)
+        expect(send_offer).to_be_disabled()
+        expect(dialog.locator('#' + send_offer.get_attribute('aria-describedby'))).to_have_text('Nothing to send for this request.')
         dialog.get_by_role('radio', name=re.compile('^Leave')).check()
-        expect(dialog.get_by_role('button', name='Send request', exact=True)).to_be_enabled()
+        send_request = dialog.get_by_role('button', name='Send request', exact=True)
+        expect(send_request).to_be_enabled()
+        expect(send_request).not_to_have_attribute('aria-describedby', re.compile('.+'))
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         page.get_by_role('button', name=re.compile('^Discard')).click()
         page.evaluate("id => location.hash = 'requests?open=' + id", made['id'])
@@ -755,6 +759,196 @@ def test_status_views_replace_status_tabs_with_counts_and_a_warning(browser, liv
         page.set_viewport_size({'width': 1024, 'height': 800})
         rows_of = toolbar.evaluate('t => [...t.querySelectorAll("button, input")].filter(c => c.getClientRects().length).map(c => [c.getAttribute("aria-label") || c.textContent, Math.round(c.getBoundingClientRect().bottom)])')
         assert max(b for _, b in rows_of) - min(b for _, b in rows_of) < 16, rows_of
+    finally:
+        context.close()
+
+
+def test_all_requests_opens_once_when_counts_arrive_during_a_press(browser, live_server, h):
+    check_all_requests_press(browser, live_server, h, None)
+
+
+@pytest.mark.parametrize('drag_away', [False, True], ids=['stationary', 'drag-away'])
+def test_phone_saved_view_press_during_counts(browser, live_server, h, drag_away):
+    check_all_requests_press(browser, live_server, h, PHONE, drag_away)
+
+
+def test_phone_saved_view_right_edge_with_classic_scrollbar(browser, live_server, h):
+    check_all_requests_press(browser, live_server, h, PHONE, right_edge=True)
+
+
+def test_all_requests_press_survives_counts_then_saved_view_catalogue(browser, live_server, h):
+    check_all_requests_press(browser, live_server, h, None, late_catalogue=True)
+
+
+def check_all_requests_press(browser, live_server, h, viewport, drag_away=False, right_edge=False, late_catalogue=False):
+    waiting = leave(h)
+    approved = leave(h, on=day(1))
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'},
+              approved['id'], approved['revision'])
+    context, page = sign_in(browser, live_server, 'approver', viewport)
+    counts = '**/api/requests/all?limit=1&offset=0'
+    all_rows = re.compile(r'/api/requests/all\?limit=100&offset=0$')
+    reads = []
+    records = page.locator('#main article.dt-card[data-row]') if viewport else rows(page)
+    page.on('request', lambda r: reads.append(r.url) if all_rows.search(r.url) else None)
+    try:
+        with holding(page) as held:
+            held.hold(counts)
+            catalogue_url = '**/api/table-views?table=requests'
+            if late_catalogue:
+                held.hold(catalogue_url)
+                navigate(page, 'requests')
+                wait_held(page, held[catalogue_url])
+            else:
+                with page.expect_response(catalogue_url) as catalogue:
+                    navigate(page, 'requests')
+                catalogue.value.finished()
+            wait_held(page, held[counts])
+            views = page.locator('#main .dt-saved')
+            expect(views).to_have_accessible_name('Saved views: Waiting for you')
+            expect(records).to_have_count(1)
+            views.click()
+            menu = page.get_by_role('menu', name='Saved views')
+            choice = menu.get_by_role('menuitemradio', name=re.compile('^All requests'))
+            expect(choice.locator('.hint')).to_have_text('0')
+            if right_edge:
+                context.new_cdp_session(page).send('Emulation.setScrollbarsHidden', {'hidden': False})
+                menu.evaluate('''m => {
+                    const sheet = new CSSStyleSheet();
+                    const cap = m.scrollHeight;
+                    sheet.replaceSync(`.popover .menu-list{max-height:${cap}px}.popover .menu-list::-webkit-scrollbar{display:block;width:18px}`);
+                    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+                }''')
+                assert menu.evaluate('m => m.scrollHeight <= m.clientHeight')
+            choice.hover()
+            box = choice.bounding_box()
+            x = box['width'] - 3 if right_edge else box['width'] / 2
+            point = [box['x'] + x, box['y'] + box['height'] / 2]
+            page.mouse.move(*point)
+            page.mouse.down()
+            held.release(counts)
+            expect(choice.locator('.hint')).to_have_text('2')
+            expect(choice).to_be_focused()
+            expect(menu.get_by_role('menuitemradio', name=re.compile('^Approved')).locator('.hint')).to_have_text('1')
+            if late_catalogue:
+                # The real catalogue sync rewrites the trigger label even for an empty catalogue.
+                original = choice.element_handle()
+                views.evaluate('''b => {
+                    const seen = new MutationObserver(() => {seen.disconnect(); b.dataset.catalogueSync = 'seen';});
+                    seen.observe(b, {attributes: true, attributeFilter: ['aria-label']});
+                }''')
+                with page.expect_response(catalogue_url) as catalogue:
+                    held.release(catalogue_url)
+                assert catalogue.value.ok
+                expect(views).to_have_attribute('data-catalogue-sync', 'seen')
+                assert choice.evaluate('(button, before) => button === before', original)
+            if right_edge:
+                assert menu.evaluate('m => m.scrollHeight > m.clientHeight && m.offsetWidth - m.clientWidth >= 12')
+            assert choice.evaluate('(button, p) => button.contains(document.elementFromPoint(...p))', point)
+            assert not reads
+            if drag_away:
+                menu.get_by_role('menuitemradio', name=re.compile('^Approved')).hover()
+                page.mouse.up()
+                expect(menu).to_be_visible()
+                expect(views).to_have_accessible_name('Saved views: Waiting for you')
+                assert not reads
+            with page.expect_response(all_rows) as loaded:
+                if drag_away:
+                    choice.click()
+                else:
+                    page.mouse.up()
+            expected = {waiting['id'], approved['id']}
+            assert {item['id'] for item in loaded.value.json()['items']} == expected
+            expect(menu).to_be_hidden()
+            expect(views).to_contain_text('All requests')
+            expect(records).to_have_count(2)
+            assert set(records.evaluate_all('rs => rs.map(r => r.dataset.row)')) == expected
+            views.click()
+            expect(choice).to_have_attribute('aria-checked', 'true')
+            expect(choice.locator('.hint')).to_have_text('2')
+            assert len(reads) == 1
+            menu.get_by_role('menuitemradio', name=re.compile('^Approved')).press('Enter')
+            expect(views).to_contain_text('Approved')
+            expect(records).to_have_count(1)
+            expect(records).to_have_attribute('data-row', approved['id'])
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('drag_away', [False, True], ids=['stationary', 'drag-away'])
+def test_search_count_removing_a_view_above_a_pressed_choice(browser, live_server, h, drag_away):
+    waiting = leave(h)
+    declined = leave(h, on=day(1))
+    approved = leave(h, 'coordinator', h.seed['people'][1], day(2))
+    h.command('approver', 'request.decide', {'decision': 'reject', 'reason': 'Already covered'},
+              declined['id'], declined['revision'])
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'},
+              approved['id'], approved['revision'])
+    people = h.get('coordinator', '/api/catalogues')['people']
+    name = next(p['display_name'] for p in people if p['id'] == h.seed['people'][0])
+    context, page = sign_in(browser, live_server, 'approver', PHONE)
+    cards = page.locator('#main article.dt-card[data-row]')
+    views = page.locator('#main .dt-saved')
+    menu = page.get_by_role('menu', name='Saved views')
+    choice = menu.get_by_role('menuitemradio', name=re.compile('^Declined'))
+    preceding = menu.get_by_role('menuitemradio', name=re.compile('^Approved'))
+    counts = re.compile(r'/api/requests/all\?q=[^&]+&limit=1&offset=0$')
+
+    def declined_rows(response):
+        u = urlparse(response.url)
+        q = parse_qs(u.query)
+        return (u.path == '/api/requests/all' and q.get('q') == [name] and
+                q.get('status') == ['declined'] and q.get('limit') == ['100'])
+
+    reads = []
+    page.on('request', lambda r: reads.append(r.url) if declined_rows(r) else None)
+    try:
+        with page.expect_response('**/api/table-views?table=requests') as catalogue:
+            navigate(page, 'requests')
+        catalogue.value.finished()
+        views.click()
+        expect(preceding.locator('.hint')).to_have_text('1')
+        choice.press('Escape')
+        with holding(page) as held:
+            held.hold(counts)
+            with page.expect_response(re.compile(r'/api/requests/all\?q=[^&]+&for_me=1&limit=100&offset=0$')) as scoped:
+                page.get_by_role('searchbox', name='Search requests').fill(name)
+            assert {r['id'] for r in scoped.value.json()['items']} == {waiting['id']}
+            wait_held(page, held[counts])
+            expect(cards).to_have_attribute('data-row', waiting['id'])
+            views.click()
+            expect(preceding.locator('.hint')).to_have_text('1')
+            preceding_height = preceding.bounding_box()['height']
+            pad_before = menu.evaluate('m => parseFloat(getComputedStyle(m).paddingBlockStart)')
+            choice.hover()
+            assert menu.evaluate('m => m.scrollTop') < preceding_height
+            box = choice.bounding_box()
+            point = [box['x'] + box['width'] / 2, box['y'] + box['height'] / 2]
+            page.mouse.move(*point)
+            page.mouse.down()
+            held.release(counts)
+            expect(preceding).to_have_count(0)
+            expect(menu.get_by_role('menuitemradio', name=re.compile('^All requests')).locator('.hint')).to_have_text('2')
+            assert menu.evaluate('m => m.scrollTop') == 0
+            assert menu.evaluate('m => parseFloat(getComputedStyle(m).paddingBlockStart)') > pad_before
+            assert choice.evaluate('(b, p) => b.contains(document.elementFromPoint(...p))', point)
+            assert not reads
+            if drag_away:
+                menu.get_by_role('menuitemradio', name=re.compile('^All requests')).hover()
+                page.mouse.up()
+                expect(menu).to_be_visible()
+                expect(views).to_have_accessible_name(re.compile(r'^Saved views: Waiting for you\b'))
+                assert not reads
+            with page.expect_response(declined_rows) as loaded:
+                if drag_away:
+                    choice.click()
+                else:
+                    page.mouse.up()
+            assert [r['id'] for r in loaded.value.json()['items']] == [declined['id']]
+            expect(views).to_have_accessible_name(re.compile(r'^Saved views: Declined\b'))
+            expect(cards).to_have_count(1)
+            expect(cards).to_have_attribute('data-row', declined['id'])
+            assert len(reads) == 1
     finally:
         context.close()
 
@@ -1651,6 +1845,28 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
         context.close()
 
 
+def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h):
+    """S-09: opening New request with no kind chosen explains why Send request is disabled, then clears the reason."""
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='New request', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New request')
+        send = dialog.get_by_role('button', name='Send request', exact=True)
+        expect(send).to_be_disabled()
+        why_id = send.get_attribute('aria-describedby')
+        assert why_id
+        why = dialog.locator('#' + why_id)
+        expect(why).to_be_visible()
+        expect(why).to_have_text('Choose what you need first.')
+        dialog.get_by_role('radio', name=re.compile('^Leave')).check()
+        expect(send).to_be_enabled()
+        expect(why).to_be_hidden()
+        expect(send).not_to_have_attribute('aria-describedby', re.compile('.+'))
+    finally:
+        context.close()
+
+
 def test_saving_new_request_updates_in_place_without_loading_wipe_or_triple_read(browser, live_server, h):
     """W-12: sending a request on desktop updates the Requests list in place without dropping back to
     'Loading Requests…' and performs at most one /api/requests/all refresh read after the save."""
@@ -1747,6 +1963,64 @@ def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdr
         expect(panel.locator('.request-status .badge.neutral')).to_have_text('Withdrawn')
         expect(panel.locator('.request-status')).to_contain_text('Withdrawn before it was published')
         expect(panel.locator('.request-history')).to_contain_text('Withdrawn')
+    finally:
+        context.close()
+
+
+def test_request_cards_have_button_semantics_and_accessible_name_on_phone(browser, live_server, h):
+    """S-34: clickable request cards expose role=button, a concise accessible name, keyboard Enter/Space open, and
+    independently operable inner buttons."""
+    leave(h)
+    context, page = sign_in(browser, live_server, 'approver', PHONE)
+    try:
+        navigate(page, 'requests')
+        whole_list(page)
+        card = page.locator('#main article.dt-card').filter(has_text='Leave').first
+        expect(card).to_be_visible()
+        expect(card).to_have_attribute('tabindex', '0')
+        expect(card).to_have_attribute('role', 'button')
+        expect(card).to_have_attribute('aria-label', re.compile(r'^Open .+'))
+        expect(card.get_by_role('button', name='Approve', exact=True)).to_be_visible()
+        card.focus()
+        page.keyboard.press('Enter')
+        panel = page.locator('.dock-panel.request-panel')
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(card).to_be_focused()
+        page.keyboard.press('Space')
+        expect(panel).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_escape_closes_docked_request_panel_at_desktop_even_with_tooltip_visible(browser, live_server, h):
+    """S-35: at 1440 px, hovering the Close button tooltip ('Close · Esc') or another passive tooltip does not swallow
+    Escape before the docked request panel closes, while an open modal dialog still takes Escape first."""
+    leave(h)
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'requests')
+        whole_list(page)
+        row(page, 'Leave').locator('td[data-col=type]').click()
+        panel = page.locator('.dock-panel.request-panel')
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Close panel', exact=True).hover()
+        expect(page.locator('.help-tooltip')).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(page.locator('.help-tooltip')).to_have_count(0)
+        # Reopen and open Approve modal on top: Escape closes the modal first, then a second Escape closes the panel.
+        row(page, 'Leave').locator('td[data-col=type]').click()
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Approve', exact=True).click()
+        dialog = page.get_by_role('dialog')
+        expect(dialog).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
     finally:
         context.close()
 

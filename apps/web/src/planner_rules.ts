@@ -575,7 +575,7 @@ function drawPanel(focus=false){
   subOf(t.kind==='rota'&&state.tab==='people');
   const tools=el('div',{class:'rk-tools'});
   // Search only, and only when there is enough to need it (Why panel v2: the list orders itself; no views or switches).
-  const bar=collectionToolbar({label:'Rules',
+  const bar=collectionToolbar({label:'Rules',key:'planner-rules',
     search:items.length>8?{value:state.q,label:'Find a rule',placeholder:`Search ${plural(items.length,'rule')}`,onInput:q=>{state.q=q;},
       // A rule's own name and kind only: what it applies to is the server's rule map, never a text match.
       apply:renderList,options:{value:()=>state.search_options,set:o=>{state.search_options=o;},can:{scopes:['all'],kinds:[]}}}:undefined});
@@ -616,7 +616,7 @@ function drawPanel(focus=false){
     const cut=(name:string,list:Item[])=>{
       const shownNow=state.all?.includes(name)||list.length<=FIRST+5?list:[...list.slice(0,FIRST),...list.slice(FIRST).filter(i=>openRules.has(i.rule.id))];
       const more=list.length-shownNow.length;
-      return [el('ul',{class:'rk-rules'},...shownNow.map(row)),...(more?[button(`Show all ${list.length}`,()=>{state.all=[...(state.all||[]),name];renderList();},'ghost small rk-more')]:[])];};
+      return [el('ul',{class:'rk-rules'},...shownNow.map(row)),...(more?[button(`Show all ${list.length}`,()=>{state.all=[...(state.all||[]),name];renderList();},'ghost small rk-more',{'data-rk-control':`more:${name}`})]:[])];};
     {
       // One list (CONTRACT §10): what needs fixing, then what changed here, then the rest folded under one worded
       // toggle. A search shows every match unfolded.
@@ -643,7 +643,7 @@ function drawPanel(focus=false){
         const parts=[[met,'met'],[by('unchecked'),'not checked yet'],[by('replaced'),'decided by a more specific rule']].filter(([n])=>n).map(([n,w])=>`${n} ${w}`);
         const words=met===fold.length?`${fold.length} more ${fold.length===1?'is':'are'} met`:by('unchecked')===fold.length?`${fold.length} more, not checked yet`:`${fold.length} more: ${parts.join(', ')}`;
         const id='rk-fold-'+(t.kind==='rota'?'rota':'sel');
-        const toggle=el('button',{type:'button',class:'link-button rk-fold','aria-expanded':String(!!state.met),'aria-controls':id},words);
+        const toggle=el('button',{type:'button',class:'link-button rk-fold','data-rk-control':'fold','aria-expanded':String(!!state.met),'aria-controls':id},words);
         toggle.addEventListener('click',()=>{state.met=!state.met;if(!state.met)openRules=new Set([...openRules].filter(id=>!fold.some(i=>i.rule.id===id)));renderList();list.querySelector<HTMLElement>('.rk-fold')?.focus({preventScroll:true});});
         out.push(toggle);
         if(state.met)out.push(el('div',{id},...cut('fold',fold)));
@@ -677,11 +677,17 @@ function drawPanel(focus=false){
   // The rules' sentences arriving draw the list again in place: the panel, its tabs and its key stay the same elements,
   // so nothing holding them (focus, a screen reader, a reader of the key) is left with a detached one.
   refill=()=>{const f=document.activeElement instanceof HTMLElement&&list.contains(document.activeElement)?document.activeElement:null;
-    const row=f?.closest('[data-rk-row]')?.getAttribute('data-rk-row'),name=(n:Element)=>n.getAttribute('aria-label')||n.textContent;
+    const control=f?.dataset.rkControl||'',row=f?.closest('[data-rk-row]')?.getAttribute('data-rk-row'),name=(n:Element)=>n.getAttribute('aria-label')||n.textContent;
     subOf(t.kind==='rota'&&state.tab==='people');renderList();
     aside.removeAttribute('aria-busy');
-    if(f&&!f.isConnected)(row?list.querySelector<HTMLElement>(`[data-rk-row="${CSS.escape(row)}"] .rk-row-head`)
-      :[...list.querySelectorAll<HTMLElement>('button,input,select')].find(n=>n.tagName===f.tagName&&name(n)===name(f)))?.focus({preventScroll:true});};
+    if(f&&!f.isConnected){
+      const next=(control?list.querySelector<HTMLElement>(`[data-rk-control="${CSS.escape(control)}"]`)
+        :row?list.querySelector<HTMLElement>(`[data-rk-row="${CSS.escape(row)}"] .rk-row-head`)
+        :[...list.querySelectorAll<HTMLElement>('button,input,select')].find(n=>n.tagName===f.tagName&&name(n)===name(f)))
+        ||list.querySelector<HTMLElement>('.rk-row-head,.rk-fold')
+        ||aside.querySelector<HTMLElement>('.rk-tools button,input,[role=tab][aria-selected=true],h2');
+      if(next){if(next.tagName==='H2')next.tabIndex=-1;next.focus({preventScroll:true});}
+    }};
 }
 /** The planner's session panel, lent by planner_week.ts (it imports this module, so it registers here). */
 let sessionOpener:((shift:Row)=>boolean)|null=null;
