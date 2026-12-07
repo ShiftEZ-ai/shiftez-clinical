@@ -33,4 +33,8 @@ def test_bulk_approve_withdraw_and_restore_overtime_facts_share_pending_state(h,
         assert request.status == ("approved" if restore else "withdrawn")
         assert len(facts) == 1
         assert (facts[0].status, facts[0].revision) == (("active", 3) if restore else ("retired", 2))
-        assert request.overtime["withdrawn_facts"] == [facts[0].id]
+        if restore:
+            assert not {"withdrawn_from", "withdrawn_facts", "previous_decision_reason",
+                        "previous_decided_at"} & set(request.overtime)
+        else:
+            assert request.overtime["withdrawn_facts"] == [facts[0].id]
