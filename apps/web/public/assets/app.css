@@ -323,6 +323,9 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 /* maintenance: a popover taller than its room scrolls between its head and foot, which stay in view (Reset, Save as view). */
 .popover>:is(.popover-head,.vs-name,.vs-back){position:sticky;top:0;z-index:2;background:var(--surface)}
 .popover>:is(.popover-foot,.vs-foot,.dt-pop-foot){position:sticky;bottom:0;z-index:2;background:var(--surface)}
+/* WCAG 2.2 SC 2.4.11: keyboard focus revealed by scrolling clears sticky popover heads and footers. */
+.popover:has(>:is(.popover-head,.vs-name,.vs-back)){scroll-padding-top:76px}
+.popover:has(>:is(.popover-foot,.vs-foot,.dt-pop-foot,.rc-settings-actions)){scroll-padding-bottom:72px}
 .popover>.vs-foot{box-shadow:0 -1px 0 var(--line)}  /* its line over the scrolled body; the others have a border-top */
 .popover-head strong{font-size:13.5px}
 .popover-head>div{display:flex;flex-direction:column;min-width:0}
@@ -546,7 +549,7 @@ button[aria-busy=true]:disabled{cursor:progress}
 .gap-count{color:var(--warn-text);font-weight:600;font-size:13px}
 
 /* ---------- Tables ---------- */
-.table-scroll{position:relative;overflow:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}  /* relative: its hidden hints (.sr-only) stay inside the scroll box instead of stretching the page */
+.table-scroll{position:relative;overflow:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);scroll-padding-block:56px 8px}  /* relative: its hidden hints (.sr-only) stay inside the scroll box instead of stretching the page */
 .panel .table-scroll{border-radius:var(--r)}
 table{border-collapse:collapse;width:100%;font-size:13.5px;text-align:left}
 th{font-size:12px;color:var(--muted);white-space:nowrap;font-weight:600;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--subtle);position:sticky;top:0;z-index:1}
@@ -4462,6 +4465,9 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .dock-panel .side-head h2:focus{outline:none}
 .dock-panel .side-head h2:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-sm)}
 .dock-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+/* WCAG 2.2 SC 2.4.11: keyboard focus revealed by scrolling clears sticky dock tabs, steppers and footers. */
+.dock-body:has(.sheet-tabs,.stepper-head,.step-rail-wrap),.person-panel .dock-body:has(.page-tabs){scroll-padding-top:68px}
+.dock-body:has(.form-footer,.request-actions.request-foot,.bulk-foot,.merge-foot){scroll-padding-bottom:88px}
 .dock-panel .form-grid{grid-template-columns:minmax(0,1fr)}
 .dock-panel .form-footer{position:sticky;bottom:0;background:var(--surface);padding-top:10px;margin-top:4px;border-top:1px solid var(--line);z-index:2}
 @media(min-width:901px) and (max-width:1180px){.shell>.dock-panel{width:var(--panel-w,560px)}.shell>.dock-panel>.panel-grip{display:block}}
