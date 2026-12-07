@@ -5,9 +5,10 @@ Counters and labels are deliberately absent; source identity remains for explana
 """
 from datetime import date, timedelta
 import hashlib
+from itertools import chain
 import json
 
-from .conditions import active_rules
+from .conditions import COUNT_BUCKET, _bucket_descriptor, absolute_values, active_rules, selector_scopes
 from .serialization import json_default
 from .time import aware, local_midnight
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS, GenerationOptions
@@ -36,6 +37,8 @@ FIELDS = {
     'services': ('id', 'department_id', 'mode', 'calendar_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'categories': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'capabilities': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
+    '_duty_capabilities': ('id', 'department_id', 'active', 'starts_on', 'ends_on'),
+    '_duty_categories': ('id', 'department_id', 'active', 'starts_on', 'ends_on'),
     'location_types': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'types': ('id', 'department_id', 'definition', 'draft_safety', 'tags', 'active', 'starts_on', 'ends_on'),
     'operating_calendars': ('id', 'department_id', 'definition', 'active', 'starts_on', 'ends_on'),
@@ -95,7 +98,35 @@ def generation_input(value):
     return GenerationOptions.model_validate(value or {}).model_dump(mode='json', exclude=GENERATION_RUNTIME_OPTIONS)
 
 
+def skill_dependencies(inputs, granted):
+    """Skills used by duty requirements or condition selectors, including presence checks."""
+    if not granted:
+        return granted
+    named = set()
+
+    def uses_any(node):
+        if isinstance(node, list):
+            return any(uses_any(item) for item in node)
+        if not isinstance(node, dict):
+            return False
+        if node.get('field') == 'capability_ids':
+            values = absolute_values(node)
+            if values is None or node.get('op') in {'empty', 'not_empty'}:
+                return True
+            named.update(values)
+        if node.get('field') == COUNT_BUCKET:
+            return any(uses_any(_bucket_descriptor(value)[0]) for value in absolute_values(node) or ())
+        named.update(node.get('capability_ids') or ())
+        if skill := node.get('capability_id'):
+            named.add(skill)
+        return any(uses_any(value) for value in node.values())
+
+    return granted if any(uses_any(value) for value in inputs) else named & granted
+
+
 def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
+    from .validation import effective_type_definition, inactive, location_authorities, place_capacity_inputs
+
     period, zone = data['workspace'], data['organisation']['timezone']
     focus = set(data['focus_ids'])
     lo = local_midnight(date.fromisoformat(str(period['starts_on'])), zone) - timedelta(days=32)
@@ -113,6 +144,49 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     # Fairness leave accounting can extend the objective horizon for the selected population.
     lo = min([lo, *[aware(r['start']) for r in data.get('rotation_leave_availability', []) if r['person_id'] in people]])
     first = lo.date().isoformat()
+    active_policies = active_rules(data['policies'], context=data)
+    policies = [row for row in active_policies
+                if row['department_id'] in departments and dated(row)]
+    active_shifts = [row for row in data['shifts'] if not inactive(row)]
+    granted = {row['capability_id'] for row in data.get('grants', ())
+               if row['person_id'] in people and row.get('department_id', period['department_id']) in departments
+               and dated(row) and not row.get('revoked')}
+    selector_cache = {}
+
+    def policy_skill_inputs(mandatory):
+        scopes = []
+        for row in policies:
+            definition = row['definition']
+            if (definition['severity'] == 'mandatory') != mandatory:
+                continue
+            yield definition
+            scopes.append(definition['scope'])
+            if '_count_scope' in row:
+                scopes.append(row['_count_scope'])
+        yield from selector_scopes(active_policies, scopes, selector_cache)
+
+    # Rule review binds duty requirements and mandatory selectors. Full checks also bind advisory selectors.
+    # An incomplete issued definition cannot establish that any granted skill is irrelevant.
+    mandatory_skill_ids = granted
+    issued_snapshots = (row.get('type_snapshot') for row in active_shifts)
+    if granted and all(isinstance(snapshot, dict) and isinstance(snapshot.get('definition'), dict)
+                       for snapshot in issued_snapshots):
+        mandatory_skill_ids = skill_dependencies(chain(
+            (effective_type_definition(data, row) for row in active_shifts),
+            policy_skill_inputs(mandatory=True),
+            (data.get('applied_planning_population'),),
+        ), granted)
+    advisory_skill_ids = skill_dependencies(chain(
+        policy_skill_inputs(mandatory=False),
+        (data.get('generation_options'),),
+    ), granted - mandatory_skill_ids)
+    skill_ids = mandatory_skill_ids | advisory_skill_ids
+    duty_authority = {
+        '_duty_categories': {row['category_id'] for row in data['memberships']
+                             if row['person_id'] in people and row['department_id'] in departments and dated(row)},
+        'capabilities': skill_ids,
+        '_duty_capabilities': skill_ids,
+    }
     sources, components = {}, {'content': {}, 'mandatory_inputs': {}, 'objective_inputs': {}, 'toolchain': {}}
     def add(group, kind, key, value, source=None):
         source_key = kind + ':' + str(key)
@@ -158,13 +232,15 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
                 continue
             if row.get('department_id') and row['department_id'] not in departments or not dated(row):
                 continue
+            if kind in duty_authority and row['id'] not in duty_authority[kind]:
+                continue
             if kind == 'closures' and not (aware(row['start']) < hi and aware(row['end']) > lo):
                 continue
             if kind == 'exceptions' and row.get('status') != 'approved':
                 continue
-            add('objective_inputs' if kind == 'wishes' else 'mandatory_inputs', kind, row['id'], project(row, fields), row)
+            objective = kind == 'wishes' or (kind in ('capabilities', '_duty_capabilities') and row['id'] in advisory_skill_ids)
+            add('objective_inputs' if objective else 'mandatory_inputs', kind, row['id'], project(row, fields), row)
     # An effective parent capacity can bind outside the ordinary catalogue date window.
-    from .validation import place_capacity_inputs
     capacity = place_capacity_inputs(data, data['shifts'])
     own_capacity = {ident: row for ident, row in capacity['duties'].items() if ident in focus}
     if own_capacity:
@@ -173,12 +249,15 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         external_capacity = {ident: row for ident, row in capacity['duties'].items() if ident not in focus}
         add('mandatory_inputs', 'place_capacity', 'place_capacity',
             {'duties': external_capacity, 'limits': capacity['limits']})
+    if '_current_locations' in data:
+        fields = ('id', 'parent_id', 'active', 'starts_on', 'ends_on')
+        for location in sorted({row['location_id'] for row in active_shifts if row['id'] in focus}):
+            chains = [[project(row, fields) for row in chain] for chain in location_authorities(data, location)]
+            add('mandatory_inputs', 'location_authority', location, {'chains': chains})
     # The resolver owns catalogue lines, precedence and safety; do not hash retired parent blobs.
     registries, mandatory_registries = set(), {}
     bound_exceptions = {e['policy_id'] for e in data.get('exceptions', []) if e.get('status') == 'approved'}
-    for row in active_rules(data['policies'], context=data):
-        if row['department_id'] not in departments or not dated(row):
-            continue
+    for row in policies:
         value = project(row, ('id', 'revision', 'department_id', 'starts_on', 'ends_on', 'active', 'definition',
             'template_line', 'count_bucket', '_count_scope', '_quota_full_window', '_protected_interval',
             '_live_zero', '_legacy_own_lines', '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
@@ -210,6 +289,21 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     # live rule/exception/grant/leave change invalidates checks bound to it.
     if data.get('_live_safety_staleness') is not None:
         add('mandatory_inputs', 'live_safety', 'live_safety', data['_live_safety_staleness'])
+    if current := data.get('_current_safety_scope_inputs'):
+        scope_inputs = {kind: {ident: project(row, FIELDS[kind]) for ident, row in rows.items()
+                               if row.get('department_id', period['department_id']) in departments}
+                        for kind, rows in current.items() if kind in FIELDS}
+        scope_skills = scope_inputs.pop('capabilities', {})
+        mandatory_skills = {ident: row for ident, row in scope_skills.items() if ident in mandatory_skill_ids}
+        if mandatory_skills:
+            scope_inputs['capabilities'] = mandatory_skills
+        advisory_skills = {ident: row for ident, row in scope_skills.items() if ident in advisory_skill_ids}
+        if advisory_skills:
+            add('objective_inputs', 'live_advisory_skills', period['department_id'], {'digest': digest(advisory_skills)})
+        if 'date_sets' in current:
+            scope_inputs['date_sets'] = {ident: project(row, ('id', 'department_id', 'active', 'entries'))
+                for ident, row in current['date_sets'].items() if row.get('department_id') in departments}
+        add('mandatory_inputs', 'live_safety_scope', period['department_id'], {'digest': digest(scope_inputs)})
     for key, row in data.get('date_sets', {}).items():
         if row.get('department_id') in departments:
             add('mandatory_inputs', 'date_sets', key, project(row, ('id', 'department_id', 'active', 'entries')), row)

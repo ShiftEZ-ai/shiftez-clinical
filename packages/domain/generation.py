@@ -1516,12 +1516,20 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             lead_candidates = set()
             if lead and needs_leads(shift):
                 lead_candidates = {pid for pid in ordered if lead_qualified(data, pid, shift, lead, a, b)}
-                comparison = {pid: {'start': shift['start'], 'end': shift['end']}
+                comparison = {pid: {'person_id': pid, 'start': shift['start'], 'end': shift['end']}
                               for pid in lead_candidates if pid not in current_ids}
                 if historical_lead_goals:
+                    attendees = [*shift['participants'], *comparison.values()]
                     comparison.update({p['person_id']: p for p in shift['participants']
                                        if (p.get('team_lead') or may_promote(shift, p))
                                        and leadership.fills_lead_place(data, shift, p)})
+                    blockers = leadership.lead_candidate_blockers(recheck.prepared,
+                        {**shift, 'participants': attendees}, comparison,
+                        boundary_inputs=recheck.prepared['_trial_boundary_inputs'])
+                    # Each addition is tried with the people already on the duty.
+                    comparison = {pid: comparison[pid] for pid, higher in blockers.items()
+                                  if not current_ids.intersection(higher)}
+                    lead_candidates.intersection_update(comparison)
                 priorities, costs = lead_order(shift, comparison)
                 ordered.sort(key=lambda pid: (0, pid in skill_misses, lead_rank(shift, pid, priorities, costs))
                              if pid in lead_candidates else (1,))
