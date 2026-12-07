@@ -349,7 +349,7 @@ UNREAD = ('Some strengths couldn’t be read here because they depend on duty, r
           'Each duty is still checked at the strength that applies to it; check those lines on a rota before signing.')
 
 
-def test_a_pack_line_that_varies_says_its_levels_and_one_that_couldnt_be_read_explains_why(client_modules):
+def test_a_pack_line_that_varies_says_its_levels_and_one_that_couldnt_be_read_asks_for_a_reload(client_modules):
     applied = {'order': {'a1': {'session_priority': ['mandatory']}, 'a2': {'session_priority': None}},
                'workload': {'w1': {'max': ['high']}, 'w2': {'max': ['mandatory', 'high']}}}
     got = _strength_pack(client_modules, [{'entries': ['order', 'workload', 'rest']}], applied)
