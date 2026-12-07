@@ -2,7 +2,7 @@ import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconB
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,request} from './api.js';
-import {calendarPeriod,filterShifts,touchesDay,isWeekend,absentFrom,type PlanRange} from './planner_logic.js';
+import {calendarPeriod,filterShifts,touchesDay,isWeekend,absentFrom,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
 import {previewFindings} from './draft_impact.js';
 import {shiftForm,type Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
@@ -202,11 +202,11 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   const zone=ctx.me.organisation.timezone;
   // One count of places for the Week grid and this view (planner_week coverOf: the check's places_*, R-2).
   const cover=coverOf(data),gapIds=new Set([...cover].filter(([,c])=>c.gap).map(([id])=>id));
-  const checked=!!data.workspace.validation,places=new Map([...cover].map(([id,c])=>[id,{need:c.required,have:c.available}]));
+  const checked=!!data.workspace.validation;
   // The same issues the Week grid marks: a blocking rule finding or a double booking is never "Fully staffed" (S-35).
   const broken=new Set([...(data.workspace.validation?.findings||[]).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id),
     ...data.shifts.filter(s=>clashesOf(s).length).map(s=>s.id)]);
-  const count=(items:Row[])=>items.reduce((a,s)=>{const c=places.get(s.id);return {need:a.need+(c?.need||0),have:a.have+(c?Math.min(c.need,c.have===Infinity?0:c.have):0)};},{need:0,have:0});
+  const count=(items:Row[])=>staffingTally(items.map(s=>cover.get(s.id)),items.length);
   // Same rows as the week grid: duty · time · place, so a short cell points at one kind of session.
   const types=new Map<string,{name:string;sub:string;colour:string;shifts:Row[]}>();
   const hhmm=(s:Row)=>`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;
@@ -214,7 +214,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   const rows=[...types.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.sub.localeCompare(b.sub));
   const weekShifts=rows.flatMap(r=>r.shifts.filter(s=>period.days.includes(toLocal(s.start,zone).slice(0,10))));
   const totalCell=(items:Row[])=>{const t=count(items),gaps=items.filter(s=>gapIds.has(s.id)).length;
-    return el('td',{class:'cov-total'},!items.length?'—':checked&&t.need?el('span',{class:t.have<t.need?'short':'ok'},`${t.have}/${t.need}`):`${items.length-gaps}/${items.length}`);};
+    return el('td',{class:'cov-total'},!items.length?'—':checked&&t.need?el('span',{class:t.short||gaps?'short':t.over?'over':'ok'},`${t.have}/${t.need}`):`${items.length-gaps}/${items.length}`);};
   const dayLabel=(day:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'short',day:'numeric',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
   const strip=periodNav(periodTitle(period,zone),period.unit,period,onPage,
     checked?'People assigned against people required, per duty and day. Select a short cell to see who can fill it.':'Sessions per duty and day. Run a rota check to see places filled against places needed.');
@@ -230,16 +230,18 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
     for(const day of period.days){
       const items=row.shifts.filter(s=>toLocal(s.start,zone).slice(0,10)===day),gaps=items.filter(s=>gapIds.has(s.id)).length,t=count(items);
       // Every place filled but still short: a missing team lead, skill or supervisor, never counted as an open place (TL-02).
-      const roleOnly=checked&&gaps>0&&t.need>0&&t.have>=t.need;
-      const text=checked&&t.need?`${t.have}/${t.need}${roleOnly?' !':''}`:`${items.length-gaps}/${items.length}`,what=(checked&&t.need?`${t.have} of ${t.need} places filled`:`${items.length-gaps} of ${items.length} sessions staffed`)+(roleOnly?' · a team lead, skill or supervisor is missing':'');
+      const roleOnly=checked&&gaps>0&&t.need>0&&!t.short;
+      const isShort=gaps>0||t.short,isOver=checked&&!isShort&&t.over;
+      const text=checked&&t.need?`${t.have}/${t.need}${roleOnly?' !':''}`:`${items.length-gaps}/${items.length}`,what=(checked&&t.need?staffingWords(t):`${items.length-gaps} of ${items.length} sessions staffed`)+(roleOnly?' · a team lead, skill or supervisor is missing':'');
       const td=(n=>isWeekend(day)?markWeekend(key,n):n)(el('td',{class:isWeekend(day)?'weekend':''})),issue=items.some(s=>broken.has(s.id));
       // The cell is the drawn mark of its state and its issue (dom.ts legend `mark`).
       // A must fix in the cell (a broken rule or a double booking): the shared issue mark (D78) and its key entry.
+      const kind=!items.length?'none':isShort?'short':isOver?'over':'full';
       const state=(n:HTMLElement)=>{if(issue)key.mark(n,'issue:error',issueGlyph('error'),SEVERITY_WORDS.error);
-        return key.mark(n,!items.length?'none':roleOnly?'short-role':gaps?'short':'full',el('span',{class:'cov-key '+(!items.length?'none':gaps?'short':'full'),'aria-hidden':'true'}),!items.length?'No session':roleOnly?'Short: needs a team lead, skill or supervisor':gaps?'Short: needs people':checked?'Fully staffed':'Sessions (not checked yet)');};
+        return key.mark(n,!items.length?'none':roleOnly?'short-role':isShort?'short':isOver?'over':'full',el('span',{class:'cov-key '+kind,'aria-hidden':'true'}),!items.length?'No session':roleOnly?'Short: needs a team lead, skill or supervisor':isShort?'Short: needs people':isOver?'Overfilled':checked?'Fully staffed':'Sessions (not checked yet)');};
       if(!items.length){td.append(state(el('span',{class:'cov-cell none','aria-label':`${row.name}, ${formatDate(day,zone)}: no sessions`},'—')));}
       else{
-        const cell=state(tag(el('button',{type:'button',class:'cov-cell '+(gaps?'short':'full')+(issue?' issue':''),'data-session':items.map(s=>s.id).join(' '),'data-person':items.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':`${row.name}, ${formatDate(day,zone)}: ${what}${issue?', must fix':''}${gaps&&fill?'. Select to fill.':''}`,'data-tip':what},text,issue?issueGlyph('error'):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
+        const cell=state(tag(el('button',{type:'button',class:'cov-cell '+kind+(issue?' issue':''),'data-session':items.map(s=>s.id).join(' '),'data-person':items.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':`${row.name}, ${formatDate(day,zone)}: ${what}${issue?', must fix':''}${gaps&&fill?'. Select to fill.':''}`,'data-tip':what},text,issue?issueGlyph('error'):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
         const open=items.filter(s=>gapIds.has(s.id));
         cell.addEventListener('click',()=>{if(open.length===1&&fill){fill(open[0]);return;}popover(cell,(panel,close)=>{panel.classList.add('cov-popover');panel.append(el('div',{class:'popover-head'},el('strong',{},row.name),el('small',{},formatDate(day,zone)+' · '+what)),
           ...(fill&&open.length?[el('div',{class:'cov-fill'},...open.map(s=>button(`Fill ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id))}`,()=>{close();fill(s);},'primary small')))]:[]),

@@ -122,3 +122,94 @@ def test_settings_pages_share_tabs_and_weights_show_their_share(browser, live_se
         assert fill.evaluate('s => s.scrollWidth <= s.clientWidth + 1')  # its value is not cut
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('view,scheme', VIEWS)
+def test_configuration_nav_keeps_active_section_in_view_without_layout_shift(browser, live_server, view, scheme):
+    """S-25: opening a lower Configuration section reveals [aria-current=page] inside .config-nav on desktop and phone
+    without jumping the outer window or shifting the pane/heading across short and tall sections."""
+    context, page = sign_in(browser, live_server, 'admin', viewport=view)
+    page.emulate_media(color_scheme=scheme)
+    try:
+        for slug, kind in (('announcements', 'department_content'), ('notifications', 'notifications'), ('event-types', 'event_types')):
+            navigate(page, f'configuration/{slug}')
+            expect(page.locator(f'.config-pane[data-kind="{kind}"]')).to_be_visible()
+            nav_state = page.evaluate("""() => {
+                const nav = document.querySelector('.config-nav');
+                const active = nav?.querySelector('[aria-current="page"]');
+                const nr = nav.getBoundingClientRect(), ar = active.getBoundingClientRect();
+                return {
+                    inX: ar.left >= nr.left - 1 && ar.right <= nr.right + 1,
+                    inY: ar.top >= nr.top - 1 && ar.bottom <= nr.bottom + 1,
+                    winY: Math.round(window.scrollY),
+                    section: active.dataset.section,
+                };
+            }""")
+            assert nav_state['section'] == kind and nav_state['inX'] and nav_state['inY'], nav_state
+            assert nav_state['winY'] == 0, nav_state
+
+        if view['width'] >= 1024:
+            boxes = {}
+            for kind in ('locations', 'department', 'times_of_day', 'notifications', 'auto_schedule', 'event_types'):
+                page.locator(f'.config-nav [data-section="{kind}"]').click()
+                pane = page.locator(f'.config-pane[data-kind="{kind}"]')
+                expect(pane.locator(':scope > .section-head h2')).to_be_visible()
+                boxes[kind] = page.evaluate("""() => {
+                    const nav = document.querySelector('.config-nav').getBoundingClientRect();
+                    const pane = document.querySelector('.config-pane').getBoundingClientRect();
+                    const h2 = document.querySelector('.config-pane > .section-head h2').getBoundingClientRect();
+                    return {navLeft: Math.round(nav.left), paneLeft: Math.round(pane.left),
+                            paneWidth: Math.round(pane.width), h2Top: Math.round(h2.top)};
+                }""")
+            for key in ('navLeft', 'paneLeft', 'paneWidth', 'h2Top'):
+                values = [b[key] for b in boxes.values()]
+                assert max(values) - min(values) <= 1, f'{key} shifted across sections: {boxes}'
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('view,scheme', VIEWS)
+def test_help_icons_stay_inline_beside_labels_without_wrapping_underneath(browser, live_server, view, scheme):
+    """S-26: contextual help buttons stay inline beside their field labels and legends instead of wrapping onto a
+    separate line underneath them, on both desktop and phone."""
+    context, page = sign_in(browser, live_server, 'admin', viewport=view)
+    page.emulate_media(color_scheme=scheme)
+    try:
+        navigate(page, 'configuration/department')
+        pane = page.locator('.config-pane[data-kind=department]')
+        tabs = pane.get_by_role('tablist', name='Department settings')
+
+        def check_inline_help(scope):
+            bad = scope.evaluate("""root => {
+                const issues = [];
+                for (const btn of root.querySelectorAll('.field-head > button[data-help]')) {
+                    const br = btn.getBoundingClientRect();
+                    if (!br.width || !br.height) continue;
+                    const label = btn.previousElementSibling;
+                    const lr = label.getBoundingClientRect();
+                    if (br.top >= lr.bottom - 1) issues.push({label: label.textContent.trim(), lr: lr.toJSON(), br: br.toJSON()});
+                }
+                for (const btn of root.querySelectorAll('legend button[data-help]')) {
+                    const br = btn.getBoundingClientRect();
+                    if (!br.width || !br.height) continue;
+                    const tail = btn.closest('.help-tail');
+                    const tr = tail ? tail.getBoundingClientRect() : btn.parentElement.getBoundingClientRect();
+                    if (!tail || br.top >= tr.bottom || Math.abs((br.top + br.height / 2) - (tr.top + tr.height / 2)) > 4)
+                        issues.push({legend: btn.closest('legend').textContent.trim(), tr: tr.toJSON(), br: br.toJSON()});
+                }
+                return issues;
+            }""")
+            assert not bad, bad
+            assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
+
+        check_inline_help(pane)
+        for tab in ('Swaps', 'Announcements', 'Advanced'):
+            tabs.get_by_role('tab', name=tab, exact=True).click()
+            check_inline_help(pane)
+
+        navigate(page, 'configuration/auto_schedule')
+        auto_pane = page.locator('.config-pane[data-kind=auto_schedule]')
+        expect(auto_pane.locator('.score-weights')).to_be_visible()
+        check_inline_help(auto_pane)
+    finally:
+        context.close()
