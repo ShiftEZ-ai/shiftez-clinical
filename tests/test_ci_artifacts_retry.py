@@ -1,7 +1,9 @@
+import errno
 from email.message import Message
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import sys
 from unittest.mock import Mock
@@ -170,3 +172,39 @@ def test_listing_timeout_and_gateway_errors_still_retry(transfer):
     assert [call.kwargs["timeout"] for call in listing.call_args_list] == [30, 30, 30]
     assert [call.kwargs["timeout"] for call in archive_attempts.call_args_list] == [60, 59.75]
     assert [call.args[0] for call in pause.call_args_list] == [0.25, 0.5, 0.25]
+
+
+def test_artifact_moves_across_container_mounts(transfer, monkeypatch):
+    download, body, target, _, _ = transfer
+    attempts = []
+
+    def cross_device(source, destination):
+        attempts.append((Path(source).name, Path(destination)))
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(os, "rename", cross_device)
+    download(Mock(return_value=response(ARCHIVE_URL, body, len(body))))
+
+    assert attempts == [("1", target)]
+    assert sorted(path.name for path in target.iterdir()) == ["plan.json"]
+    assert not (target.parent / "scratch" / "1").exists()
+
+
+def test_artifact_move_refuses_a_destination_that_appeared(transfer, monkeypatch):
+    download, body, target, _, _ = transfer
+    checked = type(target).exists
+    seen = []
+
+    def appears_after_check(path):
+        if path != target:
+            return checked(path)
+        seen.append(path)
+        return len(seen) > 1
+
+    monkeypatch.setattr(type(target), "exists", appears_after_check)
+    with pytest.raises(SystemExit, match="^Empty run artifact or unsafe extraction destination$"):
+        download(Mock(return_value=response(ARCHIVE_URL, body, len(body))))
+
+    assert len(seen) == 2
+    assert not os.path.lexists(target)
+    assert (target.parent / "scratch" / "1" / "plan.json").is_file()

@@ -34,7 +34,7 @@ import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
-import {plannerPutBack,scrollPlannerTo} from './dom.js';
+import {plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 const nameOf=(c:Row)=>String(c.display_name||'');
 const say=(f:Row)=>f.leave?leaveText(f.leave):FINDING_WORDS[f.code]||f.message;
@@ -1030,8 +1030,12 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // The tallest group head: a narrower grid (a side panel open) wraps some names to two lines, and whichever group is
   // stuck, a row's duty must stick below it.
   const groupHeads=()=>[...grid.querySelectorAll<HTMLElement>(':scope>.wk-group:not(.wk-subgroup)>.wk-group-head')];
-  const stickTops=()=>{if(!grid.isConnected)return;grid.style.removeProperty('--wk-group-min');const h=head.querySelector<HTMLElement>(':scope>.wk-corner')?.offsetHeight||0,g=Math.max(0,...groupHeads().map(n=>n.offsetHeight));
-    grid.style.setProperty('--wk-head-h',h+'px');grid.style.setProperty('--wk-group-h',g+'px');grid.style.setProperty('--wk-group-min',g+'px');};
+  const stickTops=()=>{if(!grid.isConnected)return;
+    const scroller=grid.parentElement,top=scroller?.scrollTop??0,prev=grid.style.getPropertyValue('--wk-group-min');
+    grid.style.removeProperty('--wk-group-min');const h=head.querySelector<HTMLElement>(':scope>.wk-corner')?.offsetHeight||0,g=Math.max(0,...groupHeads().map(n=>n.offsetHeight));
+    grid.style.setProperty('--wk-head-h',h+'px');grid.style.setProperty('--wk-group-h',g+'px');grid.style.setProperty('--wk-group-min',g+'px');
+    // Removing --wk-group-min to remeasure can clamp scrollTop near the bottom when no put-back owns the scroller.
+    if(scroller&&prev&&!plannerScrollWrites.has(scroller)&&scroller.scrollTop!==top)scroller.scrollTo({top,behavior:'instant'});};
   // Measured once laid out (a grid may be mounted after its build) and again when the header's or a group head's height
   // changes (a side panel opening or closing, a window resize). Rows are `display:contents` (no box, never observed):
   // watch the corner cell and each group head (added below, once the groups are drawn).

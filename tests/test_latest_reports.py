@@ -332,7 +332,7 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     reusable = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
     assert ci["checks"]["outputs"]["artifact_attempt"] == "${{ github.run_attempt }}"
     source = "${{ needs.checks.outputs.artifact_attempt }}"
-    for job in ("unit", "browser"):
+    for job in ("unit", "pr-unit", "browser"):
         assert ci[job]["with"]["artifact_attempt"] == source
         assert ci[job]["with"]["shard_plan"] == "${{ needs.checks.outputs.shard_plan }}"
     assert ci["checks"]["outputs"]["shard_plan"] == "${{ steps.shard-plan.outputs.encoded }}"
@@ -371,8 +371,13 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
     assert transport["if"] == "env.SHARD_LOCAL_WEB != 'true' || inputs.suite == 'browser'"
     build = next(step for step in steps if step.get("name") == "Build web inputs on the shard")
-    assert build["if"] == local_web
+    needs_web = ("inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true' "
+                 "|| steps.shard-features.outputs.web_scan_version != '2'")
+    assert build["if"] == f"({local_web}) && ({needs_web})"
     assert build["run"].splitlines() == ["python scripts/build_web.py", "python scripts/compiled_client.py stamp"]
+    setup = next(step for step in steps if step.get("name") == "Check Postgres and retain runner/setup evidence")
+    assert setup["env"]["NEEDS_WEB_BUILD"] == "${{ " + needs_web + " }}"
+    assert 'if [ "$NEEDS_WEB_BUILD" = true ]; then\n  python scripts/compiled_client.py\nfi' in setup["run"]
     for job in ("unit", "browser"):
         assert ci[job]["permissions"] == shards["permissions"]
     for job in (*ci.values(), shards):

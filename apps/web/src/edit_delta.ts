@@ -164,9 +164,15 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   const findings=replaced(old.findings,d.findings,true),coverage=replaced(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
   // The reply's workspace carries the check as a summary (counts, fingerprint); the held findings and coverage, patched, stay.
   // (serialization.compact_reply puts it on the workspace, or beside it as `validation`).
+  // Provisional check fields belong only to the reply that carries them, never inherited from an earlier provisional check.
   const summary=(w.validation||reply!.validation||{}) as Row;
-  const validation={...old,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage};
-  return {...held,workspace:{...held.workspace,...w,validation},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;
+  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage};
+  const hasCurrent=summary.scope==='command_changes'||typeof w.validation_current==='boolean'||typeof held.workspace.validation_current==='boolean';
+  const current=summary.scope==='command_changes'?false
+    :typeof w.validation_current==='boolean'?w.validation_current
+    :Boolean(summary.fingerprint&&summary.fingerprint===d.current_fingerprint&&!summary.scope);
+  return {...held,workspace:{...held.workspace,...w,validation,...(hasCurrent?{validation_current:current}:{})},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
     current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision};
 }
 

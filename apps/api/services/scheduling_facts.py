@@ -472,11 +472,13 @@ def _personal_projection(value, person_id):
 def read_person_facts(db, actor, person_id, on=None):
     """Only this department's records; effective values come from the domain's one resolver."""
     from .policies import people_data
+    from .overtime_availability import project_offer_reasons
     from packages.domain.validation import within_dates
     require_person(db, actor, person_id, READERS)
     rows = [record(r) for r in db.scalars(select(m.SchedulingFact).where(
         m.SchedulingFact.department_id == actor.department_id, m.SchedulingFact.person_id == person_id).order_by(
             m.SchedulingFact.created_at, m.SchedulingFact.seq))]
+    project_offer_reasons(db, actor, rows)
     from packages.contracts.rule_catalogue import workload_fields
     for row in rows:
         if row['status'] in ('active', 'proposed') and row.get('on', True):

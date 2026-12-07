@@ -283,6 +283,70 @@ def run_script(tmp_path, stand_ins, script, *, expected=0):
     return run.stdout.splitlines()
 
 
+@pytest.mark.parametrize(("pip_failures", "npm_failures", "transient", "expected_calls"), [
+    (1, 1, True, ["pip", "pip", "npm", "npm"]),
+    (3, 0, True, ["pip", "pip", "pip"]),
+    (0, 3, True, ["pip", "npm", "npm", "npm"]),
+    (3, 0, False, ["pip"]),
+    (0, 3, False, ["pip", "npm"]),
+])
+def test_shard_fallback_retries_only_transient_download_errors(
+        tmp_path, pip_failures, npm_failures, transient, expected_calls):
+    job = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(),
+                    Loader=yaml.BaseLoader)["jobs"]["tests"]
+    steps = {step.get("name"): step for step in job["steps"]}
+    fallback = steps["Install hash-locked dependencies"]
+    assert fallback["if"] == steps["Install the committed runtime pins"]["if"] == (
+        "steps.core-bundle-cache.outputs.cache-hit != 'true'"
+    )
+    stubs = f"""
+    export RUNNER_TEMP=$PWD CI_PYTHON_TEMP=$PWD GITHUB_WORKSPACE=$PWD GITHUB_PATH=$PWD/runtime-path
+    export PIP_FAILURES={pip_failures} NPM_FAILURES={npm_failures} TRANSIENT={int(transient)}
+    install_stub() {{
+      local tool=$1 failures=$2 calls
+      printf '%s\n' "$tool" >> "$RUNNER_TEMP/calls"
+      calls=$(grep -c "^$tool$" "$RUNNER_TEMP/calls")
+      if [ "$calls" -gt "$failures" ]; then return 0; fi
+      if [ "$TRANSIENT" = 1 ]; then
+        if [ "$tool" = pip ]; then
+          echo 'ERROR: Could not install packages due to an OSError: Connection reset by peer' >&2
+        else
+          echo 'npm error code ECONNRESET' >&2
+        fi
+      elif [ "$tool" = pip ]; then
+        echo 'ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE' >&2
+      else
+        echo 'npm error code EUSAGE' >&2
+      fi
+      return 19
+    }}
+    export -f install_stub
+    python3() {{
+      test "$1 $2" = '-m venv'
+      mkdir -p "$3/bin"
+      cat > "$3/bin/python" <<'PYTHON'
+#!/bin/bash -e
+[[ "$*" == '-m pip install '* && " $* " == *' --require-hashes '* && " $* " == *' --only-binary=:all: '* ]]
+install_stub pip "$PIP_FAILURES"
+PYTHON
+      chmod +x "$3/bin/python"
+    }}
+    npm() {{
+      [[ "$1 $2" == 'ci --ignore-scripts' ]]
+      install_stub npm "$NPM_FAILURES"
+    }}
+    function sleep {{ printf '%s\n' "$1" >> "$RUNNER_TEMP/delays"; }}
+    """
+    recovered = pip_failures < 3 and npm_failures < 3
+    output = run_script(tmp_path, stubs, fallback["run"], expected=0 if recovered else 19)
+    assert (tmp_path / "calls").read_text().splitlines() == expected_calls
+    if transient:
+        assert (tmp_path / "delays").read_text().splitlines() == (["5", "5"] if recovered else ["5", "10"])
+    else:
+        assert not (tmp_path / "delays").exists()
+    assert any(line.startswith("::error::") for line in output) == (not recovered)
+
+
 @pytest.mark.parametrize("matching_lock", [True, False])
 def test_checks_reuses_only_python_already_verified_for_the_same_runtime_lock(tmp_path, matching_lock):
     candidate = tmp_path / "requirements"

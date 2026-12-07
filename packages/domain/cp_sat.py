@@ -569,6 +569,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data['_bucket_keys_cache'] = {}
     data['_person_rows'] = index_person_rows(data)
     data['_person_dates_cache'] = {}
+    data['_cover_trigger_cache'] = {}
     data['_line_index_cache'] = {}
     data['_scope_membership_index'] = defaultdict(list)
     for field, rows in (('programme_id', data.get('programme_memberships', [])),

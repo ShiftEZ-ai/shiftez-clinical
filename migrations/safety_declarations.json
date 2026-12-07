@@ -749,5 +749,10 @@
     "class": "additive",
     "sha256": "5dec7f930803e203398668ae4b9bd83d692a9918110f478aba4d6694c9981d6c",
     "review": "Adds a calendar link detail column with the private default without rewriting existing rows."
+  },
+  "0167_cover_alert_lead_times": {
+    "class": "additive",
+    "sha256": "ec14d540b9decd89083b4ada59330cc9ba91d7ceab65c6ce849d50054b2d56ea",
+    "review": "Adds a required department setting with a constant JSON default. Existing department records are preserved without a backfill."
   }
 }

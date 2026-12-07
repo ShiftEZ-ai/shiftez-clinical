@@ -5,6 +5,7 @@ are immutable projections, not write authorities. Every mutable command is audit
 """
 from packages.domain.time import now as clock_now
 from datetime import date, datetime, timezone
+import json
 import uuid
 from typing import get_args
 from sqlalchemy import (Boolean, CheckConstraint, Column, Date, DateTime, Enum, Float, ForeignKey, Index,
@@ -59,7 +60,7 @@ class InsertionOrdered:
             .correlate_except(RecordInsertion).scalar_subquery().label("seq"))
 
 
-from packages.contracts.schemas import (EVENT_HORIZON_MAX_DAYS, FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES,
+from packages.contracts.schemas import (COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS, FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES,
                                         DRAFT_CONFIG_DEFAULTS, DraftSafetyChange, DraftSafetyUseDefault,
                                         DraftConfigEditors, DraftConfigApproval, DraftConfigSource,
                                         DraftDefaultChange, DraftConfigReason, DraftSettingsStatus,
@@ -152,6 +153,8 @@ class Department(Record, Base):
     announcement_reminder_interval_hours: Mapped[int] = mapped_column(Integer, default=24, server_default="24")
     event_horizon_days: Mapped[int] = mapped_column(Integer, default=365, server_default="365")
     event_receipt_window_days: Mapped[int] = mapped_column(Integer, default=14, server_default="14")
+    cover_alert_lead_hours: Mapped[list[int]] = mapped_column(JSON,
+        default=lambda: list(COVER_ALERT_LEAD_TIMES['default']), server_default=json.dumps(COVER_ALERT_LEAD_TIMES['default']))
     events_checked_on: Mapped[date | None] = mapped_column(Date)
     email_settings: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     __table_args__ = (Index("uq_departments_organisation_id_id", "organisation_id", "id", unique=True),
