@@ -3797,12 +3797,13 @@ function exportView(){
   // Drawn for paper: every person in a month's cells, every row of the List.
   // A draw that could not read its days fails (the dialog says the set was not drawn): its note is never the schedule.
   // redraw() sets drawFailure; TypeScript keeps the null assigned before the await, so it is read through its declared type.
-  const paper=async()=>{weekView.forPrint=true;drawFailure=null;try{const ours=renderSerial+1;await redraw();
+  const paper=async(stopped:()=>boolean):Promise<ExportSource|null>=>{if(stopped())return null;weekView.forPrint=true;drawFailure=null;try{const ours=renderSerial+1;await redraw();
     // A redraw asked meanwhile (the published days' live check landing: loadLiveCoverage) takes this one over, which then
     // draws nothing: copy once the newest has drawn, or the copy is the page before (an earlier week's days).
-    for(let s=renderSerial;s!==ours;){await latestRender;if(s===renderSerial)break;s=renderSerial;}
+    for(let s=renderSerial;s!==ours&&!stopped();){await latestRender;if(s===renderSerial)break;s=renderSerial;}
+    if(stopped())return null;
     const failed=drawFailure as {what:string;cause:unknown}|null;
-    if(failed)throw new Error(couldntLoad(failed.what,failed.cause));return copy();}finally{weekView.forPrint=false;}};
+    if(failed)throw new Error(couldntLoad(failed.what,failed.cause));return copy();}finally{if(open)weekView.forPrint=false;}};
   // Changes made inside the dialog (View settings in display mode, People) for this export alone: laid over the chosen
   // view on every draw, dropped when the dialog closes. Saving them is the Schedule's own Save as view.
   // `axes`: Rows, Columns and Cells show (and the layout they make), applied through the saved-view reader so a repeated
@@ -3851,7 +3852,8 @@ function exportView(){
       leave:readsTeamLeave()}:undefined,
     restore:()=>{open=false;weekView.forPrint=false;back();list();if(moved){moved=false;void redraw();}},
     draw:o=>{const mine=++turn,run=drawing.then(async()=>{
-      if(!open||mine!==turn)return [];
+      const stopped=()=>!open||mine!==turn||!!o.stop?.();
+      if(stopped())return [];
       back();
       moved=true;  // always drawn again, for paper
       const saved=o.view_id&&plannerMemo?.views.find(v=>v.id===o.view_id);
@@ -3877,15 +3879,16 @@ function exportView(){
       // Chosen dates draw a Month or Year view's days as a custom range, so they page per chunk too.
       const drawn=o.from&&o.to?schedView:shown,chunk=drawn==='year'||drawn==='month'&&o.chunk==='week'?null:o.chunk;
       // Each group's members and leave are of the whole range, every chunk's sessions together.
-      const seen=new Map<string,PlannerSession>(),take=async()=>{const x=await paper();if(groups)for(const s of exportSessions)seen.set(s.id,s);return x;};
+      const seen=new Map<string,PlannerSession>(),take=async()=>{const x=await paper(stopped);if(!x||stopped())return null;if(groups)for(const s of exportSessions)seen.set(s.id,s);return x;};
       const out:ExportSource[]=[];
-      if(!chunk)out.push(await take());
+      if(!chunk){const x=await take();if(!x)return [];out.push(x);}
       // Each week or month holding a day drawn (one whose days the view all hides has nothing to draw), clipped to the dates.
-      else for(const start of chunkStarts(periodNow(planDay,ws).days,chunk,viewDays.week_start??ws)){if(!open||mine!==turn)return [];planDay=start;setLayoutRange(layout,chunk);out.push(await take());}
-      if(groups&&open&&mine===turn){const days=out.flatMap(x=>x.days?.asked||[]),group=exportGroups([...seen.values()],days);
+      else for(const start of chunkStarts(periodNow(planDay,ws).days,chunk,viewDays.week_start??ws)){if(stopped())return [];planDay=start;setLayoutRange(layout,chunk);const x=await take();if(!x)return [];out.push(x);}
+      if(groups&&!stopped()){const days=out.flatMap(x=>x.days?.asked||[]),group=exportGroups([...seen.values()],days);
         const away=may('schedule.read_team')&&readsTeamLeave()?await exportAway(days):undefined;
+        if(stopped())return [];
         for(const x of out){x.group=group;x.away=away;}}
-      return out;
+      return stopped()?[]:out;
     });drawing=run.catch(()=>{});return run;}});
 }
 /** Published rota tools (the old Published rota page): print, change, earlier versions. Each tool's `phone` says whether a

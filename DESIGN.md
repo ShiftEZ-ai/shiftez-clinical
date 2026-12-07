@@ -873,8 +873,9 @@ and a desktop window narrowed below it gets the same rule at once.
     per type).
   - **Grid** (`.sheet-grid`, `role=grid`, roving tabindex, `aria-selected` true/false on every cell): editable cells on
     `--surface`, related (read-only) columns on `--subtle` with muted text; the cursor is a 2px accent inset ring, a
-    range is `--accent-soft`; Enter/F2 edit, Esc cancels, arrows move, Ctrl C/V copy and paste, Ctrl D fills down;
-    the fill handle is a 9px accent square at the cursor's corner.
+    range is `--accent-soft`; Enter/F2 edit, Esc cancels, arrows move, Shift, drag or Select range selects a range
+    (touch pointers keep native scrolling), Ctrl C/V copy and paste (Copy in the cell bar for a range), Ctrl D or Fill
+    down fills down; the fill handle is a 9px accent square at the cursor's corner.
   - **Cell bar** (`.cellbar`): "<record> · <field>", the value in mono (cut with an ellipsis, its words in the tip) and
     the field's shared input while editing.
   - **Staged and changed cells**: staged = `--warn-soft` with a top-right corner mark and the "was" value struck
