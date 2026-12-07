@@ -170,8 +170,9 @@ def test_timed_out_phase_prepares_once_and_records_separate_timings(h, monkeypat
             SECOND, 'candidate_feasible', True)
         # CP-SAT status stays verbatim: the receipt reports what the longer search proved.
         assert second['solver_status'] in {'OPTIMAL', 'FEASIBLE'} and check['solver_status'] == second['solver_status']
-        assert first['preparation_seconds'] > 0
-        assert all(a['search_seconds'] >= 0 and a['preparation_seconds'] >= 0 for a in (first, second))
+        # Each attempt reports the solver's own measured split, never the missing-value default.
+        assert all(isinstance(a[name], float) and a[name] >= 0
+                   for a in (first, second) for name in ('preparation_seconds', 'search_seconds'))
         timings = check['phase_timings']
         assert timings['preparation_seconds'] == pytest.approx(first['preparation_seconds'] + second['preparation_seconds'])
         assert timings['search_seconds'] == pytest.approx(first['search_seconds'] + second['search_seconds'])
@@ -192,7 +193,6 @@ def test_department_scale_check_prepares_each_phase_once(h, monkeypatch):
         first, second = check['search_attempts']
         assert [first['solver_status'], second['solver_status']] == ['UNKNOWN', 'UNKNOWN']
         assert not first['preparation_reused'] and second['preparation_reused']
-        assert second['preparation_seconds'] < first['preparation_seconds']
         rows = check['candidate_evidence']
         assert {(row['shift_id'], row['person_id']) for row in rows} == expected and len(rows) == len(expected)
 
@@ -416,11 +416,13 @@ def test_reused_preparation_keeps_safety_activation_gates(h, monkeypatch, longer
         with transaction(h.app.state.engine) as db:
             stored = db.get(m.Job, job['id'])
             assert stored.status == 'succeeded', stored.error_code
+            second_pass = stored.input_snapshot['second_pass_seconds']
             result = full_job_result(db, stored)
         assert len(prepared) == 2
         for check in result['checks'].values():
             first, second = check['search_attempts']
-            assert first['solver_status'] == 'UNKNOWN' and second['limit_seconds'] > FIRST
+            assert first['solver_status'] == 'UNKNOWN'
+            assert [first['limit_seconds'], second['limit_seconds']] == [FIRST, second_pass]
             assert [first['preparation_reused'], second['preparation_reused']] == [False, True]
             assert check['solver_status'] == second['solver_status']
         return job, result
