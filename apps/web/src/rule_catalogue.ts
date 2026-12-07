@@ -2432,10 +2432,12 @@ async function checkedChange(groups:Chosen,change:(g:Chosen[number])=>RuleLine[]
   return '';
 }
 /** Bulk Numbers strength choice: Keep preserves each number's level; Advisory preserves any existing advisory strength
- *  (critical, high, medium, low) and falls back to medium for mandatory, inherited or off levels. */
+ *  (critical, high, medium, low) and falls back to medium for mandatory, inherited or off levels. A safety number
+ *  (hardSafetyNumber, the server's ALWAYS_MANDATORY_KINDS) is always mandatory, as the cell editor pins it. */
 export type BulkStrengthChoice=''|'mandatory'|'medium'|'inherit';
-export function bulkNumberLevel(e:Pick<RuleCatalogueEntry,'levels'|'numbers'>,k:string,current:LineNumber['level'],choice:BulkStrengthChoice):LineNumber['level']{
+export function bulkNumberLevel(e:Pick<RuleCatalogueEntry,'levels'|'numbers'>,k:string,current:LineNumber['level'],choice:BulkStrengthChoice,line?:RuleLine):LineNumber['level']{
   if(!choice)return current;
+  if(hardSafetyNumber(e as RuleCatalogueEntry,k,line))return 'mandatory';
   if(choice==='inherit')return null;
   const advisory=():NonNullable<LineNumber['level']>=>current&&current!=='mandatory'&&current!=='off'?current:'medium';
   if(choice==='medium')return advisory();
@@ -2463,7 +2465,7 @@ export function numbersPopover(anchor:HTMLElement,groups:Chosen,done:()=>void){
             if(x.mode()==='None')c.numbers[x.k]={value:null,level:(was?was.level:defaultNumberLevel(g.e,x.k)) as LineNumber['level']};
             else if(x.mode()==='Inherit')delete c.numbers[x.k];
             else if(x.f.input.value!=='')c.numbers[x.k]={value:Number(x.f.input.value),level:(was?was.level:defaultNumberLevel(g.e,x.k)) as LineNumber['level']};}
-          if(level)for(const [k,n] of Object.entries(c.numbers))n.level=bulkNumberLevel(g.e,k,n.level,level);
+          if(level)for(const [k,n] of Object.entries(c.numbers))n.level=bulkNumberLevel(g.e,k,n.level,level,c);
           return c;}));
         if(why){said.textContent='⚠ '+why;said.classList.add('warn-text');return;}
         close();done();
