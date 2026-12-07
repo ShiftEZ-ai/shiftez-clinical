@@ -5,7 +5,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, planner_tool, open_rule, draft_chip  # noqa: F401
+from .test_browser import browser, live_server, sign_in, planner_tool, open_rule, draft_chip  # noqa: F401
 from .test_browser_rules_in_planner import open_planner, MON
 from .test_rule_templates import propose, activate
 from .rules_support import rule_row, rule_status
@@ -35,9 +35,8 @@ def test_in_force_topics_count_history_and_filters(browser, live_server, h):
     old = activate(h, propose(h, {'kind': 'max_hours', 'hours': 50, 'window': 'week'}, name='Old weekly hours'))
     h.command('approver', 'policy.retire', {'reason': 'No longer used'}, old['id'], old['revision'])
     propose(h, {'kind': 'run_length', 'minimum': 2, 'maximum': 5}, severity='advisory', name='Runs of days')
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         # Four rules (three in force including seeded Fair share, one waiting); retired versions never count.
         expect(page.locator('.rule-summary')).to_have_text('4 rules · 1 needs attention')
         heads = page.locator('.rule-group-name')
@@ -75,9 +74,8 @@ def test_in_force_topics_count_history_and_filters(browser, live_server, h):
 
 def test_group_similar_rules_propose_approve_history_and_retire_restores(browser, live_server, h):
     old = copies(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         expect(page.locator('.rule-item').filter(has_text='Duty cap')).to_contain_text('3 copies')
         page.get_by_role('button', name='Group similar rules').click()
         form = page.get_by_role('dialog', name='Group similar rules')
@@ -93,9 +91,8 @@ def test_group_similar_rules_propose_approve_history_and_retire_restores(browser
     finally:
         context.close()
     activate(h, grouped)
-    context, page = sign_in(browser, live_server, 'approver')
+    context, page = sign_in(browser, live_server, 'approver', route='rules')
     try:
-        navigate(page, 'rules')
         # One rule, read as one: a range and who it reaches; the old copies are only in History.
         expect(page.locator('.rule-item')).to_have_count(2)  # grouped Duty cap plus seeded Fair share
         item = page.locator('.rule-item').filter(has_text='Duty cap')
@@ -129,9 +126,8 @@ def test_lines_are_edited_in_place_as_a_proposal_with_undo(browser, live_server,
     who = names(h)
     rule = activate(h, propose(h, {'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, name='Weekly duties', listed_only=True,
                                per_person=[{'person_id': a, 'amount': 3}, {'person_id': b}]))
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         item = page.locator('.rule-item').filter(has_text='Weekly duties')
         expect(item).to_contain_text('At most 3–5 duties per week')
         sheet = open_rule(page, 'Weekly duties')
@@ -168,9 +164,8 @@ def test_overtime_switched_off_needs_attention_and_points_at_the_limits_in_force
     new = propose(h, {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 4, 'overtime': 'only',
                       'starts_on': '2026-01-04', 'ends_on': '2026-07-05'}, name='Overtime ceiling', replaces_id=cap['id'])
     new = activate(h, new)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         item = page.locator('.rule-item').filter(has_text='Overtime for nights')
         expect(item.locator('.rl-mark')).to_have_text('Needs attention')
         expect(item.locator('.rl-mark')).to_have_attribute('title', 'Overtime switched off: the limits it needs are no longer in force.')
@@ -194,9 +189,8 @@ def test_overtime_switched_off_needs_attention_and_points_at_the_limits_in_force
 def test_rules_page_fits_a_phone(browser, live_server, h):
     copies(h)
     activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, name='Rest between duties'))
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844}, route='rules')
     try:
-        navigate(page, 'rules')
         sheet = open_rule(page, 'Duty cap')
         expect(sheet.get_by_role('tablist', name='Rule information')).to_be_visible()
         assert page.evaluate('document.scrollingElement.scrollWidth <= innerWidth')
@@ -248,9 +242,8 @@ def test_allocation_order_reads_first_to_last_and_moving_a_line_proposes_a_new_v
     rule = order_rule(h)
     s0, s1 = h.seed['services'][:2]
     svc, typ = catalogue_names(h, 'services'), catalogue_names(h, 'assignment_types')[h.seed['type']]
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         item = page.locator('.rule-item').filter(has_text='Session order')
         expect(item).to_contain_text(f'Fills sessions in this order: {svc[s0]} → {svc[s1]} → {typ}')
         box = open_rule(page, 'Session order').locator('.rule-lines')
@@ -284,9 +277,8 @@ def test_ranks_are_a_line_column_and_staffing_lines_name_who_counts(browser, liv
     s0 = h.seed['services'][0]
     rank = h.seed['trainee_category']
     rule = activate(h, propose(h, {'kind': 'minimum_cover', 'minimum': 2}, name='Clinic cover lines', listed_only=True, per_person=[{'service_ids': [s0]}]))
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         box = open_rule(page, 'Clinic cover lines').locator('.rule-lines')
         expect(box.locator('th')).to_have_text(['Who counts', 'Minimum people', 'Clinics'])
         box.get_by_role('button', name='Edit lines').click()
@@ -304,9 +296,8 @@ def test_ranks_are_a_line_column_and_staffing_lines_name_who_counts(browser, liv
     finally:
         context.close()
     activate(h, proposal)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         sheet = open_rule(page, 'Clinic cover lines')
         expect(sheet.locator('.rule-lines th')).to_have_text(['Who counts', 'Minimum people', 'Ranks', 'Clinics'])  # the editor's column order
         expect(sheet.locator('.rule-lines tbody')).to_contain_text(catalogue_names(h, 'categories')[rank])
@@ -324,9 +315,8 @@ def test_overtime_offer_reads_one_row_per_person_with_their_cap(browser, live_se
                         per_person=[{'person_id': a, 'weekdays': [1], 'assignment_type_ids': [h.seed['type']]},
                                     {'person_id': a, 'weekdays': [4, 5], 'service_ids': [s0]},
                                     {'person_id': b, 'weekdays': [0]}]))
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         box = open_rule(page, 'Overtime offers').locator('.rule-lines')
         expect(box.locator('h4')).to_have_text('Offered to 2 people · 3 lines')
         expect(box.locator('th')).to_have_text(['Who', 'Overtime offered', 'Overtime cap'])
@@ -345,9 +335,8 @@ def test_a_declined_proposal_reads_declined_not_retired(browser, live_server, h)
     activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, name='Rest between duties'))
     waiting = propose(h, {'kind': 'max_hours', 'hours': 40, 'window': 'week'}, name='Weekly hours idea')
     h.command('approver', 'policy.decline', {'reason': 'Not agreed'}, waiting['id'], waiting['revision'])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         rule_status(page, 'History')
         item = page.locator('.rule-item').filter(has_text='Weekly hours idea')
         expect(item.locator('.rl-state')).to_have_text('Declined')
@@ -364,9 +353,8 @@ def balancing(h, name='Fair spread'):
 def test_group_dialog_renames_a_group_and_proposes_a_goal_only_when_ticked(browser, live_server, h):
     copies(h)
     preference = balancing(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         page.get_by_role('button', name='Group similar rules').click()
         form = page.get_by_role('dialog', name='Group similar rules')
         form.get_by_label('Name of the new rule for Duty cap').fill('Weekly duty cap')
@@ -391,9 +379,8 @@ def test_group_dialog_renames_a_group_and_proposes_a_goal_only_when_ticked(brows
 
 def test_convert_to_balance_goal_shows_was_and_now_and_undo_withdraws_it(browser, live_server, h):
     preference = balancing(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         open_rule(page, 'Fair spread').get_by_role('button', name='Convert to Balance goal…').click()
         form = page.get_by_role('dialog', name='Convert to Balance goal')
         expect(form.locator('.change-summary')).to_contain_text('fair share')
@@ -414,9 +401,8 @@ def test_order_editor_and_group_changes_fit_a_phone(browser, live_server, h):
     order_rule(h)
     copies(h)
     balancing(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 375, 'height': 812})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 375, 'height': 812}, route='rules')
     try:
-        navigate(page, 'rules')
         item = open_rule(page, 'Session order')
         item.get_by_role('button', name='Edit order').click()
         expect(item.locator('.pp-row').first.get_by_role('button', name='Move down')).to_be_visible()
