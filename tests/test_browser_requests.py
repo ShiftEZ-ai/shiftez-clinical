@@ -1700,3 +1700,34 @@ def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server
         no_horizontal_scroll(page)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'approver'])
+def test_requests_view_selector_stays_legible_on_phone(browser, live_server, h, role):
+    """Issue 2967: at 390 px phone width on Requests, the active view selector keeps its full title legible instead of
+    collapsing beside the toolbar icon buttons, with zero horizontal page overflow."""
+    leave(h)
+    context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 844})
+    try:
+        navigate(page, 'requests')
+        bar = page.locator('#main .dt-toolbar')
+        saved = bar.locator('.dt-saved')
+        label = saved.locator('.dt-tool-label')
+        expect(saved).to_be_visible()
+        metrics = bar.evaluate("""t => {
+            const btn = t.querySelector('.dt-saved'), lbl = btn.querySelector('.dt-tool-label');
+            const br = btn.getBoundingClientRect(), lr = lbl.getBoundingClientRect();
+            return {
+                text: (lbl.textContent || '').trim(),
+                btnWidth: br.width,
+                labelWidth: lr.width,
+                labelScroll: lbl.scrollWidth,
+                labelClient: lbl.clientWidth,
+            };
+        }""")
+        assert len(metrics['text']) >= 8, metrics
+        assert metrics['labelWidth'] >= 80, metrics
+        assert metrics['labelScroll'] <= metrics['labelClient'] + 1, metrics
+        no_horizontal_scroll(page)
+    finally:
+        context.close()

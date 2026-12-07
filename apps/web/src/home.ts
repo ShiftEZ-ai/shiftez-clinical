@@ -496,7 +496,9 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
           {'aria-label':`Start the ${monthName(start,'long')} rota`});}
       const shownRota=selected||inWork[0];
       if(shownRota?.status==='submitted')state=statusBadge(rotaOutdated(shownRota)?'outdated':'submitted');
-      return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),el('span',{class:'muted home-month-state'},...word.split(' · ').flatMap((v,i)=>[i?' · ':'',el('span',{},v)])),action),state,bar);
+      const parts=word?word.split(' · ').filter(Boolean):[];
+      const meta=parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
+      return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state);
     });
     // Only whoever plans the draft hears its status (D-099); the others read the months above. No dates in the footer
     // reviewed: the months show them.

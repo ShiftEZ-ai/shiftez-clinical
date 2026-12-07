@@ -849,7 +849,7 @@ def _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width
         wait_run_created(page)
         process_one(h.app.state.engine)
         review = panel.get_by_role('region', name='Review')
-        expect(review.get_by_role('status').first).to_have_text(re.compile(r'^Better: all 1 must-fix cause cleared'), timeout=15000)
+        expect(review.get_by_role('status').first).to_have_text(re.compile(r'^Better: 1 must-fix cause cleared'), timeout=15000)
         expect(review.get_by_role('region', name='Still to fix')).to_have_count(0)
         # The header names the rota only; the outcome box owns the result (G-19).
         expect(panel.locator('.auto-head small')).to_have_text(w['name'])

@@ -220,7 +220,7 @@ def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h, 
         _run(page, h, panel)
         expect(review).to_be_visible(timeout=15000)
         # Better or worse in must-fix causes, said once (G-31, A3).
-        expect(review.get_by_role('status').first).to_have_text(re.compile(r'^Better: all 1 must-fix cause clearedReady to submit once applied\.$'))
+        expect(review.get_by_role('status').first).to_have_text(re.compile(r'^Better: 1 must-fix cause clearedReady to submit once applied\.$'))
         expect(review.get_by_role('region', name='Still to fix')).to_have_count(0)
         expect(review.get_by_role('note')).to_have_count(0)  # CP-SAT weighs wishes, patterns and fairness
         runs = panel.locator('.run-list')
@@ -264,7 +264,7 @@ def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h, 
         # check against the current rota; no counts of what was applied, and the older run stays replaced.
         expect(panel.locator('.auto-stale')).to_have_text('The rota changed since this run · Apply checks it against the current rota first')
         # The run's outcome is said as the run's, never that the rota is ready once applied.
-        expect(review.locator('.auto-outcome').first).to_have_text('When it ran: all 1 must-fix cause cleared')
+        expect(review.locator('.auto-outcome').first).to_have_text('When it ran: 1 must-fix cause cleared')
         expect(panel).not_to_contain_text('Ready to submit once applied')
         expect(panel).not_to_contain_text('added ·')
         expect(panel.get_by_role('button', name='Check again and apply', exact=True)).to_be_visible()
@@ -628,7 +628,7 @@ def test_advisory_is_one_line_and_undoing_an_accept_keeps_the_proposal(browser, 
     try:
         review = _review(page, h, w)
         # Advisory findings never stop Apply and are not repeated here (A3 lists what must be fixed); no Accept.
-        expect(review.get_by_role('status').first).to_contain_text('Better: all 1 must-fix cause cleared')
+        expect(review.get_by_role('status').first).to_contain_text('Better: 1 must-fix cause cleared')
         expect(review.get_by_role('region', name='Still to fix')).to_have_count(0)
         expect(review.get_by_role('button', name=re.compile('^Accept'))).to_have_count(0)
         # Accepting is saved in the Fix list's All checks; undoing only an Accept keeps the proposal current (#276).
@@ -997,5 +997,60 @@ def test_discarded_proposal_stays_discarded_after_reload(browser, cp_server, h):
         expect(auto.locator('.auto-body')).to_have_attribute('data-state', 'setup', timeout=15000)
         expect(auto.get_by_role('region', name='Review')).to_have_count(0)
         assert h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]['status'] == 'dismissed'
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_results_dialog_fits_role_omits_single_apply_chosen_and_balances_priority_grid(browser, cp_server, h, scheme):
+    """Issue 2967: priority choices form a balanced 2x2 grid (never 3+1); for 1 proposed change, Apply chosen is
+    omitted; and in the Results dialog at 1440 wide every column including Role stays unclipped in light and dark."""
+    w = h.shift(h.workspace('FM daily sweep results'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    context, page, panel = _open(browser, cp_server, h, w, DESKTOP, scheme)
+    try:
+        # 1. Priority choices form a balanced 2x2 grid at 1440 wide (2 rows of 2 buttons, never 3+1).
+        presets = panel.locator('.auto-presets [role=radio]')
+        expect(presets).to_have_count(4)
+        preset_rows = presets.evaluate_all("""els => {
+            const byRow = new Map();
+            for (const el of els) {
+                const r = el.getBoundingClientRect();
+                const key = [...byRow.keys()].find(y => Math.abs(y - r.top) < 6) ?? Math.round(r.top);
+                byRow.set(key, [...(byRow.get(key) || []), Math.round(r.width)]);
+            }
+            return [...byRow.values()];
+        }""")
+        assert len(preset_rows) == 2 and [len(r) for r in preset_rows] == [2, 2], preset_rows
+        assert max(w for row in preset_rows for w in row) - min(w for row in preset_rows for w in row) <= 2, preset_rows
+
+        # Run auto-schedule producing 1 change and open the Results dialog.
+        _run(page, h, panel)
+        expect(panel.get_by_role('region', name='Review').get_by_role('status').first).to_contain_text('Better: 1 must-fix cause cleared')
+        panel.get_by_role('button', name='Review latest result', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Auto-schedule results')
+        expect(dialog).to_be_visible()
+
+        # 2. Single change omits the permanently disabled Apply chosen button.
+        expect(dialog.get_by_role('button', name='Apply the change', exact=True)).to_be_enabled()
+        expect(dialog.get_by_role('button', name=re.compile('^Apply chosen'))).to_have_count(0)
+
+        # 3. All changes table keeps Role and Overtime inside the dialog scroll viewport with zero mid-word clipping.
+        metrics = dialog.locator('[data-table="schedule-additions"] .table-scroll').evaluate("""s => {
+            const sr = s.getBoundingClientRect();
+            const role = s.querySelector('tbody td[data-col="participation"]');
+            const ot = s.querySelector('tbody td[data-col="overtime"]');
+            const rr = role.getBoundingClientRect(), or = ot.getBoundingClientRect();
+            return {
+                scrollWidth: s.scrollWidth, clientWidth: s.clientWidth,
+                roleRight: rr.right, otRight: or.right, scrollRight: sr.right,
+                roleOverflow: role.scrollWidth - role.clientWidth,
+                roleText: role.textContent.trim(),
+            };
+        }""")
+        assert metrics['roleText'], metrics
+        assert metrics['scrollWidth'] <= metrics['clientWidth'] + 1, metrics
+        assert metrics['roleRight'] <= metrics['scrollRight'] + 1, metrics
+        assert metrics['otRight'] <= metrics['scrollRight'] + 1, metrics
+        assert metrics['roleOverflow'] <= 1, metrics
     finally:
         context.close()

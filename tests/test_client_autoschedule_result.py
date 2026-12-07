@@ -653,3 +653,17 @@ def test_a_timed_out_safe_subset_check_says_it_ran_out_of_time_not_that_nothing_
     late = partial_line(True)
     assert '1 of 2 changes still fit' in late and '1 is left out.' in late
     assert 'The check ran out of time, so it was not applied and may still fit.' in late
+
+
+def test_cleared_must_fix_banner_omits_all_for_singular_count_and_keeps_it_for_plural(client_modules):
+    """Issue 2967: drop 'all' for 1 cleared must-fix cause, keep 'all' for 2 or more."""
+    one = {**FACTS, 'before': {**FACTS['before'], 'must': 1}}
+    two = {**FACTS, 'before': {**FACTS['before'], 'must': 2}}
+    out = run(client_modules, """
+        const read = facts => m.resultHead(facts, {changes: 1, scoreDelta: null, optimality: 'Best proposal for these priorities'}).nodes[0].querySelector('.auto-outcome-text').children[0].textContent;
+        console.log(JSON.stringify({one: read(a.one), two: read(a.two)}));
+    """, {'one': one, 'two': two})
+    assert out == {
+        'one': 'Better: 1 must-fix cause cleared',
+        'two': 'Better: all 2 must-fix causes cleared',
+    }
