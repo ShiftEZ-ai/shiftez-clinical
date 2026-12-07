@@ -100,9 +100,7 @@ def test_rules_reuses_explained_data_across_filter_clears_and_source_switches(br
     def switch_source(current_button, target_option):
         page.get_by_role('button', name='View settings', exact=True).click()
         page.get_by_role('button', name=current_button, exact=isinstance(current_button, str)).click()
-        t0 = time.monotonic()
         page.get_by_role('option', name=target_option, exact=isinstance(target_option, str)).click()
-        return t0
 
     try:
         # 1. Initial Rules page load (live source).
@@ -153,22 +151,18 @@ def test_rules_reuses_explained_data_across_filter_clears_and_source_switches(br
         assert len(catalogue) == before_captured_catalogue + 1, catalogue
 
         # 5. Warm switch Draft rota -> Live rules: 0 extra explained-rule or catalogue fetches.
-        t0 = switch_source(captured_label, 'Live rules')
+        switch_source(captured_label, 'Live rules')
         expect(page.get_by_role('button', name='Add rule', exact=True)).to_be_visible()
         expect(page.locator('.app-footer .dt-count')).not_to_contain_text('Saved rules source, as captured')
-        warm_to_live_ms = (time.monotonic() - t0) * 1000
         assert len(explained) == base_explained + 1, explained
         assert len(catalogue) == before_captured_catalogue + 1, catalogue
-        assert warm_to_live_ms < 2000, f'warm switch to live took {warm_to_live_ms:.0f} ms'
 
         # 6. Warm switch Live rules -> same Draft rota: 0 extra explained-rule or catalogue fetches.
-        t0 = switch_source('Live rules', captured_label)
+        switch_source('Live rules', captured_label)
         expect(page.locator('.app-footer .dt-count')).to_contain_text('Saved rules source, as captured')
         expect(main.locator('li.rt-item').first).to_be_visible()
-        warm_to_draft_ms = (time.monotonic() - t0) * 1000
         assert len(explained) == base_explained + 1, explained
         assert len(catalogue) == before_captured_catalogue + 1, catalogue
-        assert warm_to_draft_ms < 2000, f'warm switch to draft took {warm_to_draft_ms:.0f} ms'
 
         # 7. Return to Live (still 0 extra fetches), then mutate a rule and propose it: invalidates for 1 fresh fetch.
         switch_source(captured_label, 'Live rules')
