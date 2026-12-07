@@ -186,13 +186,13 @@ def test_schedule_does_not_choose_its_opening_rota_from_a_kept_list(client_modul
 const planner=true, memo=null, listAhead=null, workspaceListOffset=0;
 const get=async()=>({workspaces:[{status:'draft'}]});
 const background=async()=>({workspaces:[{status:'submitted'}]});
-async function read(workspaceId='',draftNone=false,sourcePublication=''){
+async function read(workspaceId='',draftNone=false,sourcePublication='',bareSchedule=false){
 """ + read_list + r"""
   return page.workspaces[0].status;
 }
-console.log(JSON.stringify([await read(),await read('selected'),await read('',true),await read('',false,'version')]));
+console.log(JSON.stringify([await read(),await read('selected'),await read('',true),await read('',false,'version'),await read('',false,'',true)]));
 """)
-    assert got == ['submitted', 'draft', 'draft', 'draft']
+    assert got == ['submitted', 'draft', 'draft', 'draft', 'draft']
 
 
 def test_the_auto_schedule_panel_starts_from_the_settings_captured_with_the_rota(client_modules):
