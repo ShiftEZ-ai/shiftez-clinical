@@ -10,7 +10,7 @@ from .test_browser import auto_setup, browser, live_server, sign_in, navigate, n
 from .governance_support import developer
 
 pytestmark = pytest.mark.browser
-TODAY = '2026-10-03T09:00:00+03:00'  # a Saturday
+TODAY = '2026-10-03T09:00:00+02:00'  # a Saturday
 
 
 def open_new_draft(browser, live_server, viewport=None):
@@ -36,10 +36,10 @@ def test_weekday_dates_keep_three_letter_months_and_the_department_day(browser, 
           const {formatDay, formatDate, field} = await window.importBundle('dom.js'), {dateRange} = await window.importBundle('date_picker.js');
           const first = field('September first day', 'date', '2027-09-30'), last = field('October last day', 'date', '2027-10-01');
           document.querySelector('#main').append(dateRange('September dates', first, last));
-          const instant = '2027-09-30T21:30:00Z';
+          const instant = '2027-09-30T22:30:00Z';
           return [formatDay('2027-09-30', 'UTC'), formatDay('2027-09-30', 'UTC', true),
-                  formatDay(instant, 'UTC', true), formatDay(instant, 'Asia/Riyadh', true),
-                  formatDate('2027-09-30'), formatDate(instant, 'Asia/Riyadh')];
+                  formatDay(instant, 'UTC', true), formatDay(instant, 'Etc/GMT-2', true),
+                  formatDate('2027-09-30'), formatDate(instant, 'Etc/GMT-2')];
         }""")
         assert labels == ['Thu 30 Sep', 'Thu 30 Sep 2027', 'Thu 30 Sep 2027', 'Fri 1 Oct 2027', '30 Sep 2027', '1 Oct 2027']
         expect(page.get_by_label('September first day', exact=True)).to_have_value('Thu 30 Sep 2027')
@@ -132,7 +132,7 @@ def test_week_start_follows_the_department_setting(browser, live_server, h):
 
 def test_min_and_max_cannot_be_picked_or_typed(browser, live_server, h):
     w = h.workspace('Two month rota', '2026-10-04', '2026-12-04')
-    h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+    h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner')
@@ -244,7 +244,7 @@ def test_all_day_leave_picks_its_days_with_the_date_picker(browser, live_server,
         dialog.get_by_role('button', name='Send request', exact=True).click()
         expect(page.get_by_text('Request submitted, not yet approved.')).to_be_visible()
         # 5 Oct 00:00 to 8 Oct 00:00 department-local time, exactly as before the picker.
-        assert len(sent) == 1 and '"start":"2026-10-04T21:00:00+00:00","end":"2026-10-07T21:00:00+00:00"' in sent[0], sent
+        assert len(sent) == 1 and '"start":"2026-10-04T22:00:00+00:00","end":"2026-10-07T22:00:00+00:00"' in sent[0], sent
     finally:
         context.close()
 
@@ -302,7 +302,7 @@ def test_a_date_and_time_is_the_shared_date_field_with_a_24_hour_time(browser, l
         dialog.get_by_label('Reason', exact=True).fill('Clinic run')
         dialog.get_by_role('button', name='Send request', exact=True).click()
         expect(page.get_by_text('Request submitted, not yet approved.')).to_be_visible()
-        assert len(sent) == 1 and '"start":"2026-10-05T05:55:00+00:00","end":"2026-10-05T13:45:00+00:00"' in sent[0], sent
+        assert len(sent) == 1 and '"start":"2026-10-05T06:55:00+00:00","end":"2026-10-05T14:45:00+00:00"' in sent[0], sent
     finally:
         context.close()
 
@@ -449,5 +449,106 @@ def test_paste_dates_says_what_it_will_do_in_one_line(browser, live_server, h):
         expect(pop.locator('p.hint')).to_have_text('1 date replaces the list')
         pop.get_by_label('Dates to use', exact=True).fill('2026-10-12\n13 Oct 2026')
         expect(pop.locator('p.hint')).to_have_text('2 dates replace the list')
+    finally:
+        context.close()
+
+
+def test_month_navigation_keeps_two_month_grid_reachable_by_tab_and_announces_change(browser, live_server, h):
+    """Activating Previous or Next month in the two-month picker keeps one visible day at tabindex=0 and announces the new months."""
+    context, page, dialog = open_new_draft(browser, live_server, {'width': 1440, 'height': 900})
+    try:
+        first, last = dialog.get_by_label('First day', exact=True), dialog.get_by_label('Last day', exact=True)
+        pop = calendar(page, dialog)
+        expect(pop.locator('table')).to_have_count(2)
+        expect(pop.locator('caption')).to_have_text(['September 2026', 'October 2026'])
+        live = page.locator('#sr-live-polite')
+
+        next_btn = pop.get_by_role('button', name='Show next month', exact=True)
+        next_btn.focus()
+        page.keyboard.press('Enter')
+        expect(next_btn).to_be_focused()
+        expect(pop.locator('caption')).to_have_text(['October 2026', 'November 2026'])
+        expect(pop.locator('.dp-day[tabindex="0"]')).to_have_count(1)
+        expect(pop.locator('.dp-day[tabindex="0"]')).to_have_attribute('data-day', '2026-10-27')
+        expect(live).to_have_attribute('aria-live', 'polite')
+        expect(live).to_have_text('October and November 2026')
+        page.keyboard.press('Tab')
+        expect(pop.get_by_role('button', name=re.compile('^Tuesday 27 October 2026'))).to_be_focused()
+
+        prev_btn = pop.get_by_role('button', name='Show previous month', exact=True)
+        prev_btn.focus()
+        page.keyboard.press('Enter')
+        expect(live).to_have_text('September and October 2026')
+        page.keyboard.press('Space')
+        expect(prev_btn).to_be_focused()
+        expect(pop.locator('caption')).to_have_text(['August 2026', 'September 2026'])
+        expect(live).to_have_text('August and September 2026')
+        expect(pop.locator('.dp-day[tabindex="0"]')).to_have_count(1)
+        expect(pop.locator('.dp-day[tabindex="0"]')).to_have_attribute('data-day', '2026-08-27')
+        page.keyboard.press('Tab')
+        expect(next_btn).to_be_focused()
+        page.keyboard.press('Tab')
+        expect(pop.get_by_role('button', name=re.compile('^Thursday 27 August 2026'))).to_be_focused()
+
+        page.keyboard.press('Space')
+        page.keyboard.press('ArrowRight')
+        page.keyboard.press('ArrowRight')
+        page.keyboard.press('Enter')
+        expect(pop.get_by_role('button', name='Use 27 – 29 Aug', exact=True)).to_be_focused()
+        page.keyboard.press('Enter')
+        expect(pop).to_be_hidden()
+        expect(first).to_have_value('Thu 27 Aug 2026')
+        expect(last).to_have_value('Sat 29 Aug 2026')
+    finally:
+        context.close()
+
+
+def test_month_navigation_keeps_one_month_grid_reachable_by_tab_and_clamps_day(browser, live_server, h):
+    """Activating Previous or Next month in the one-month picker clamps day-of-month, announces the month, and keeps Tab entry working."""
+    context, page = sign_in(browser, live_server, 'staff', {'width': 1440, 'height': 900})
+    page.clock.set_fixed_time(TODAY)
+    page.emulate_media(color_scheme='dark')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='New request', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New request')
+        dialog.get_by_role('radio', name=re.compile('^Leave')).check()
+        dialog.get_by_label('All day').uncheck()
+        start = dialog.get_by_label('Request from', exact=True)
+        start.fill('2026-01-31')
+        start.locator('xpath=..').get_by_role('button', name='Choose date', exact=True).click()
+        pop = page.get_by_role('dialog', name='Choose a date', exact=True)
+        expect(pop).to_be_visible()
+        expect(pop.locator('table')).to_have_count(1)
+        live = page.locator('#sr-live-polite')
+
+        next_btn = pop.get_by_role('button', name='Show next month', exact=True)
+        next_btn.focus()
+        page.keyboard.press('Enter')
+        expect(next_btn).to_be_focused()
+        expect(pop.locator('caption')).to_have_text('February 2026')
+        expect(pop.locator('.dp-day[tabindex="0"]')).to_have_count(1)
+        expect(pop.locator('.dp-day[tabindex="0"]')).to_have_attribute('data-day', '2026-02-28')
+        expect(live).to_have_attribute('aria-live', 'polite')
+        expect(live).to_have_text('February 2026')
+        page.keyboard.press('Tab')
+        expect(pop.get_by_role('button', name=re.compile('^Saturday 28 February 2026'))).to_be_focused()
+
+        prev_btn = pop.get_by_role('button', name='Show previous month', exact=True)
+        prev_btn.focus()
+        page.keyboard.press('Space')
+        expect(prev_btn).to_be_focused()
+        expect(pop.locator('caption')).to_have_text('January 2026')
+        expect(live).to_have_text('January 2026')
+        expect(pop.locator('.dp-day[tabindex="0"]')).to_have_count(1)
+        expect(pop.locator('.dp-day[tabindex="0"]')).to_have_attribute('data-day', '2026-01-28')
+        page.keyboard.press('Tab')
+        expect(next_btn).to_be_focused()
+        page.keyboard.press('Tab')
+        expect(pop.get_by_role('button', name=re.compile('^Wednesday 28 January 2026'))).to_be_focused()
+
+        page.keyboard.press('Enter')
+        expect(pop).to_be_hidden()
+        expect(start).to_have_value('Wed 28 Jan 2026')
     finally:
         context.close()

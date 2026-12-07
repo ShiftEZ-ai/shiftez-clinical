@@ -18,13 +18,30 @@ def test_snapshot_input_registry_is_covered_by_flush_listener():
     assert {cls for _name, cls, *_ in specs} == set(snapshot_input_listener_classes())
     assert {category for _name, _cls, category, *_ in specs} == {'general', 'availability'}
     assert len(specs) == len({cls for _name, cls, *_ in specs})
-    for _name, cls, _category, _scope, _shape, exclusions in specs:
-        for exclusion in exclusions:
+    for spec in specs:
+        for exclusion in spec.exclusions:
             column, _, key = exclusion.partition('.')
-            assert column in cls.__table__.columns
+            assert column in spec.model.__table__.columns
             if key:
-                assert cls is m.Department and column == 'generation_defaults'
+                assert spec.model is m.Department and column == 'generation_defaults'
                 assert key in GENERATION_RUNTIME_OPTIONS & GenerationOptions.model_fields.keys()
+
+
+def test_every_snapshot_input_and_settings_column_is_classified():
+    specs = snapshots.snapshot_input_specs()
+    known = snapshots.SNAPSHOT_INPUT_BASELINE
+    assert len({spec.key for spec in specs}) == len(specs)
+    keys = {spec.key for spec in specs} | {'department_ids'}
+    for key in sorted(keys):
+        assert key in known, f'Unclassified snapshot input {key}'
+        baseline = known[key]
+        assert baseline is not None and baseline.classification in {'captured', 'captured_safety', 'live'}, key
+    for key, model in [('departments', m.Department), ('organisation', m.Organisation)]:
+        fields = known[key].fields or {}
+        columns = set(model.__mapper__.column_attrs.keys())
+        missing = columns - fields.keys()
+        assert not missing, f'Unclassified {model.__name__} columns: {sorted(missing)}'
+        assert fields.keys() <= columns
 
 
 def test_general_input_moves_once_per_transaction_and_non_input_does_not(backend):
@@ -85,7 +102,7 @@ def test_runtime_unresolved_input_stamps_touched_or_all_organisations(backend, m
     h = backend
     with transaction(h.app.state.engine, write=True) as db:
         first = db.get(m.Organisation, h.seed['organisation_id'])
-        other = m.Organisation(name='Second synthetic organisation')
+        other = m.Organisation(timezone='Etc/GMT-2', name='Second synthetic organisation')
         db.add(other)
         db.flush()
         other_id = other.id
@@ -313,7 +330,7 @@ def test_ownership_moves_stamp_both_organisations(backend, monkeypatch, writer):
     h = backend
     other_id, department_id = m.uid(), m.uid()
     with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.Organisation(id=other_id, name='Other synthetic organisation'))
+        db.add(m.Organisation(timezone='Etc/GMT-2', id=other_id, name='Other synthetic organisation'))
         db.add(m.Department(id=department_id, organisation_id=h.seed['organisation_id'], name='Movable department'))
     with transaction(h.app.state.engine, write=True) as db:
         old, new = [db.get(m.Organisation, ident) for ident in (h.seed['organisation_id'], other_id)]
@@ -497,8 +514,8 @@ def test_currency_hint_scopes_recurring_blocking_events_to_the_organisation(h, m
     }, role="currency_scope_coordinator")["record"]
     h.configure("events", {
         "event_type_id": typ["id"], "heading": "Currency scope event",
-        "description": "Synthetic recurring blocker", "start": "2026-10-04T09:00:00+03:00",
-        "end": "2026-10-04T10:00:00+03:00", "format": "in_person", "place": "Room B",
+        "description": "Synthetic recurring blocker", "start": "2026-10-04T09:00:00+02:00",
+        "end": "2026-10-04T10:00:00+02:00", "format": "in_person", "place": "Room B",
         "audience": {"everyone": True}, "repeat": repeat(),
     }, role="currency_scope_coordinator")
     workspace = h.workspace("Organisation-wide event currency", start="2026-10-03", end="2026-10-11")
@@ -518,8 +535,8 @@ def test_currency_hint_uses_the_shared_snapshot_window(h, monkeypatch):
     calls = []
     original = snapshots.snapshot_window
 
-    def observed(row, timezone):
-        value = original(row, timezone)
+    def observed(row, timezone, **options):
+        value = original(row, timezone, **options)
         calls.append(value)
         return value
 
@@ -527,3 +544,30 @@ def test_currency_hint_uses_the_shared_snapshot_window(h, monkeypatch):
     with transaction(h.app.state.engine) as db:
         snapshots.currency_hint(db, db.get(m.Workspace, workspace["id"]))
     assert calls
+
+
+def test_currency_hint_covers_recurring_events_in_the_extended_duty_run_window(h):
+    from .governance_support import identity
+
+    event(h, event_type(h, blocks_duties=True, default_audience={"everyone": True}), repeat=repeat())
+    rule = h.policy({'kind': 'rest_after_duty_run', 'assignment_type_ids': [h.seed['type']],
+                     'run_days': 31, 'hours': 168})
+    workspace = h.workspace('Extended event currency', start='2026-11-10', end='2026-11-11')
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        now = datetime(2026, 10, 4, 8, tzinfo=timezone.utc)
+        assert snapshots.event_local_date_for_hint(db, row, org, now=now) == '2026-10-04'
+
+    identity(h, 'second_retirement_reviewer', ['approver'])
+    decision = {'reason': 'Retire the synthetic duty-run rule'}
+    h.command('approver', 'policy.retire', decision, rule['id'], rule['revision'])
+    retired = h.command('second_retirement_reviewer', 'policy.retire', decision, rule['id'], rule['revision'])
+    assert retired['record']['status'] == 'retired'
+    fresh = h.workspace('Event currency after retirement', start='2026-11-10', end='2026-11-11')
+    with transaction(h.app.state.engine) as db:
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        captured = db.get(m.Workspace, workspace['id'])
+        current = db.get(m.Workspace, fresh['id'])
+        assert snapshots.event_local_date_for_hint(db, captured, org, now=now) == '2026-10-04'
+        assert snapshots.event_local_date_for_hint(db, current, org, now=now) is None

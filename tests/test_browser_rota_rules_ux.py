@@ -62,7 +62,7 @@ def test_who_is_available_over_the_rota_dates(browser, live_server, h):
     away = h.command('admin', 'catalogue.create', {'catalogue': 'people', 'value': {'display_name': 'Dr Ione Varga'},
                                                    'reason': 'Availability fixture'})['record']['id']
     h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave',
-              'start': '2026-10-07T00:00:00+03:00', 'end': '2026-10-09T00:00:00+03:00', 'private_reason': 'Leave'})
+              'start': '2026-10-07T00:00:00+02:00', 'end': '2026-10-09T00:00:00+02:00', 'private_reason': 'Leave'})
     # The tab's own read (the server's whereabouts projection, work hidden, rank memberships for start/leave dates).
     read = h.get('coordinator', f"/api/timeline?start=2026-10-04&end=2026-10-11&bucket=day&hide=work&layers=rank&group_by=rank&limit=200&person_ids={away}")
     [line] = read['people']
@@ -465,7 +465,7 @@ def test_who_is_available_reads_its_weeks_on_the_timelines_axis(browser, live_se
     lines at 3:1 (--control-line). Live check 6cea25859: weeks from the rota's Tuesday, labels cut, lines at 1.4:1."""
     a = h.seed['people'][0]
     w = h.workspace('Axis check', start='2027-06-01', end='2027-07-01')  # Tuesday 1 – Wednesday 30 June
-    w = h.shift(w, '2027-06-01T08:00:00+03:00', '2027-06-01T12:00:00+03:00', people=[a])['workspace']
+    w = h.shift(w, '2027-06-01T08:00:00+02:00', '2027-06-01T12:00:00+02:00', people=[a])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page, w)
@@ -712,7 +712,7 @@ def test_a_rest_rule_with_overlapping_lines_shows_once_with_its_numbers(browser,
              line(who=person(a), numbers={'min': {'value': 12}})]
     rule = approve_rule(h, propose_rule(h, 'rest_between_duties', lines)['record'])
     end = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
-    w = h.shift(h.workspace('Overlapping rest', day, end), start=f'{day}T08:00:00+03:00', end=f'{day}T10:00:00+03:00', people=[a])['workspace']
+    w = h.shift(h.workspace('Overlapping rest', day, end), start=f'{day}T08:00:00+02:00', end=f'{day}T10:00:00+02:00', people=[a])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page, w)
@@ -732,5 +732,45 @@ def test_a_rest_rule_with_overlapping_lines_shows_once_with_its_numbers(browser,
         assert not re.search(r'#\d', head.inner_text()), head.inner_text()
         head.click()
         expect(row.locator('.rk-detail')).to_contain_text('Lines #1, #2 and #3 overlap.')
+    finally:
+        context.close()
+
+
+def test_a_selected_person_shows_the_binding_value_and_reason_for_overlapping_lines(browser, live_server, h):
+    """Issue 1158: selecting a person in the rota rules panel shows the server-resolved single binding value and why it
+    binds across overlapping lines, above the fold, with overlap mentioned at most once."""
+    from datetime import date, timedelta
+    from .test_browser import pick_view
+    from .test_rule_catalogue_conflicts import approve as approve_rule, line, person, propose as propose_rule, rank
+
+    a, b = h.seed['people'][0], h.seed['people'][1]
+    day = h.get('coordinator', '/api/rules/catalogue')['day']
+    lines = [line(numbers={'min': {'value': 11}}), line(who=rank(h.seed['category']), numbers={'min': {'value': 8}}),
+             line(who=person(a), numbers={'min': {'value': 12}})]
+    rule = approve_rule(h, propose_rule(h, 'rest_between_duties', lines)['record'])
+    end = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    w = h.shift(h.workspace('Overlapping rest per person', day, end),
+                start=f'{day}T08:00:00+02:00', end=f'{day}T10:00:00+02:00', people=[a, b])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_planner(page, w)
+        pick_view(page, 'People')
+        for pid, expected_hours, expected_reason, expected_lines in (
+            (a, '12 hours', 'All 3 overlapping lines apply, so the strictest binds.', 'Lines #1, #2 and #3 apply here.'),
+            (b, '11 hours', 'Both overlapping lines apply, so the strictest binds.', 'Lines #1 and #2 apply here.'),
+        ):
+            page.locator(f'.pg-row[data-row-person="{pid}"] .pg-name').click()
+            panel = page.locator('.rk-panel')
+            panel.get_by_role('tab', name=re.compile(r'^Rules')).click()
+            row = panel.locator(f'.rk-row[data-rk-row="{rule["id"]}"]')
+            expect(row).to_have_count(1)
+            expect(row).to_be_visible()
+            head = row.locator('.rk-row-head')
+            expect(head).to_contain_text(expected_hours)
+            expect(head).to_contain_text(expected_reason)
+            assert not re.search(r'#\d', head.inner_text()), head.inner_text()
+            head.click()
+            expect(row.locator('.rk-detail')).to_contain_text(expected_lines)
+            assert row.inner_text().lower().count('overlap') == 1
     finally:
         context.close()

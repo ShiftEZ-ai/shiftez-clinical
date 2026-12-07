@@ -17,7 +17,7 @@ from tests.test_workspace_check_concurrency import (  # noqa: F401
 @pytest.fixture
 def clock(monkeypatch):
     # Sunday 09:30 in the event's zone; frozen before the harness signs anyone in.
-    now = {'value': datetime(2026, 10, 11, 6, 30, tzinfo=timezone.utc)}
+    now = {'value': datetime(2026, 10, 11, 7, 30, tzinfo=timezone.utc)}
     freeze_clock(monkeypatch, lambda: now['value'])
     return now
 
@@ -67,9 +67,9 @@ def test_a_first_baseline_captured_during_the_check_is_seen_by_the_writer(check_
 
 @pytest.mark.parametrize('later, outcome', [
     # Sunday 09:30 to 10:30 in the event's zone: the weekly 09:00-10:00 occurrence ends during the check.
-    ('2026-10-11T07:30:00+00:00', 'STALE_INPUTS'),
+    ('2026-10-11T08:30:00+00:00', 'STALE_INPUTS'),
     # Nothing ends: the projection is unchanged and the check is stored as computed, with no second read.
-    ('2026-10-11T06:45:00+00:00', None),
+    ('2026-10-11T07:45:00+00:00', None),
 ])
 def test_an_unmaterialised_occurrence_ending_during_the_check_is_seen_by_the_writer(
         clock, check_harness, request, monkeypatch, later, outcome):

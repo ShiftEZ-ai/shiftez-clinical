@@ -22,7 +22,7 @@ PERIOD = '&starts_on=2026-10-01&ends_on=2026-11-01'
 
 
 def at(day, hour=8, length=4):
-    return f'2026-10-{day:02}T{hour:02}:00:00+03:00', f'2026-10-{day:02}T{hour + length:02}:00:00+03:00'
+    return f'2026-10-{day:02}T{hour:02}:00:00+02:00', f'2026-10-{day:02}T{hour + length:02}:00:00+02:00'
 
 
 def session(h, w, day, people, overtime=(), typ=None):
@@ -147,10 +147,10 @@ def test_default_fairness_goals_use_the_current_rota_and_name_the_audience(h):
     person = h.seed['people'][0]
     h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share'}, {}, severity='advisory')
     current = h.shift(h.workspace('Current fairness rota', '2026-10-01', '2026-10-11'),
-                       start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00', people=[person])['workspace']
+                       start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', people=[person])['workspace']
     h.publish(current)
     future = h.shift(h.workspace('Far future fairness rota', '2031-06-01', '2031-06-11'),
-                     start='2031-06-02T08:00:00+03:00', end='2031-06-02T12:00:00+03:00', people=[person])['workspace']
+                     start='2031-06-02T08:00:00+02:00', end='2031-06-02T12:00:00+02:00', people=[person])['workspace']
     h.publish(future)
     result = h.get('coordinator', '/api/fairness/goals')
     assert result['workspace']['id'] == current['id']
@@ -162,10 +162,10 @@ def test_score_card_uses_latest_publication_inside_requested_period(h, monkeypat
     person = h.seed['people'][0]
     h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share'}, {}, severity='advisory')
     current = h.shift(h.workspace('Current fairness rota', '2026-10-01', '2026-10-11'),
-                      start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00', people=[person])['workspace']
+                      start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', people=[person])['workspace']
     h.publish(current)
     requested = h.shift(h.workspace('May fairness rota', '2027-05-01', '2027-05-11'),
-                        start='2027-05-02T08:00:00+03:00', end='2027-05-02T12:00:00+03:00', people=[person])['workspace']
+                        start='2027-05-02T08:00:00+02:00', end='2027-05-02T12:00:00+02:00', people=[person])['workspace']
     h.publish(requested)
 
     route = '/api/fairness/goals'
@@ -514,10 +514,12 @@ def big_department(h):
                                            'category_id': seed['category'] if k % 4 else seed['trainee_category']} for k, p in enumerate(people)])
         db.execute(insert(m.Eligibility), [{'person_id': p, 'department_id': seed['department_id'],
             'service_id': seed['services'][0], 'starts_on': date(2020, 1, 1)} for p in people])
+        dept_id = seed['department_id']
+        is_sqlite = db.get_bind().dialect.name == 'sqlite'
         ledger = []
         for k in range(12):
             first, last = months[k], months[k + 1]
-            w = m.Workspace(department_id=seed['department_id'], name=f'Rota {first:%b %Y}', starts_on=first, ends_on=last, status='draft',
+            w = m.Workspace(department_id=dept_id, name=f'Rota {first:%b %Y}', starts_on=first, ends_on=last, status='draft',
                             created_by=coordinator, last_edited_by=coordinator)
             db.add(w)
             db.flush()
@@ -525,8 +527,9 @@ def big_department(h):
             pub_id = str(uuid.uuid4())
             day = first
             while day < last:
+                bucket = day.isoformat() if is_sqlite else day
                 for n, p in enumerate(people):
-                    ledger.append({'publication_id': pub_id, 'person_id': p, 'metric_key': f.AVAILABLE, 'bucket': day, 'value': 1.0})
+                    ledger.append((dept_id, pub_id, p, None, f.AVAILABLE, bucket, 1.0, None))
                     if rng.random() < 0.4:
                         start = f'{day.isoformat()}T05:00:00+00:00'
                         end = f'{day.isoformat()}T13:00:00+00:00'
@@ -537,14 +540,13 @@ def big_department(h):
                         # As the ledger writes them: each measure plain and per duty type, clinic and place.
                         for key, value in (('duties', 1.0), ('hours', 8.0), ('days_worked', 1.0)):
                             for suffix in ('', '|type:' + seed['type'], '|service:' + seed['services'][0], '|location:' + place):
-                                ledger.append({'publication_id': pub_id, 'person_id': p, 'metric_key': key + suffix, 'bucket': day, 'value': value})
+                                ledger.append((dept_id, pub_id, p, None, key + suffix, bucket, value, None))
                         if n < 30:
-                            ledger.append({'publication_id': pub_id, 'person_id': p, 'other_person_id': people[n + 1], 'metric_key': 'pair',
-                                           'bucket': day, 'value': 1.0})
+                            ledger.append((dept_id, pub_id, p, people[n + 1], 'pair', bucket, 1.0, None))
                 day += timedelta(days=1)
-            db.add(m.Publication(id=pub_id, department_id=seed['department_id'], workspace_id=w.id, sequence=k + 1, starts_on=first, ends_on=last,
+            db.add(m.Publication(id=pub_id, department_id=dept_id, workspace_id=w.id, sequence=k + 1, starts_on=first, ends_on=last,
                                  current=True, published_by=coordinator, fingerprint='0' * 64, validation={'score': score, 'contracts': {'block_quota': METRIC_VERSION, 'programmes': 'programmes-v1'}},
-                                 snapshot={'timezone': 'Asia/Riyadh', 'shifts': shifts, 'services': {seed['services'][0]: {'name': 'Continuity clinic'}},
+                                 snapshot={'timezone': 'Etc/GMT-2', 'shifts': shifts, 'services': {seed['services'][0]: {'name': 'Continuity clinic'}},
                                            'locations': {seed['locations'][0]: {'name': 'North consulting room'}, seed['locations'][1]: {'name': 'South consulting room'}}}))
             if k == 11:
                 # Current goal audiences need the latest published rota's actual sessions and qualification facts.
@@ -558,8 +560,23 @@ def big_department(h):
                     'start': aware(p['start']), 'end': aware(p['end'])} for shift in shifts for p in shift['participants']])
             w.status = 'published'
             db.flush()
-        for chunk in (ledger[k:k + 20000] for k in range(0, len(ledger), 20000)):
-            db.execute(insert(m.FairnessLedger), [{'department_id': seed['department_id'], 'other_person_id': None, 'expected': None, **r} for r in chunk])
+        raw_conn = db.connection().connection.driver_connection
+        cur = raw_conn.cursor()
+        try:
+            if is_sqlite:
+                cur.executemany(
+                    'INSERT INTO fairness_ledger (department_id, publication_id, person_id, other_person_id, metric_key, bucket, value, expected) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                    ledger,
+                )
+            else:
+                with cur.copy(
+                    'COPY fairness_ledger (department_id, publication_id, person_id, other_person_id, metric_key, bucket, value, expected) FROM STDIN'
+                ) as copy:
+                    for row in ledger:
+                        copy.write_row(row)
+        finally:
+            cur.close()
     return people, len(ledger)
 
 

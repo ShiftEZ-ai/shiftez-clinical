@@ -1,9 +1,15 @@
 """Durable async fill-options jobs retain checked pages and fingerprint-bound assignment."""
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from packages.contracts import schemas as s
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.worker import main as worker
 from apps.worker.main import process_one
 from apps.api.services import staffing
 from tests.conftest import TEST_PASSWORD
@@ -47,6 +53,7 @@ def test_async_fill_options_finishes_with_exact_envelope_and_status_fallback(h):
     status = h.get('coordinator', '/api/jobs/' + queued['job']['id'] + '/status')['job']
     assert status['result']['provisional_page'] is False
     assert status['result']['source_fingerprint'] == result['source_fingerprint']
+    assert not (status.get('progress') or {}).get('result')
 
 
 def test_async_fill_options_cancellation_uses_generic_job_cancel(h):
@@ -123,10 +130,118 @@ def test_async_fill_options_fails_closed_when_revision_changes(h):
     workspace = h.shift(h.workspace('Async fill options stale'), people=[])['workspace']
     shift = h.detail(workspace)['shifts'][0]
     queued = enqueue(h, workspace, shift['id'])
-    h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+    h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
     assert process_one(h.app.state.engine)
     detail = h.get('coordinator', '/api/jobs/' + queued['job']['id'])['job']
     assert detail['status'] == 'failed' and detail['error_code'] == 'STALE_INPUTS'
+
+
+def test_async_fill_options_rechecks_inputs_changed_during_evaluation(h, monkeypatch):
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    shift, = h.detail(workspace)['shifts']
+    queued = enqueue(h, workspace, shift['id'])['job']
+    fill = staffing.fill_options
+
+    def add_absence(*args, **kwargs):
+        result = fill(*args, **kwargs)
+        h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0],
+                  'start': shift['start'], 'end': shift['end'], 'kind': 'actual_absence',
+                  'private_reason': 'Synthetic absence'})
+        return result
+
+    monkeypatch.setattr(staffing, 'fill_options', add_absence)
+    assert process_one(h.app.state.engine, kinds=worker.INTERACTIVE_KINDS)
+    detail = h.get('coordinator', f"/api/jobs/{queued['id']}/status")['job']
+    assert detail['status'] == 'failed' and detail['error_code'] == 'STALE_INPUTS'
+    assert detail.get('result') is None and not (detail.get('progress') or {}).get('result')
+
+
+def test_replace_publishes_checked_rows_while_evaluation_is_still_running(h, monkeypatch):
+    workspace = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
+    shift, = h.detail(workspace)['shifts']
+    request = {'replace_assignment_id': shift['participants'][0]['id']}
+    queued = enqueue(h, workspace, shift['id'], **request)['job']
+    committed, release = Event(), Event()
+    evaluate, renew = staffing.fill_options, worker.heartbeat_job
+
+    def hold_first_page(db, actor, value, *, progress, **kwargs):
+        def publish(page):
+            first = not committed.is_set()
+            progress(page)
+            if first:
+                assert release.wait(15)
+        return evaluate(db, actor, value, progress=publish, **kwargs)
+
+    def observe_commit(db, claim, progress):
+        alive = renew(db, claim, progress)
+        if alive and progress.get('result') and not committed.is_set():
+            event.listen(db, 'after_commit', lambda _: committed.set(), once=True)
+        return alive
+
+    # The first page must have its own wake-up even when the next lease tick is far away.
+    monkeypatch.setattr(worker, 'JOB_HEARTBEAT_SECONDS', 60)
+    monkeypatch.setattr(worker, 'heartbeat_job', observe_commit)
+    monkeypatch.setattr(staffing, 'fill_options', hold_first_page)
+    path = f"/api/jobs/{queued['id']}/status"
+    with ThreadPoolExecutor(max_workers=1) as background:
+        running = background.submit(process_one, h.app.state.engine, kinds=worker.INTERACTIVE_KINDS)
+        try:
+            assert committed.wait(10), 'Checked rows were held until the lease tick'
+            status = h.get('coordinator', path)['job']
+            assert status['status'] == 'running'
+            page = status['progress']['result']
+            assert page['provisional_page'] and any(r['status'] != 'blocked' for r in page['candidates'])
+            assert len(page['candidates']) < status['progress']['total']
+        finally:
+            release.set()
+        assert running.result(timeout=10)
+    final = h.get('coordinator', path)['job']['result']
+    assert not final['provisional_page']
+    assert page['source_fingerprint'] == final['source_fingerprint']
+    assert all(row in final['candidates'] for row in page['candidates'])
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_replace_reuses_current_projection_and_runs_alongside_proof(h, monkeypatch):
+    from apps.api.snapshots import fingerprints
+
+    workspace = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
+    shift, = h.detail(workspace)['shifts']
+    with transaction(h.app.state.engine) as db:
+        draft = db.get(m.Workspace, workspace['id'])
+        fingerprints(db, [draft], checks={draft.id: {}}, reload=False)
+    snapshots, notifications = [], []
+    snapshot, signal = staffing.domain_snapshot, worker.live.signal
+
+    def counted(*args, **kwargs):
+        snapshots.append(True)
+        return snapshot(*args, **kwargs)
+
+    def signalled(db, topic, **kwargs):
+        notifications.append((kwargs.get('scope'), kwargs.get('id')))
+        return signal(db, topic, **kwargs)
+
+    monkeypatch.setattr(staffing, 'domain_snapshot', counted)
+    monkeypatch.setattr(worker.live, 'signal', signalled)
+    queued = enqueue(h, workspace, shift['id'], replace_assignment_id=shift['participants'][0]['id'])['job']
+    assert ('jobs', queued['id']) in notifications  # wake the idle worker on committed admission
+    assert snapshots == []
+    with transaction(h.app.state.engine, write=True) as db:
+        fill = db.get(m.Job, queued['id'])
+        proof = m.Job(kind='catalogue_proof', department_id=fill.department_id, workspace_id=fill.workspace_id,
+                      requested_by=fill.requested_by, input_fingerprint=fill.input_fingerprint, input_snapshot={},
+                      status='running', started_at=m.now(), heartbeat_at=m.now(), attempts=1)
+        db.add(proof)
+        db.flush()
+        proof_id = proof.id
+
+    assert process_one(h.app.state.engine, kinds=worker.INTERACTIVE_KINDS)
+    job = h.get('coordinator', f"/api/jobs/{queued['id']}/status")['job']
+    assert job['status'] == 'succeeded' and job['result']['candidates']
+    # PostgreSQL proves the repeatable read is current; SQLite refreshes at finish.
+    assert len(snapshots) == (1 if h.app.state.engine.dialect.name == 'postgresql' else 2)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Job, proof_id).status == 'running'
 
 
 def test_async_fill_options_fingerprint_is_accepted_by_assign(h):
@@ -171,8 +286,8 @@ def test_fill_options_reports_first_page_and_honours_generic_cancellation(monkey
     workspace = SimpleNamespace(**data['workspace'], status='draft', revision=1)
     db = SimpleNamespace(scalar=lambda *args: None)
     actor = SimpleNamespace(department_id=workspace.department_id, permits=lambda *roles: True)
-    monkeypatch.setattr(staffing, 'scoped', lambda *args: workspace)
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args: data)
+    monkeypatch.setattr(staffing, 'scoped', lambda *args, **kwargs: workspace)
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args, **kwargs: data)
     stamp = s.ASSIGNMENT_STAMP_PREFIX + 'a' * 64
     monkeypatch.setattr(staffing, 'assignment_stamp', lambda *args: stamp)
     from apps.api.services import published_changes
@@ -182,6 +297,7 @@ def test_fill_options_reports_first_page_and_honours_generic_cancellation(monkey
         staffing.fill_options(db, actor, s.FillOptionsInput(
             workspace_id=workspace.id, expected_revision=workspace.revision, shift_id=data['shifts'][0]['id']),
             progress=pages.append, cancelled=lambda: bool(pages))
-    assert pages and pages[0]['evaluated_count'] == 20 and pages[0]['total'] == 148
-    assert len(pages[0]['candidates']) == 20 and pages[0]['provisional_page'] is True
+    assert pages and pages[0]['evaluated_count'] < 20 and pages[0]['total'] == 148
+    assert len(pages[0]['candidates']) == pages[0]['evaluated_count'] and pages[0]['provisional_page'] is True
+    assert any(row['status'] != 'blocked' for row in pages[0]['candidates'])
     assert pages[0]['assignment_stamp'] == stamp

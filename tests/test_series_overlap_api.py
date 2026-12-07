@@ -23,7 +23,7 @@ MONDAYS = {'2026-10-05', '2026-10-12', '2026-10-19', '2026-10-26'}
 def candidate(h, name='Synthetic recurring clinic', weekday=0, service=0):
     return s.SeriesInput(name=name, starts_on='2026-10-01', ends_on='2026-11-01',
         assignment_type_id=h.seed['type'], location_id=h.seed['locations'][0], definition={
-            'anchor': '2026-10-04', 'days': [{'weekday': weekday, 'start_time': '08:00', 'end_time': '12:00'}],
+            'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'days': [{'weekday': weekday, 'start_time': '08:00', 'end_time': '12:00'}],
             'service_ids': [h.seed['services'][service]], 'default_person_ids': [h.seed['people'][0]],
             'usual_assignees_fixed': True}).model_dump(mode='json')
 
@@ -57,7 +57,7 @@ def apply_action(h, action, role='admin', status=200):
 
 def absence(h, day='2026-10-12', kind='recorded_leave'):
     return h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': kind,
-        'start': day + 'T08:00:00+03:00', 'end': day + 'T12:00:00+03:00', 'private_reason': PRIVATE})['record']
+        'start': day + 'T08:00:00+02:00', 'end': day + 'T12:00:00+02:00', 'private_reason': PRIVATE})['record']
 
 
 def state(h):
@@ -68,7 +68,7 @@ def state(h):
 
 def test_unsaved_and_saved_previews_list_every_series_oneoff_and_leave_without_writes(h):
     peer = reviewed(h, candidate(h, 'Synthetic peer clinic', service=1))
-    oneoff = h.shift(h.workspace(), '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['shift_id']
+    oneoff = h.shift(h.workspace(), '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['shift_id']
     leave = absence(h)
     before = state(h)
     result = preview(h, candidate(h))
@@ -137,7 +137,7 @@ def test_changed_conflicts_invalidate_a_create_acknowledgement(h):
 def test_preview_reads_compact_sessions_but_preserves_the_issued_duty_name(h, monkeypatch):
     from apps.api import snapshots
     from tests.test_resources_calendars import update
-    workspace = h.shift(h.workspace(), '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    workspace = h.shift(h.workspace(), '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
     session, = h.detail(workspace)['shifts']
     duty = next(row for row in h.get('admin', '/api/catalogues')['assignment_types'] if row['id'] == h.seed['type'])
     update(h, 'assignment_types', duty, name='Renamed current duty')
@@ -248,7 +248,7 @@ def test_saved_occurrence_actions_use_draft_cancel_and_do_not_recreate_cancelled
     source = reviewed(h, candidate(h, 'Synthetic materialised clinic'))
     workspace = materialise(h, source, h.workspace(start='2026-10-01', end='2026-11-01'))
     first = next(row for row in h.detail(workspace)['shifts'] if row['occurrence_on'] == '2026-10-05')
-    created = h.shift(workspace, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', service=1)
+    created = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', service=1)
     workspace = created['workspace']
     [conflict] = h.get('admin', '/api/series/' + source['id'] + '/preview')['conflicts']
     actions = {row['side']: row for row in conflict['cancel_actions']}

@@ -24,7 +24,7 @@ def decisions(result):
 
 def test_decision_comparison_ignores_explanations_but_keeps_every_constraint():
     finding = {'code': 'COVERAGE_GAP', 'severity': 'error', 'shift_id': 's', 'person_id': None,
-               'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'rule_id': None,
+               'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'rule_id': None,
                'detail': {'required': 2, 'available': 1, 'derived_findings': [
                    {'code': 'CAPABILITY_GAP', 'severity': 'error', 'detail': {'required': 1, 'available': 0}}]}}
     plain = {'findings': [finding], 'quota_report': {'rows': [{'person_id': 'p', 'actual': 1, 'amount': 2}]}}
@@ -45,7 +45,7 @@ def test_pooled_cover_keeps_unchanged_primary_on_staggered_peer_recheck(h):
              {'service_ids': h.seed['services'][:2]})
     w = h.workspace()
     for start, end, service in ((8, 10, 0), (9, 12, 1), (11, 13, 0)):
-        w = h.shift(w, f'2026-10-04T{start:02}:00:00+03:00', f'2026-10-04T{end:02}:00:00+03:00',
+        w = h.shift(w, f'2026-10-04T{start:02}:00:00+02:00', f'2026-10-04T{end:02}:00:00+02:00',
                     people=[], service=service)['workspace']
     source = h.snapshot(w)
     shifts = sorted(source['shifts'], key=lambda shift: shift['start'])
@@ -70,7 +70,7 @@ def test_own_duty_precheck_keeps_limits_without_department_reports(h, monkeypatc
     pid = h.seed['people'][0]
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {'person_id': pid})
     w = h.shift(h.workspace(), people=[pid])['workspace']
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     if catalogue_v2:
         with transaction(h.app.state.engine) as db:
@@ -108,9 +108,9 @@ def test_own_duty_precheck_and_recheck_use_their_own_allocation_order_context(h,
         'definition': {'requirements': [{'minimum': 0, 'target': 1, 'maximum': 1}]},
     })['record']['id']
     workspace = h.workspace(start='2027-01-04', end='2027-01-08')
-    first = h.shift(workspace, '2027-01-04T08:00:00+03:00', '2027-01-04T12:00:00+03:00',
+    first = h.shift(workspace, '2027-01-04T08:00:00+02:00', '2027-01-04T12:00:00+02:00',
                     people=[], typ=duty)
-    later = h.shift(first['workspace'], '2027-01-05T08:00:00+03:00', '2027-01-05T12:00:00+03:00',
+    later = h.shift(first['workspace'], '2027-01-05T08:00:00+02:00', '2027-01-05T12:00:00+02:00',
                     people=[], typ=duty)
     proposal = propose(h, 'allocation_order', [
         {'id': str(uuid4()), 'weekdays': [weekday], 'starts_on': '2027-01-01',

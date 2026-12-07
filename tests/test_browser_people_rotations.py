@@ -39,9 +39,9 @@ def placed(all_roles):
     h.command('programme_lead', 'rotation.plan', {'cohort_id': cohort['id'], 'person_ids': [person], 'starts_on': begins.isoformat(),
                                                   'blocks': [{'rotation_type_id': kind['id'], 'length': 3, 'unit': 'months'}], 'reason': REASON})
     w = h.workspace('Fictional rotations layer rota', first.isoformat(), (first + timedelta(days=7)).isoformat())
-    w = h.shift(w, f'{day}T13:00:00+03:00', f'{day}T17:00:00+03:00', people=[person])['workspace']
-    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'protected_time', 'start': f'{day}T08:00:00+03:00',
-                                                     'end': f'{day}T12:00:00+03:00', 'private_reason': 'Fictional study morning'})
+    w = h.shift(w, f'{day}T13:00:00+02:00', f'{day}T17:00:00+02:00', people=[person])['workspace']
+    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'protected_time', 'start': f'{day}T08:00:00+02:00',
+                                                     'end': f'{day}T12:00:00+02:00', 'private_reason': 'Fictional study morning'})
     return checked(h, w), person, day.isoformat(), other.isoformat()
 
 

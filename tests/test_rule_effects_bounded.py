@@ -19,12 +19,12 @@ def test_unsaved_workload_effect_matches_full_check(h, monkeypatch, current_chec
     from packages.domain.rule_effects import observed_effect
     from packages.domain.validation import evaluate
 
-    monkeypatch.setattr(m, 'clock_now', lambda: datetime(2026, 10, 4, 5, tzinfo=timezone.utc))
+    monkeypatch.setattr(m, 'clock_now', lambda: datetime(2026, 10, 4, 6, tzinfo=timezone.utc))
     target, outside = h.seed['people'][:2]
     draft = h.workspace('Line effect draft')
     for day, person in ((4, target), (5, target), (6, outside), (7, outside)):
-        draft = h.shift(draft, f'2026-10-0{day}T08:00:00+03:00',
-                        f'2026-10-0{day}T12:00:00+03:00', people=[person])['workspace']
+        draft = h.shift(draft, f'2026-10-0{day}T08:00:00+02:00',
+                        f'2026-10-0{day}T12:00:00+02:00', people=[person])['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Workspace, draft['id'])
         revalidate(db, row, mandatory_rules=False)
@@ -68,6 +68,59 @@ def test_unsaved_workload_effect_matches_full_check(h, monkeypatch, current_chec
     assert response.json() == {'effects': {line_id: [{'workspace_id': draft['id'], 'name': draft['name'],
         'effect': {key: effect[key] for key in ('status', 'clears', 'adds', 'effect')}}]}}
     assert len(response.content) < 350
+
+
+def test_first_quota_line_effect_counts_publication_days_without_sessions(h, monkeypatch):
+    from apps.api.services import rule_effects
+    from packages.domain.rule_effects import observed_effect
+    from packages.domain.validation import evaluate
+
+    monkeypatch.setattr(m, 'clock_now', lambda: datetime(2026, 9, 1, 6, tzinfo=timezone.utc))
+    # The published duty is outside the draft's padded snapshot window, but some published days are inside it.
+    earlier = h.workspace('Earlier publication', '2026-09-01', '2026-10-08')
+    h.publish(h.shift(earlier, '2026-09-01T08:00:00+02:00', '2026-09-01T12:00:00+02:00')['workspace'])
+    draft = h.workspace('Quota preview draft', '2026-10-08', '2026-10-15')
+    draft = h.shift(draft, '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00')['workspace']
+
+    trials = []
+    build_trial = rule_effects.line_trial_snapshot
+
+    def capture_trial(before, workspace, policy, *args, **kwargs):
+        frozen = deepcopy(before)
+        after = build_trial(before, workspace, policy, *args, **kwargs)
+        trials.append((before, frozen, after, policy))
+        return after
+
+    monkeypatch.setattr(rule_effects, 'line_trial_snapshot', capture_trial)
+    line_id = m.uid()
+    response = h.client('coordinator').post('/api/rules/catalogue/workload_limit/effect', json={
+        'catalogue_version': 2, 'line': {'id': line_id, 'measure': 'duties',
+            'period': {'kind': 'block', 'starts_on': '2026-10-01', 'ends_on': '2026-10-22'},
+            'who': {'conditions': [{'field': 'person_ids', 'values': [h.seed['people'][0]]}]},
+            'settings': {'block_quota': {'proration_basis': 'countable_session_days'}},
+            'numbers': {'min': {'value': 3, 'level': 'mandatory'}}}})
+    assert response.status_code == 200, response.text
+    [(before, frozen, trial, policy)] = trials
+    assert trial is not None
+    assert before == frozen and 'quota_context' not in before
+    assert [shift['id'] for shift in before['shifts']] == before['focus_ids']
+
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, draft['id'])
+        full = snapshots.domain_snapshot(db, workspace, mandatory_rules=False, policy_overrides=[policy],
+                                         include_manifest=False)
+    assert full['quota_context']['planned_publication_intervals'] == [('2026-09-01', '2026-10-08')]
+    checked = evaluate(full)
+    assert checked['quota_report']['complete']
+    [quota] = checked['quota_report']['rows']
+    assert (quota['actual'], quota['amount'], quota['severity']) == (1, 2, 'mandatory')
+    assert quota['proration']['planned_days'] == 14
+    expected = observed_effect(evaluate(before), checked)
+    [shown] = response.json()['effects'][line_id]
+    assert shown['workspace_id'] == draft['id']
+    assert expected['mandatory']['adds'] == 1
+    assert shown['effect'] == {key: expected[key] for key in ('status', 'clears', 'adds', 'effect')}
+    assert evaluate(trial)['quota_report'] == checked['quota_report']
 
 
 def _add_drafts(h, count, *, offset=0):
@@ -172,10 +225,10 @@ def test_review_live_currency_revision_marks_receipt_not_checked(h):
 def test_review_skips_drafts_outside_rule_reach(h):
     policy = h.policy({'kind': 'minimum_cover', 'minimum': 1},
                       scope={'service_ids': [h.seed['services'][0]]})
-    reached = h.shift(h.workspace('Reached draft'), '2026-10-04T08:00:00+03:00',
-                      '2026-10-04T12:00:00+03:00', people=[], service=0)['workspace']
-    outside = h.shift(h.workspace('Outside draft'), '2026-10-04T08:00:00+03:00',
-                      '2026-10-04T12:00:00+03:00', people=[], service=1)['workspace']
+    reached = h.shift(h.workspace('Reached draft'), '2026-10-04T08:00:00+02:00',
+                      '2026-10-04T12:00:00+02:00', people=[], service=0)['workspace']
+    outside = h.shift(h.workspace('Outside draft'), '2026-10-04T08:00:00+02:00',
+                      '2026-10-04T12:00:00+02:00', people=[], service=1)['workspace']
     review = h.get('approver', f"/api/policies/{policy['id']}/review")
     assert [row['workspace_id'] for row in review['effect']] == [reached['id']]
     assert outside['id'] not in {row['workspace_id'] for row in review['effect']}

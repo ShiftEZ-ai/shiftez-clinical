@@ -26,7 +26,7 @@ def unnamed_controls(page):
 
 def test_every_control_on_key_pages_has_an_accessible_name(browser, live_server, h):
     w = h.shift(h.workspace('Named controls'), people=h.seed['people'][:2])['workspace']
-    h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])
+    h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])
     pages = {'admin': ['overview', 'people', 'configuration', 'access'], 'coordinator': ['planner', 'calendar', 'availability', 'rules'], 'staff': ['published', 'swaps']}
     for role, views in pages.items():
         for viewport in ({'width': 1440, 'height': 900}, {'width': 390, 'height': 844}):
@@ -515,7 +515,7 @@ def test_phone_schedule_legend_overflow_has_a_44px_target_on_one_line(browser, l
     for day in range(4, 8):
         duty = h.configure('assignment_types', {'name': f'Fictional duty {day} with a long title',
                                                 'starts_on': '2020-01-01', 'definition': {}})['record']['id']
-        w = h.shift(w, f'2026-10-0{day}T08:00:00+03:00', f'2026-10-0{day}T12:00:00+03:00',
+        w = h.shift(w, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00',
                     people=[], typ=duty)['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', PHONE, has_touch=True)
     try:
@@ -713,6 +713,298 @@ def test_focus_not_obscured_by_sticky_bars(browser, live_server, h):
           foot: document.querySelector('.app-footer').getBoundingClientRect().top,
           top: document.querySelector('.topbar').getBoundingClientRect().bottom})""")
         assert place['b']['bottom'] <= place['foot'] and place['b']['top'] >= place['top'], place
+    finally:
+        context.close()
+
+
+FOCUS_CLEAR = """([scrollerSel, headSel, footSel]) => {
+  const scroller = document.querySelector(scrollerSel);
+  const active = document.activeElement;
+  if (!scroller || !active) return {missing: true};
+  const head = headSel ? scroller.querySelector(headSel) : null;
+  const foot = footSel ? scroller.querySelector(footSel) : null;
+  return {
+    inside: scroller.contains(active),
+    inHead: !!(head && head.contains(active)),
+    inFoot: !!(foot && foot.contains(active)),
+    isPanel: active.getAttribute('role') === 'tabpanel',
+    scrollTop: scroller.scrollTop,
+    maxScroll: scroller.scrollHeight - scroller.clientHeight,
+    scroller: scroller.getBoundingClientRect().toJSON(),
+    focused: active.getBoundingClientRect().toJSON(),
+    head: head ? head.getBoundingClientRect().toJSON() : null,
+    foot: foot ? foot.getBoundingClientRect().toJSON() : null,
+    tag: active.tagName.toLowerCase(),
+    label: (active.getAttribute('aria-label') || active.textContent || active.name || active.id || '').trim().slice(0, 40),
+  };
+}"""
+
+
+def _walk_focus_clear(page, scroller_sel, *, head_sel=None, foot_sel=None, key='Tab', max_steps=60):
+    """Press Tab or Shift+Tab across scrollable content inside scroller_sel and assert every newly focused control stays
+    completely clear of sticky header and footer bars while the container actually scrolls in that direction."""
+    start = page.evaluate(FOCUS_CLEAR, [scroller_sel, head_sel, foot_sel])
+    assert not start.get('missing') and start['maxScroll'] > 40, start
+    start_top = start['scrollTop']
+    moved = False
+    checked = 0
+    for _ in range(max_steps):
+        page.keyboard.press(key)
+        state = page.evaluate(FOCUS_CLEAR, [scroller_sel, head_sel, foot_sel])
+        if not state['inside'] or state['inHead'] or state['inFoot'] or state['isPanel']:
+            break
+        checked += 1
+        if key in ('Tab', 'ArrowDown') and state['scrollTop'] > start_top + 1:
+            moved = True
+        elif key in ('Shift+Tab', 'ArrowUp') and state['scrollTop'] < start_top - 1:
+            moved = True
+        focused = state['focused']
+        if state['head']:
+            assert focused['top'] >= state['head']['bottom'], f'{key} obscured by {head_sel}: {state}'
+        if state['foot']:
+            assert focused['bottom'] <= state['foot']['top'], f'{key} obscured by {foot_sel}: {state}'
+        if moved:
+            # Keep checking a few more controls after scroll starts to catch both edges.
+            if (key in ('Tab', 'ArrowDown') and state['scrollTop'] >= state['maxScroll'] - 1) or (key in ('Shift+Tab', 'ArrowUp') and state['scrollTop'] <= 1):
+                break
+    assert checked > 0 and moved, f'{key} did not scroll {scroller_sel}: start={start}, checked={checked}'
+
+
+def _place_behind_sticky(page, scroller_sel, item_sel, sticky_sel, edge):
+    """Scroll scroller_sel so item_sel sits inside the scrollport but hidden behind sticky_sel ('top' or 'bottom'),
+    the exact state produced by partial user scrolling where Tab / Shift+Tab must reveal the control."""
+    placed = page.evaluate("""([scrollerSel, itemSel, stickySel, edge]) => {
+      const s = document.querySelector(scrollerSel);
+      const item = s.querySelector(itemSel);
+      const bar = s.querySelector(stickySel);
+      const sr = s.getBoundingClientRect(), ir = item.getBoundingClientRect(), br = bar.getBoundingClientRect();
+      if (edge === 'top') {
+        // Place the item's top inside the scrollport (clear of the top edge so focus outline isn't clipped)
+        // yet behind the sticky header (ir.top < bar.bottom).
+        s.scrollTop += (ir.top - sr.top) - 10;
+      } else {
+        // Place the item's bottom inside the scrollport yet behind the sticky footer (ir.bottom > bar.top).
+        s.scrollTop += (ir.bottom - sr.bottom) + 10;
+      }
+      const after = item.getBoundingClientRect(), barAfter = bar.getBoundingClientRect();
+      return {scrollTop: s.scrollTop, item: after.toJSON(), bar: barAfter.toJSON(), scroller: s.getBoundingClientRect().toJSON()};
+    }""", [scroller_sel, item_sel, sticky_sel, edge])
+    if edge == 'top':
+        assert placed['item']['top'] < placed['bar']['bottom'], placed
+    else:
+        assert placed['item']['bottom'] > placed['bar']['top'], placed
+    return placed
+
+
+def test_focus_not_obscured_in_scrolled_table_popover_and_dock_body(browser, live_server, h):
+    """WCAG 2.2 SC 2.4.11: Tab and Shift+Tab inside a scrolled .table-scroll, a scrolled .popover with sticky head and
+    foot, and a scrolled .dock-body with sticky tabs and footers keep the focused control clear of sticky bars."""
+    from .test_browser import open_rota, pick_view
+    from .test_browser_requests import day, leave
+
+    for n in range(1, 16):
+        h.configure('people', {'display_name': f'Synthetic scroll person {n:02d}'})
+    w = h.shift(h.workspace('Dock focus scroll'), people=h.seed['people'][:1])['workspace']
+    leave(h, on=day(3))
+
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 460})
+    try:
+        # 1a. Scrolled .table-scroll (.dt-table): sticky thead th must not obscure focus on ArrowUp/ArrowDown or Shift+Tab.
+        navigate(page, 'people')
+        table_scroll = page.locator('#main .dt-body > .table-scroll')
+        expect(table_scroll.locator('tbody tr[data-row]').nth(15)).to_be_visible()
+        table_scroll.evaluate('s => { s.scrollTop = 0; }')
+        table_scroll.locator('tbody tr[data-row] .bulk-check').first.focus()
+        _walk_focus_clear(page, '#main .dt-body > .table-scroll', head_sel='thead th', key='ArrowDown', max_steps=40)
+        # Position row 4 right behind sticky thead th, focus row 5 without scrolling, and ArrowUp into row 4.
+        _place_behind_sticky(page, '#main .dt-body > .table-scroll', 'tbody tr[data-row]:nth-of-type(4) .bulk-check', 'thead th', 'top')
+        table_scroll.locator('tbody tr[data-row]:nth-of-type(5) .bulk-check').evaluate('n => n.focus({preventScroll: true})')
+        page.keyboard.press('ArrowUp')
+        state = page.evaluate(FOCUS_CLEAR, ['#main .dt-body > .table-scroll', 'thead th', None])
+        assert state['inside'] and not state['inHead'], state
+        assert state['focused']['top'] >= state['head']['bottom'], f'ArrowUp obscured by thead th: {state}'
+
+        # 1b. Plain scrolled .table-scroll: Tab and Shift+Tab across focusable rows clear sticky thead th.
+        page.evaluate("""() => {
+          const wrap = document.createElement('div');
+          wrap.id = 'probe-plain-table'; wrap.className = 'table-scroll';
+          wrap.style.setProperty('max-height', '220px');
+          const rows = Array.from({length: 14}, (_, i) => `<tr><td><button type="button" class="link-button" data-idx="${i}">Row ${i + 1}</button></td></tr>`).join('');
+          wrap.innerHTML = `<table><thead><tr><th>Name</th></tr></thead><tbody>${rows}</tbody></table>`;
+          document.querySelector('#main').prepend(wrap);
+        }""")
+        plain = page.locator('#probe-plain-table')
+        plain.evaluate('s => { s.scrollTop = 0; }')
+        plain.locator('tbody button').first.focus()
+        _walk_focus_clear(page, '#probe-plain-table', head_sel='thead th', key='Tab')
+        _place_behind_sticky(page, '#probe-plain-table', 'tbody button[data-idx="4"]', 'thead th', 'top')
+        plain.locator('tbody button[data-idx="5"]').evaluate('n => n.focus({preventScroll: true})')
+        page.keyboard.press('Shift+Tab')
+        state = page.evaluate(FOCUS_CLEAR, ['#probe-plain-table', 'thead th', None])
+        assert state['inside'] and not state['inHead'], state
+        assert state['focused']['top'] >= state['head']['bottom'], f'Shift+Tab obscured by thead th: {state}'
+        plain.evaluate('n => n.remove()')
+
+        # 2a. Scrolled .popover with sticky .popover-head and .popover-foot.
+        page.set_viewport_size({'width': 1440, 'height': 360})
+        page.evaluate("""async () => {
+          const {el, button, popover} = await window.importBundle('dom.js');
+          const trigger = button('Open sticky popover', () => popover(trigger, panel => {
+            panel.classList.add('probe-sticky-pop');
+            panel.append(
+              el('div', {class: 'popover-head'}, el('div', {}, el('strong', {}, 'Popover heading'), el('small', {}, 'Subtitle'))),
+              el('div', {class: 'popover-section'}, ...Array.from({length: 14}, (_, i) =>
+                el('button', {type: 'button', class: 'menu-item', 'data-idx': String(i)}, `Option ${i + 1}`))),
+              el('div', {class: 'popover-foot'}, el('button', {type: 'button', class: 'menu-item'}, 'Footer action')),
+            );
+          }, {label: 'Sticky popover'}));
+          trigger.id = 'probe-pop-trigger';
+          document.querySelector('#main').prepend(trigger);
+        }""")
+        page.locator('#probe-pop-trigger').click()
+        pop = page.locator('.popover.probe-sticky-pop')
+        expect(pop).to_be_visible()
+        pop.evaluate('p => { p.scrollTop = 0; }')
+        pop.locator('.popover-section button').first.focus()
+        _walk_focus_clear(page, '.popover.probe-sticky-pop', head_sel='.popover-head', foot_sel='.popover-foot', key='Tab')
+        pop.evaluate('p => { p.scrollTop = p.scrollHeight; }')
+        pop.locator('.popover-section button').last.focus()
+        _walk_focus_clear(page, '.popover.probe-sticky-pop', head_sel='.popover-head', foot_sel='.popover-foot', key='Shift+Tab')
+        page.keyboard.press('Escape')
+        expect(pop).to_have_count(0)
+
+        # 2b. Scrolled real Schedule View settings .popover.vs-pop with sticky .vs-name/.vs-back and .vs-foot.
+        open_rota(page, w['id'])
+        page.locator('#main .dt-tool[aria-label^="View settings"]').first.click()
+        vs = page.locator('.popover.vs-pop')
+        expect(vs).to_be_visible()
+        expect(vs.locator('.vs-name')).to_be_visible()
+        expect(vs.locator('.vs-foot')).to_be_visible()
+        vs.evaluate('p => { p.scrollTop = 0; }')
+        vs.locator('.vs-sec button:not(:disabled)').first.focus()
+        _walk_focus_clear(page, '.popover.vs-pop', head_sel='.vs-name', foot_sel='.vs-foot', key='Tab', max_steps=120)
+        vs.evaluate('p => { p.scrollTop = p.scrollHeight; }')
+        vs.locator('.vs-sec button:not(:disabled)').last.evaluate('n => n.focus({preventScroll: true})')
+        _walk_focus_clear(page, '.popover.vs-pop', head_sel='.vs-name', foot_sel='.vs-foot', key='Shift+Tab', max_steps=120)
+        vs.get_by_role('button', name='Properties').click()
+        expect(vs.locator('.vs-back')).to_be_visible()
+        expect(vs.locator('.vs-foot')).to_be_visible()
+        vs.evaluate('p => { p.scrollTop = 0; }')
+        vs.locator('.vs-sec button:not(:disabled)').first.focus()
+        _walk_focus_clear(page, '.popover.vs-pop', head_sel='.vs-back', foot_sel='.vs-foot', key='Tab', max_steps=120)
+        vs.evaluate('p => { p.scrollTop = p.scrollHeight; }')
+        vs.locator('.vs-sec button:not(:disabled)').last.evaluate('n => n.focus({preventScroll: true})')
+        _walk_focus_clear(page, '.popover.vs-pop', head_sel='.vs-back', foot_sel='.vs-foot', key='Shift+Tab', max_steps=120)
+        page.keyboard.press('Escape')
+        expect(vs).to_have_count(0)
+
+        # 2c. Scrolled .popover.dt-pop with sticky .dt-pop-foot.
+        page.evaluate("""async () => {
+          const {el, button, popover} = await window.importBundle('dom.js');
+          const trigger = button('Open dt popover', () => popover(trigger, panel => {
+            panel.classList.add('dt-pop', 'probe-dt-pop');
+            panel.append(
+              el('div', {class: 'dt-pop-list'}, ...Array.from({length: 14}, (_, i) =>
+                el('button', {type: 'button', class: 'menu-item', 'data-idx': String(i)}, `Filter ${i + 1}`))),
+              el('div', {class: 'dt-pop-foot'}, el('button', {type: 'button', class: 'button ghost small'}, 'Reset')),
+            );
+          }, {label: 'Table popover'}));
+          trigger.id = 'probe-dt-pop-trigger';
+          document.querySelector('#main').prepend(trigger);
+        }""")
+        page.locator('#probe-dt-pop-trigger').click()
+        dt_pop = page.locator('.popover.probe-dt-pop')
+        expect(dt_pop).to_be_visible()
+        dt_pop.evaluate('p => { p.scrollTop = 0; }')
+        dt_pop.locator('.dt-pop-list button').first.focus()
+        _walk_focus_clear(page, '.popover.probe-dt-pop', foot_sel='.dt-pop-foot', key='Tab')
+        page.keyboard.press('Escape')
+        expect(dt_pop).to_have_count(0)
+
+        # 3a. Scrolled .dock-body with sticky .sheet-tabs (top) and sticky .form-footer (bottom).
+        page.set_viewport_size({'width': 1440, 'height': 460})
+        pick_view(page, 'List')
+        page.locator('tr.dt-open td strong').first.click()
+        page.locator('.wk-panel').get_by_role('button', name='Edit session', exact=True).click()
+        editor = page.locator('.dock-panel')
+        expect(editor.locator('.sheet-tabs')).to_be_visible()
+        expect(editor.locator('.form-footer')).to_be_visible()
+        for _ in range(3):
+            editor.get_by_role('button', name='Add participant', exact=True).click()
+        dock_body = '.dock-panel .dock-body'
+        tab_panel = editor.locator('[role=tabpanel]:not([hidden])')
+        fields = tab_panel.locator('input:not([type=hidden]):not(:disabled), select:not(:disabled), button:not(:disabled)')
+        page.locator(dock_body).evaluate('b => { b.scrollTop = 0; }')
+        fields.first.focus()
+        _walk_focus_clear(page, dock_body, head_sel='.sheet-tabs', foot_sel='.form-footer', key='Tab', max_steps=120)
+        page.locator(dock_body).evaluate('b => { b.scrollTop = b.scrollHeight; }')
+        fields.last.evaluate('n => n.focus({preventScroll: true})')
+        _walk_focus_clear(page, dock_body, head_sel='.sheet-tabs', foot_sel='.form-footer', key='Shift+Tab', max_steps=120)
+        editor.get_by_role('button', name='Close panel').click()
+        if page.get_by_role('button', name='Discard changes').count():
+            page.get_by_role('button', name='Discard changes').click()
+        expect(editor).to_have_count(0)
+
+        # 3b. Scrolled .dock-body (.person-panel) with sticky .page-tabs (top).
+        navigate(page, 'people')
+        page.locator('#main tr[data-row] td strong').first.click()
+        person_panel = page.locator('.dock-panel.person-panel')
+        expect(person_panel.locator('.page-tabs')).to_be_visible()
+        expect(person_panel.locator('.loading')).to_have_count(0)
+        person_panel.locator('.dock-body').evaluate("""b => {
+          const panel = b.querySelector('[role=tabpanel]:not([hidden])');
+          for (let i = 0; i < 16; i++) {
+            const row = document.createElement('p');
+            const btn = document.createElement('button');
+            btn.type = 'button'; btn.className = 'button secondary probe-person-btn';
+            btn.dataset.idx = String(i);
+            btn.textContent = `Action ${i + 1}`;
+            row.append(btn);
+            panel.append(row);
+          }
+          b.scrollTop = b.scrollHeight;
+        }""")
+        person_panel.locator('.probe-person-btn').last.evaluate('n => n.focus({preventScroll: true})')
+        _walk_focus_clear(page, '.dock-panel.person-panel .dock-body', head_sel='.page-tabs', key='Shift+Tab')
+        _place_behind_sticky(page, '.dock-panel.person-panel .dock-body', '.probe-person-btn[data-idx="3"]', '.page-tabs', 'top')
+        person_panel.locator('.probe-person-btn[data-idx="4"]').evaluate('n => n.focus({preventScroll: true})')
+        page.keyboard.press('Shift+Tab')
+        state = page.evaluate(FOCUS_CLEAR, ['.dock-panel.person-panel .dock-body', '.page-tabs', None])
+        assert state['inside'] and not state['inHead'], state
+        assert state['focused']['top'] >= state['head']['bottom'], f'Shift+Tab obscured by .page-tabs: {state}'
+        person_panel.get_by_role('button', name='Close panel').click()
+        expect(person_panel).to_have_count(0)
+
+        # 3c. Scrolled .dock-body (.request-panel) with sticky .request-actions.request-foot (bottom).
+        navigate(page, 'requests')
+        page.locator('#main tr[data-row]').first.click()
+        req_panel = page.locator('.dock-panel.request-panel')
+        expect(req_panel.locator('.request-actions.request-foot')).to_be_visible()
+        expect(req_panel.locator('.request-history-wait')).to_have_count(0)
+        req_panel.locator('.dock-body').evaluate("""b => {
+          const foot = b.querySelector('.request-actions.request-foot');
+          const wrap = document.createElement('div');
+          wrap.className = 'probe-req-list';
+          for (let i = 0; i < 16; i++) {
+            const row = document.createElement('p');
+            const btn = document.createElement('button');
+            btn.type = 'button'; btn.className = 'button secondary probe-req-btn';
+            btn.dataset.idx = String(i);
+            btn.textContent = `Detail ${i + 1}`;
+            row.append(btn);
+            wrap.append(row);
+          }
+          foot.before(wrap);
+          b.scrollTop = 0;
+        }""")
+        req_panel.locator('.probe-req-btn').first.evaluate('n => n.focus({preventScroll: true})')
+        _walk_focus_clear(page, '.dock-panel.request-panel .dock-body', foot_sel='.request-actions.request-foot', key='Tab')
+        _place_behind_sticky(page, '.dock-panel.request-panel .dock-body', '.probe-req-btn[data-idx="8"]', '.request-actions.request-foot', 'bottom')
+        req_panel.locator('.probe-req-btn[data-idx="7"]').evaluate('n => n.focus({preventScroll: true})')
+        page.keyboard.press('Tab')
+        state = page.evaluate(FOCUS_CLEAR, ['.dock-panel.request-panel .dock-body', None, '.request-actions.request-foot'])
+        assert state['inside'] and not state['inFoot'], state
+        assert state['focused']['bottom'] <= state['foot']['top'], f'Tab obscured by .request-foot: {state}'
     finally:
         context.close()
 

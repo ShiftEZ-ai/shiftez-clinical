@@ -170,7 +170,7 @@ def test_published_feasibility_binds_current_pairing(request, backend):
             "trainee_category_ids": [h.seed["trainee_category"]],
             "capability_id": h.seed["supervisor_capability"], "trainees_per_supervisor": 1,
             "require_pairing": False}}})["record"]
-    start, end = "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"
+    start, end = "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"
     workspace = h.shift(h.workspace("Published current pairing"), start, end, typ=typ["id"], people=[
         {"person_id": supervisor, "start": start, "end": end, "participation": "supervisor", "fixed": True},
         {"person_id": trainee, "start": start, "end": end, "participation": "trainee", "fixed": True}])["workspace"]
@@ -233,8 +233,8 @@ def test_published_type_changes_emit_one_notice_per_changed_type(request, backen
     second = h.configure("assignment_types", {"name": "Second published duty", "starts_on": first["starts_on"],
         "definition": deepcopy(first["definition"])})["record"]
     w = h.workspace("Two changed duty types")
-    w = h.shift(w, "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00", typ=h.seed["type"])["workspace"]
-    w = h.shift(w, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", typ=second["id"])["workspace"]
+    w = h.shift(w, "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00", typ=h.seed["type"])["workspace"]
+    w = h.shift(w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", typ=second["id"])["workspace"]
     pub = h.publish(w)["publication_id"]
     change_type(h, "eligibility", h.seed["type"])
     change_type(h, "eligibility", second["id"])
@@ -269,8 +269,8 @@ def test_published_type_change_keeps_live_minimum_rest(request, backend):
     before = frozen(h, pub)
     change_type(h, "combined")
     h.command("coordinator", "availability.record", {"person_id": h.seed["people"][0],
-        "kind": "external_commitment", "start": "2026-10-04T00:00:00+03:00",
-        "end": "2026-10-04T06:00:00+03:00", "private_reason": "Synthetic external duty"})
+        "kind": "external_commitment", "start": "2026-10-04T00:00:00+02:00",
+        "end": "2026-10-04T06:00:00+02:00", "private_reason": "Synthetic external duty"})
     findings = h.get("coordinator", path)["evaluation"]["findings"]
     assert any(f["code"] == "MIN_REST" and f["severity"] == "error" and f["shift_id"] == ids[0]
                for f in findings)
@@ -295,7 +295,7 @@ def test_draft_type_labels_follow_catalogue_without_staling_the_check(request, b
              "definition": {"requirements": [{"minimum": 1}]}}
     typ = h.configure("assignment_types", value)["record"]
     earlier = h.workspace("Earlier rota", start="2026-09-27", end="2026-10-04")
-    issued = h.shift(earlier, "2026-10-01T08:00:00+03:00", "2026-10-01T12:00:00+03:00",
+    issued = h.shift(earlier, "2026-10-01T08:00:00+02:00", "2026-10-01T12:00:00+02:00",
                      typ=typ["id"])["workspace"]
     pub = h.publish(issued)["publication_id"]
     issued_evidence = frozen(h, pub)
@@ -557,14 +557,14 @@ def test_effective_definition_cache_preserves_postgres_outputs_and_run_inputs(pg
         'definition': {'requirements': []}})['record']['id']
     workspace = pg.workspace()
     for day in (4, 6):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         people = [{'person_id': supervisor, 'start': start, 'end': end,
                    'participation': 'supervisor', 'fixed': True},
                   {'person_id': trainee, 'start': start, 'end': end,
                    'participation': 'trainee', 'supervisor_person_id': supervisor}]
         workspace = pg.shift(workspace, typ=type_id, people=people, start=start, end=end)['workspace']
     workspace = pg.shift(workspace, typ=plain, people=[], location=1,
-                         start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+                         start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     if mode != 'draft':
         workspace = pg.publish(workspace)['workspace']
         # Tighten today's safety without changing the frozen issued type.

@@ -430,7 +430,7 @@ def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browse
     kind = next(t for t in h.get('admin', '/api/catalogues')['leave_types'] if t.get('counts_as_unavailable', True))
     reason = 'Synthetic leave note'
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-              'leave_type_id': kind['id'], 'start': '2026-10-04T14:00:00+03:00', 'end': '2026-10-04T20:00:00+03:00',
+              'leave_type_id': kind['id'], 'start': '2026-10-04T14:00:00+02:00', 'end': '2026-10-04T20:00:00+02:00',
               'private_reason': reason})
     context, page, dialog, preview = people_export(browser, live_server, 'coordinator')
     try:
@@ -525,7 +525,7 @@ def test_this_rota_is_its_own_days_read_in_pieces(browser, live_server, h):
     typ = clinic(h)
     w = h.workspace('Long rota', '2026-10-07', '2027-01-08')
     for day, person in (('2026-10-07', 0), ('2027-01-07', 1)):
-        w = h.shift(w, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=[h.seed['people'][person]], typ=typ)['workspace']
+        w = h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[h.seed['people'][person]], typ=typ)['workspace']
     h.lifecycle(w, 'validate')
     context, page = sign_in(browser, live_server, 'coordinator')
     reads = sessions_reads(page)
@@ -690,3 +690,702 @@ def test_a_phone_export_names_everyone_on_my_duties(browser, live_server, h):
             dialog.get_by_role('button', name='Cancel', exact=True).click()
         finally:
             context.close()
+
+
+def test_bundle_serializes_in_flight_preview_and_defers_late_presets(browser, live_server, h):
+    # Scenario (a) + late preset read: a set change during an in-flight preview draw before Save never lets
+    # the preview overlap the bundle draws, and a late saved-preset read landing mid-save never rebuilds the form.
+    typ = clinic(h)
+    a, b, _ = h.seed['people']
+    w = h.workspace('Two week export', '2026-10-04', '2026-10-18')
+    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[a], typ=typ)['workspace']
+    w = h.shift(w, '2026-10-12T08:00:00+03:00', '2026-10-12T12:00:00+03:00', people=[b], typ=typ)['workspace']
+    h.publish(w)
+    preset_view = h.command('coordinator', 'table_view.create', {'table_key': 'schedule_print', 'name': 'Wide margins',
+        'definition': {'print': {'format': 'print', 'margins': 'wide', 'orientation': 'portrait'}}})['view']
+    h.command('coordinator', 'table_view.set_default', {'table_key': 'schedule_print', 'scope': 'personal',
+        'view_id': preset_view['id'], 'clear': False})
+    held_presets, hold_presets = [], [True]
+    held_sessions, hold_sessions = [], [False]
+
+    def release(bucket):
+        for route in list(bucket):
+            bucket.remove(route)
+            route.continue_()
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    errors = []
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    try:
+        navigate(page, 'schedule/week/2026-10-04?edit=none'); settled(page)
+        page.route(re.compile(r'/api/table-views\?table=schedule_print'),
+                   lambda route: held_presets.append(route) if hold_presets[0] else route.continue_())
+        dialog, preview = open_export(page)
+        # First saved-preset read is still in flight while the user switches to a two-week image bundle.
+        assert len(held_presets) >= 1
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-04', '2026-10-10')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-11', '2026-10-17')
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(2)
+        expect(preview.locator('.export-head').first).to_contain_text('4 Oct')
+        # Record the rendered page header text for each PNG rendered off-screen during Save.
+        page.evaluate('''() => {
+            window.__renderedHeads = [];
+            const origAppend = document.body.append.bind(document.body);
+            document.body.append = function(...nodes) {
+                for (const n of nodes) {
+                    if (n instanceof HTMLElement && n.classList.contains('export-offscreen')) {
+                        const head = n.querySelector('.export-head');
+                        if (head && n.querySelector('.export-doc')) window.__renderedHeads.push(head.textContent || '');
+                    }
+                }
+                return origAppend(...nodes);
+            };
+        }''')
+        week2 = re.compile(r'/api/schedule/sessions\?start=2026-10-11&')
+        page.route(week2, lambda route: held_sessions.append(route) if hold_sessions[0] else route.continue_())
+        hold_sessions[0] = True
+        with page.expect_request(week2):
+            sets.nth(1).click()
+        # Switch back to set 1 while set 2's preview draw is still in flight, then press Save.
+        sets.nth(0).click()
+        save = dialog.get_by_role('button', name='Save images (.zip)', exact=True)
+        expect(save).to_be_enabled()
+        save.click()
+        expect(dialog.get_by_label('Range', exact=True)).to_be_disabled()
+        # Release the first saved-preset read mid-save: it must not rebuild the form or mutate sets.
+        hold_presets[0] = False
+        with page.expect_response(re.compile(r'/api/table-views\?table=schedule_print')):
+            release(held_presets)
+        expect(dialog.get_by_label('Range', exact=True)).to_be_disabled()
+        expect(sets).to_have_count(2)
+        # Release the held preview draw so the serialized bundle completes and downloads.
+        hold_sessions[0] = False
+        with page.expect_download() as download:
+            release(held_sessions)
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            names = bundle.namelist()
+            assert names[0] == '00 Contents.csv'
+            rows = list(csv.DictReader(io.StringIO(bundle.read(names[0]).decode('utf-8-sig'))))
+            assert [(r['First day'], r['Last day']) for r in rows] == [('2026-10-04', '2026-10-10'), ('2026-10-11', '2026-10-17')]
+            for name in names[1:]:
+                assert bundle.read(name)[:8] == b'\x89PNG\r\n\x1a\n'
+        heads = page.evaluate('() => window.__renderedHeads')
+        assert len(heads) == 2
+        assert '4 Oct' in heads[0] and '11 Oct' not in heads[0]
+        assert '11 Oct' in heads[1] and '4 Oct' not in heads[1]
+        expect(dialog).to_have_count(0)
+        assert errors == []
+    finally:
+        hold_presets[0] = False
+        hold_sessions[0] = False
+        release(held_presets)
+        release(held_sessions)
+        context.close()
+
+
+def test_export_dialog_serializes_host_draws_when_set_changes_before_save(browser, live_server, h):
+    # Direct shared-host proof for scenario (a): a stateful host mutated across awaits never sees overlapping
+    # draw calls when the user switches sets during an in-flight preview draw and presses Save.
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    errors = []
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    try:
+        navigate(page, 'schedule/week/2026-10-05?edit=none'); settled(page)
+        page.evaluate('''async () => {
+            const {exportDialog} = await window.importBundle('schedule_export.js');
+            const {session} = await window.importBundle('print_presets.js');
+            const {el} = await window.importBundle('dom.js');
+            session.last = null;
+            const hostState = {range: ''};
+            const probe = window.__hostProbe = {
+                active: 0, maxActive: 0, draws: 0, log: [], pending: [], rendered: []
+            };
+            const origAppend = document.body.append.bind(document.body);
+            document.body.append = function(...nodes) {
+                for (const n of nodes) {
+                    if (n instanceof HTMLElement && n.classList.contains('export-offscreen') && n.querySelector('.export-doc')) {
+                        const marker = n.querySelector('[data-marker]');
+                        if (marker) probe.rendered.push(marker.getAttribute('data-marker'));
+                    }
+                }
+                return origAppend(...nodes);
+            };
+            exportDialog({
+                views: [],
+                days: ['2026-10-05', '2026-10-11'],
+                rota: false,
+                canShare: false,
+                restore: () => {},
+                draw: o => {
+                    const id = ++probe.draws;
+                    const tag = `${o.from || 'view'}..${o.to || 'view'}`;
+                    probe.active++;
+                    probe.maxActive = Math.max(probe.maxActive, probe.active);
+                    probe.log.push(`start:${id}:${tag}`);
+                    hostState.range = tag;
+                    return new Promise(resolve => {
+                        const finish = () => {
+                            const captured = hostState.range;
+                            probe.log.push(`end:${id}:${captured}`);
+                            probe.active--;
+                            const view = el('div', {class: 'wk-grid'}, el('div', {class: 'wk-row', 'data-marker': captured}, captured));
+                            const asked = o.from && o.to ? [o.from, o.to] : ['2026-10-05', '2026-10-11'];
+                            resolve([{title: 'Week', period: captured, department: 'Department', status: 'Published',
+                                draft: false, by: 'Coordinator', filters: [], view, days: {asked, shown: asked}}]);
+                        };
+                        probe.pending.push(finish);
+                    });
+                }
+            });
+        }''')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        page.wait_for_function('() => window.__hostProbe.pending.length === 1')
+        page.evaluate('() => window.__hostProbe.pending.shift()()')
+        expect(dialog.locator('.export-page').first).to_be_visible()
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-05', '2026-10-11')
+        page.wait_for_function('() => window.__hostProbe.pending.length === 1')
+        page.evaluate('() => window.__hostProbe.pending.shift()()')
+        expect(dialog.locator('.export-page').first).to_be_visible()
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-12', '2026-10-18')
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(2)
+        # Click set 2: its preview draw starts and stays held in flight.
+        sets.nth(1).click()
+        page.wait_for_function('() => window.__hostProbe.pending.length === 1')
+        # Switch back to set 1 (already cached) and press Save while set 2's preview draw is still in flight.
+        sets.nth(0).click()
+        save = dialog.get_by_role('button', name='Save images (.zip)', exact=True)
+        expect(save).to_be_enabled()
+        save.click()
+        # Bundle must NOT have started a concurrent host.draw while set 2's preview draw is still active.
+        assert page.evaluate('() => ({active: window.__hostProbe.active, maxActive: window.__hostProbe.maxActive, pending: window.__hostProbe.pending.length})') == {
+            'active': 1, 'maxActive': 1, 'pending': 1}
+        # Release set 2's in-flight preview draw; only then does bundle set 1 draw start.
+        page.evaluate('() => window.__hostProbe.pending.shift()()')
+        page.wait_for_function('() => window.__hostProbe.pending.length === 1')
+        page.evaluate('() => window.__hostProbe.pending.shift()()')
+        page.wait_for_function('() => window.__hostProbe.pending.length === 1')
+        with page.expect_download() as download:
+            page.evaluate('() => window.__hostProbe.pending.shift()()')
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            rows = list(csv.DictReader(io.StringIO(bundle.read('00 Contents.csv').decode('utf-8-sig'))))
+            assert [(r['First day'], r['Last day']) for r in rows] == [('2026-10-05', '2026-10-11'), ('2026-10-12', '2026-10-18')]
+        probe = page.evaluate('() => ({maxActive: window.__hostProbe.maxActive, log: window.__hostProbe.log, rendered: window.__hostProbe.rendered})')
+        assert probe['maxActive'] == 1
+        assert [entry.split(':')[0] for entry in probe['log']] == ['start', 'end'] * (len(probe['log']) // 2)
+        assert probe['rendered'] == ['2026-10-05..2026-10-11', '2026-10-12..2026-10-18']
+        expect(dialog).to_have_count(0)
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_preview_triggered_during_bundle_redraws_cleanly_after_bundle_finishes(browser, live_server, h):
+    # Scenario (b): a preview triggered during an active bundle export (and a late preset read) is held until
+    # the bundle finishes without overlapping it, then redraws cleanly once the bundle is idle.
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    errors = []
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    try:
+        navigate(page, 'schedule/week/2026-10-05?edit=none'); settled(page)
+        page.evaluate('''async () => {
+            const {exportDialog} = await window.importBundle('schedule_export.js');
+            const {session} = await window.importBundle('print_presets.js');
+            const {el} = await window.importBundle('dom.js');
+            session.last = null;
+            const probe = window.__bundlePreview = {
+                active: 0, maxActive: 0, draws: 0, log: [], pending: [], triggerPreview: null, label: 'Initial', emptyNext: false
+            };
+            const peopleGrid = label => el('div', {class: 'people-grid'},
+                el('div', {class: 'pg-row pg-head', role: 'row'},
+                    el('div', {class: 'pg-name', role: 'columnheader'}, '1 person'),
+                    el('div', {class: 'pg-day', role: 'columnheader', 'aria-label': 'Mon 5 Oct'}, el('span', {}, 'Mon 5'))),
+                el('div', {class: 'pg-row person-group', role: 'row', 'data-row-person': 'p1'},
+                    el('div', {class: 'pg-name', role: 'rowheader'}, el('strong', {}, label), el('small', {}, 'P1')),
+                    el('div', {class: 'pg-cell', role: 'gridcell', 'data-day': '2026-10-05'})));
+            exportDialog({
+                views: [],
+                days: ['2026-10-05', '2026-10-11'],
+                rota: false,
+                canShare: false,
+                restore: () => {},
+                groups: {views: [{id: 'g1', name: 'Cohort one', filtered: true}], people: () => true, leave: false},
+                adjust: (_panel, _close, changed) => { probe.triggerPreview = changed; },
+                draw: () => {
+                    const id = ++probe.draws;
+                    probe.active++;
+                    probe.maxActive = Math.max(probe.maxActive, probe.active);
+                    probe.log.push(`start:${id}:${probe.label}`);
+                    return new Promise(resolve => {
+                        probe.pending.push(() => {
+                            const hasMember = !probe.emptyNext;
+                            probe.emptyNext = false;
+                            const members = hasMember ? new Set(['p1']) : new Set();
+                            const group = {everyone: new Set(members), of: () => ({members, keeps: () => true})};
+                            probe.log.push(`end:${id}:${probe.label}`);
+                            probe.active--;
+                            resolve([{title: 'People', period: '5–11 Oct 2026', department: 'Department', status: 'Published',
+                                draft: false, by: 'Coordinator', filters: [], view: el('div', {}, peopleGrid(probe.label)),
+                                days: {asked: ['2026-10-05'], shown: ['2026-10-05']}, group}]);
+                        });
+                    });
+                }
+            });
+        }''')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        # Initial preview draw #1.
+        page.wait_for_function('() => window.__bundlePreview.pending.length === 1')
+        page.evaluate('() => window.__bundlePreview.pending.shift()()')
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
+        page.wait_for_function('() => window.__bundlePreview.pending.length === 1')
+        page.evaluate('() => window.__bundlePreview.pending.shift()()')
+        expect(dialog.get_by_role('button', name='Save images', exact=True)).to_be_enabled()
+        # Capture the adjust changed callback via Adjust what shows… popover, then close the popover.
+        dialog.get_by_role('button', name='Adjust what shows…', exact=True).click()
+        page.wait_for_function('() => typeof window.__bundlePreview.triggerPreview === "function"')
+        page.keyboard.press('Escape')
+        # Start bundle save: bundle draw finds no one so it completes cleanly without closing the dialog.
+        page.evaluate('() => { window.__bundlePreview.emptyNext = true; }')
+        dialog.get_by_role('button', name='Save images', exact=True).click()
+        page.wait_for_function('() => window.__bundlePreview.pending.length === 1')
+        # Trigger a preview redraw mid-bundle; it must NOT overlap the active bundle draw.
+        page.evaluate('''() => {
+            window.__bundlePreview.label = 'Updated after bundle';
+            window.__bundlePreview.triggerPreview();
+        }''')
+        assert page.evaluate('() => ({active: window.__bundlePreview.active, maxActive: window.__bundlePreview.maxActive, pending: window.__bundlePreview.pending.length})') == {
+            'active': 1, 'maxActive': 1, 'pending': 1}
+        # Finish the bundle draw: bundle finishes cleanly (nobody in group -> dialog stays open),
+        # and the held preview redraws cleanly AFTER the bundle finishes.
+        page.evaluate('() => window.__bundlePreview.pending.shift()()')
+        page.wait_for_function('() => window.__bundlePreview.pending.length === 1')
+        page.evaluate('() => window.__bundlePreview.pending.shift()()')
+        expect(dialog.get_by_role('img', name='Preview of the pages', exact=True)).to_contain_text('Updated after bundle')
+        probe = page.evaluate('() => ({maxActive: window.__bundlePreview.maxActive, log: window.__bundlePreview.log})')
+        assert probe['maxActive'] == 1
+        assert [entry.split(':')[0] for entry in probe['log']] == ['start', 'end'] * (len(probe['log']) // 2)
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+        assert errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('exit_path', ['cancel', 'escape'])
+def test_closing_export_dialog_mid_bundle_stops_remaining_sets_and_restores_schedule(browser, live_server, h, exit_path):
+    # Scenario (c): closing the export dialog mid-bundle stops remaining sets cleanly, restores the Schedule
+    # behind the dialog, leaks no offscreen nodes or rejections, and allows reopening export cleanly.
+    checked_rota(h)
+    held, hold = [], [False]
+    requested_spans = []
+
+    def release():
+        for route in list(held):
+            held.remove(route)
+            route.continue_()
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    downloads, errors = [], []
+    page.on('download', lambda d: downloads.append(d))
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    try:
+        navigate(page, 'schedule/week/2026-10-04'); settled(page)
+        expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Week view')
+        expect(page.get_by_role('group', name='Schedule', exact=True)).to_contain_text('Oct')
+        dialog, preview = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-04', '2026-10-10')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-11', '2026-10-17')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 3', '2026-10-18', '2026-10-24')
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(3)
+        expect(preview.locator('.export-page').first).to_be_visible()
+
+        def handle_sessions(route):
+            q = parse_qs(urlparse(route.request.url).query)
+            requested_spans.append((q['start'][0], q['end'][0]))
+            if hold[0] and q['start'][0] == '2026-10-11':
+                held.append(route)
+            else:
+                route.continue_()
+
+        page.route(re.compile(r'/api/schedule/sessions\?'), handle_sessions)
+        hold[0] = True
+        with page.expect_request(re.compile(r'/api/schedule/sessions\?start=2026-10-11&')):
+            dialog.get_by_role('button', name='Save images (.zip)', exact=True).click()
+        # Close dialog mid-bundle while set 2 of 3 is in flight.
+        if exit_path == 'cancel':
+            dialog.get_by_role('button', name='Cancel', exact=True).click()
+        else:
+            page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        hold[0] = False
+        release()
+        # Schedule is restored cleanly, set 3 was never requested, and no download or error occurred.
+        expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Week view')
+        expect(page.get_by_role('group', name='Schedule', exact=True)).to_contain_text(re.compile(r'Mon 5 Oct|Sun 4 Oct'))
+        assert not any(start == '2026-10-18' for start, _ in requested_spans)
+        assert downloads == []
+        assert errors == []
+        expect(page.locator('.export-offscreen')).to_have_count(0)
+        # Re-opening export works cleanly with no stuck busy state.
+        dialog, preview = open_export(page)
+        expect(dialog.get_by_role('button', name='Save images (.zip)', exact=True)).to_be_enabled()
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+    finally:
+        hold[0] = False
+        release()
+        context.close()
+
+
+def test_set_draw_error_surfaces_releases_queue_and_recovers(browser, live_server, h):
+    # Scenario (d): a set draw that throws surfaces the error, releases the draw queue/mutex,
+    # unlocks controls, and allows subsequent previews and bundle saves to succeed.
+    checked_rota(h)
+    fail_second = [True]
+    context, page = sign_in(browser, live_server, 'coordinator')
+    downloads, errors = [], []
+    page.on('download', lambda d: downloads.append(d))
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    try:
+        navigate(page, 'schedule/week/2026-10-04'); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-04', '2026-10-10')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-11', '2026-10-17')
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(2)
+        expect(preview.locator('.export-page').first).to_be_visible()
+        page.route(re.compile(r'/api/schedule/sessions\?start=2026-10-11&'),
+                   lambda route: route.abort() if fail_second[0] else route.continue_())
+        save = dialog.get_by_role('button', name='Save images (.zip)', exact=True)
+        expect(save).to_be_enabled()
+        save.click()
+        expect(dialog.get_by_role('status')).to_contain_text('Nothing saved · set 2 of 2 could not be drawn')
+        expect(sets.nth(0)).to_contain_text('Ready')
+        expect(sets.nth(1)).to_contain_text('Not drawn')
+        expect(preview).to_contain_text('Couldn’t load the published sessions')
+        expect(dialog.get_by_label('Range', exact=True)).to_be_enabled()
+        expect(save).to_be_disabled()
+        assert downloads == []
+        assert errors == []
+        # Clear the failure: subsequent preview draws and a retry bundle save must succeed cleanly.
+        fail_second[0] = False
+        sets.nth(0).click()
+        expect(preview.locator('.export-page').first).to_be_visible()
+        expect(save).to_be_enabled()
+        sets.nth(1).click()
+        expect(preview.locator('.export-head').first).to_contain_text('11 Oct')
+        expect(sets.nth(1)).not_to_contain_text('Not drawn')
+        expect(save).to_be_enabled()
+        with page.expect_download() as download:
+            save.click()
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            rows = list(csv.DictReader(io.StringIO(bundle.read('00 Contents.csv').decode('utf-8-sig'))))
+            assert [(r['First day'], r['Last day']) for r in rows] == [('2026-10-04', '2026-10-10'), ('2026-10-11', '2026-10-17')]
+        expect(dialog).to_have_count(0)
+        assert errors == []
+    finally:
+        fail_second[0] = False
+        context.close()
+
+
+def test_data_driven_week_and_month_paper_renderer_invariants(browser, live_server, h):
+    """Dedicated data-driven Week & Month paper renderer, tinted service blocks, vertical multi-session
+    stacking with dashed rule, ├/└ supervision trees, collision-aware paperLabels, footer-baseline key (omitting
+    redundant Week duty-type rows), unclipped names across Week/Month/People, and no repeated Month weekday bands."""
+    sup = h.configure('people', {'display_name': 'Dr. Keiko Al Cooper'})['record']['id']
+    tr1 = h.configure('people', {'display_name': 'Prof. Kopofiku Al Cooper'})['record']['id']
+    tr2 = h.configure('people', {'display_name': 'Dr. Nico Miller'})['record']['id']
+    long_p = h.configure('people', {'display_name': 'Dr. Fictional Saranoura Binqassimah'})['record']['id']
+    for i, pid in enumerate((sup, tr1, tr2, long_p)):
+        h.command('coordinator', 'membership.create', {'person_id': pid, 'starts_on': '2020-01-01',
+            'category_id': h.seed['trainee_category'] if i in (1, 2) else h.seed['category']})
+        h.command('credentialer', 'eligibility.create', {'person_id': pid, 'service_id': h.seed['services'][0],
+            'starts_on': '2020-01-01'})
+    h.command('credentialer', 'grant.create', {'person_id': sup, 'capability_id': h.seed['supervisor_capability'],
+        'starts_on': '2020-01-01', 'evidence': 'Synthetic supervision qualification'})
+    typ = h.configure('assignment_types', {'name': 'Fictional paper clinic', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}], 'supervision': {
+            'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+            'trainees_per_supervisor': 2}}})['record']['id']
+    w = h.workspace('Fictional paper renderer rota', '2026-10-04', '2026-10-18')
+    # Two sessions on the same day (08:00 and 13:00) in the same service to exercise vertical stacking + dashed rule,
+    # plus a supervision team with 2 trainees (├ and └), plus an open session on another day.
+    s1_a, s1_b = '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'
+    s2_a, s2_b = '2026-10-05T13:00:00+02:00', '2026-10-05T17:00:00+02:00'
+    s3_a, s3_b = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
+    w = h.shift(w, s1_a, s1_b, typ=typ, people=[
+        {'person_id': sup, 'start': s1_a, 'end': s1_b, 'participation': 'supervisor', 'team_lead': True},
+        {'person_id': tr1, 'start': s1_a, 'end': s1_b, 'participation': 'trainee', 'supervisor_person_id': sup},
+        {'person_id': tr2, 'start': s1_a, 'end': s1_b, 'participation': 'trainee', 'supervisor_person_id': sup},
+    ])['workspace']
+    w = h.shift(w, s2_a, s2_b, typ=typ, people=[{'person_id': long_p, 'start': s2_a, 'end': s2_b}])['workspace']
+    w = h.shift(w, s3_a, s3_b, typ=typ, people=[])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, color_scheme='dark')
+    try:
+        # 1. Week export
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        dialog, preview = open_export(page)
+        wk = preview.locator('.export-page').first.evaluate('''p => {
+            const g = p.querySelector('.sp-grid.sp-week');
+            const foot = p.querySelector('.export-foot');
+            const key = p.querySelector('.export-foot .export-key .view-legend');
+            const num = p.querySelector('.export-foot .export-page-num');
+            const branches = [...p.querySelectorAll('.sp-team .sp-branch')].map(n => n.textContent);
+            const names = [...p.querySelectorAll('.export-body .pchip-name')].map(n => ({
+                text: n.textContent,
+                ellipsis: getComputedStyle(n).textOverflow === 'ellipsis',
+                clipped: n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1,
+            }));
+            const keyKeys = key ? [...key.querySelectorAll('li[data-lg-entry]')].map(li => li.dataset.lgK || '') : [];
+            const kr = key?.getBoundingClientRect(), fr = foot?.getBoundingClientRect(), nr = num?.getBoundingClientRect();
+            return {
+                hasGrid: !!g,
+                inView: Number(g?.dataset.spSessionsInView),
+                rendered: Number(g?.dataset.spSessionsRendered),
+                colorScheme: getComputedStyle(p).colorScheme,
+                branches,
+                names,
+                hasLgMore: !!p.querySelector('.lg-more'),
+                keyFont: key ? parseFloat(getComputedStyle(key).fontSize) : 0,
+                keyKeys,
+                baselineAligned: !!(kr && fr && nr && Math.abs(kr.bottom - fr.bottom) <= 4 && Math.abs(nr.bottom - fr.bottom) <= 4),
+                pageNumRight: !!(nr && kr && nr.left >= kr.right - 1),
+            };
+        }''')
+        assert wk['hasGrid'] and wk['inView'] == 3 and wk['rendered'] == wk['inView'], wk
+        assert 'light' in wk['colorScheme'], wk
+        assert wk['branches'] == ['├', '└'], wk['branches']
+        assert not wk['hasLgMore'] and wk['keyFont'] >= 9 and wk['baselineAligned'] and wk['pageNumRight'], wk
+        assert not any(k == 'today' or k.startswith('t:') or k.startswith('c:t:') for k in wk['keyKeys']), wk['keyKeys']
+        shown_wk = [n['text'] for n in wk['names']]
+        assert all(not t.startswith(('Dr.', 'Prof.')) for t in shown_wk), shown_wk
+        assert 'Keiko Al Cooper' in shown_wk and 'Kopofiku Al Cooper' in shown_wk and 'Nico Miller' in shown_wk, shown_wk
+        assert all(not n['ellipsis'] and not n['clipped'] for n in wk['names']), wk['names']
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+
+        # 2. Month export
+        navigate(page, f"schedule/month/2026-10-04?edit={w['id']}"); settled(page)
+        dialog, preview = open_export(page)
+        mo = preview.locator('.export-page').first.evaluate('''p => {
+            const g = p.querySelector('.sp-grid.sp-month');
+            const blocks = [...p.querySelectorAll('.sp-month .sp-block')];
+            const stacked = blocks.find(b => b.querySelectorAll('.sp-session').length === 2);
+            const sessions = stacked ? [...stacked.querySelectorAll('.sp-session')] : [];
+            const r0 = sessions[0]?.getBoundingClientRect(), r1 = sessions[1]?.getBoundingClientRect();
+            const names = [...p.querySelectorAll('.export-body .pchip-name')].map(n => ({
+                text: n.textContent,
+                ellipsis: getComputedStyle(n).textOverflow === 'ellipsis',
+                clipped: n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1,
+            }));
+            return {
+                hasGrid: !!g,
+                inView: Number(g?.dataset.spSessionsInView),
+                rendered: Number(g?.dataset.spSessionsRendered),
+                moWkCount: p.querySelectorAll('.mo-wk').length,
+                headCount: p.querySelectorAll('.wk-head').length,
+                blockCount: blocks.length,
+                pillCount: p.querySelectorAll('.sp-month .sp-block-head .sp-pill').length,
+                stackedVertically: !!(r0 && r1 && r1.top >= r0.bottom - 1),
+                dashedRule: sessions[1] ? getComputedStyle(sessions[1]).borderTopStyle : '',
+                branches: [...p.querySelectorAll('.sp-team .sp-branch')].map(n => n.textContent),
+                names,
+            };
+        }''')
+        assert mo['hasGrid'] and mo['inView'] == 3 and mo['rendered'] == mo['inView'], mo
+        assert mo['moWkCount'] == 0 and mo['headCount'] == 1, mo
+        assert mo['blockCount'] >= 2 and mo['pillCount'] == mo['blockCount'], mo
+        assert mo['stackedVertically'] and mo['dashedRule'] == 'dashed', mo
+        assert mo['branches'] == ['├', '└'], mo['branches']
+        shown_mo = [n['text'] for n in mo['names']]
+        # Colliding K. Al Coopers expand to distinguishing bare names; non-colliding Dr. Nico Miller stays compact without Dr.
+        assert 'Keiko Al Cooper' in shown_mo and 'Kopofiku Al Cooper' in shown_mo and 'N. Miller' in shown_mo, shown_mo
+        assert all(not t.startswith(('Dr.', 'Prof.')) for t in shown_mo), shown_mo
+        assert all(not n['ellipsis'] and not n['clipped'] for n in mo['names']), mo['names']
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+
+        # 3. People × Days export
+        navigate(page, f"schedule/people/2026-10-04?edit={w['id']}"); settled(page)
+        dialog, preview = open_export(page)
+        ppl = preview.locator('.export-page').first.evaluate('''p => {
+            const names = [...p.querySelectorAll('.export-body .pg-name strong')].map(n => ({
+                text: n.textContent.trim(),
+                ellipsis: getComputedStyle(n).textOverflow === 'ellipsis',
+                clipped: n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1,
+            }));
+            const chip = p.querySelector('.export-body .pg-cell .pg-chip');
+            const cs = chip ? getComputedStyle(chip) : null;
+            return {
+                colorScheme: getComputedStyle(p).colorScheme,
+                names,
+                chipFlow: cs ? [cs.flexDirection, cs.flexWrap] : null,
+            };
+        }''')
+        assert 'light' in ppl['colorScheme'], ppl
+        assert ppl['chipFlow'] == ['row', 'wrap'], ppl
+        assert any('Saranoura Binqassimah' in n['text'] for n in ppl['names']), ppl['names']
+        assert all(not n['text'].startswith(('Dr.', 'Prof.')) for n in ppl['names']), ppl['names']
+        assert all(not n['ellipsis'] and not n['clipped'] for n in ppl['names']), ppl['names']
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()
+
+
+def test_footer_baseline_key_filters_per_page_and_keeps_marks_attached(browser, live_server, h):
+    """Per-page key filtering includes only symbols rendered on each sheet, marks modes (Icons/Letters/Off)
+    work cleanly, and the last word of a name never orphans its marks or first tag onto a separate line."""
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'schedule/week'); settled(page)
+        res = page.evaluate('''async () => {
+            const {pagesOf} = await window.importBundle('schedule_export.js');
+            const {renderSchedulePrint} = await window.importBundle('schedule_print.js');
+            const {STANDARD} = await window.importBundle('print_presets.js');
+            const props = [
+                {key: 'label', on: true}, {key: 'time', on: true}, {key: 'lead', on: true, form: 'chip'},
+                {key: 'overtime', on: true, form: 'chip'}, {key: 'supervisor', on: true, form: 'tree'},
+                {key: 'open', on: true, form: 'chip'}, {key: 'tags', on: true, form: 'chip'},
+            ];
+            const people = {
+                p1: {id: 'p1', display_name: 'Dr. Keiko Al Cooper', tags: [{id: 't1', name: 'Fictional tag', colour: 'slate'}]},
+                p2: {id: 'p2', display_name: 'Dr. Kopofiku Al Cooper'},
+                p3: {id: 'p3', display_name: 'Dr. Fictional Longname Person'},
+            };
+            const base = {
+                mode: 'week', days: ['2026-10-05'], week_start: 0, weekend_days: [4, 5], timezone: 'UTC',
+                people, label: {parts: ['full']}, group_by: 'service', then_by: 'none', sort_by: 'time',
+                colour_by: 'type', properties: props, staffing: false, checked: true, checks: true, show_pairs: true,
+            };
+            const s1 = {
+                id: 's1', day: '2026-10-05', start: '2026-10-05T08:00:00Z', end: '2026-10-05T12:00:00Z',
+                time: '08:00–12:00', hours: '4 h', type_id: 'dt1', type_name: 'Clinic A', type_code: 'CA',
+                service_ids: ['sv1'], service_name: 'Service Alpha', location_id: 'loc1', location_name: 'Room 1',
+                colour: 'teal', colour_key: {key: 'c:t:dt1', label: 'Clinic A', colour: 'teal'},
+                participants: [
+                    {id: 'a1', person_id: 'p1', start: '2026-10-05T08:00:00Z', end: '2026-10-05T12:00:00Z', participation: 'supervisor', team_lead: true},
+                    {id: 'a2', person_id: 'p2', start: '2026-10-05T08:00:00Z', end: '2026-10-05T12:00:00Z', participation: 'trainee', supervisor_person_id: 'p1'},
+                ],
+            };
+            const s2 = {
+                id: 's2', day: '2026-10-05', start: '2026-10-05T13:00:00Z', end: '2026-10-05T17:00:00Z',
+                time: '13:00–17:00', hours: '4 h', type_id: 'dt2', type_name: 'Clinic B', type_code: 'CB',
+                service_ids: ['sv2'], service_name: 'Service Beta', location_id: 'loc1', location_name: 'Room 1',
+                colour: 'sky', colour_key: {key: 'c:t:dt2', label: 'Clinic B', colour: 'sky'},
+                participants: [
+                    {id: 'a3', person_id: 'p3', start: '2026-10-05T13:00:00Z', end: '2026-10-05T17:00:00Z', overtime: true},
+                ],
+                open_places: 1,
+            };
+            const {doc} = pagesOf([{
+                title: 'Week', period: '5 Oct 2026', department: 'Department', status: 'Published', draft: false,
+                by: 'Coordinator', filters: [], view: document.createElement('div'),
+                data: {...base, sessions: [s1, s2], marks: 'icons'},
+            }], {...STANDARD, page_break: 'group'});
+            document.body.append(doc);
+            try {
+                const pages = [...doc.querySelectorAll('.export-page')];
+                const perPage = pages.map(p => ({
+                    pageNum: p.querySelector('.export-page-num')?.textContent,
+                    keys: [...p.querySelectorAll('.export-foot .export-key li[data-lg-entry]')].map(li => li.dataset.lgK),
+                    text: p.querySelector('.export-foot .export-key')?.textContent || '',
+                }));
+                // Check non-breaking attachment of last word + mark + first tag inside a tight day cell (~110px).
+                const wrapBox = document.createElement('div');
+                wrapBox.className = 'export-sheet export-body';
+                wrapBox.style.cssText = 'position:fixed;left:0;top:0;width:270px;';
+                const longP1 = {...people.p1, display_name: 'Dr. Fictional Longname Cooper'};
+                const built = renderSchedulePrint({...base, people: {...people, p1: longP1}, sessions: [s1], marks: 'icons'});
+                built.root.querySelector('.sp-week').style.setProperty('--wk-col', '105px');
+                wrapBox.append(built.root);
+                document.body.append(wrapBox);
+                const chip = wrapBox.querySelector('.sp-pchip[data-person="p1"]');
+                const nameNode = chip.querySelector('.pchip-name').firstChild;
+                const fullText = nameNode.textContent;
+                const firstEnd = fullText.indexOf(' ');
+                const lastStart = fullText.lastIndexOf(' ') + 1;
+                const rFirst = document.createRange();
+                rFirst.setStart(nameNode, 0);
+                rFirst.setEnd(nameNode, firstEnd);
+                const rWord = document.createRange();
+                rWord.setStart(nameNode, lastStart);
+                rWord.setEnd(nameNode, fullText.length);
+                const firstRect = rFirst.getBoundingClientRect();
+                const wordRect = rWord.getBoundingClientRect();
+                const markRect = chip.querySelector('.mi').getBoundingClientRect();
+                const tagRect = chip.querySelector('.sp-tag-first .tag-chip').getBoundingClientRect();
+                wrapBox.remove();
+                // Verify Letters and Off mark modes too.
+                const letters = renderSchedulePrint({...base, sessions: [s1], marks: 'letters'}).root;
+                const off = renderSchedulePrint({...base, sessions: [s1], marks: 'off'}).root;
+                return {
+                    count: pages.length,
+                    perPage,
+                    wrapped: wordRect.top > firstRect.top + 4,
+                    markAttached: Math.abs(markRect.top - wordRect.top) <= 6,
+                    tagAttached: Math.abs(tagRect.top - wordRect.top) <= 6,
+                    lettersCount: letters.querySelectorAll('.ml').length,
+                    offCount: off.querySelectorAll('.mi,.ml').length,
+                };
+            } finally {
+                doc.remove();
+            }
+        }''')
+        assert res['count'] == 2, res
+        assert res['perPage'][0]['pageNum'] == 'Page 1 of 2'
+        assert res['perPage'][1]['pageNum'] == 'Page 2 of 2'
+        assert 'team' in res['perPage'][0]['keys'] and 'mark:lead' in res['perPage'][0]['keys'], res['perPage']
+        assert 'open' not in res['perPage'][0]['keys'] and 'mark:ot' not in res['perPage'][0]['keys'], res['perPage']
+        assert 'open' in res['perPage'][1]['keys'] and 'mark:ot' in res['perPage'][1]['keys'], res['perPage']
+        assert 'team' not in res['perPage'][1]['keys'] and 'mark:lead' not in res['perPage'][1]['keys'], res['perPage']
+        assert res['wrapped'] and res['markAttached'] and res['tagAttached'], res
+        assert res['lettersCount'] >= 1 and res['offCount'] == 0, res
+    finally:
+        context.close()
+
+
+def test_fit_width_never_falsely_warns_on_wide_people_export(browser, live_server, h):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'schedule/people/2026-10-04?edit=none'); settled(page)
+        dialog, preview = open_export(page)
+        # Full month in People × Days is >2,000 px wide at zoom=1 and must scale down sharply under Fit width.
+        dialog.get_by_label('Range', exact=True).select_option('month')
+        expect(preview.locator('.export-page').first).to_be_visible()
+        status = dialog.get_by_role('status')
+        for scale in ('fit_width', 'fit_page'):
+            dialog.get_by_label('Scale', exact=True).select_option(scale)
+            for orientation in ('landscape', 'portrait'):
+                dialog.get_by_label('Orientation', exact=True).select_option(orientation)
+                expect(status).to_contain_text(f'A4 {orientation}')
+                expect(status).not_to_contain_text('choose Fit width')
+                expect(status).not_to_contain_text('wider than the page')
+        # Actual size on A4 portrait genuinely overflows and rightly advises Fit width; returning to Fit width clears it.
+        dialog.get_by_label('Scale', exact=True).select_option('actual')
+        expect(status).to_contain_text('wider than the page: choose Fit width')
+        dialog.get_by_label('Scale', exact=True).select_option('fit_width')
+        expect(status).not_to_contain_text('wider than the page')
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()

@@ -62,7 +62,36 @@ def test_an_approved_absence_on_a_published_duty_is_a_phone_replace_for_the_coor
     got = json.loads(out.stdout)
     assert got['row']['action'] == 'Replace' and got['row']['phone'] is True
     assert got['row']['context'].startswith('Felix Parker · ')
-    assert got['went'] == [f'schedule/week/{day}?source=pub1&shift=s1']
+    assert got['went'] == [f'schedule/week/{day}?source=pub1&shift=s1&replace=a1']
+
+
+def test_published_absence_replace_uses_duty_local_date_and_assignment_across_month_end(client_modules):
+    """Issue #2753: when leave starts on a later day/month than an overnight duty, Home's Replace without an amendment
+    must open the duty's own local start date (`action.date`) with `&replace=<assignment_id>`, matching the amendment path."""
+    sample = {'publication_id': 'pub1', 'workspace_id': 'w1', 'shift_id': 's1', 'assignment_id': 'a1', 'person_id': 'p9',
+              'start': '2026-11-01T00:00:00+03:00', 'end': '2026-11-01T06:00:00+03:00'}
+    no_amendment = {'key': 'amend_publication', 'publication_id': 'pub1', 'workspace_id': 'w1', 'shift_id': 's1',
+                    'date': '2026-10-31', 'amendment_workspace_id': None, 'amendment_shift_state': 'not_created'}
+    with_amendment = {**no_amendment, 'amendment_workspace_id': 'am1', 'amendment_shift_id': 'as1',
+                      'amendment_shift_state': 'matched'}
+    script = (f"const m=await import({json.dumps((client_modules/'home.js').as_uri())});"
+              "const [sample,noAmend,withAmend]=JSON.parse(process.argv[1]);"
+              "const run=(action,tz)=>{const went=[];"
+              "const ctx={me:{organisation:{timezone:tz},person_id:'p0'},catalogues:{people:[{id:'p9',display_name:'Felix Parker'}]},navigate:t=>went.push(t),setWorkspace:()=>{}};"
+              "const rows=m.needsOf(ctx,{},{attention:[{key:'published_absence_conflicts',count:1,sample:[sample],action}],rotas:1,my_requests:[],recent_changes:[]});"
+              "rows[0].go();return {action:rows[0].action,phone:m.onPhone(rows[0]),went};};"
+              "console.log(JSON.stringify({riyadh:run(noAmend,'Asia/Riyadh'),"
+              "dst:run(noAmend,'America/New_York'),amended:run(withAmend,'Asia/Riyadh')}));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script,
+                          json.dumps([sample, no_amendment, with_amendment])],
+                         capture_output=True, text=True, check=True, timeout=15)
+    got = json.loads(out.stdout)
+    assert got['riyadh'] == {'action': 'Replace', 'phone': True,
+                             'went': ['schedule/week/2026-10-31?source=pub1&shift=s1&replace=a1']}
+    assert got['dst'] == {'action': 'Replace', 'phone': True,
+                          'went': ['schedule/week/2026-10-31?source=pub1&shift=s1&replace=a1']}
+    assert got['amended'] == {'action': 'Open amendment', 'phone': False,
+                              'went': ['schedule/week/2026-10-31?edit=am1&shift=as1&panel=session']}
 
 
 def test_an_approvers_phone_lists_requests_and_rota_reviews_and_leaves_rules_to_a_desktop(client_modules):
@@ -78,3 +107,164 @@ def test_an_approvers_phone_lists_requests_and_rota_reviews_and_leaves_rules_to_
     ])
     phone = {r['key']: r['phone'] for r in got['rows']}
     assert phone == {'requests': True, 'scheduling_facts': True, 'reviews': True, 'rules': False, 'exceptions': False, 'to_publish': False}
+
+
+def test_phone_resubmit_and_overlap_open_their_target_rota(client_modules):
+    """Issue 2283: Rota to resubmit and Overlapping rota both expose Open on phone Home and target ?rota=<id>."""
+    items = [
+        {'key': 'resubmit', 'count': 1, 'rota_id': 'r-stale', 'rota_name': 'Approved rota', 'rotas': 1},
+        {'key': 'overlap', 'count': 1, 'rota_id': 'r-overlap', 'rota_name': 'Overlapping draft', 'rotas': 1},
+        {'key': 'resubmit', 'count': 1, 'rota_name': 'Missing target'},
+        {'key': 'overlap', 'count': 1, 'rota_name': 'Missing overlap'},
+    ]
+    script = (f"const m=await import({json.dumps((client_modules/'home.js').as_uri())});const i=JSON.parse(process.argv[1]);"
+              "const went=[],ws=[];const ctx={me:{organisation:{timezone:'UTC'},person_id:'p0'},catalogues:{},navigate:t=>went.push(t),setWorkspace:id=>ws.push(id)};"
+              "const rows=m.needsOf(ctx,{selfApproved:()=>went.push('self')},{attention:i,rotas:2,my_requests:[],recent_changes:[]});"
+              "rows.slice(0,2).forEach(r=>r.go());"
+              "console.log(JSON.stringify({rows:rows.map(r=>({key:r.key,title:r.title,context:r.context,action:r.action,phone:m.onPhone(r)})),went,ws}));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(items)],
+                         capture_output=True, text=True, check=True, timeout=15)
+    got = json.loads(out.stdout)
+    assert got['rows'][0] == {'key': 'resubmit', 'title': 'Rota to resubmit', 'context': 'Approved rota · review out of date', 'action': 'Open', 'phone': True}
+    assert got['rows'][1] == {'key': 'overlap', 'title': 'Overlapping rota', 'context': 'Overlapping draft', 'action': 'Open', 'phone': True}
+    assert got['rows'][2]['phone'] is False and got['rows'][3]['phone'] is False
+    assert got['ws'] == ['r-stale', 'r-overlap']
+    assert got['went'] == ['schedule?rota=r-stale', 'schedule?rota=r-overlap']
+
+
+def test_phone_audit_classifies_every_needs_you_item_kind(client_modules):
+    """Every Needs you item whose target screen works on phone opens there; desktop-only screens remain desktop-only."""
+    day = now().date().isoformat()
+    sample = {'publication_id': 'pub1', 'workspace_id': 'w1', 'shift_id': 's1', 'assignment_id': 'a1', 'person_id': 'p9',
+              'start': f'{day}T13:00:00Z', 'end': f'{day}T16:00:00Z'}
+    items = [
+        {'key': 'blocking', 'count': 2, 'rota_id': 'r1', 'rota_name': 'Draft one', 'rotas': 1, 'fix_list': {'summary': {'must': 2, 'could': 0, 'checked_at': None}}},
+        {'key': 'open_places', 'count': 1, 'rota_id': 'r2', 'rota_name': 'Draft two', 'rotas': 1, 'fix_list': {'summary': {'must': 0, 'could': 1, 'checked_at': None}}},
+        {'key': 'unchecked', 'count': 1, 'rota_id': 'r3', 'rota_name': 'Draft three', 'rotas': 1},
+        {'key': 'leave_conflicts', 'count': 1, 'sample': [{**sample, 'person': 'Staff member', 'rota_id': 'r1', 'rota_name': 'Draft one'}]},
+        {'key': 'published_absence_conflicts', 'count': 1, 'sample': [sample]},  # Show (read-only role): published schedule opens on phone
+        {'key': 'published_absence_conflicts', 'count': 1, 'sample': [sample], 'action': {'key': 'amend_publication', 'publication_id': 'pub1', 'workspace_id': 'w1', 'shift_id': 's1', 'date': day, 'amendment_workspace_id': 'am1', 'amendment_shift_state': 'matched', 'amendment_shift_id': 's2'}},  # Open amendment: desktop-only
+        {'key': 'failed_notifications', 'count': 1},
+        {'key': 'failed_runs', 'count': 1},
+        {'key': 'my_swaps', 'count': 1, 'sample': []},
+        {'key': 'reviews', 'count': 1, 'rota_id': 'r4', 'rota_name': 'Submitted rota', 'rotas': 1},
+        {'key': 'requests', 'count': 1, 'sample': []},
+        {'key': 'resubmit', 'count': 1, 'rota_id': 'r5', 'rota_name': 'Outdated rota', 'rotas': 1},
+        {'key': 'overlap', 'count': 1, 'rota_id': 'r6', 'rota_name': 'Overlapping rota', 'rotas': 1},
+        {'key': 'absence_reported', 'count': 1, 'sample': [{'person': 'Staff member', 'start': f'{day}T09:00:00Z', 'status': 'approved', 'replace_action': {'shift_id': 's1', 'assignment_id': 'a1'}}]},
+        {'key': 'patterns', 'count': 1},
+        {'key': 'swaps_to_apply', 'count': 1, 'sample': []},
+        {'key': 'no_eligibility', 'count': 1},
+        {'key': 'no_rank', 'count': 1},
+        {'key': 'no_hours', 'count': 1},
+        {'key': 'feedback', 'count': 1},
+        {'key': 'to_publish', 'count': 1, 'rota_id': 'r7', 'rota_name': 'Approved rota', 'rotas': 1},
+        {'key': 'returned', 'count': 1, 'rota_id': 'r8', 'rota_name': 'Returned draft', 'rotas': 1, 'sample': [{'rota_id': 'r8', 'rota_name': 'Returned draft'}]},
+        {'key': 'rules', 'count': 1, 'sample': []},
+        {'key': 'scheduling_facts', 'count': 1, 'sample': []},
+        {'key': 'exceptions', 'count': 1},
+        {'key': 'ready_to_submit', 'count': 1, 'rota_id': 'r9', 'rota_name': 'Ready draft', 'rotas': 1},
+        {'key': 'in_review', 'count': 1, 'rota_id': 'r10', 'rota_name': 'Audit review', 'rotas': 1},
+        {'key': 'rotations_soon', 'count': 1},
+        {'key': 'self_approved', 'count': 1},
+    ]
+    got = needs(client_modules, items)
+    got_pairs = [(r['key'], r['action'], r['phone']) for r in got['rows']]
+    assert got_pairs == [
+        ('blocking', 'Fix list', True),
+        ('open_places', 'Fix list', True),
+        ('unchecked', 'Fix list', True),
+        ('leave_conflicts', 'Replace', False),
+        ('published_absence_conflicts', 'Show', True),
+        ('published_absence_conflicts', 'Open amendment', False),
+        ('failed_notifications', 'Open', False),
+        ('failed_runs', 'Open', False),
+        ('my_swaps', 'Answer', True),
+        ('reviews', 'Review', True),
+        ('requests', 'Review', True),
+        ('resubmit', 'Open', True),
+        ('overlap', 'Open', True),
+        ('absence_reported', 'Replace', True),
+        ('patterns', 'Review', True),
+        ('swaps_to_apply', 'Review', True),
+        ('no_eligibility', 'Show', False),
+        ('no_rank', 'Show', False),
+        ('no_hours', 'Set hours', False),
+        ('feedback', 'Triage', False),
+        ('to_publish', 'Open', False),
+        ('returned', 'Open', False),
+        ('rules', 'Review', False),
+        ('scheduling_facts', 'Review', True),
+        ('exceptions', 'Review', False),
+        ('ready_to_submit', 'Open', False),
+        ('in_review', 'Open', False),
+        ('rotations_soon', 'Open', False),
+        ('self_approved', 'Open', True),
+    ]
+
+
+def test_swap_stage_words_address_viewer_on_home_and_show_colleague_decline(client_modules):
+    """Home my_requests strips recipient_person_id/proposer_person_id/open_offer; the recipient must see
+    'Waiting for your reply' instead of their own name, and a colleague-declined swap must read Declined
+    with the colleague's name while proposer self-withdrawal stays Withdrawn."""
+    script = (
+        f"const req=await import({json.dumps((client_modules/'requests.js').as_uri())});"
+        f"const gov=await import({json.dumps((client_modules/'governance.js').as_uri())});"
+        "const asViewer=(pid,iid)=>({me:{person_id:pid,identity_id:iid,organisation:{timezone:'UTC'}}});"
+        # Home summary row (home.py fields omit recipient_person_id, proposer_person_id, proposer_id, open_offer)
+        "const homeOffer={id:'s1',source:'swap',type:'swap',stage:'reply',status:'offered',effective_status:'offered',"
+        "  person_id:'p1',proposer_name:'Staff 01(test)',recipient_name:'Staff 02(test)'};"
+        "const homeCounter={...homeOffer,id:'s2',status:'counteroffered',effective_status:'counteroffered'};"
+        "const homeOpen={id:'s3',source:'swap',type:'swap',stage:'reply',status:'offered',effective_status:'offered',"
+        "  person_id:'p1',proposer_name:'Staff 01(test)',recipient_name:null,audience_pending:false,audience_failed:false};"
+        # Full Requests row (includes recipient_person_id and proposer_person_id)
+        "const fullOffer={...homeOffer,proposer_person_id:'p1',recipient_person_id:'p2',proposer_id:'i1',open_offer:false};"
+        # Withdrawn swap rows with history (colleague declined vs proposer withdrew)
+        "const closed={id:'s4',source:'swap',type:'swap',stage:'withdrawn',status:'withdrawn',effective_status:'withdrawn',"
+        "  person_id:'p1',proposer_person_id:'p1',recipient_person_id:'p2',proposer_id:'i1',"
+        "  proposer_name:'Staff 01(test)',recipient_name:'Staff 02(test)'};"
+        "const histColleague=[{action:'swap.offered',actor:'Staff 01(test)'},{action:'swap.withdraw',actor:'Staff 02(test)'}];"
+        "const histSelf=[{action:'swap.offered',actor:'Staff 01(test)'},{action:'swap.withdraw',actor:'Staff 01(test)'}];"
+        "console.log(JSON.stringify({"
+        "  homeRecipient:req.requestStageWord(homeOffer,asViewer('p2','i2')),"
+        "  homeProposer:req.requestStageWord(homeOffer,asViewer('p1','i1')),"
+        "  homeCounterProposer:req.requestStageWord(homeCounter,asViewer('p1','i1')),"
+        "  homeCounterRecipient:req.requestStageWord(homeCounter,asViewer('p2','i2')),"
+        "  homeOpen:req.requestStageWord(homeOpen,asViewer('p1','i1')),"
+        "  fullCoordinator:req.requestStageWord(fullOffer,asViewer('p9','i9')),"
+        "  fullRecipient:req.requestStageWord(fullOffer,asViewer('p2','i2')),"
+        "  colleagueDeclinedBy:gov.swapDeclinedBy(closed,histColleague),"
+        "  colleagueStage:req.requestStage(closed,histColleague),"
+        "  colleagueWord:req.requestStageWord(closed,asViewer('p1','i1'),histColleague),"
+        "  colleagueNextProposer:gov.swapNext(closed,asViewer('p1','i1'),histColleague),"
+        "  colleagueNextRecipient:gov.swapNext(closed,asViewer('p2','i2'),histColleague),"
+        "  colleagueEvent:req.eventWord(closed,'swap.withdraw',false,histColleague[1],histColleague),"
+        "  selfDeclinedBy:gov.swapDeclinedBy(closed,histSelf),"
+        "  selfStage:req.requestStage(closed,histSelf),"
+        "  selfWord:req.requestStageWord(closed,asViewer('p1','i1'),histSelf),"
+        "  selfNext:gov.swapNext(closed,asViewer('p1','i1'),histSelf),"
+        "  selfEvent:req.eventWord(closed,'swap.withdraw',false,histSelf[1],histSelf),"
+        "}));"
+    )
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    got = json.loads(out.stdout)
+    assert got == {
+        'homeRecipient': 'Waiting for your reply',
+        'homeProposer': 'Waiting for Staff 02(test)',
+        'homeCounterProposer': 'Waiting for your reply',
+        'homeCounterRecipient': 'Waiting for Staff 01(test)',
+        'homeOpen': 'Waiting for a colleague',
+        'fullCoordinator': 'Waiting for Staff 02(test)',
+        'fullRecipient': 'Waiting for your reply',
+        'colleagueDeclinedBy': 'Staff 02(test)',
+        'colleagueStage': 'declined',
+        'colleagueWord': 'Declined',
+        'colleagueNextProposer': 'Declined by Staff 02(test)',
+        'colleagueNextRecipient': 'You declined this swap offer',
+        'colleagueEvent': 'Declined',
+        'selfDeclinedBy': None,
+        'selfStage': 'withdrawn',
+        'selfWord': 'Withdrawn',
+        'selfNext': 'Withdrawn before it was published',
+        'selfEvent': 'Withdrawn',
+    }, got

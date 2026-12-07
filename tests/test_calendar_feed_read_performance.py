@@ -18,10 +18,10 @@ def test_subscription_projects_frozen_personal_duties_and_matches_full_snapshot(
     me = h.get('staff', '/api/me')['person_id']
     other = next(pid for pid in h.seed['people'] if pid != me)
     workspace = h.shift(h.workspace(), people=[me, other])['workspace']
-    workspace = h.shift(workspace, start='2026-10-06T08:00:00+03:00',
-                        end='2026-10-06T12:00:00+03:00', people=[me])['workspace']
-    workspace = h.shift(workspace, start='2026-10-07T08:00:00+03:00',
-                        end='2026-10-07T12:00:00+03:00', people=[other])['workspace']
+    workspace = h.shift(workspace, start='2026-10-06T08:00:00+02:00',
+                        end='2026-10-06T12:00:00+02:00', people=[me])['workspace']
+    workspace = h.shift(workspace, start='2026-10-07T08:00:00+02:00',
+                        end='2026-10-07T12:00:00+02:00', people=[other])['workspace']
     publication = h.publish(workspace)
     statements = []
     with transaction(h.app.state.engine) as db:
@@ -31,7 +31,7 @@ def test_subscription_projects_frozen_personal_duties_and_matches_full_snapshot(
         snapshot = dict(schedule.in_force_snapshot(db, pub))
         assert pub.calendar_lineage is True
         snapshot['_calendar_duty_ids'] = publication_duty_ids([(pub.snapshot['shifts'], True, None)], me)
-        expected = calendar_feed([(snapshot, pub.sequence, pub.created_at)], me, 'My duties')
+        expected = calendar_feed([(snapshot, pub.sequence, pub.created_at)], me, 'My duties', detail='event_date')
         # The cutoff row is a read-only test input; immutable publication fields are never changed.
         cutoff = pub.effective_until
         db.expunge(pub)
@@ -43,14 +43,14 @@ def test_subscription_projects_frozen_personal_duties_and_matches_full_snapshot(
 
         event.listen(h.app.state.engine, 'before_cursor_execute', executed)
         try:
-            projected = calendar_feeds.publication_calendars(db, [light], me, 'Asia/Riyadh')
+            projected = calendar_feeds.publication_calendars(db, [light], me, 'Etc/GMT-2')
         finally:
             event.remove(h.app.state.engine, 'before_cursor_execute', executed)
         snapshot, _, _ = projected[0]
         assert len(snapshot['shifts']) == (1 if trimmed else 2)
         assert all(any(p['person_id'] == me for p in row['participants']) for row in snapshot['shifts'])
         assert 'validation' not in snapshot and 'wishes' not in snapshot and 'policies' not in snapshot
-        assert calendar_feed(projected, me, 'My duties') == expected
+        assert calendar_feed(projected, me, 'My duties', detail='event_date') == expected
         assert 0 < len(statements) <= 2, 'Projection query budget stays constant as publication sessions grow'
         assert all('publications.validation' not in sql and 'SELECT publications.snapshot ' not in sql for sql in statements)
         if backend == 'h':

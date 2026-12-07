@@ -15,7 +15,46 @@ from apps.worker.main import process_one
 from packages.contracts.schemas import AssignmentSource
 from packages.domain.time import aware
 from .governance_support import identity, route, transition
-from .test_staff_swaps import fixed_clock, offered, source_pair
+from .test_staff_swaps import _build_source_pair, _seed_ticks, fixed_clock, offered, source_pair
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+@pytest.fixture(scope="module")
+def _w2a_settings_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp("w2a-swap-settings"), template_path, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_w2a_settings_sqlite_pool):
+    return _w2a_settings_sqlite_pool.prepare_test()
+
+
+@pytest.fixture(scope="module")
+def _w2a_settings_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_w2a_settings_pg_pool):
+    with _w2a_settings_pg_pool.test_harness() as harness:
+        yield harness
 
 
 def settings(h, **changes):
@@ -27,14 +66,44 @@ def settings(h, **changes):
         "reason": "Configure synthetic swap approval", **changes}, dept["id"], org["revision"])
 
 
-def agree(h, *, key=None, kind="exchange"):
-    pid, first, second, source = source_pair(h)
+def _build_agree(h, *, key=None, kind="exchange"):
+    pid, first, second, source = _build_source_pair(h)
     row = offered(h, pid, first, kind=kind)
     row = transition(h, row, "accept", "staff_two")["swap"] if kind == "give" else transition(
         h, row, "counteroffer", "staff_two", {"assignment_id": second, "reason": "Offer this exact duty"})["swap"]
     result = transition(h, row, "confirm", key=key)
     assert "workspace" not in result and "validation" not in result
     return result, source
+
+
+def agree(h, *, key=None, kind="exchange"):
+    if key is not None:
+        return _build_agree(h, key=key, kind=kind)
+    return restore_scenario(h, ("agree", kind), lambda target: _build_agree(target, kind=kind), clock_context=_seed_ticks)
+
+
+def _build_late_neighbor(h, overnight):
+    settings(h, swap_auto_prepare=False)
+    identity(h, "staff_two", ["staff"], h.seed["people"][1])
+    typ = h.configure("assignment_types", {"name": "Synthetic unchanged neighbor", "starts_on": "2020-01-01",
+                                          "definition": {}})["record"]
+    if overnight:
+        w = fast_shift(h, fast_workspace(h), "2026-10-04T20:00:00+02:00", "2026-10-05T08:00:00+02:00")["workspace"]
+    else:
+        w = fast_shift(h, fast_workspace(h))["workspace"]
+    neighbor_day, return_day = ("06", "08") if overnight else ("05", "06")
+    w = fast_shift(h, w, f"2026-10-{neighbor_day}T08:00:00+02:00", f"2026-10-{neighbor_day}T12:00:00+02:00",
+                   people=[h.seed["people"][1]], typ=typ["id"])["workspace"]
+    w = fast_shift(h, w, f"2026-10-{return_day}T13:00:00+02:00", f"2026-10-{return_day}T17:00:00+02:00",
+                   people=[h.seed["people"][1]])["workspace"]
+    pid = fast_publish(h, w)["publication_id"]
+    source = h.get("coordinator", "/api/publications/" + pid)["snapshot"]
+    first, second = [source["shifts"][i]["participants"][0]["id"] for i in (0, 2)]
+    row = transition(h, offered(h, pid, first), "counteroffer", "staff_two",
+                     {"assignment_id": second, "reason": "Exchange exact duties, keeping the neighboring duty"})["swap"]
+    row = transition(h, row, "confirm")["swap"]
+    assert row["status"] == "accepted"
+    return typ, pid, source, first, second, row
 
 
 def swap_route(h, steps=None, **values):
@@ -103,7 +172,7 @@ def test_automation_switches_are_independent_and_ordinary_rotas_stay_manual(h, a
     if not auto_publish:
         assert h.lifecycle(result["workspace"], "publish")["workspace"]["status"] == "published"
     ordinary = h.shift(h.workspace(start="2026-10-11", end="2026-10-18"),
-                       start="2026-10-11T08:00:00+03:00", end="2026-10-11T12:00:00+03:00")["workspace"]
+                       start="2026-10-11T08:00:00+02:00", end="2026-10-11T12:00:00+02:00")["workspace"]
     assert h.lifecycle(h.lifecycle(ordinary, "submit")["workspace"], "approve", "approver")["workspace"]["status"] == "approved"
 
 
@@ -312,7 +381,7 @@ def test_swap_checks_only_changed_days_and_people_but_keeps_full_publication(req
     pid, first, second, _ = source_pair(h)
     # An ordinary amendment adds an unrelated day to the publication before consent starts.
     w = h.workspace(base=pid)
-    w = h.shift(w, "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00",
+    w = h.shift(w, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00",
                 people=[h.seed["people"][2]], typ=typ["id"])["workspace"]
     pub = h.publish(w)["publication_id"]
     source = h.get("coordinator", "/api/publications/" + pub)["snapshot"]
@@ -409,7 +478,7 @@ def test_neighboring_unmodified_day_still_blocks_a_swap_for_rest(h, boundary):
         settings(h, swap_auto_prepare=False)
     pid, _, _, _ = source_pair(h)
     w = h.workspace(base=pid)
-    w = h.shift(w, "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00",
+    w = h.shift(w, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00",
                 people=[h.seed["people"][0]])["workspace"]
     pid = h.publish(w)["publication_id"]
     source = h.get("coordinator", "/api/publications/" + pid)["snapshot"]
@@ -439,26 +508,9 @@ def test_neighboring_unmodified_day_still_blocks_a_swap_for_rest(h, boundary):
     pytest.param("forbidden_transition", "FORBIDDEN_TRANSITION", True, id="overnight-partial-transition")])
 def test_late_scoped_neighbor_rule_blocks_swap_validation(request, database, monkeypatch, boundary, kind, code, overnight):
     h = request.getfixturevalue(database)
-    settings(h, swap_auto_prepare=False)
-    identity(h, "staff_two", ["staff"], h.seed["people"][1])
-    typ = h.configure("assignment_types", {"name": "Synthetic unchanged neighbor", "starts_on": "2020-01-01",
-                                          "definition": {}})["record"]
-    if overnight:
-        w = h.shift(h.workspace(), "2026-10-04T20:00:00+03:00", "2026-10-05T08:00:00+03:00")["workspace"]
-    else:
-        w = h.shift(h.workspace())["workspace"]
-    neighbor_day, return_day = ("06", "08") if overnight else ("05", "06")
-    w = h.shift(w, f"2026-10-{neighbor_day}T08:00:00+03:00", f"2026-10-{neighbor_day}T12:00:00+03:00",
-                people=[h.seed["people"][1]], typ=typ["id"])["workspace"]
-    w = h.shift(w, f"2026-10-{return_day}T13:00:00+03:00", f"2026-10-{return_day}T17:00:00+03:00",
-                people=[h.seed["people"][1]])["workspace"]
-    pid = h.publish(w)["publication_id"]
-    source = h.get("coordinator", "/api/publications/" + pid)["snapshot"]
-    first, second = [source["shifts"][i]["participants"][0]["id"] for i in (0, 2)]
-    row = transition(h, offered(h, pid, first), "counteroffer", "staff_two",
-                     {"assignment_id": second, "reason": "Exchange exact duties, keeping the neighboring duty"})["swap"]
-    row = transition(h, row, "confirm")["swap"]
-    assert row["status"] == "accepted"
+    typ, pid, source, first, second, row = restore_scenario(
+        h, ("late_neighbor", bool(overnight)), lambda target: _build_late_neighbor(target, overnight), clock_context=_seed_ticks
+    )
     if kind == "min_rest":
         rule = h.command("coordinator", "rule.propose", {"catalogue_id": "rest_between_duties", "lines": [{
             "id": m.uid(), "who": {"conditions": [{"field": "person_ids", "values": [h.seed["people"][1]]}]},
@@ -477,9 +529,9 @@ def test_late_scoped_neighbor_rule_blocks_swap_validation(request, database, mon
             # New bookings must be whole duties; inject legacy partial input only at the validation boundary.
             if any(p["id"] == rule["id"] and p["status"] == "active" for p in data["policies"]):
                 for shift in data["shifts"]:
-                    if aware(shift["start"]) == aware("2026-10-04T20:00:00+03:00"):
+                    if aware(shift["start"]) == aware("2026-10-04T20:00:00+02:00"):
                         for participant in shift["participants"]:
-                            participant["start"] = "2026-10-05T00:00:00+03:00"
+                            participant["start"] = "2026-10-05T00:00:00+02:00"
             return data
         monkeypatch.setattr(planning, "domain_snapshot", legacy_partial)
         monkeypatch.setattr(swaps, "domain_snapshot", legacy_partial)
@@ -553,8 +605,8 @@ def test_swap_quota_report_is_explicitly_scoped_and_personal_reports_stay_privat
         identity(h, 'staff_three', ['staff'], h.seed['people'][2])
         workspace = h.shift(h.workspace())['workspace']
         for day, person in [(5, 1), (6, 2), (7, 2)]:
-            workspace = h.shift(workspace, f'2026-10-{day:02}T08:00:00+03:00',
-                                f'2026-10-{day:02}T12:00:00+03:00', people=[h.seed['people'][person]])['workspace']
+            workspace = h.shift(workspace, f'2026-10-{day:02}T08:00:00+02:00',
+                                f'2026-10-{day:02}T12:00:00+02:00', people=[h.seed['people'][person]])['workspace']
         publication = h.publish(workspace)['publication_id']
         source = h.get('coordinator', '/api/publications/' + publication)['snapshot']
         first, second = [shift['participants'][0]['id'] for shift in source['shifts'][:2]]

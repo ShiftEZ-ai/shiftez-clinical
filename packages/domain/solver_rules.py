@@ -8,6 +8,7 @@ import json
 
 from pydantic import ValidationError
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, PolicyDefinition, GenerationOptions, GENERATION_SCOPE_CAPABILITY
+from .duty_runs import CODES as DUTY_RUN_CODES
 from .rule_serialization import stored_definition
 
 # Bump when translation semantics change; receipts and proposals bind this version.
@@ -19,8 +20,14 @@ from .rule_serialization import stored_definition
 # 42: keep weighted service-mode balance within staffing demand.
 # 43: scope staffing exemptions to duties that can meet the demand.
 # 44: retain both bounds of contradictory team lead ranges in frozen inputs.
-# 45: bind mandatory supervision spread to the selected attendance and named pairs.
-COMPILER_VERSION = 'cp-sat-45'
+# 45: also bind current department safety scopes during generation.
+# 46: compile duty rank and supervision constraints using current rank validity.
+# 48: check proposed safety rules on the same selector basis as activation.
+# 49: bind prospective safety selectors to the receipt before their rules activate.
+# 50: combine baseline safety with mandatory supervision spread on selected attendance and named pairs.
+# 51: bind distinct scoped cover, time for safe subsets, and lead priority objectives.
+# 53: bind cover citations, saved lead floors and diagnostic lead qualification to prepared results.
+COMPILER_VERSION = 'cp-sat-53'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 
@@ -35,7 +42,7 @@ def session_span_days(shifts):
 SUPPORTED_RULES = frozenset({
     'team_lead_requirement', 'restriction', 'min_rest', 'minimum_cover', 'maximum_participants',
     'supervision_limit', 'spread_evenly', 'max_hours', 'max_duties', 'block_quota',
-    'forbidden_transition', 'max_consecutive_days', 'travel_buffer',
+    'forbidden_transition', 'max_consecutive_days', 'travel_buffer', *DUTY_RUN_CODES,
     'max_consecutive_weekends', 'allocation_overtime', 'allocation_preference', 'balance_goal',
     'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart',
     'catalogue',  # its lines are the kinds above (packages/domain/rule_lines.py), each checked here

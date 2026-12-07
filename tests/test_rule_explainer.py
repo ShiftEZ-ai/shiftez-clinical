@@ -63,11 +63,11 @@ def test_explainer_when_text_separates_rule_dates_from_rota_dates():
     copy = {'starts_on': '2026-11-10', 'ends_on': '2026-11-15', 'definition': {'scope': {
         'weekdays': [2], 'start_time': '23:30', 'end_time': '01:30'}}}
 
-    assert _when_text(copy, workspace, 'Asia/Riyadh', rota=False) == \
+    assert _when_text(copy, workspace, 'Etc/GMT-2', rota=False) == \
         '10 November 2026–14 November 2026, Wednesday, 23:30–01:30'
-    assert _when_text(copy, workspace, 'Asia/Riyadh', rota=True) == \
+    assert _when_text(copy, workspace, 'Etc/GMT-2', rota=True) == \
         '11 November 2026–12 November 2026, Wednesday, 23:30–01:30'
-    assert _when_text({**copy, 'starts_on': None, 'ends_on': None}, workspace, 'Asia/Riyadh', rota=False) == \
+    assert _when_text({**copy, 'starts_on': None, 'ends_on': None}, workspace, 'Etc/GMT-2', rota=False) == \
         'Wednesday, 23:30–01:30'
 
 
@@ -169,6 +169,20 @@ def test_explainer_renders_usual_assignee_condition_without_placeholder(h):
     ]})
     assert rendered.startswith('usual assignees are ')
     assert 'conditions apply' not in rendered
+
+
+def test_complete_condition_text_preserves_group_operators_and_redacts_unavailable_people():
+    labels = {'_review_rule_labels': True, 'people': {}, 'tags': {'A': {'name': 'First'}, 'B': {'name': 'Second'}}}
+    tags = {'field': 'tags', 'op': 'all', 'values': ['A', 'B']}
+    other = {'field': 'person_ids', 'op': 'any', 'values': ['outside-scope']}
+    tree = {'match': 'all', 'conditions': [
+        {'match': 'any', 'conditions': [tags, other]},
+        {'field': 'tags', 'op': 'none', 'values': ['B']},
+    ]}
+    text = _condition_text(labels, tree, complete=True)
+    assert '(tags include all of First, Second or people include any of Unavailable person)' in text
+    assert 'and tags include none of Second' in text
+    assert 'outside-scope' not in text
 
 
 def test_explainer_collapses_equal_mandatory_minimum_and_advisory_target(h):
@@ -414,3 +428,327 @@ def test_explainer_skips_same_malformed_errors_for_non_safety_rules(h, monkeypat
                    if record.message == 'Skipping malformed rule line in explanation'
                    and record.policy_id == policy['id'])
     assert warning.error_type == error_type.__name__
+
+
+def test_explainer_resolves_per_person_binding_value_for_overlapping_safety_lines(h):
+    from datetime import date, timedelta
+    from .test_rule_catalogue_conflicts import rank
+
+    a, b = h.seed['people'][0], h.seed['people'][1]
+    other_rank = h.configure('categories', {'name': 'Other rank', 'short_code': 'OR', 'starts_on': '2020-01-01'})['record']['id']
+    c = h.command('admin', 'catalogue.create', {'catalogue': 'people', 'value': {'display_name': 'Dr Other Rank'},
+                                                'reason': 'Non-overlapping fixture'})['record']['id']
+    h.command('admin', 'membership.create', {'person_id': c, 'category_id': other_rank, 'starts_on': '2020-01-01'})
+    day = h.get('coordinator', '/api/rules/catalogue')['day']
+    end = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    lines = [
+        line(numbers={'min': {'value': 11}}),
+        line(who=rank(h.seed['category']), numbers={'min': {'value': 8}}),
+        line(who=person(a), numbers={'min': {'value': 12}}),
+    ]
+    policy = approve(h, propose(h, 'rest_between_duties', lines)['record'])
+    workspace = h.shift(h.workspace('Overlapping rest bindings', day, end),
+                        start=f'{day}T08:00:00+02:00', end=f'{day}T10:00:00+02:00', people=[a, b, c])['workspace']
+    data = h.snapshot(workspace)
+    before = copy.deepcopy(data)
+
+    whole = explain_rules(data)
+    assert data == before
+    row = next(item for item in whole['rules'] if item['rule_id'] == policy['id'])
+    bindings = row['person_bindings']
+
+    assert bindings[a]['winning_line_id'] == lines[2]['id']
+    assert bindings[a]['number'] == 'at least 12 hours of rest between duties'
+    assert '12 hours' in bindings[a]['sentence']
+    assert bindings[a]['line_ids'] == [item['id'] for item in lines]
+    assert bindings[a]['line_refs'] == [1, 2, 3]
+    assert 'strictest' in bindings[a]['reason'].lower()
+    assert bindings[a]['reason'].lower().count('overlap') == 1
+    assert '#' not in bindings[a]['sentence'] and '#' not in bindings[a]['reason']
+
+    assert bindings[b]['winning_line_id'] == lines[0]['id']
+    assert bindings[b]['number'] == 'at least 11 hours of rest between duties'
+    assert '11 hours' in bindings[b]['sentence']
+    assert bindings[b]['line_ids'] == [lines[0]['id'], lines[1]['id']]
+    assert bindings[b]['line_refs'] == [1, 2]
+    assert 'strictest' in bindings[b]['reason'].lower()
+    assert bindings[b]['reason'].lower().count('overlap') == 1
+    assert c not in bindings
+
+    api_whole = h.get('coordinator', f'/api/workspaces/{workspace["id"]}/rules-explained')
+    api_row = next(item for item in api_whole['rules'] if item['rule_id'] == policy['id'])
+    assert api_row['person_bindings'][a] == bindings[a]
+    assert api_row['person_bindings'][b] == bindings[b]
+    assert c not in api_row['person_bindings']
+
+    api_a = h.get('coordinator', f'/api/workspaces/{workspace["id"]}/rules-explained?who=person:{a}')
+    row_a = next(item for item in api_a['rules'] if item['rule_id'] == policy['id'])
+    assert set(row_a['person_bindings']) == {a}
+    assert row_a['person_bindings'][a]['number'] == 'at least 12 hours of rest between duties'
+
+    api_b = h.get('coordinator', f'/api/workspaces/{workspace["id"]}/rules-explained?who=person:{b}')
+    row_b = next(item for item in api_b['rules'] if item['rule_id'] == policy['id'])
+    assert set(row_b['person_bindings']) == {b}
+    assert row_b['person_bindings'][b]['number'] == 'at least 11 hours of rest between duties'
+
+
+def test_explainer_resolves_per_person_binding_for_non_rest_safety_and_equal_tier_overlaps(h):
+    from datetime import date, timedelta
+    from packages.domain.rule_lines import binding_strictness
+    from .test_rule_catalogue_conflicts import rank, tag_people
+
+    a, b = h.seed['people'][0], h.seed['people'][1]
+    tag_id = tag_people(h, 'overlap_binding_tag', [a])
+    day = h.get('coordinator', '/api/rules/catalogue')['day']
+    end = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+
+    # Non-rest per-supervisor safety cap (lower maximum is stricter):
+    # Everyone 3, Rank 4, Person a 2 -> a binds at 2 trainees, b binds at 3 trainees.
+    supervision_lines = [
+        line(numbers={'max': {'value': 3, 'level': 'mandatory'}}),
+        line(who=rank(h.seed['category']), numbers={'max': {'value': 4, 'level': 'mandatory'}}),
+        line(who=person(a), numbers={'max': {'value': 2, 'level': 'mandatory'}}),
+    ]
+    supervision_policy = approve(h, propose(h, 'supervision', supervision_lines)['record'])
+
+    # Distinct-pool maximum_participants lines count separate pools and must not collapse to one value.
+    cap_lines = [
+        line(numbers={'max': {'value': 4, 'level': 'mandatory'}}),
+        line(who=rank(h.seed['category']), numbers={'max': {'value': 2, 'level': 'mandatory'}}),
+        line(who=person(a), numbers={'max': {'value': 3, 'level': 'mandatory'}}),
+    ]
+    cap_policy = approve(h, propose(h, 'people_per_session', cap_lines)['record'])
+
+    # Equal-tier non-safety overlap (rank + tag, lower maximum is stricter): Tag 3 beats Rank 5 for a only.
+    workload_lines = [
+        line(who=rank(h.seed['category']), numbers={'max': {'value': 5, 'level': 'mandatory'}}),
+        line(who=person(tag_id), numbers={'max': {'value': 3, 'level': 'mandatory'}}),
+    ]
+    workload_policy = approve(h, propose(h, 'duties_per_week', workload_lines)['record'])
+
+    # Minimum cover lines with different pools count separate requirements and must not collapse to one value.
+    cover_lines = [
+        line(numbers={'min': {'value': 4, 'level': 'mandatory'}}),
+        line(who=rank(h.seed['category']), numbers={'min': {'value': 2, 'level': 'mandatory'}}),
+    ]
+    cover_policy = approve(h, propose(h, 'kind_per_session', cover_lines)['record'])
+
+    workspace = h.shift(h.workspace('Non-rest overlapping bindings', day, end),
+                        start=f'{day}T08:00:00+02:00', end=f'{day}T10:00:00+02:00', people=[a, b])['workspace']
+    result = explain_rules(h.snapshot(workspace))
+    by_id = {row['rule_id']: row for row in result['rules']}
+
+    sup_bindings = by_id[supervision_policy['id']]['person_bindings']
+    assert sup_bindings[a]['winning_line_id'] == supervision_lines[2]['id']
+    assert sup_bindings[a]['number'] == 'at most 2 trainees'
+    assert sup_bindings[a]['line_refs'] == [1, 2, 3]
+    assert sup_bindings[b]['winning_line_id'] == supervision_lines[0]['id']
+    assert sup_bindings[b]['number'] == 'at most 3 trainees'
+    assert sup_bindings[b]['line_refs'] == [1, 2]
+
+    # Distinct-pool rules (maximum_participants, minimum_cover, spread_evenly) must fail closed.
+    assert by_id[cap_policy['id']]['person_bindings'] == {}
+    assert by_id[cover_policy['id']]['person_bindings'] == {}
+    assert binding_strictness({'definition': {'rule': {'kind': 'maximum_participants', 'maximum': 2}}}) is None
+    assert binding_strictness({'definition': {'rule': {'kind': 'spread_evenly', 'maximum_gap': 1}}}) is None
+
+    workload_bindings = by_id[workload_policy['id']]['person_bindings']
+    assert workload_bindings[a]['winning_line_id'] == workload_lines[1]['id']
+    assert workload_bindings[a]['number'] == 'at most 3 duties a week'
+    assert workload_bindings[a]['line_refs'] == [1, 2]
+    assert b not in workload_bindings
+
+
+def test_explainer_and_strictest_copy_fail_closed_on_advisory_overlaps(h):
+    from datetime import date, timedelta
+    from packages.domain.rule_lines import strictest_copy
+    from .test_rule_catalogue_conflicts import rank, tag_people
+
+    a = h.seed['people'][0]
+    tag_id = tag_people(h, 'advisory_overlap_tag', [a])
+    day = h.get('coordinator', '/api/rules/catalogue')['day']
+    end = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+
+    # Mandatory max=5 + stricter advisory (low) max=3 must NOT let advisory displace mandatory.
+    mixed_lines = [
+        line(who=rank(h.seed['category']), numbers={'max': {'value': 5, 'level': 'mandatory'}}),
+        line(who=person(tag_id), numbers={'max': {'value': 3, 'level': 'low'}}),
+    ]
+    mixed_policy = approve(h, propose(h, 'duties_per_week', mixed_lines)['record'])
+
+    # Two advisory lines accumulate penalties independently and must NOT collapse to one line.
+    advisory_lines = [
+        line(who=rank(h.seed['category']), numbers={'max': {'value': 48, 'level': 'medium'}}),
+        line(who=person(tag_id), numbers={'max': {'value': 36, 'level': 'low'}}),
+    ]
+    advisory_policy = approve(h, propose(h, 'hours_per_week', advisory_lines)['record'])
+
+    workspace = h.shift(h.workspace('Advisory overlap bindings', day, end),
+                        start=f'{day}T08:00:00+02:00', end=f'{day}T10:00:00+02:00', people=[a])['workspace']
+    result = explain_rules(h.snapshot(workspace))
+    by_id = {row['rule_id']: row for row in result['rules']}
+    assert by_id[mixed_policy['id']]['person_bindings'] == {}
+    assert by_id[advisory_policy['id']]['person_bindings'] == {}
+
+    mandatory_copy = {'definition': {'severity': 'mandatory', 'rule': {'kind': 'max_duties', 'maximum': 5, 'window': 'week'}},
+                      'template_line': {'id': 'l1', 'line': 0, 'slot': 'max'}}
+    advisory_copy = {'definition': {'severity': 'advisory', 'strength': 'low', 'rule': {'kind': 'max_duties', 'maximum': 3, 'window': 'week'}},
+                     'template_line': {'id': 'l2', 'line': 1, 'slot': 'max'}}
+    advisory_copy_2 = {'definition': {'severity': 'advisory', 'strength': 'medium', 'rule': {'kind': 'max_duties', 'maximum': 5, 'window': 'week'}},
+                       'template_line': {'id': 'l3', 'line': 2, 'slot': 'max'}}
+    assert strictest_copy([mandatory_copy, advisory_copy]) is None
+    assert strictest_copy([advisory_copy_2, advisory_copy]) is None
+
+
+def test_explainer_checks_mid_rota_rank_change_points_and_active_end(h):
+    from .test_rule_catalogue_conflicts import rank
+
+    rank_a = h.seed['category']
+    rank_b = h.configure('categories', {'name': 'Second rank', 'short_code': 'SR', 'starts_on': '2020-01-01'})['record']['id']
+    p_switch = h.command('admin', 'catalogue.create', {'catalogue': 'people', 'value': {'display_name': 'Dr Mid Switch'},
+                                                       'reason': 'Mid-rota rank transition'})['record']['id']
+    h.command('admin', 'membership.create', {'person_id': p_switch, 'category_id': rank_a,
+                                             'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})
+    h.command('admin', 'membership.create', {'person_id': p_switch, 'category_id': rank_b,
+                                             'starts_on': '2026-10-11', 'ends_on': '2026-10-18'})
+
+    p_leaver = h.command('admin', 'catalogue.create', {'catalogue': 'people', 'value': {'display_name': 'Dr Mid Leaver'},
+                                                       'reason': 'Mid-rota departure'})['record']['id']
+    h.command('admin', 'membership.create', {'person_id': p_leaver, 'category_id': rank_a, 'starts_on': '2020-01-01'})
+    leaver_row = next(x for x in h.get('admin', '/api/catalogues')['people'] if x['id'] == p_leaver)
+    h.configure('people', {k: leaver_row[k] for k in ('display_name', 'title', 'short_code', 'colour')}
+                | {'active': False, 'inactive_from': '2026-10-11'}, p_leaver, leaver_row['revision'])
+
+    # Undated overlap: p_switch gets 12h in week 1 and 11h in week 2 (must fail closed);
+    # p_leaver is active only week 1 where both 11h and 12h apply (binds at 12h).
+    undated_lines = [
+        line(numbers={'min': {'value': 11}}),
+        line(who=rank(rank_a), numbers={'min': {'value': 12}}),
+    ]
+    undated_policy = approve(h, propose(h, 'rest_between_duties', undated_lines)['record'])
+
+    workspace = h.shift(h.workspace('Mid-rota transitions', '2026-10-04', '2026-10-18'),
+                        start='2026-10-05T08:00:00+02:00', end='2026-10-05T10:00:00+02:00',
+                        people=[p_switch, p_leaver])['workspace']
+    by_id = {row['rule_id']: row for row in explain_rules(h.snapshot(workspace))['rules']}
+
+    undated_bindings = by_id[undated_policy['id']]['person_bindings']
+    assert p_switch not in undated_bindings
+    assert undated_bindings[p_leaver]['winning_line_id'] == undated_lines[1]['id']
+    assert undated_bindings[p_leaver]['number'] == 'at least 12 hours of rest between duties'
+
+    # Update the same rule so Rank A starts Oct 11 (after p_leaver left): p_leaver now has no overlap.
+    late_lines = [
+        line(numbers={'min': {'value': 11}}),
+        line(who=rank(rank_a), starts_on='2026-10-11', numbers={'min': {'value': 13}}),
+    ]
+    late_policy = approve(h, propose(h, 'rest_between_duties', late_lines,
+                                     policy_id=undated_policy['id'], revision=undated_policy['revision'])['record'])
+    by_id_late = {row['rule_id']: row for row in explain_rules(h.snapshot(workspace))['rules']}
+    assert p_leaver not in by_id_late[late_policy['id']]['person_bindings']
+
+
+def test_strictest_copy_and_explainer_fail_closed_for_team_lead_min_max_and_distinct_block_quotas(h):
+    from packages.domain.rule_lines import binding_strictness, strictest_copy
+    from .test_rule_catalogue_conflicts import rank, tag_people
+
+    a = h.seed['people'][0]
+    tag_id = tag_people(h, 'quota_window_tag', [a])
+
+    # 4a: team_lead_requirement with combined min+max (minimum > 0) overlapping max-only must fail closed.
+    lead_lines = [
+        line(numbers={'min': {'value': 2, 'level': 'mandatory'}, 'max': {'value': 3, 'level': 'mandatory'}}),
+        line(who=rank(h.seed['category']), numbers={'max': {'value': 2, 'level': 'mandatory'}}),
+    ]
+    lead_policy = approve(h, propose(h, 'team_leads', lead_lines)['record'])
+
+    lead_min_max = {'definition': {'severity': 'mandatory', 'rule': {'kind': 'team_lead_requirement', 'minimum': 2, 'maximum': 3}},
+                    'template_line': {'id': 'tl1', 'line': 0, 'slot': 'min+max'}}
+    lead_min_only_slotless = {'definition': {'severity': 'mandatory', 'rule': {'kind': 'team_lead_requirement', 'minimum': 2, 'maximum': 3}}}
+    lead_max_only = {'definition': {'severity': 'mandatory', 'rule': {'kind': 'team_lead_requirement', 'minimum': 0, 'maximum': 2}},
+                     'template_line': {'id': 'tl2', 'line': 1, 'slot': 'max'}}
+    assert binding_strictness(lead_min_max) is None
+    assert binding_strictness(lead_min_only_slotless) is None
+    assert binding_strictness(lead_max_only) is None
+    assert strictest_copy([lead_min_max, lead_max_only]) is None
+    assert binding_strictness({'definition': {'severity': 'mandatory', 'rule': {'kind': 'run_length', 'minimum': 2, 'maximum': 5}},
+                               'template_line': {'id': 'rl1', 'line': 0, 'slot': 'min+max'}}) is None
+
+    # 4b: block_quota with distinct counting windows must fail closed; identical counting windows compare.
+    quota_lines = [
+        line(who=rank(h.seed['category']), starts_on='2026-10-01', ends_on='2026-11-01',
+             numbers={'max': {'value': 10, 'level': 'mandatory'}},
+             settings={'block_quota': {'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}}),
+        line(who=person(tag_id), starts_on='2026-10-01', ends_on='2026-10-15',
+             numbers={'max': {'value': 8, 'level': 'mandatory'}},
+             settings={'block_quota': {'starts_on': '2026-10-01', 'ends_on': '2026-10-15'}}),
+    ]
+    quota_policy = approve(h, propose(h, 'duties_per_period', quota_lines)['record'])
+
+    bq_month = {'definition': {'severity': 'mandatory', 'rule': {
+        'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+        'metric': 'duties', 'comparison': 'maximum', 'amount': 10, 'window_alignment': 'fixed'}},
+        'template_line': {'id': 'bq1', 'line': 0, 'slot': 'max'}}
+    bq_fortnight = {'definition': {'severity': 'mandatory', 'rule': {
+        'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-10-15',
+        'metric': 'duties', 'comparison': 'maximum', 'amount': 8, 'window_alignment': 'fixed'}},
+        'template_line': {'id': 'bq2', 'line': 1, 'slot': 'max'}}
+    bq_month_tight = {'definition': {'severity': 'mandatory', 'rule': {
+        'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+        'metric': 'duties', 'comparison': 'maximum', 'amount': 7, 'window_alignment': 'fixed'}},
+        'template_line': {'id': 'bq3', 'line': 2, 'slot': 'max'}}
+    assert strictest_copy([bq_month, bq_fortnight]) is None
+    assert strictest_copy([bq_month, bq_month_tight]) is bq_month_tight
+
+    workspace = h.shift(h.workspace('Lead and quota overlaps', '2026-10-04', '2026-10-14'),
+                        start='2026-10-05T08:00:00+02:00', end='2026-10-05T10:00:00+02:00', people=[a])['workspace']
+    by_id = {row['rule_id']: row for row in explain_rules(h.snapshot(workspace))['rules']}
+    assert by_id[lead_policy['id']]['person_bindings'] == {}
+    assert by_id[quota_policy['id']]['person_bindings'] == {}
+
+
+def test_explainer_picks_full_coverage_line_for_dated_equal_value_overlap(h):
+    from .test_rule_catalogue_conflicts import rank, tag_people
+
+    a = h.seed['people'][0]
+    tag_id = tag_people(h, 'dated_tie_tag', [a])
+
+    # Case A: Everyone 11h spans full rota; higher-tier Rank 11h spans week 1 only.
+    # Must select the full-coverage Everyone line so the sentence does not show truncated week-1 dates.
+    full_vs_partial = [
+        line(numbers={'min': {'value': 11}}),
+        line(who=rank(h.seed['category']), starts_on='2026-10-04', ends_on='2026-10-11', numbers={'min': {'value': 11}}),
+    ]
+    full_policy = approve(h, propose(h, 'rest_between_duties', full_vs_partial)['record'])
+
+    workspace = h.shift(h.workspace('Dated equal-value overlap', '2026-10-04', '2026-10-18'),
+                        start='2026-10-05T08:00:00+02:00', end='2026-10-05T10:00:00+02:00', people=[a])['workspace']
+    by_id = {row['rule_id']: row for row in explain_rules(h.snapshot(workspace))['rules']}
+
+    binding = by_id[full_policy['id']]['person_bindings'][a]
+    assert binding['winning_line_id'] == full_vs_partial[0]['id']
+    assert '10 October' not in binding['sentence']
+    assert binding['line_refs'] == [1, 2]
+
+    # Case B: Two partial-date lines with equal value; neither covers the whole active span -> fail closed.
+    two_partials = [
+        line(who=rank(h.seed['category']), starts_on='2026-10-04', ends_on='2026-10-14', numbers={'min': {'value': 11}}),
+        line(who=person(tag_id), starts_on='2026-10-10', ends_on='2026-10-18', numbers={'min': {'value': 11}}),
+    ]
+    partial_policy = approve(h, propose(h, 'rest_between_duties', two_partials,
+                                        policy_id=full_policy['id'], revision=full_policy['revision'])['record'])
+    by_id_partial = {row['rule_id']: row for row in explain_rules(h.snapshot(workspace))['rules']}
+    assert a not in by_id_partial[partial_policy['id']]['person_bindings']
+
+
+def test_explainer_omits_single_person_binding_when_dated_overlaps_change_value_mid_rota(h):
+    a = h.seed['people'][0]
+    lines = [
+        line(numbers={'min': {'value': 11}}),
+        line(who=person(a), starts_on='2026-10-04', ends_on='2026-10-11', numbers={'min': {'value': 12}}),
+    ]
+    policy = approve(h, propose(h, 'rest_between_duties', lines)['record'])
+    workspace = h.shift(h.workspace('Split-date rest', '2026-10-04', '2026-10-18'),
+                        start='2026-10-05T08:00:00+02:00', end='2026-10-05T10:00:00+02:00', people=[a])['workspace']
+    row = next(item for item in explain_rules(h.snapshot(workspace))['rules'] if item['rule_id'] == policy['id'])
+    assert a not in row['person_bindings']

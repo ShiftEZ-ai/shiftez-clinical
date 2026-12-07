@@ -158,7 +158,8 @@ def live_server(h,monkeypatch,tmp_path,request):
                 else:
                     await app(scope, receive, send)
             return serve
-        app.add_middleware(without_job_worker)
+        if not getattr(h, "live_worker", False):
+            app.add_middleware(without_job_worker)
         if forked:
             from apps.api import auth
             diagnostic_log = logging.getLogger("rota.test_server")
@@ -231,7 +232,12 @@ def browser(chromium,request):
     gc_was_enabled=gc.isenabled()
     gc.disable()
     request.addfinalizer(lambda:(gc.collect(),gc_was_enabled and gc.enable()))
-    clocked=Clocked(raw)
+    coverage=None
+    if coverage_folder:=os.getenv("UI_COVERAGE_DIR"):
+        from .ui_coverage import UICoverage
+        coverage=UICoverage(coverage_folder,request.node.nodeid)
+        request.addfinalizer(coverage.write)
+    clocked=Clocked(raw,coverage)
     traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node,
                   close_browser=getattr(chromium, "close", None))
     traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
@@ -263,15 +269,19 @@ class Clocked:
     The app's service worker is blocked: it installs about a second after the first load and then takes control of the
     page, and a request that goes through it is not seen by page.route (Playwright's documented limit), so a test that
     routes /api/... would race the worker's activation (test_directory_failure_shows_retry_and_recovers did)."""
-    def __init__(self,browser):
+    def __init__(self,browser,coverage=None):
         self._browser=browser
+        self.coverage=coverage
 
     def __getattr__(self,name):
         return getattr(self._browser,name)
 
-    def new_context(self,phone_notice=False,**options):
+    def new_context(self,phone_notice=False,coverage_inventory=False,**options):
         options.setdefault("service_workers","block")
         context=self._browser.new_context(**options)
+        if self.coverage is not None or coverage_inventory:
+            from .ui_coverage import install
+            install(context, None if coverage_inventory else self.coverage)
         context.set_default_timeout(ACTION_MS);context.set_default_navigation_timeout(PAGE_LOAD_MS)
         context.add_init_script('window.importBundle = ' + IMPORT_BUNDLE)
         context.clock.install(time=clock_now())
@@ -330,8 +340,9 @@ class Traced:
         if self.trace_folder:
             context.tracing.start(snapshots=True,sources=False)
         close=context.close
+        flush_coverage = getattr(self, "coverage", None) is not None and not options.get("coverage_inventory")
         def close_keeping_trace(**kwargs):
-            self.close_context(context, close, **kwargs)
+            self.close_context(context, close, flush_coverage=flush_coverage, **kwargs)
         context.close=close_keeping_trace
         self.open[context]=pending
         return context
@@ -340,7 +351,7 @@ class Traced:
         return any(getattr(self.node, "rep_"+phase, None) and getattr(self.node, "rep_"+phase).failed
                    for phase in ("setup", "call"))
 
-    def close_context(self, context, close, **kwargs):
+    def close_context(self, context, close, *, flush_coverage=False, **kwargs):
         error = sys.exception()
         failed = error is not None or self.failed()
         if error is not None:
@@ -352,6 +363,12 @@ class Traced:
             message = f"{detail}. Closing the browser context."
             self.node.user_properties.append(("browser_cleanup", message))
             print(message)
+        if flush_coverage:
+            for page in context.pages:
+                try:
+                    browser_cleanup_call(page.evaluate, "window.__uiCoverage?.flush?.()")
+                except (PlaywrightError, TimeoutError) as exc:
+                    print(f"UI coverage could not be flushed: {type(exc).__name__}")
         # Runs even after an artifact timeout: closing aborts in-flight route.fetch calls, so ignore those handlers'
         # errors first or Playwright forwards "Request context disposed" to the next test's first command.
         for owner in (*getattr(context, "pages", ()), context):
@@ -435,7 +452,7 @@ class Traced:
 
 def new_context(browser,viewport=None,**options):
     """A fresh browser context in the department's locale and time zone."""
-    return browser.new_context(viewport=viewport or {"width":1440,"height":1000}, locale="en-GB", timezone_id="Asia/Riyadh",**options)
+    return browser.new_context(viewport=viewport or {"width":1440,"height":1000}, locale="en-GB", timezone_id="Etc/GMT-2",**options)
 
 
 class Held:
@@ -518,12 +535,13 @@ def fix_list_reply(route,body):
     return route.fulfill(json=body)
 
 
-def open_app(context,origin):
+def open_app(context,origin,route=None):
     """The app's first page. PW_CPU_THROTTLE=4: it runs as on a 4x slower CPU (a busy CI runner) without loading this machine."""
     page=context.new_page()
     if os.getenv("PW_CPU_THROTTLE"):context.new_cdp_session(page).send("Emulation.setCPUThrottlingRate",{"rate":float(os.environ["PW_CPU_THROTTLE"])})
     # App readiness is asserted by the caller; unrelated resources need not finish loading first.
-    page.goto(origin,wait_until="domcontentloaded")
+    target=f"{origin}/#{route.lstrip('#')}" if route else origin
+    page.goto(target,wait_until="domcontentloaded")
     return page
 
 
@@ -539,16 +557,29 @@ def no_opening_hours(h):
         db.query(m.OperatingCalendar).filter_by(name='Demo departmental working days').delete()
 
 
-def sign_in(browser,origin,role,viewport=None,**options):
+def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,**options):
     """A signed-in page for `role`: signs in through the real login endpoint (the cookies the form would get) and opens
-    the app. The form itself is exercised by sign_in_with_form and the account and session tests."""
+    the app (optionally directly on `#route`, avoiding an unused Home load). The form itself is exercised by
+    sign_in_with_form and the account and session tests."""
     context=new_context(browser,viewport,**options)
     from tests.browser_seed import authenticated
-    cookies=getattr(getattr(browser,'harness',None),'browser_auth',{}).get(role,{})
-    if not authenticated(context,origin,cookies):
-        reply=context.request.post(origin+"/auth/login",data={"username":role,"password":TEST_PASSWORD},headers={"origin":origin})
-        assert reply.ok,reply.text()
-    return _signed_in(context,open_app(context,origin))
+    try:
+        cookies=getattr(getattr(browser,'harness',None),'browser_auth',{}).get(role,{})
+        if credentials is not None or not authenticated(context,origin,cookies):
+            username,password=credentials if credentials is not None else (role,TEST_PASSWORD)
+            reply=context.request.post(origin+"/auth/login",data={"username":username,"password":password},headers={"origin":origin})
+            assert reply.ok,f"Sign-in failed (HTTP {reply.status})"
+        if route is not None:
+            context.add_init_script("try{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',JSON.stringify({forms:'all'}))}catch(e){}")
+            page=open_app(context,origin,route=route)
+            expect(page.get_by_role("button",name=re.compile(r"^Account menu, "))).to_be_visible(timeout=20000)
+            expect_loaded(page,route)
+            expect(page.locator("#main [role=alert]")).to_have_count(0)
+            return context,page
+        return _signed_in(context,open_app(context,origin))
+    except BaseException:
+        context.close()
+        raise
 
 
 def sign_in_with_form(browser,origin,role,viewport=None):
@@ -1093,8 +1124,9 @@ def footer_item(page, selector, text):
 def footer_working(page, text, phone=False):
     """A footer working item ("Checking the rota · 0:04 · Cancel"): where it is shown (inline, or behind the "+N" key on
     a one-line phone footer that has no room). Returns the footer or the key's popover holding it. `phone` is kept for
-    callers; where the item sits is the footer's to decide, so both are read the same way."""
-    footer_item(page, '[role=status]', text)
+    callers; where the item sits is the footer's to decide, so both are read the same way. The rota check's line is no
+    live region (#1436: its end is said once), so it is found by its own mark."""
+    footer_item(page, '[role=status], [data-check-line]', text)
     pop = page.locator('.popover.footer-key-pop')
     return pop if pop.count() else page.locator('.app-footer')
 

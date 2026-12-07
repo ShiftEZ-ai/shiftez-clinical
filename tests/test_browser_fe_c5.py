@@ -37,7 +37,7 @@ def shot(page, name):
 
 def submitted(h, name='FE-C5 review', start='2026-10-04', end='2026-10-11'):
     w = h.workspace(name, start, end)
-    w = h.shift(w, start=f'{start}T08:00:00+03:00', end=f'{start}T12:00:00+03:00')['workspace']
+    w = h.shift(w, start=f'{start}T08:00:00+02:00', end=f'{start}T12:00:00+02:00')['workspace']
     return h.lifecycle(w, 'submit')['workspace']
 
 
@@ -189,7 +189,7 @@ def test_someone_away_is_replaced_first_and_the_recorded_reason_is_not_asked_aga
     _, later = published(h)
     taylor = h.seed['people'][2]
     h.command('coordinator', 'availability.record', {'person_id': taylor, 'kind': 'actual_absence',
-              'start': f'{later.isoformat()}T13:00:00+03:00', 'end': f'{later.isoformat()}T16:00:00+03:00', 'private_reason': 'Fictional absence'})
+              'start': f'{later.isoformat()}T13:00:00+02:00', 'end': f'{later.isoformat()}T16:00:00+02:00', 'private_reason': 'Fictional absence'})
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         panel = open_session(page, h, later, person=2)
@@ -473,9 +473,18 @@ def test_month_week_labels_start_at_one_edge(browser, live_server, h):
         expect(corners.first).to_be_visible()
         lefts = corners.evaluate_all("cs => cs.map(c => Math.round(c.firstChild.nodeType === 3 ? (()=>{const r=document.createRange();r.selectNodeContents(c.firstChild);return r.getBoundingClientRect().left;})() : c.firstElementChild.getBoundingClientRect().left))")
         assert len(set(lefts)) == 1, lefts  # every "Wk n · …" starts at the same edge, short or long
-        head = page.locator('#schedule-view .wk-rowhead').first
-        dot, name = head.locator('.wk-swatch'), head.locator('.clamp-2')
-        assert abs(dot.bounding_box()['y'] - name.bounding_box()['y']) < 12  # the dot stays on the name's first line
+        row = page.locator('#schedule-view .wk-rowhead').first
+        # Read both positions in the same frame while the month view can move.
+        swatch, name = row.evaluate("""row => ['.wk-swatch', '.clamp-2'].map(selector => {
+            const element = row.querySelector(selector);
+            if (!element?.checkVisibility({visibilityProperty: true})) return null;
+            const {y, width, height} = element.getBoundingClientRect();
+            return {y, width, height};
+        })""")
+        assert swatch is not None and swatch['width'] > 0 and swatch['height'] > 0, 'Month row swatch must be visible'
+        assert name is not None and name['width'] > 0 and name['height'] > 0, 'Month row name must be visible'
+        offset = abs(swatch['y'] - name['y'])
+        assert offset < 12, f'Month row swatch is {offset:.3f} px from the top of the row name'
         shot(page, 'SX-14-month-labels')
     finally:
         context.close()

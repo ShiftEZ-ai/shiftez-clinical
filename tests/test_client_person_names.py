@@ -72,3 +72,28 @@ def test_a_name_only_label_drops_the_contact_parts_the_contract_marks_and_rows_e
     assert got['lines'] == ['Dr Keiko Al Cooper', 'Dr Kopofiku Al Cooper']
     assert got['rows'] == ['Dr Keiko Al Cooper, 0001', 'Dr Kopofiku Al Cooper, 0002']
     assert got['plain'] == ['Dr K. Al Cooper, 0001', 'Dr K. Al Cooper, 0002']  # read in the whole label, nothing clashes
+
+
+def test_paper_labels_strip_honorifics_and_expand_colliding_short_names(client_modules):
+    expression = (
+        "(()=>{const P=(id,n)=>({id,revision:1,display_name:n});"
+        "const a=P('a','Dr. Keiko Al Cooper'),b=P('b','Prof. Kopofiku Al Cooper'),"
+        "c=P('c','Dr. Keiko Iris Al Cooper'),d=P('d','Dr. Keiko Nico Al Cooper'),"
+        "e=P('e','Dr. Layla Haddad');"
+        "const shortPaper=m.paperLabels([a,b,c,d,e],{parts:['short'],honorific:'keep'});"
+        "const fullPaper=m.paperLabels([a,b,e],{parts:['full'],honorific:'keep'});"
+        "const solo=m.paperLabels([a,e],{parts:['short'],honorific:'keep'});"
+        "return {shortPaper:[a,b,c,d,e].map(shortPaper),fullPaper:[a,b,e].map(fullPaper),solo:[a,e].map(solo)};})()"
+    )
+    got = run(client_modules, 'person_label.js', expression)
+    # Honorifics stripped on paper; colliding K. Al Cooper entries expand to distinguishing / full bare names,
+    # while non-colliding L. Haddad stays compact without Dr.
+    assert got['shortPaper'] == [
+        'Keiko Al Cooper',
+        'Kopofiku Al Cooper',
+        'Keiko Iris Al Cooper',
+        'Keiko Nico Al Cooper',
+        'L. Haddad',
+    ]
+    assert got['fullPaper'] == ['Keiko Al Cooper', 'Kopofiku Al Cooper', 'Layla Haddad']
+    assert got['solo'] == ['K. Al Cooper', 'L. Haddad']

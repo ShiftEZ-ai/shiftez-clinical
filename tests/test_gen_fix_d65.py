@@ -2,6 +2,8 @@
 import json
 import pytest
 from .test_be18_command_latency import edit, worker_up
+from .test_be_wave4_draft_actions import edit_command, post
+from apps.worker.main import process_one
 
 pytestmark = pytest.mark.postgres
 
@@ -10,7 +12,7 @@ def scenario(h, conflict=False):
     a, b = h.seed['people'][:2]
     w = h.workspace()
     w = h.shift(w, people=[a])['workspace']
-    w = h.shift(w, people=[b], start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, people=[b], start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     w = h.shift(w, people=[b] if conflict else [], service=1)['workspace']
     rows = sorted(h.detail(w)['shifts'], key=lambda r: (r['start'], r['service_ids']))
     first = next(r for r in rows if r['participants'] and r['participants'][0]['person_id'] == a)
@@ -67,9 +69,11 @@ def test_edit_allows_existing_blockers_but_refuses_new_overlap(pg, worker):
 def test_background_reply_can_remove_required_cover_in_draft(pg):
     w = pg.shift(pg.workspace())['workspace']
     worker_up(pg)
-    result = edit(pg, w, pg.detail(w)['shifts'][0], [])
-    assert any(row['code'] == 'COVERAGE_GAP' for row in result['validation']['findings'])
+    result = post(pg, edit_command(w, pg.detail(w)['shifts'][0], []))
+    assert any(row['code'] == 'COVERAGE_GAP' for row in result['delta']['findings']['items'])
     assert pg.detail(w)['shifts'][0]['participants'] == []
+    assert process_one(pg.app.state.engine)
+    assert any(row['code'] == 'COVERAGE_GAP' for row in pg.detail(w)['workspace']['validation']['findings'])
 
 
 def test_edit_can_worsen_person_minimum_but_keeps_must_fix_submission_gate(pg):
@@ -97,7 +101,7 @@ def test_edit_new_maximum_or_safety_finding_still_refuses(pg, rule, code):
     person = pg.seed['people'][0]
     pg.policy(rule, {'person_id': person})
     w = pg.shift(pg.workspace(), people=[person])['workspace']
-    w = pg.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = pg.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     shift = sorted(pg.detail(w)['shifts'], key=lambda row: row['start'])[-1]
     payload = {key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}
     payload.update(workspace_id=w['id'], shift_id=shift['id'],
@@ -111,11 +115,11 @@ def test_edit_new_maximum_or_safety_finding_still_refuses(pg, rule, code):
 def test_deepening_an_existing_overlap_is_refused(pg):
     a = pg.seed['people'][0]
     w = pg.shift(pg.workspace(), people=[a])['workspace']
-    w = pg.shift(w, people=[a], service=1, end='2026-10-04T14:00:00+03:00')['workspace']
+    w = pg.shift(w, people=[a], service=1, end='2026-10-04T14:00:00+02:00')['workspace']
     before = pg.detail(w)
-    shift = next(row for row in before['shifts'] if row['end'].endswith('09:00:00+00:00'))
+    shift = next(row for row in before['shifts'] if row['end'].endswith('10:00:00+00:00'))
     payload = {key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'attributes')}
-    end = '2026-10-04T13:00:00+03:00'
+    end = '2026-10-04T13:00:00+02:00'
     payload.update(workspace_id=w['id'], shift_id=shift['id'], end=end,
         participants=[{'person_id': a, 'start': shift['start'], 'end': end}])
     result = pg.command('coordinator', 'shift.update', payload, revision=w['revision'], status=422)

@@ -13,7 +13,7 @@ def test_named_supervision_requires_present_qualified_person_and_survives_amendm
     typ = h.configure('assignment_types', {'name': 'Paired training', 'starts_on': '2020-01-01',
         'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     people = [{'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
               {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor', 'team_lead': True}]
     result = h.shift(h.workspace(), typ=typ['id'], people=people)
@@ -25,11 +25,16 @@ def test_named_supervision_requires_present_qualified_person_and_survives_amendm
     browse = '/api/schedule/sessions?start=2026-10-04&end=2026-10-05&include_colleagues=true'
     [duty] = h.get('staff', browse)['shifts']
     assert next(p for p in duty['participants'] if p['person_id'] == trainee)['supervisor_person_id'] == supervisor
-    # All export formats use the issued relationship; staff see only their own pair (their supervisor), no other colleague.
+    # Export formats use the issued relationship: assignments/print show a trainee's own supervisor (no other colleague),
+    # while personal ICS exports omit paired people (personal_calendar_description, test_supervision_team_reports.py).
     import csv
     import io
     url = '/api/reports/' + published['publication_id']
-    supervisor_name = h.get('coordinator', '/api/publications/' + published['publication_id'])['snapshot']['people'][supervisor]['display_name']
+    snapshot = h.get('coordinator', '/api/publications/' + published['publication_id'])['snapshot']
+    supervisor_name = snapshot['people'][supervisor]['display_name']
+    trainee_name = snapshot['people'][trainee]['display_name']
+    issued_duty = snapshot['shifts'][0]
+    ics_values = (issued_duty['type_snapshot']['name'], snapshot['locations'][issued_duty['location_id']]['name'], 'DTSTART:', 'DTEND:')
     exported = list(csv.DictReader(io.StringIO(h.client('coordinator').get(url + '?format=assignments').text)))
     assert next(r for r in exported if r['participation'] == 'trainee')['supervisor'] == supervisor_name
     assert next(r for r in exported if r['participation'] == 'supervisor')['team_lead'] == 'true'
@@ -38,7 +43,11 @@ def test_named_supervision_requires_present_qualified_person_and_survives_amendm
             response = h.client(role).get(url + '?format=' + format + ('&person_id=' + trainee if format == 'ics' else ''))
             assert response.status_code == 200
             text = response.text.replace('\r\n ', '')  # Unfold iCalendar lines.
-            assert supervisor_name in text  # staff (the trainee here) see who supervises them
+            if format in ('assignments', 'print'):
+                assert supervisor_name in text  # staff (the trainee here) see who supervises them
+            else:
+                assert supervisor_name not in text and trainee_name not in text
+                assert all(value in text for value in ics_values)
     amended = h.workspace(name='Paired amendment', base=published['publication_id'])
     participants = h.detail(amended)['shifts'][0]['participants']
     assert next(p for p in participants if p['person_id'] == trainee)['supervisor_person_id'] == supervisor
@@ -59,7 +68,7 @@ def test_supervisor_rank_and_capacity_limits_require_pairing_and_authority(h):
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 3}}})['record']
     h.policy({'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [rank]},
              {'person_id': supervisor})
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     people = [{'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
               {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'}]
     result = h.shift(h.workspace(), typ=typ['id'], people=people)
@@ -81,8 +90,8 @@ def test_supervisor_rank_and_capacity_limits_require_pairing_and_authority(h):
     findings = [f for f in limited['findings'] if f['code'] == 'SUPERVISOR_SCOPED_CAPACITY']
     assert len(findings) == 1 and findings[0]['detail'] == {'maximum': 0, 'scheduled': 1, 'rule_severity': 'mandatory', 'rule_strength': 'medium'}
     from packages.domain.time import aware
-    assert aware(findings[0]['start']) == aware('2026-10-04T09:00:00+03:00')
-    assert aware(findings[0]['end']) == aware('2026-10-04T10:00:00+03:00')
+    assert aware(findings[0]['start']) == aware('2026-10-04T09:00:00+02:00')
+    assert aware(findings[0]['end']) == aware('2026-10-04T10:00:00+02:00')
     h.lifecycle(result['workspace'], 'submit', status=422)
 
 
@@ -97,7 +106,7 @@ def test_allocation_tries_another_supervisor_when_first_has_a_scoped_limit(h):
     typ = h.configure('assignment_types', {'name': 'Alternative named supervisors', 'starts_on': '2020-01-01',
         'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 3}}})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     people = [{'person_id': pid, 'start': start, 'end': end, 'participation': 'supervisor'} for pid in (blocked, allowed)]
     w = h.shift(h.workspace(), typ=typ['id'], people=people)['workspace']
     candidate = generate(h.snapshot(w))
@@ -120,7 +129,7 @@ def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(
         'requirements': [{'minimum': 2, 'maximum': 2}],
         'supervision': {'trainee_category_ids': [rank], 'capability_id': h.seed['supervisor_capability'],
                         'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']['id']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     workspace = h.shift(h.workspace(), typ=typ, people=[
         {'person_id': first, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
         {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor', 'fixed': True}])['workspace']
@@ -203,7 +212,7 @@ def test_supervisor_overflow_is_rank_limited_and_preserves_hard_ratio(h):
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 3, 'require_pairing': True}}})['record']
     policy = h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 1,
                        'overflow_maximum': 1, 'overflow_category_ids': [rank]})
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     participants = [{'person_id': pid, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor}
                     for pid in (trainee, other)]
     participants.append({'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'})
@@ -239,7 +248,7 @@ def test_allocation_uses_another_supervisors_normal_place_before_overflow(h, nor
     typ = h.configure('assignment_types', {'name': 'Prefer normal supervision place', 'starts_on': '2020-01-01',
         'definition': {'supervision': {'trainee_category_ids': [rank],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 3, 'require_pairing': True}}})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     people = [{'person_id': pid, 'start': start, 'end': end, 'participation': 'supervisor'} for pid in ((first, second) if normal_place else (first,))]
     result = generate(h.snapshot(h.shift(h.workspace(), typ=typ['id'], people=people)['workspace']))
     assert result['status'] == 'candidate_feasible'
@@ -274,7 +283,7 @@ def test_duty_type_without_trainee_cap_saves_and_keeps_named_qualified_supervisi
     assert typ['definition']['supervision']['trainees_per_supervisor'] is None
     stored = next(row for row in h.get('admin', '/api/catalogues')['assignment_types'] if row['id'] == typ['id'])
     assert stored['definition']['supervision']['trainees_per_supervisor'] is None
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     people = [{'person_id': pid, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor}
               for pid in (first, second)]
     people.append({'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'})

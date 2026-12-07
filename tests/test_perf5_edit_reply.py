@@ -18,6 +18,7 @@ from tests.test_be18_command_latency import edit, worker_up
 from tests.test_fix_list_performance import backend
 from tests.test_p2_groups import fork
 from tests.test_planning_groups_drafts import integrated, edit as group_edit, REASON
+from tests.test_resources_calendars import pool, typ
 
 
 def test_edit_delta_is_revision_bound_and_scoped_to_touched_people_and_sessions():
@@ -143,12 +144,12 @@ def test_full_period_amendment_ledger_equals_fresh_rebuild_with_prior_and_later_
     h = backend
     goal(h, metric='duties', period='month')
     prior = h.shift(h.workspace(start='2026-10-01', end='2026-10-04'),
-                    start='2026-10-02T08:00:00+03:00', end='2026-10-02T12:00:00+03:00')['workspace']
+                    start='2026-10-02T08:00:00+02:00', end='2026-10-02T12:00:00+02:00')['workspace']
     h.publish(prior)
     w = h.shift(h.workspace(), people=h.seed['people'][:2])['workspace']
     base = h.publish(w)
     later = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
-                    start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00')['workspace']
+                    start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00')['workspace']
     later = h.publish(later)
     amendment = h.workspace(base=base['publication_id'])
     shift = h.detail(amendment)['shifts'][0]
@@ -229,7 +230,8 @@ def test_reply_never_evaluates_the_rota_and_worker_stores_complete_current_evide
     assert snapshot_shapes == ([([], False), (None, True)] if add else [(None, True)])
     assert len(scopes) == 2  # One before and one after, reused by the reply.
     assert result['validation']['scope'] == 'command_changes'
-    assert result['health']['score'] is None and result['fix_list']['summary']['checking']
+    assert result['health']['score'] is None and 'fix_list' not in result
+    assert result['health']['summary']['fix_list']['summary']['checking']
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Workspace, w['id'])
         assert 'score' not in row.validation and '_session_parts' not in row.validation
@@ -335,7 +337,8 @@ def test_supervised_edit_pairs_without_objective_inputs_or_diagnostic_explanatio
     row = next(row for row in result['shifts'] if row['id'] == shift['id'])
     assert next(p for p in row['participants'] if p['person_id'] == trainee)['supervisor_person_id'] == mentor
     assert result['validation']['scope'] == 'command_changes'
-    assert result['health']['score'] is None and result['fix_list']['summary']['checking']
+    assert result['health']['score'] is None and 'fix_list' not in result
+    assert result['health']['summary']['fix_list']['summary']['checking']
 
 
 def test_cancelled_check_is_stale_scoreless_and_no_longer_checking(h):
@@ -381,7 +384,7 @@ def test_edit_reply_health_and_delta_share_accepted_fix_count(backend):
                  if c['acknowledgeable'])
     accepted = [{**{key: cause[key] for key in ('evidence_hash',)}, 'cause_id': cause['id'], 'key': key,
                  'reason': 'Reviewed this shortfall', 'by': h.seed['identities']['coordinator'],
-                 'at': '2026-10-04T08:00:00+03:00', 'decisions': []}
+                 'at': '2026-10-04T08:00:00+02:00', 'decisions': []}
                 for key in cause['finding_keys']]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, w['id']).accepted_issues = accepted
@@ -508,7 +511,9 @@ def test_publish_checks_fresh_inputs_inside_writer_with_bounded_acquisitions(bac
 
 def test_publish_rejects_inputs_changed_after_read_basis(backend, monkeypatch):
     h = backend
-    w = h.lifecycle(h.shift(h.workspace())['workspace'], 'submit')['workspace']
+    resource = pool(h, capacity=2)
+    duty = typ(h, resource)
+    w = h.lifecycle(h.shift(h.workspace(), typ=duty['id'])['workspace'], 'submit')['workspace']
     w = h.lifecycle(w, 'approve', 'approver')['workspace']
     from apps.api import commands
     original, changed_inputs = commands.expected, []
@@ -516,8 +521,8 @@ def test_publish_rejects_inputs_changed_after_read_basis(backend, monkeypatch):
         result = original(row, revision)
         if row.id == w['id'] and not changed_inputs:
             with transaction(h.app.state.engine, write=True) as writer:
-                # The captured ceiling still binds when capacity rises. Lower it to exercise the publish race.
-                writer.get(m.Location, h.seed['locations'][0]).capacity -= 1
+                # The live limit changes but the one-unit duty can still go ahead.
+                writer.get(m.ResourcePool, resource['id']).capacity = 1
             changed_inputs.append(True)
         return result
     monkeypatch.setattr(commands, 'expected', changed)

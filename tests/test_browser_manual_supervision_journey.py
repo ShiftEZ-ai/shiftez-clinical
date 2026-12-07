@@ -29,8 +29,8 @@ def manual_supervision_case(h, request):
     if scenario in ('single', 'restricted'):
         retained = {'person_id': other, 'start': START, 'end': END, 'fixed': True,
             'participation': 'trainee', 'overtime': True, 'supervisor_person_id': supervisor,
-            'segments': [{'start': START, 'end': '2026-10-04T09:00:00+03:00'},
-                         {'start': '2026-10-04T10:00:00+03:00', 'end': END}]}
+            'segments': [{'start': START, 'end': '2026-10-04T09:00:00+02:00'},
+                         {'start': '2026-10-04T10:00:00+02:00', 'end': END}]}
     else:
         retained = {'person_id': other, 'start': START, 'end': END, 'fixed': True}
     command = command_for(w, shift, retained)
@@ -40,7 +40,7 @@ def manual_supervision_case(h, request):
     if scenario == 'multiple':
         h.policy({'kind': 'minimum_cover', 'minimum': 3}, {'assignment_type_id': shift['assignment_type_id']})
     rule = h.policy({'kind': 'restriction'}, {'person_id': trainee}) if scenario == 'restricted' else None
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[other])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[other])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     before = h.detail(w)
     shift = next(s for s in before['shifts'] if s['id'] == shift['id'])

@@ -109,7 +109,7 @@ def test_a_change_made_elsewhere_reaches_a_page_opened_again(browser, live_serve
         expect(page.locator('#main tbody tr[data-row]')).to_have_count(rows)
         navigate(page, 'home')
         h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave',
-            'start': '2026-10-06T00:00:00+03:00', 'end': '2026-10-06T23:59:00+03:00', 'private_reason': 'Made elsewhere (test)'})
+            'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-06T23:59:00+02:00', 'private_reason': 'Made elsewhere (test)'})
         page.evaluate("() => { location.hash = '#requests'; }")
         expect(page.locator('#main tbody tr[data-row]')).to_have_count(rows + 1, timeout=PAGE_LOAD_MS)
         expect(page.locator('#main [role=alert]')).to_have_count(0)

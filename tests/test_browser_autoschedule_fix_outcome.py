@@ -7,7 +7,7 @@ job read as their contracts describe them, so the rendering is checked before th
 import json
 import re
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import pytest
 from playwright.sync_api import expect
 from apps.api import live
@@ -53,8 +53,8 @@ def _inject(page, extra):
 
 
 def _workspace(h, name):
-    w = h.shift(h.workspace(name), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    return h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace(name), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
 
 
 def test_receipt_labels_the_incomplete_proposal_separately_from_the_solved_model(browser, live_server, h):
@@ -293,3 +293,219 @@ def test_a_finished_runs_message_is_skipped_while_its_rotas_panel_is_open(browse
         expect(panel).to_be_visible()
     finally:
         context.close()
+
+
+def test_reconciliation_receipt_remaining_counts_open_docked_paged_lists_and_retry_errors(browser, live_server, h):
+    """Remaining changed-fact (>8) and omitted-placement (>3) counts open docked paged lists with the
+    shared collection toolbar, reach every item across pages via /api/jobs/{id}/reconciliation, and show readFailed +
+    Retry on network failure."""
+    w = _workspace(h, 'FM paged receipt')
+    person = h.seed['people'][0]
+    all_facts = [{
+        'kind': 'wish' if i % 2 == 0 else 'availability',
+        'id': f'fact-{i:02d}',
+        'change': 'added' if i % 3 else 'changed',
+        'person_id': person,
+        'person_name': 'Felix Parker',
+        'description': f'Changed fact item {i:02d}',
+        'starts_on': '2026-10-06',
+        'ends_on': '2026-10-06',
+        'actor': {'id': 'actor-1', 'display_name': 'Felix Parker'},
+    } for i in range(1, 31)]
+    conflicts_box = []
+    requests_seen = []
+    fail_once = {'conflicting_placements': True}
+
+    def inject_receipt(job):
+        job['currency'] = 'revalidation_required'
+        additions = job['result'].get('additions') or []
+        shift_id = additions[1]['shift_id'] if len(additions) > 1 else additions[0]['shift_id']
+        conflicts = [{
+            'bundle_id': f'bundle-{i:02d}',
+            'shift_id': shift_id,
+            'person_ids': [person],
+            'addition_indexes': [1] if len(additions) > 1 else [0],
+            'removal_indexes': [],
+            'code': 'MANDATORY_CONFLICT' if i % 2 else 'CONTENT_CONFLICT',
+            'findings': [{'message': f'Omitted placement detail {i:02d}'}],
+        } for i in range(1, 29)]
+        conflicts_box[:] = conflicts
+        job['reconciliation'] = {
+            'id': 'rec-paged-1',
+            'status': 'partial',
+            'addition_indexes': [0],
+            'removal_indexes': [],
+            'changed_facts': all_facts[:30],
+            'changed_fact_count': len(all_facts),
+            'conflicting_placements': conflicts[:28],
+            'conflicting_placement_count': len(conflicts),
+        }
+
+    def serve_reconciliation(route):
+        parsed = urlsplit(route.request.url)
+        qs = parse_qs(parsed.query)
+        section = (qs.get('section') or ['changed_facts'])[0]
+        offset = int((qs.get('offset') or ['0'])[0])
+        limit = int((qs.get('limit') or ['100'])[0])
+        requests_seen.append((section, offset, limit))
+        if fail_once.get(section):
+            fail_once[section] = False
+            route.fulfill(status=500, content_type='application/json',
+                          body=json.dumps({'error': {'code': 'INTERNAL_ERROR', 'message': 'Temporary failure.'}}))
+            return
+        source = all_facts if section == 'changed_facts' else conflicts_box
+        rows = source[offset:offset + limit]
+        route.fulfill(json={
+            'receipt_id': 'rec-paged-1',
+            section: rows,
+            'total': len(source),
+            'offset': offset,
+            'limit': limit,
+            'has_more': offset + limit < len(source),
+        })
+
+    context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
+    try:
+        _inject(page, inject_receipt)
+        page.route(re.compile(r'/api/jobs/[^/?]+/reconciliation(?:\?|$)'), serve_reconciliation)
+        _run(page, h, panel)
+        review = panel.get_by_role('region', name='Review')
+        expect(review.get_by_role('list', name='What changed').get_by_role('listitem')).to_have_count(8, timeout=15000)
+
+        more_facts = review.get_by_role('button', name='Show 22 more changes', exact=True)
+        more_conflicts = review.get_by_role('button', name='Show 25 more omitted placements', exact=True)
+        expect(more_facts).to_be_visible()
+        expect(more_conflicts).to_be_visible()
+
+        # 1. Changed facts: opens in docked panel (never a modal dialog), uses shared toolbar, pages through all 30.
+        more_facts.click()
+        expect(page.locator('dialog[open]')).to_have_count(0)
+        dock = page.locator('.dock-panel')
+        expect(dock).to_be_visible()
+        expect(dock.get_by_role('heading', name='What changed since this run', exact=True)).to_be_visible()
+        expect(dock.locator('.dt-toolbar')).to_be_visible()
+        expect(dock.locator('.dt-pager')).to_contain_text('1–25 of 30')
+        seen_facts = set()
+        for row_text in dock.locator('tbody tr').all_text_contents():
+            for match in re.findall(r'Changed fact item \d{2}', row_text):
+                seen_facts.add(match)
+        assert len(seen_facts) == 25
+
+        # Shared toolbar search filters the current page and Show all restores it.
+        search = dock.get_by_role('searchbox', name='Search changes')
+        search.fill('Changed fact item 19')
+        expect(dock.locator('tbody tr')).to_have_count(1)
+        expect(dock.locator('tbody tr').first).to_contain_text('Changed fact item 19')
+        dock.get_by_role('button', name='Show all', exact=True).click()
+        expect(dock.locator('tbody tr')).to_have_count(25)
+
+        dock.get_by_role('button', name='Next', exact=True).click()
+        expect(dock.locator('.dt-pager')).to_contain_text('26–30 of 30')
+        expect(dock.get_by_role('button', name='Next', exact=True)).to_be_disabled()
+        for row_text in dock.locator('tbody tr').all_text_contents():
+            for match in re.findall(r'Changed fact item \d{2}', row_text):
+                seen_facts.add(match)
+        assert seen_facts == {f'Changed fact item {i:02d}' for i in range(1, 31)}
+
+        # Back returns to the Auto-schedule panel.
+        dock.get_by_role('button', name='Back to Auto-schedule', exact=True).click()
+        expect(panel).to_be_visible()
+
+        # 2. Omitted placements: shows readFailed + Retry on error, then pages through all 28 items.
+        more_conflicts.click()
+        dock = page.locator('.dock-panel')
+        expect(dock.get_by_role('heading', name='Omitted placements', exact=True)).to_be_visible()
+        expect(dock.locator('.read-failed')).to_be_visible()
+        expect(dock.locator('.read-failed')).to_contain_text('Couldn’t load the omitted placements.')
+        dock.locator('.read-failed').get_by_role('button', name='Retry', exact=True).click()
+        expect(dock.locator('.dt-pager')).to_contain_text('1–25 of 28')
+        seen_conflicts = set()
+        for row_text in dock.locator('tbody tr').all_text_contents():
+            for match in re.findall(r'Omitted placement detail \d{2}', row_text):
+                seen_conflicts.add(match)
+        assert len(seen_conflicts) == 25
+
+        dock.get_by_role('button', name='Next', exact=True).click()
+        expect(dock.locator('.dt-pager')).to_contain_text('26–28 of 28')
+        for row_text in dock.locator('tbody tr').all_text_contents():
+            for match in re.findall(r'Omitted placement detail \d{2}', row_text):
+                seen_conflicts.add(match)
+        assert seen_conflicts == {f'Omitted placement detail {i:02d}' for i in range(1, 29)}
+        assert ('changed_facts', 0, 25) in requests_seen and ('changed_facts', 25, 25) in requests_seen
+        assert ('conflicting_placements', 0, 25) in requests_seen and ('conflicting_placements', 25, 25) in requests_seen
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_pre_apply_drifted_proposal_opens_paged_input_changes_in_docked_panel(browser, live_server, h):
+    """Pre-Apply drifted proposals (no stored reconciliation receipt yet) open paged input changes via
+    /api/jobs/{id}/input-changes in the docked panel, with readFailed + Retry recovery."""
+    w = _workspace(h, 'FM pre-apply changes')
+    person = h.seed['people'][0]
+    changes = [{
+        'kind': 'wish',
+        'id': f'pre-{i:02d}',
+        'change': 'added',
+        'person_id': person,
+        'person_name': 'Felix Parker',
+        'description': f'Pre-apply change {i:02d}',
+        'starts_on': '2026-10-06',
+        'ends_on': '2026-10-06',
+        'actor': {'id': 'actor-1', 'display_name': 'Felix Parker'},
+    } for i in range(1, 29)]
+    calls = []
+    fail_first = {'fail': True}
+
+    def serve_input_changes(route):
+        qs = parse_qs(urlsplit(route.request.url).query)
+        offset = int((qs.get('offset') or ['0'])[0])
+        limit = int((qs.get('limit') or ['100'])[0])
+        calls.append((offset, limit))
+        if fail_first['fail']:
+            fail_first['fail'] = False
+            route.fulfill(status=500, content_type='application/json',
+                          body=json.dumps({'error': {'code': 'INTERNAL_ERROR', 'message': 'Temporary failure.'}}))
+            return
+        rows = changes[offset:offset + limit]
+        route.fulfill(json={
+            'changes': rows,
+            'total': len(changes),
+            'offset': offset,
+            'limit': limit,
+            'has_more': offset + limit < len(changes),
+            'current_fingerprint': 'fp-current',
+            'attribution_complete': True,
+        })
+
+    context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
+    try:
+        _inject(page, lambda job: job.update(currency='revalidation_required', reconciliation=None))
+        page.route(re.compile(r'/api/jobs/[^/?]+/input-changes(?:\?|$)'), serve_input_changes)
+        _run(page, h, panel)
+        expect(panel.locator('.auto-stale')).to_have_text(
+            'The rota changed since this run · Apply checks it against the current rota first', timeout=15000)
+        see = panel.get_by_role('button', name='See what changed', exact=True)
+        expect(see).to_be_visible()
+        see.click()
+
+        dock = page.locator('.dock-panel')
+        expect(dock.get_by_role('heading', name='What changed since this run', exact=True)).to_be_visible()
+        expect(dock.locator('.read-failed')).to_contain_text('Couldn’t load the changes.')
+        dock.locator('.read-failed').get_by_role('button', name='Retry', exact=True).click()
+        expect(dock.locator('.dt-pager')).to_contain_text('1–25 of 28')
+        seen = set()
+        for row_text in dock.locator('tbody tr').all_text_contents():
+            for match in re.findall(r'Pre-apply change \d{2}', row_text):
+                seen.add(match)
+        dock.get_by_role('button', name='Next', exact=True).click()
+        expect(dock.locator('.dt-pager')).to_contain_text('26–28 of 28')
+        for row_text in dock.locator('tbody tr').all_text_contents():
+            for match in re.findall(r'Pre-apply change \d{2}', row_text):
+                seen.add(match)
+        assert seen == {f'Pre-apply change {i:02d}' for i in range(1, 29)}
+        assert (0, 25) in calls and (25, 25) in calls
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+

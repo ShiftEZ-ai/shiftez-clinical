@@ -12,13 +12,13 @@ from .test_quota_working_day_proration import add_quota, checked_row, working_da
 def boundary_data(working_data):
     data, pid = working_data
     data['workspace'].update(starts_on='2026-12-01', ends_on='2026-12-06')
-    data['quota_context'].update(start='2026-11-01T00:00:00+03:00', end='2027-01-01T00:00:00+03:00')
+    data['quota_context'].update(start='2026-11-01T00:00:00+02:00', end='2027-01-01T00:00:00+02:00')
     type_definition(data, requirements=[])
     current = data['shifts'][0]
-    current.update(start='2026-12-01T08:00:00+03:00', end='2026-12-01T12:00:00+03:00')
+    current.update(start='2026-12-01T08:00:00+02:00', end='2026-12-01T12:00:00+02:00')
     previous = copy.deepcopy(current)
     previous.update(id=uid('boundary-duty'), workspace_id=uid('boundary-november-rota'),
-        start='2026-11-29T08:00:00+03:00', end='2026-11-29T12:00:00+03:00')
+        start='2026-11-29T08:00:00+02:00', end='2026-11-29T12:00:00+02:00')
     previous['participants'] = [{'id': uid('boundary-assignment'), 'person_id': pid,
         'shift_id': previous['id'], 'start': previous['start'], 'end': previous['end'],
         'participation': 'staff', 'overtime': False, 'team_lead': False, 'revision': 1}]
@@ -50,7 +50,7 @@ def test_unpublished_neighbor_never_counts_even_inside_candidate_dates(boundary_
     data, pid = boundary_data
     add_quota(data, pid, starts_on='2026-11-29', ends_on='2026-12-06', amount=1)
     previous = data['shifts'][-1]
-    previous.update(start='2026-12-02T08:00:00+03:00', end='2026-12-02T12:00:00+03:00')
+    previous.update(start='2026-12-02T08:00:00+02:00', end='2026-12-02T12:00:00+02:00')
     previous['participants'][0].update(start=previous['start'], end=previous['end'])
     if not published:
         data['quota_context']['publications'] = []
@@ -63,7 +63,7 @@ def test_unpublished_neighbor_never_counts_even_inside_candidate_dates(boundary_
 def test_calendar_month_minimum_counts_publication_across_split_rotas(boundary_data):
     data, pid = boundary_data
     data['workspace'].update(starts_on='2026-11-30', ends_on='2026-12-01')
-    data['shifts'][0].update(start='2026-11-30T08:00:00+03:00', end='2026-11-30T12:00:00+03:00')
+    data['shifts'][0].update(start='2026-11-30T08:00:00+02:00', end='2026-11-30T12:00:00+02:00')
     add_quota(data, pid, starts_on='2026-11-01', ends_on='2026-12-01', amount=1, window_alignment='calendar_month')
     _, row = checked_row(data)
     assert (row['actual'], row['amount'], row['status']) == (1, 1, 'met')
@@ -74,7 +74,7 @@ def test_published_credit_reduces_the_locally_prorated_larger_minimum(boundary_d
     data, pid = boundary_data
     add_quota(data, pid, starts_on='2026-11-29', ends_on='2026-12-06', amount=6)
     previous = copy.deepcopy(data['shifts'][-1])
-    previous.update(id=uid('second-boundary-duty'), start='2026-11-30T08:00:00+03:00', end='2026-11-30T12:00:00+03:00')
+    previous.update(id=uid('second-boundary-duty'), start='2026-11-30T08:00:00+02:00', end='2026-11-30T12:00:00+02:00')
     previous['participants'][0].update(id=uid('second-boundary-assignment'), shift_id=previous['id'],
                                      start=previous['start'], end=previous['end'])
     data['shifts'].append(previous)
@@ -83,7 +83,7 @@ def test_published_credit_reduces_the_locally_prorated_larger_minimum(boundary_d
     assert (row['proration']['working_days'], row['proration']['full_working_days']) == (3, 5)
     for day in ('2026-12-01', '2026-12-02'):
         current = copy.deepcopy(data['shifts'][0])
-        current.update(id=uid(day), start=day+'T08:00:00+03:00', end=day+'T12:00:00+03:00')
+        current.update(id=uid(day), start=day+'T08:00:00+02:00', end=day+'T12:00:00+02:00')
         current['participants'] = [{**previous['participants'][0], 'id': uid(day+'-assignment'),
             'shift_id': current['id'], 'start': current['start'], 'end': current['end']}]
         data['shifts'].append(current)
@@ -124,14 +124,14 @@ def test_schedulers_share_published_boundary_minimum(boundary_data, engine, publ
 def test_snapshot_check_preview_and_publication_agree_at_month_boundary(h, published):
     who = h.seed['people'][0]
     earlier = h.shift(h.workspace('November boundary', '2026-11-29', '2026-12-01'),
-        start='2026-11-29T08:00:00+03:00', end='2026-11-29T12:00:00+03:00', people=[who])['workspace']
+        start='2026-11-29T08:00:00+02:00', end='2026-11-29T12:00:00+02:00', people=[who])['workspace']
     issued = h.publish(earlier) if published else None
     policy = h.policy({'kind': 'block_quota', 'starts_on': '2026-11-29', 'ends_on': '2026-12-06',
         'window_alignment': 'calendar_week', 'metric': 'duties', 'comparison': 'minimum', 'amount': 1}, {'person_id': who})
     optional = h.configure('assignment_types', {'name': 'Optional boundary session', 'starts_on': '2020-01-01',
         'definition': {'requirements': []}})['record']
     later = h.shift(h.workspace('December boundary', '2026-12-01', '2026-12-06'),
-        start='2026-12-01T08:00:00+03:00', end='2026-12-01T12:00:00+03:00', people=[], typ=optional['id'])['workspace']
+        start='2026-12-01T08:00:00+02:00', end='2026-12-01T12:00:00+02:00', people=[], typ=optional['id'])['workspace']
     data = h.snapshot(later)
     assert {s['workspace_id'] for s in data['shifts']} == ({earlier['id'], later['id']} if published else {later['id']})
     checked = h.lifecycle(later, 'validate')['workspace']
@@ -191,11 +191,11 @@ def test_session_day_proration_counts_a_context_draft_like_a_publication(h):
         {'person_id': person})
     earlier = h.workspace('Earlier quota draft', first, cut)
     for day in ('03', '06', '10', '13'):
-        earlier = h.shift(earlier, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00')['workspace']
+        earlier = h.shift(earlier, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00')['workspace']
     later = h.command('coordinator', 'workspace.create', {'name': 'Later quota draft',
         'starts_on': cut, 'ends_on': end, 'context_draft_id': earlier['id']})['workspace']
     for day in ('03', '06', '10', '13'):
-        later = h.shift(later, f'2026-11-{day}T08:00:00+03:00', f'2026-11-{day}T12:00:00+03:00',
+        later = h.shift(later, f'2026-11-{day}T08:00:00+02:00', f'2026-11-{day}T12:00:00+02:00',
                         people=[])['workspace']
 
     def amount(data):
@@ -221,11 +221,11 @@ def test_session_day_proration_counts_a_context_draft_like_a_publication(h):
 def test_selected_draft_replaces_only_its_days_in_published_context(h):
     first, start, cut, last = '2026-11-28', '2026-11-29', '2026-12-01', '2026-12-06'
     official = h.shift(h.workspace('Earlier publication', first, cut),
-        start=first+'T08:00:00+03:00', end=first+'T12:00:00+03:00')['workspace']
-    official = h.shift(official, start=start+'T08:00:00+03:00', end=start+'T12:00:00+03:00')['workspace']
+        start=first+'T08:00:00+02:00', end=first+'T12:00:00+02:00')['workspace']
+    official = h.shift(official, start=start+'T08:00:00+02:00', end=start+'T12:00:00+02:00')['workspace']
     h.publish(official)
     source = h.shift(h.workspace('Earlier alternative', start, cut),
-        start=start+'T14:00:00+03:00', end=start+'T18:00:00+03:00')['workspace']
+        start=start+'T14:00:00+02:00', end=start+'T18:00:00+02:00')['workspace']
     later = h.command('coordinator', 'workspace.create', {
         'name': 'Later planning rota', 'starts_on': cut, 'ends_on': last, 'context_draft_id': source['id']})['workspace']
 

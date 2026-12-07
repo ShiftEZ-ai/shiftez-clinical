@@ -96,6 +96,14 @@ def test_double_booking_journey_warns_live_saves_with_acknowledgement_marks_both
         expect(marks).to_have_count(2, timeout=15000)
         marks.first.click()
         cancel = page.locator('.popover').get_by_role('button', name=re.compile('^Close the other session: '))
+        expect(cancel).to_be_visible()
+        # A schedule redraw while the popover is open re-attaches it to the replacement mark when the same conflict stays.
+        opened = marks.first.element_handle()
+        page.evaluate("dispatchEvent(new CustomEvent('rota-recheck'))")
+        page.wait_for_function('m => !m.isConnected', arg=opened)
+        expect(marks).to_have_count(2, timeout=15000)
+        expect(marks.first).to_have_attribute('aria-expanded', 'true')
+        expect(cancel).to_be_visible()
         cancel.click()
         # The message carries the Fix list's knock-on (R3, 36aea7939): the double booking was the one cause cleared.
         expect(page.get_by_text('Autism clinic on Mon 5 Oct closed. 1 cleared.', exact=True)).to_be_visible()
@@ -185,7 +193,7 @@ def test_leave_clash_reads_as_the_server_words_it(browser, live_server, h, mode)
 def one_monday(h, name, service, person, active=True, ends='2026-10-06'):
     """A fixed recurring session on Mondays from 5 Oct 2026 (one occurrence by default), 08:00-12:00, in its own clinic."""
     return h.configure('recurring_series', {'name': name, 'starts_on': '2026-10-05', 'ends_on': ends, 'active': active,
-        'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][service], 'definition': {'anchor': '2026-10-05',
+        'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][service], 'definition': {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-05',
             'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}], 'service_ids': [h.seed['services'][service]],
             'default_person_ids': [person], 'usual_assignees_fixed': True}})['record']
 
@@ -417,5 +425,87 @@ def test_full_form_never_cancels_a_locked_saved_occurrence_locally(browser, live
         expect(check).to_contain_text('Saved session: close it on its rota')
         expect(form.get_by_role('group', name='Excluded dates').locator('.date-chip')).to_have_count(0)
         assert not any(s['cancelled'] for s in h.detail(w)['shifts'])
+    finally:
+        context.close()
+
+
+def test_double_booking_popover_reattaches_across_schedule_redraw_and_closes_when_conflicts_change(browser, live_server, h):
+    """Issue #2541: an open double-booking popover re-attaches to the replacement mark across a schedule redraw when the
+    same session and conflicts remain (preserving Escape focus return, close-session and Undo), and closes cleanly when
+    the session's conflicts change or disappear."""
+    values = []
+    for i in range(2):
+        value = candidate(h, f'Synthetic redraw clash {i}', service=i)
+        value.update(starts_on='2026-10-05', ends_on='2026-10-06', location_id=h.seed['locations'][i])
+        values.append(value)
+    rows = [reviewed(h, v) for v in values]
+    w = h.workspace('Synthetic redraw clash', start='2026-10-05', end='2026-10-06')
+    for row in rows:
+        w = materialise(h, row, w)
+    assert len(h.detail(w)['shifts']) == 2
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        open_rota(page, w['id'])
+        marks = page.locator('.clash-mark')
+        expect(marks).to_have_count(2, timeout=15000)
+
+        # 1. Redraw with the same conflict present: popover stays open on the replacement mark, Escape focuses it.
+        marks.first.click()
+        pop = page.locator('.popover')
+        cancel = pop.get_by_role('button', name=re.compile('^Close the other session: '))
+        expect(cancel).to_be_visible()
+        first_mark = marks.first.element_handle()
+        page.evaluate("dispatchEvent(new CustomEvent('rota-recheck'))")
+        page.wait_for_function('m => !m.isConnected', arg=first_mark)
+        expect(marks).to_have_count(2, timeout=15000)
+        expect(marks.first).to_have_attribute('aria-expanded', 'true')
+        expect(marks.first).to_have_class(re.compile(r'\bis-open\b'))
+        expect(cancel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(pop).to_have_count(0)
+        expect(marks.first).to_have_attribute('aria-expanded', 'false')
+        expect(marks.first).to_be_focused()
+
+        # 2. Redraw again, then complete close-session and Undo from the re-attached popover.
+        marks.first.click()
+        expect(cancel).to_be_visible()
+        second_mark = marks.first.element_handle()
+        page.evaluate("dispatchEvent(new CustomEvent('rota-recheck'))")
+        page.wait_for_function('m => !m.isConnected', arg=second_mark)
+        expect(marks.first).to_have_attribute('aria-expanded', 'true')
+        expect(cancel).to_be_visible()
+        cancel.click()
+        expect(page.locator('.toast').filter(has_text='closed.')).to_be_visible(timeout=15000)
+        expect(marks).to_have_count(0, timeout=15000)
+        assert not overlaps(h, w)
+        page.locator('.toast').filter(has_text='closed.').get_by_role('button', name='Undo', exact=True).click()
+        expect(marks).to_have_count(2, timeout=15000)
+        assert len(overlaps(h, w)) >= 1
+
+        # 3. Same session still clashes, but its conflicts changed (a third overlapping session added): popover closes.
+        marks.first.click()
+        expect(pop).to_be_visible()
+        third_value = candidate(h, 'Synthetic redraw clash 2', service=0)
+        third_value.update(starts_on='2026-10-05', ends_on='2026-10-06', location_id=h.seed['locations'][0])
+        third = reviewed(h, third_value)
+        w = materialise(h, third, h.detail(w)['workspace'])
+        third_mark = marks.first.element_handle()
+        page.evaluate("dispatchEvent(new CustomEvent('rota-saved')); dispatchEvent(new CustomEvent('rota-recheck'))")
+        page.wait_for_function('m => !m.isConnected', arg=third_mark)
+        expect(marks).to_have_count(3, timeout=15000)
+        expect(pop).to_have_count(0)
+
+        # 4. Conflicts resolved on the server before redraw: popover closes cleanly when marks disappear.
+        marks.first.click()
+        expect(pop).to_be_visible()
+        detail = h.detail(w)
+        others = [s['id'] for s in detail['shifts'][1:]]
+        h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': others, 'action': 'cancel',
+                                                  'reason': 'Resolve redraw test'}, revision=detail['workspace']['revision'])
+        fourth_mark = marks.first.element_handle()
+        page.evaluate("dispatchEvent(new CustomEvent('rota-saved')); dispatchEvent(new CustomEvent('rota-recheck'))")
+        page.wait_for_function('m => !m.isConnected', arg=fourth_mark)
+        expect(marks).to_have_count(0, timeout=15000)
+        expect(pop).to_have_count(0)
     finally:
         context.close()

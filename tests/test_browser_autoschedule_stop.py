@@ -15,7 +15,7 @@ from apps.api import models as m
 from apps.api.db import retry_write, transaction
 from apps.api.serialization import JOB_RESULT_VISIBILITY
 from apps.worker.main import (checkpoint_job, claim_job, finish_job, heartbeat_job, needs_more_time,
-                              prepare_deferred_generation, process_one)
+                              prepare_deferred_generation, prepare_generation_finish, process_one)
 from packages.contracts.rule_catalogue import FIX_LIST_WORDS
 from packages.contracts.schemas import GENERATION_CONFLICT_CHOICES, GENERATION_STOP_REASONS
 from packages.domain import cp_sat
@@ -81,7 +81,8 @@ def _stopped(h, w, reason):
         assert row.result is None and row.resume_checkpoint['result']['checkpointed']
         terminal = {**needs_more_time(row), 'stop_reason': reason, 'search_elapsed_seconds': 42,
                     'search_stop': {'reason': reason, 'search_seconds': 42, 'detail': ''}}
-    assert retry_write(engine, lambda db: finish_job(db, claim, terminal, None))
+    prepared = prepare_generation_finish(engine, claim, terminal, None, progress=None, error_detail=None)
+    assert retry_write(engine, lambda db: finish_job(db, {**claim, '_generation_finish': prepared}, terminal, None))
     job = h.get('coordinator', '/api/jobs/' + claim['id'])['job']
     assert job['result']['resume_available'] and job['result']['validation']['valid']
     assert job['result']['additions'] and not job['result']['score_completed']
@@ -286,7 +287,7 @@ def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, 
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server, h, view, scheme):
     """Each stage the engine searched, in its order, with the contract's name and stop words; Best proven only for a
-    proven stage; no worker count."""
+    proven stage; no worker count; a run that placed nothing lists no stage."""
     w = h.shift(h.workspace(f"Stage receipt {view['width']} {scheme}"), people=[])['workspace']
     stage = {'value': 0, 'stopped_without_improvement': False}
     _stored(h, w, lambda _: {'status': 'candidate_with_gaps', 'solver_status': 'FEASIBLE', 'solver_workers': 8,
@@ -308,6 +309,20 @@ def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server
         expect(rows.nth(1)).not_to_contain_text('Best proven')
         expect(receipt).not_to_contain_text('worker')
         expect(receipt.locator('.badge').first).to_have_text(re.compile('^(OPTIMAL|FEASIBLE|INFEASIBLE|UNKNOWN)$'))
+        # Issue 2469: a run that placed nothing measured no stage, so no score row and no "A better one may exist".
+        _stored(h, w, lambda snapshot: {'status': 'requirements_conflict', 'solver_status': 'INFEASIBLE', 'on_conflict': 'report',
+            'stop_reason': 'conflict', 'search_stop': {'reason': 'conflict', 'search_seconds': 3, 'detail': ''},
+            'summary': {'open_places_count': 1, 'sessions_affected': 1}, 'objectives': [
+                {**stage, 'tier': 1, 'name': 'weighted', 'value': None, 'proven_optimal': False, 'search_status': 'NOT_RUN'}]})
+        page.reload()
+        open_scheduling(page)
+        open_rota(page, w['id'])
+        expect(receipt).to_have_count(1)
+        expect(receipt).to_contain_text('INFEASIBLE')
+        expect(receipt).to_contain_text('no score: nothing placed')
+        expect(receipt.locator('.stage-receipt')).to_have_count(0)
+        expect(receipt).not_to_contain_text('Schedule score')
+        expect(receipt).not_to_contain_text('A better one may exist')
     finally:
         context.close()
 
@@ -337,7 +352,7 @@ def test_a_rules_conflict_offers_each_cause_its_smallest_fix_and_two_choices(bro
     rest = h.policy({'kind': 'min_rest', 'hours': 11})['id']
     person = h.seed['people'][0]
     w = h.shift(h.workspace(f"Conflict {view['width']} {scheme}"), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     shifts = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])
     first, second = shifts[0], shifts[1]
     day = lambda s: s['start'][:10]

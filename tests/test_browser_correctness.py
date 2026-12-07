@@ -46,12 +46,12 @@ def test_the_fix_list_page_rereads_when_the_complete_check_lands(browser, live_s
         navigate(page, 'home')
         # The complete check lands (the worker): the stored check is newer, the revision is not. Its live change reaches
         # this tab: Home, which shows rotas, reads again.
-        # The worker runs in this test process: on SQLite its change is not pushed across processes (live.py signal), so
-        # the stream's own recompute brings it (main.py /api/events: at most every 20 s). Wait past that, not 15 s.
+        # The SQLite worker cannot push to the forked API. The stream's periodic pulse picks up the committed check.
         with page.expect_request(lambda r: r.method == 'GET' and urlsplit(r.url).path.startswith('/api/home'), timeout=30000):
             while process_one(h.app.state.engine):
                 pass
         assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] == 'succeeded'
+        assert h.detail(w)['workspace']['revision'] == w['revision']
         with page.expect_request(fix_list):
             navigate(page, route)
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
@@ -133,9 +133,9 @@ STICKY_GRID = """async () => {
   const days = Array.from({length: 7}, (_, i) => `2026-10-${String(4 + i).padStart(2, '0')}`);
   const services = [{id: 'v1', name: 'Physical and Virtual Urgent Care Clinic for Families'}, {id: 'v2', name: 'Sport Medicine Clinic'}];
   const shifts = Array.from({length: 14}, (_, i) => ({id: 's' + i, workspace_id: 'w', assignment_type_id: 't', location_id: 'l', service_ids: [services[i % 2].id],
-    start: `${days[i % 7]}T08:00:00+03:00`, end: `${days[i % 7]}T12:00:00+03:00`, attributes: {}, participants: [{id: 'a' + i, person_id: 'p' + (i % 3)}],
+    start: `${days[i % 7]}T08:00:00+02:00`, end: `${days[i % 7]}T12:00:00+02:00`, attributes: {}, participants: [{id: 'a' + i, person_id: 'p' + (i % 3)}],
     type_snapshot: {name: 'Clinic duty', definition: {fields: [], requirements: [{minimum: 1}]}}}));
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people: [0, 1, 2].map(i => ({id: 'p' + i, display_name: 'Person ' + i})), services, locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
   const data = {workspace: {id: 'w', revision: 1, status: 'draft', starts_on: days[0], ends_on: '2026-10-11', validation: {findings: [], coverage: []}}, shifts, wishes: []};
   const hooks = {name: p => (p && p.display_name) || '', code: () => 'X', details: () => {}, dnd: n => n, proposal: null, editable: true, fresh: true,

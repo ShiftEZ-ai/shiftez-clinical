@@ -36,7 +36,7 @@ def test_deleting_a_seeded_line_sticks_through_approved_revisions(h, deleted):
         importlib.import_module('migrations.versions.0109_fair_share_dials').backfill(connection)
     workspace = h.workspace()
     for day in (4, 5):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         workspace = h.shift(workspace, start=start, end=end, people=[{
             'person_id': h.seed['people'][0], 'start': start, 'end': end, 'team_lead': True}])['workspace']
     seeded = next(p for p in h.get('admin', '/api/policies?status=active')['policies'] if p['id'] == original['id'])

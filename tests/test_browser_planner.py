@@ -13,7 +13,7 @@ pytestmark=pytest.mark.browser
 def test_absent_participant_is_not_labelled_covered_and_closure_reason_is_visible(browser,live_server,h):
     w=h.shift(h.workspace('FM clinic absence review'),people=h.seed['people'][:2])['workspace']
     h.command('coordinator','availability.record',{'person_id':h.seed['people'][0],
-        'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00',
+        'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00',
         'kind':'actual_absence','private_reason':'Private detail never shown'})
     h.lifecycle(w,'validate')
     context,page=sign_in(browser,live_server,'coordinator')
@@ -88,7 +88,7 @@ def test_idle_planner_poll_preserves_input_and_detects_real_changes(browser,live
 
 def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(browser,live_server,h):
     w=h.shift(h.workspace('Planner tools browser source'))['workspace']
-    w=h.shift(w,'2026-10-05T08:00:00+03:00','2026-10-05T12:00:00+03:00',people=[h.seed['people'][1]])['workspace']
+    w=h.shift(w,'2026-10-05T08:00:00+02:00','2026-10-05T12:00:00+02:00',people=[h.seed['people'][1]])['workspace']
     context,page=sign_in(browser,live_server,'coordinator')
     errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
     try:
@@ -268,8 +268,8 @@ def test_assign_anyway_labels_distinguish_strength(browser, live_server, h, sche
 
 def three_session_week(h, name):
     w = h.shift(h.workspace(name))['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
-    return h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+    return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
 
 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
@@ -377,7 +377,7 @@ def two_people_week(h, name, end='2026-10-11'):
     """Two sessions on two days, one person each: what an exchange, a drag or a chip menu needs."""
     a, b = h.seed['people'][:2]
     w = h.shift(h.workspace(name, end=end), people=[a])['workspace']
-    return h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[b])['workspace']
+    return h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[b])['workspace']
 
 
 def needing_type(h, name):
@@ -409,7 +409,7 @@ def test_exchange_from_chip_menu_prefills_first_side(browser, live_server, h):
     """SR-14 / SI-26 / LIVE-38: Shift+F10 on a name › Exchange with… opens the dialog with that assignment first and only
     the same week's other assignments to pick from (the shared picker), no helper sentence: three steps, not six."""
     w = two_people_week(h, 'Exchange from chip rota', end='2026-10-18')  # 12 Oct lies inside the rota
-    w = h.shift(w, start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00', people=[h.seed['people'][2]])['workspace']
+    w = h.shift(w, start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[h.seed['people'][2]])['workspace']
     first = next(s for s in h.detail(w)['shifts'] if s['start'].startswith('2026-10-04'))['participants'][0]
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -505,10 +505,10 @@ LIVE_GRID = """async () => {
   const m = await window.importBundle('planner_week.js');
   const days = Array.from({length: 7}, (_, i) => `2026-10-${String(4 + i).padStart(2, '0')}`);
   const shift = participants => ({id: 's1', workspace_id: 'w', assignment_type_id: 't', location_id: 'l', service_ids: ['v'],
-    start: '2026-10-04T08:00:00+03:00', end: '2026-10-04T12:00:00+03:00', attributes: {}, participants,
+    start: '2026-10-04T08:00:00+02:00', end: '2026-10-04T12:00:00+02:00', attributes: {}, participants,
     type_snapshot: {name: 'Clinic duty', definition: {fields: [], requirements: [{minimum: 1}]}}});
   const a = {id: 'a1', person_id: 'p1'}, b = {id: 'b1', person_id: 'p2'};
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people: [{id: 'p1', display_name: 'Drawn One'}, {id: 'p2', display_name: 'Live Two'}], services: [{id: 'v', name: 'Clinic'}],
       locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
   const drawn = {workspace: {id: 'w', revision: 1, status: 'draft', starts_on: '2026-10-04', ends_on: '2026-10-11',
@@ -570,7 +570,7 @@ def test_selection_bar_offers_resolve_these(browser, live_server, h):
     """SI-16: sessions with open places selected: the bar offers Resolve these, which steps through only them."""
     typ = needing_type(h, 'Needs one fixture')
     w = h.shift(h.workspace('Resolve these rota'), people=[], typ=typ)['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[], typ=typ)['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[], typ=typ)['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
@@ -735,7 +735,7 @@ def test_hover_card_returns_after_a_redraw_under_a_resting_pointer(browser, live
         page.locator('.wk-grid button.pchip').first.hover()
         expect(page.locator('.hovercard')).to_have_count(1)
         grid = page.locator('.wk-grid').element_handle()
-        h.shift(h.detail(w)['workspace'], start='2026-10-07T08:00:00+03:00', end='2026-10-07T12:00:00+03:00')
+        h.shift(h.detail(w)['workspace'], start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00')
         page.wait_for_function('g => !g.isConnected', arg=grid, timeout=30000)
         expect(page.locator('.hovercard')).to_have_count(1, timeout=2000)
     finally:
@@ -829,15 +829,18 @@ def test_agenda_swipes_to_the_next_week(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'staff', viewport={'width': 390, 'height': 844})
     try:
         navigate(page, 'schedule/week/2026-10-04')
-        ag = page.locator('.ag').first
-        expect(ag).to_be_visible()  # drawn before it is measured (bounding_box does not wait)
+        ag = page.locator('.ag:visible').first
+        expect(ag).to_be_visible()
         heading = page.locator('.wk-nav strong').first
         expect(heading).to_contain_text('Oct')
         before = heading.text_content()
-        box = ag.bounding_box()
-        y = box['y'] + 40
-        ag.dispatch_event('pointerdown', {'pointerType': 'touch', 'clientX': box['x'] + 300, 'clientY': y})
-        ag.dispatch_event('pointerup', {'pointerType': 'touch', 'clientX': box['x'] + 60, 'clientY': y})
+        # A live redraw can replace the agenda between browser calls. Measure and dispatch the gesture on one node.
+        ag.evaluate("""node => {
+            const box = node.getBoundingClientRect();
+            const pointer = {bubbles: true, pointerType: 'touch', pointerId: 1, clientY: box.y + 40};
+            node.dispatchEvent(new PointerEvent('pointerdown', {...pointer, clientX: box.x + 300}));
+            node.dispatchEvent(new PointerEvent('pointerup', {...pointer, clientX: box.x + 60}));
+        }""")
         expect(heading).not_to_have_text(before)
     finally:
         context.close()
@@ -851,7 +854,7 @@ def test_exchange_refusal_is_said_at_once_and_save_does_not_ask_again(browser, l
     a, b = h.seed['people'][:2]
     w = two_people_week(h, 'Exchange refusal rota')
     # A also works Monday's morning elsewhere: taking B's Monday morning would double-book A.
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[a])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[a])['workspace']
     shifts = h.detail(w)['shifts']
     sunday = next(s for s in shifts if s['start'].startswith('2026-10-04'))['participants'][0]
     monday_b = next(p for s in shifts if s['start'].startswith('2026-10-05') for p in s['participants'] if p['person_id'] == b)
@@ -894,5 +897,52 @@ def test_exchange_refusal_is_said_at_once_and_save_does_not_ask_again(browser, l
         assert len(previews) == asked, previews
         assert [p['person_id'] for s in h.detail(w)['shifts'] for p in s['participants'] if p['id'] == monday_b['id']] == [b]
         shot(page, 'exchange-refusal-1440-light', full_page=False)
+    finally:
+        context.close()
+
+
+def test_opening_a_duty_keeps_saturday_visible_and_suppresses_resting_pointer_hover_card(browser, live_server, h):
+    """S-37: opening a duty panel beside the Week grid keeps all seven days including Saturday inside the grid viewport
+    and suppresses stray hover cards on another duty that shifts under the stationary pointer until the mouse moves."""
+    people = h.seed['people'][:2]
+    w = h.workspace('Duty open grid rota', '2026-10-04', '2026-10-11')
+    for day in range(4, 11):
+        w = h.shift(w, start=f'2026-10-{day:02d}T08:00:00+03:00', end=f'2026-10-{day:02d}T12:00:00+03:00',
+                    people=[people[day % len(people)]])['workspace']
+    pub = h.workspace('Published duty open rota', '2026-10-11', '2026-10-18')
+    for day in range(11, 18):
+        pub = h.shift(pub, start=f'2026-10-{day:02d}T08:00:00+03:00', end=f'2026-10-{day:02d}T12:00:00+03:00',
+                      people=[people[day % len(people)]])['workspace']
+    h.publish(pub)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        for route, panel_sel in ((f"schedule/week/2026-10-04?edit={w['id']}", '.wk-panel'),
+                                 ('schedule/week/2026-10-11?edit=none', '.dock-panel')):
+            navigate(page, route)
+            chips = page.locator('.wk-grid button.pchip')
+            expect(chips.nth(3)).to_be_visible()
+            target = chips.nth(3)
+            box = target.bounding_box()
+            assert box
+            page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+            page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+            expect(page.locator(panel_sel)).to_be_visible()
+            # All seven day columns (Sunday through Saturday) remain visible without clipping Saturday.
+            fit = page.evaluate("""() => {
+              const scroller = document.querySelector('#schedule-view .wk-scroller').getBoundingClientRect();
+              const days = [...document.querySelectorAll('#schedule-view .wk-head > .wk-day')];
+              const last = days.at(-1).getBoundingClientRect();
+              return {count: days.length, clipped: last.right - scroller.right, scrollerRight: scroller.right, lastRight: last.right};
+            }""")
+            assert fit['count'] == 7 and fit['clipped'] <= 2, fit
+            # Resting pointer after layout reflow must not pop open a hover card for a different duty.
+            page.clock.run_for(500)
+            expect(page.locator('.hovercard')).to_have_count(0)
+            # Moving the mouse genuinely restores hover cards.
+            page.locator('.wk-grid button.pchip').first.hover()
+            page.clock.run_for(400)
+            expect(page.locator('.hovercard')).to_have_count(1)
+            page.clock.resume()
+            page.keyboard.press('Escape')
     finally:
         context.close()

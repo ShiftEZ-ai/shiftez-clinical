@@ -18,17 +18,61 @@ def node(script):
     return json.loads(out.stdout)
 
 
+def test_succeeded_sequence_step_has_no_standalone_review_controls(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    linked = cut(source, r'\n(const LINKED_STEP_RESULT = .*?;\nconst sequenceStepResult = .*?;)\n')
+    current = cut(source, r'\n(const currentGeneration = .*?;)\n')
+    waiting = cut(source, r'\n(function waitingJob\(data\) \{.*?\n\})\n')
+    finish = cut(source, r'\n\s*(const finishLive = async \(id\) => \{.*?\n\s*\};)\n')
+    panel = cut(source, r'else (if \(latestRead && sequenceStepResult\(latestRead\)\) \{.*?\}\s*)else if \(latestRead\)')
+    got = node(r"""
+const data={workspace:{id:'draft',status:'draft'}},editable=true,target={hidden:true};
+const currency=()=>'',nothingToApply=()=>false,dismissedJobs=new Set(),DONE_JOB=['succeeded','applied'];
+let job,lastJobs,finished,wasRunning;
+const ours=x=>x,get=async()=>({job}),liveHooks=()=>({}),scoreDelta=()=>0;
+const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
+""" + '\n'.join((linked, current, waiting, finish)) + r"""
+function panelActions(latestRead){
+  const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
+  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label,outcome=(_tone,_label,action)=>action;
+  let latestRun,staleNote;
+""" + panel + r"""
+  return actions;
+}
+async function controls(status,bound){
+  job={id:'run',kind:'generation',status,outcome:'complete',sequence_bound:bound,
+    result:{status:'candidate_feasible',validation:{valid:true},additions:[{}]}};
+  lastJobs={id:'draft',jobs:{jobs:[job]}};
+  await finishLive(job.id);
+  return {panel:currentGeneration(job,data),panelActions:panelActions(job),proposalBadge:!!waitingJob(data),
+    cardReview:!!finished?.review,cardApply:!!finished?.apply};
+}
+console.log(JSON.stringify({
+  standalone:await controls('succeeded',false),linked:await controls('succeeded',true),
+  applied:await controls('applied',true)
+}));""")
+    hidden = dict.fromkeys(('panel', 'proposalBadge', 'cardReview', 'cardApply'), False)
+    assert got == {
+        'standalone': {**dict.fromkeys(hidden, True), 'panelActions': []},
+        'linked': {**hidden, 'panelActions': ['View run details']},
+        'applied': {**hidden, 'panelActions': []},
+    }
+
+
 def test_model_proven_stop_hides_continue_search(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    allowed = cut(source, r'const continuationAllowed\s*=\s*(.*?);')
     resumable = cut(source, r'const resumable\s*=\s*(.*?);')
     got = node(r"""
-const check=reason=>{
+const check=(reason,bound=false)=>{
   const editable=true,cpSat=true,currentDraft=true,stale=false,discarded=false,canContinue=false;
-  const latest={currency:'',status:'succeeded'},result={resume_available:true,status:'candidate_feasible',search_stop:{reason}};
+  const latest={currency:'',status:'succeeded',sequence_bound:bound},result={resume_available:true,status:'candidate_feasible',search_stop:{reason}};
+  const continuationAllowed=(""" + allowed + r""");
   return (""" + resumable + r""");
 };
-console.log(JSON.stringify({optimal:check('optimal'),model:check('model_proven'),plateau:check('plateau')}));""")
-    assert got == {'optimal': False, 'model': False, 'plateau': True}
+console.log(JSON.stringify({optimal:check('optimal'),model:check('model_proven'),plateau:check('plateau'),bound:check('plateau',true)}));""")
+    # A run bound to a scheduling sequence never offers Continue, even after a plateau.
+    assert got == {'optimal': False, 'model': False, 'plateau': True, 'bound': False}
 
 
 def test_your_own_stop_or_add_time_on_a_queued_run_is_read_back_within_3_s(client_modules):
@@ -183,13 +227,13 @@ def test_schedule_does_not_choose_its_opening_rota_from_a_kept_list(client_modul
 const planner=true, memo=null, listAhead=null, workspaceListOffset=0;
 const get=async()=>({workspaces:[{status:'draft'}]});
 const background=async()=>({workspaces:[{status:'submitted'}]});
-async function read(workspaceId='',draftNone=false,sourcePublication=''){
+async function read(workspaceId='',draftNone=false,sourcePublication='',bareSchedule=false){
 """ + read_list + r"""
   return page.workspaces[0].status;
 }
-console.log(JSON.stringify([await read(),await read('selected'),await read('',true),await read('',false,'version')]));
+console.log(JSON.stringify([await read(),await read('selected'),await read('',true),await read('',false,'version'),await read('',false,'',true)]));
 """)
-    assert got == ['submitted', 'draft', 'draft', 'draft']
+    assert got == ['submitted', 'draft', 'draft', 'draft', 'draft']
 
 
 def test_the_auto_schedule_panel_starts_from_the_settings_captured_with_the_rota(client_modules):
@@ -332,6 +376,69 @@ console.log(JSON.stringify(results));""")
             assert entry['badge'] == {'text': '2', 'label': '2 waiting for you'}, (name, entry)
         else:
             assert entry['badge'] is None, (name, entry)
+
+
+def test_audit_words_account_and_invitation_sentences_are_grammatical(client_modules):
+    """Invitation and account audit actions produce natural sentences without appending 'an account' awkwardly."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    audit_noun = cut(source, r'\n(const AUDIT_NOUN = \{.*?\};)\n')
+    audit_verb = cut(source, r'\n(const AUDIT_VERB = \{.*?\};)\n')
+    audit_words = cut(source, r'\n(function auditWords\(action, n = 1, e\) \{.*?\n\})\n')
+    got = node(
+        f"const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
+        + r"""
+const singularOf=()=>'record',kindLabel=()=>'',find=()=>undefined,plural=(n,one,many)=>`${n} ${n===1?one:many}`;
+""" + audit_noun + "\n" + audit_verb + "\n" + audit_words + r"""
+const line=(actor,action,n,e)=>{const w=auditWords(action,n,e);return `${actor} ${w.verb}${w.what?` ${w.what}`:''}`;};
+console.log(JSON.stringify({
+  accepted_self: line('Staff 01', 'account.invite_accepted', 1, {actor_display_name:'Staff 01', target_label:'Staff 01'}),
+  accepted_other: line('Staff 01', 'account.invite_accepted', 1, {actor_display_name:'Staff 01', target_label:'Staff 01 · Staff'}),
+  accepted_no_row: line('Staff 01', 'account.invite_accepted', 1),
+  accepted_many: line('Staff 01', 'account.invite_accepted', 2),
+  invite_named: line('Admin', 'account.invite', 1, {actor_display_name:'Admin', target_label:'Invited Person (test) · Staff'}),
+  invite_unnamed: line('Admin', 'account.invite', 1),
+  invite_many: line('Admin', 'account.invite', 3),
+  resend_named: line('Admin', 'account.resend', 1, {actor_display_name:'Admin', target_label:'Invited Person (test)'}),
+  resend_unnamed: line('Admin', 'account.resend', 1),
+  revoke_named: line('Admin', 'account.revoke_invite', 1, {actor_display_name:'Admin', target_label:'Invited Person (test)'}),
+}));""")
+    assert got == {
+        'accepted_self': 'Staff 01 accepted their invitation',
+        'accepted_other': 'Staff 01 accepted their invitation for “Staff 01 · Staff”',
+        'accepted_no_row': 'Staff 01 accepted their invitation',
+        'accepted_many': 'Staff 01 accepted their invitation 2 times',
+        'invite_named': 'Admin invited “Invited Person (test) · Staff”',
+        'invite_unnamed': 'Admin invited a person',
+        'invite_many': 'Admin invited 3 people',
+        'resend_named': 'Admin resent an invitation for “Invited Person (test)”',
+        'resend_unnamed': 'Admin resent an invitation for an account',
+        'revoke_named': 'Admin revoked an invitation for “Invited Person (test)”',
+    }, got
+
+
+def test_reveal_selected_tab_scrolls_horizontally_to_keep_selected_tab_in_view(client_modules):
+    """revealSelectedTab adjusts strip.scrollLeft to bring a clipped right or left tab fully inside the strip."""
+    got = node(
+        f"globalThis.document={{cookie:''}};globalThis.matchMedia=()=>({{matches:false,addEventListener(){{}}}});"
+        f"globalThis.getComputedStyle=()=>({{paddingLeft:'3px',paddingRight:'3px'}});"
+        f"const {{revealSelectedTab}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
+        r"""
+function fakeStrip(tabRect, scrollLeft){
+  const tab={getBoundingClientRect:()=>tabRect};
+  const strip={
+    isConnected:true,scrollWidth:420,clientLeft:1,clientWidth:354,scrollLeft,
+    querySelector:()=>tab,
+    getBoundingClientRect:()=>({left:17,right:373,top:0,bottom:36,width:356,height:36}),
+  };
+  revealSelectedTab(strip);
+  return strip.scrollLeft;
+}
+console.log(JSON.stringify({
+  rightClipped: fakeStrip({left:345,right:433}, 0),
+  leftClipped: fakeStrip({left:5,right:80}, 60),
+  alreadyVisible: fakeStrip({left:50,right:130}, 20),
+}));""")
+    assert got == {'rightClipped': 64, 'leftClipped': 44, 'alreadyVisible': 20}, got
 
 
 def test_rule_effects_draft_selection_prefers_open_schedule_draft_ahead_of_sooner_upcoming_draft(client_modules):

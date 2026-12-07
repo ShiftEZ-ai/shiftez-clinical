@@ -46,9 +46,8 @@ def test_inbox_opens_on_unread_and_filters_by_read_state(browser, live_server, h
         read = notification(db, h, recipient, 'Already read notice')
         notification(db, h, recipient, 'Waiting notice')
         db.get(m.Notification, read).acknowledged_at = m.now()
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
     try:
-        navigate(page, 'inbox')
         count = page.locator('.app-footer .dt-count')
         # Unread first: the Inbox's built-in Unread view (f8), named on the views button; its own filter is the view,
         # so Filter stays plain (X-01, no accent) but counts it as the view's (F-C2), and the footer says the read notice
@@ -74,9 +73,8 @@ def test_audit_log_filters_on_the_server_and_clears(browser, live_server, h):
     h.configure('categories', {'name': 'Audit filter rank', 'starts_on': '2020-01-01'})
     h.workspace('Audit filter rota')
     h.get(developer(h), '/api/me')  # sign the API client in first: its sign-in is a change in the log too
-    context, page = sign_in(browser, live_server, 'developer')
+    context, page = sign_in(browser, live_server, 'developer', route='system/audit')
     try:
-        navigate(page,'system/audit')
         rows = page.locator('.audit-row')
         expect(rows.first).to_be_visible()
         before = rows.count()
@@ -103,9 +101,8 @@ def test_audit_log_filters_on_the_server_and_clears(browser, live_server, h):
 
 def test_names_and_codes_filter_by_code_status(browser, live_server, h):
     people = [p for p in h.get('admin', '/api/catalogues')['people'] if p.get('active', True)]
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='configuration')
     try:
-        navigate(page, 'configuration')
         page.get_by_role('button', name='Names & codes').click()
         table = page.locator('#main .dt')
         count = page.locator('.app-footer .dt-count')
@@ -124,9 +121,8 @@ def test_names_and_codes_filter_by_code_status(browser, live_server, h):
 
 
 def test_access_history_is_grouped_by_person_and_filters_by_state(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='access/people')
     try:
-        navigate(page,'access/people')
         page.get_by_role('tab', name=__import__('re').compile('^Role history')).click()
         history = page.get_by_role('tabpanel')
         expect(history.locator('.dt-group').first).to_be_visible()
@@ -208,9 +204,8 @@ def test_filter_popover_is_tied_to_its_button_and_lists_active_filters(browser, 
 def test_view_menu_focuses_checked_layout_without_changing_it(browser, live_server, width):
     """Inbox live defect: Cards was chosen but View settings focused Table (the first radio). Any collection: entry
     focus goes to the checked layout, and Space keeps it."""
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900}, route='people')
     try:
-        navigate(page, 'people')
         trigger = page.locator('#main .dt-toolbar').get_by_role('button', name=re.compile('^View settings'))
         panel = page.get_by_role('dialog', name='View settings', exact=True)
         layouts = panel.get_by_role('radiogroup', name='Layout', exact=True)
@@ -248,9 +243,8 @@ def test_view_menu_focuses_checked_layout_without_changing_it(browser, live_serv
 def test_a_lists_own_filter_is_not_on_and_the_popover_opens_on_its_rule(browser, live_server, h):
     """X-01, X-02: a list's default filter (Status = Active) is its own view, not a filter the person set: Filter stays
     plain. The popover shows the rule once, as a builder row, and opens on it, never on Clear all."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
-        navigate(page, 'people')
         fixture = mount(page, 'fixture-default-filter', defaults={'filters': {'status': ['Active']}})
         button = fixture.locator('.dt-toolbar').get_by_role('button', name=re.compile('^Filter'))
         # F-C2: the view's own rule is counted on the button and named as the view's, without the accent.
@@ -283,9 +277,8 @@ def test_a_built_in_view_keeps_filter_plain_and_its_count_while_searching(browse
     """X-01 / A-33 (a built-in view's own status filter is not "on") and R-35 (the view's count is its rows, not the
     search's): the views menu says "Active only 8" while a search finds nothing; the button carries no count, which is the
     footer's ."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
-        navigate(page, 'people')
         views = [{'label': 'All rows', 'filters': {'status': []}}, {'label': 'Active only', 'filters': {'status': ['Active']}}]
         fixture = mount(page, 'fixture-builtin', views=views, defaults={'filters': {'status': ['Active']}})
         toolbar_ = fixture.locator('.dt-toolbar')
@@ -304,9 +297,8 @@ def test_a_built_in_view_keeps_filter_plain_and_its_count_while_searching(browse
 def test_department_scale_sort_reads_each_key_once_and_a_tick_never_sorts_again(browser, live_server, h):
     """AD-1, AD-2: 5,000 rows sorted by a key: each row's key is read once per draw (not per comparison), and ticking a
     row (bulk "matching") reuses the draw's rows instead of filtering and sorting the list again."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
-        navigate(page, 'people')
         fixture = mount(page, 'fixture-sort-scale', rows=5000, bulk=True, defaults={'sort': ['rank', 'asc']})
         expect(fixture.locator('tbody tr[data-row]')).to_have_count(50)
         assert page.evaluate('window.fixture.sortCalls') == 5000
@@ -322,9 +314,8 @@ def test_department_scale_sort_reads_each_key_once_and_a_tick_never_sorts_again(
 def test_a_failed_server_search_does_not_leave_the_rows_busy(browser, live_server, h):
     """SH-05 follow-up (review of #552): a search the server runs marks the rows busy until its answer; when that read
     fails, the rows shown are no longer marked busy (the page reports the failure)."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
-        navigate(page, 'people')
         fixture = mount(page, 'fixture-server-search-fails', rows=60, serverSearch='fails')
         page.on('pageerror', lambda e: None)
         fixture.get_by_role('searchbox').fill('row 004')
@@ -370,9 +361,8 @@ def test_show_more_appends_rows_and_keeps_the_rows_already_drawn(browser, live_s
 def test_long_list_search_draws_once_per_pause_and_server_search_draws_once(browser, live_server, h):
     """PI-3: typing into a long list draws the rows once per pause, not once per key. SH-05: a search the server runs
     keeps the rows (busy) until its answer, then draws once."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
-        navigate(page, 'people')
         # Hold the clock so the saved-view reply arrives during a pending search, before the typing pause can elapse.
         start = datetime(2026, 10, 5, 9, 0)
         page.clock.install(time=start)
@@ -410,9 +400,8 @@ def test_long_list_search_draws_once_per_pause_and_server_search_draws_once(brow
 def test_a_draw_does_not_read_layout_straight_after_writing_rows(browser, live_server, h):
     """PI-5: the table's height is measured in the next frame, not right after its rows are written (a forced layout per
     draw)."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
-        navigate(page, 'people')
         mount(page, 'fixture-layout-read', rows=200)
         reads = page.evaluate("""async () => {let n = 0; const own = Element.prototype.getBoundingClientRect;
           Element.prototype.getBoundingClientRect = function () {n++; return own.call(this);};
@@ -431,7 +420,7 @@ def test_schedule_filter_is_the_shared_condition_builder(browser, live_server, h
     other = h.configure('assignment_types', {'name': 'FM other clinic', 'starts_on': '2020-01-01',
                         'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
     w = h.shift(h.workspace('Filter builder rota'))['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', typ=other)['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', typ=other)['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme)
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
@@ -463,9 +452,8 @@ def test_schedule_filter_is_the_shared_condition_builder(browser, live_server, h
 
 def test_group_popover_note_always_shown(browser, live_server, h):
     """FD-01: the Group popover says "Saved with the view" whether or not a grouping is set; "Then by" waits for a first one."""
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='people')
     try:
-        navigate(page, 'people')
         # People opens ungrouped: the popover lists the fields to group by, with the note.
         group = toolbar(page.locator('#main'), 'Group')
         expect(group.get_by_text('Saved with the view', exact=True)).to_be_visible()
@@ -485,9 +473,8 @@ def test_group_popover_note_always_shown(browser, live_server, h):
 def test_schedule_toolbar_controls_do_not_vanish_between_views(browser, live_server, h):
     """SR-07 / SR-10: the Schedule's one search box is named by what it finds (sessions, or people in People), and Year
     keeps it in place, switched off, instead of removing it."""
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-05')
     try:
-        navigate(page, 'schedule/week/2026-10-05')
         expect(page.get_by_role('searchbox', name='Search sessions', exact=True)).to_be_enabled()
         navigate(page, 'schedule/people/2026-10-05')
         expect(page.get_by_role('searchbox', name='Search people', exact=True)).to_be_visible()
@@ -502,9 +489,8 @@ def test_rules_uses_shared_view_settings(browser, live_server, h):
     rule with no columns, so it has no Shown properties; its one setting is the Layout (open all or collapsed)."""
     from .test_browser_rule_catalogue import flag
     flag(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         view = toolbar(page.locator('#main'), 'View settings')
         expect(view.get_by_role('list', name='Shown properties')).to_have_count(0)
         expect(view.get_by_role('radiogroup', name='Layout')).to_be_visible()

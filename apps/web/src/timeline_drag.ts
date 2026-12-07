@@ -18,7 +18,7 @@ export type Drop={kind:'type'|'template';id:string;label:string;length:[number,'
   blocks?:[number,'weeks'|'months'][]};
 export type Change={action:Gesture;row:string;bar?:string;start:string;end:string;drop?:Drop};
 export type Verdict={ok:boolean;lines:{text:string;tone:'error'|'warn'}[]};
-export type DragSpec={movable:(bar:string,row:string)=>boolean;preview:(c:Change)=>Promise<Verdict>;apply:(c:Change)=>Promise<void>};
+export type DragSpec={movable:(bar:string,row:string)=>boolean;preview:(c:Change)=>Promise<Verdict>;apply:(c:Change,saved:()=>void)=>Promise<void>};
 
 type Geometry={root:HTMLElement;span:[number,number];zoom:Zoom;spec:DragSpec;lastRow:string};
 const timelines=new Set<Geometry>();
@@ -64,13 +64,16 @@ function refocus(id:string,was:Element|null){
   if(bar&&bar!==was){if(focusFree(was))bar.focus();return;}
   owed={id,was};  // not drawn yet: the new board's first fit gives it focus
 }
-/** Called by timelineView once its rows are drawn: the bar owed focus gets it (one try, on the board that replaced it). */
+/** Called by timelineView once its rows are drawn: a replacement board releases a saved gesture (even while a live
+ *  pulse keeps the refresh flight open) and gives focus to the moved bar. */
 export function focusOwed(root:HTMLElement){
+  if(session?.release&&session.g.root!==root&&[...timelines].some(t=>t.root===root))session.release(root);
   const o=owed;if(!o)return;const bar=barOf(root,o.id);if(bar===o.was)return;
   owed=null;if(bar&&focusFree(o.was))bar.focus();
 }
 // ---- One gesture at a time: its ghost, its tip and its verdict ----
-type Session={g:Geometry;c:Change;ghost:HTMLElement;tip:HTMLElement;verdict:Promise<Verdict>|null;asked:string;key:(e:KeyboardEvent)=>void;end:(apply:boolean)=>Promise<void>};
+type Session={g:Geometry;c:Change;ghost:HTMLElement;tip:HTMLElement;verdict:Promise<Verdict>|null;asked:string;
+  release?:(drawn:HTMLElement)=>void;key:(e:KeyboardEvent)=>void;end:(apply:boolean)=>Promise<void>};
 let session:Session|null=null;
 
 function begin(g:Geometry,c:Change):Session{
@@ -79,12 +82,22 @@ function begin(g:Geometry,c:Change):Session{
   const s:Session={g,c,ghost,tip,verdict:null,asked:'',key:()=>{},end:async apply=>{
     window.clearTimeout(timer);
     if(!apply){session=null;ghost.remove();tip.remove();return;}
-    // The gesture holds the board until its change is applied and the board redrawn: a gesture started meanwhile
-    // would be drawn on the board the refresh replaces, and lose its ghost and its keys.
+    // The gesture holds the board until its change is saved and the replacement board draws: a gesture started
+    // before then would sit on the board the refresh replaces and lose its ghost and keys, while releasing on
+    // the replacement draw lets the next key act even if a live pulse joined the refresh flight.
     const v=await ask();
     if(!v.ok){session=null;paintTip(v);announce(v.lines.map(l=>l.text).join('. ')||'Not applied');window.setTimeout(()=>{ghost.remove();tip.remove();},2600);return;}
-    const was=document.activeElement;
-    try{await g.spec.apply(s.c);}finally{if(session===s)session=null;ghost.remove();tip.remove();if(s.c.bar)refocus(s.c.bar,was);}}};
+    let was=document.activeElement,saved=false,released=false;
+    const clear=()=>{if(session===s)session=null;ghost.remove();tip.remove();};
+    const release=(drawn:HTMLElement)=>{
+      if(released)return;released=true;s.release=undefined;clear();
+      if(!s.c.bar)return;
+      const bar=barOf(drawn,s.c.bar);
+      if(bar&&bar!==was&&focusFree(was)){bar.focus();was=bar;}
+    };
+    try{await g.spec.apply(s.c,()=>{saved=true;s.release=release;});}
+    finally{s.release=undefined;clear();
+      if(s.c.bar&&saved&&(!released||!session&&was&&!was.isConnected&&focusFree(was)))refocus(s.c.bar,was);}}};
   // Asked once per landing place (debounced while moving); the last answer wins.
   const ask=()=>{const key=JSON.stringify(s.c);if(s.asked!==key||!s.verdict){s.asked=key;const n=++seq;
     s.verdict=g.spec.preview(s.c).catch(e=>({ok:false,lines:[{text:(e as Error).message,tone:'error' as const}]}));

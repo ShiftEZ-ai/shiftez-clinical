@@ -104,6 +104,17 @@ def test_legacy_safety_rules_keep_classification_mandatory(browser, live_server,
         expect(classification).to_be_disabled()
         form.get_by_role('radio', name='Maximum number of duties', exact=True).check()
         expect(classification).to_be_enabled()
+        form.get_by_role('radio', name='Duty types in a row', exact=True).check()
+        expect(classification).to_have_value('mandatory')
+        expect(classification).to_be_disabled()
+        expect(form.get_by_role('spinbutton', name='Maximum days in a row', exact=True)).to_be_visible()
+        expect(form.get_by_role('group', name='Duty types in the run', exact=True)).to_be_visible()
+        form.get_by_role('radio', name='Hours off after a duty run', exact=True).check()
+        expect(classification).to_have_value('mandatory')
+        expect(classification).to_be_disabled()
+        expect(form.get_by_role('spinbutton', name='Minimum days in the run', exact=True)).to_be_visible()
+        expect(form.get_by_role('spinbutton', name='Minimum rest hours', exact=True)).to_be_visible()
+        expect(form.get_by_role('group', name='Duty types in the run', exact=True)).to_be_visible()
     finally:
         context.close()
 
@@ -113,8 +124,8 @@ def test_rule_sheet_sections_range_bar_exceptions_and_draft_days(browser, live_s
     a, b, _ = h.seed['people']
     w = h.workspace('November draft')
     for day in ('04', '05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T16:00:00+03:00', people=[a])['workspace']   # 8 h > 6 h on each day
-    w = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[b])['workspace']
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T16:00:00+02:00', people=[a])['workspace']   # 8 h > 6 h on each day
+    w = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[b])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')

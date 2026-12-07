@@ -7,6 +7,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased, defer
 from packages.contracts import schemas as s
+from packages.domain.duty_runs import CAP, CODES as DUTY_RUN_CODES, ONE_DAY, REST
 from packages.domain.participation import presence_intervals, replaced_participants
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, overlaps
@@ -440,13 +441,17 @@ def list_cache(db, actor, rows, summaries=True):
 
 
 def rule_neighbours(data, shifts, changed, people, rules):
-    """Focus rest on either affected endpoint and next-day rules on adjacent duties."""
+    """Keep the work influenced by a changed duty in scope for rest and next-day rules."""
     neighbours = set()
     zone = data["organisation"]["timezone"]
     rest = [p for p in rules if p["definition"]["rule"]["kind"] == "min_rest" and p["status"] == "active"]
     transitions = any(p["definition"]["rule"]["kind"] == "forbidden_transition" and p["status"] == "active" for p in rules)
-    if not rest and not transitions:
+    run_rest = any(p["definition"]["rule"]["kind"] == REST and p["status"] == "active" for p in rules)
+    if not rest and not transitions and not run_rest:
         return neighbours
+    changed_days = {participation_start_day(p, zone) for s in shifts if s["id"] in changed
+                    for p in s["participants"] if p["person_id"] in people} if run_rest else set()
+    run_ends = changed_days | {day - ONE_DAY for day in changed_days}
     for pid in people:
         duties = [(shift, p, aware(p["start"]), aware(p["end"])) for shift in shifts if not shift["cancelled"]
                   for p in shift["participants"] if p["person_id"] == pid]
@@ -455,6 +460,9 @@ def rule_neighbours(data, shifts, changed, people, rules):
             for previous, current in workload_predecessors(selected):
                 if previous[0]["id"] in changed or current[0]["id"] in changed:
                     neighbours.update((previous[0]["id"], current[0]["id"]))
+        if run_ends:
+            # Removing the continuation or final duty can bring forward the end of the run.
+            neighbours.update(s["id"] for s, p, _, _ in duties if participation_start_day(p, zone) in run_ends)
         if transitions:
             days = {participation_start_day(p, zone) for s, p, _, _ in duties if s["id"] in changed}
             neighbours.update(s["id"] for s, p, _, _ in duties
@@ -483,7 +491,7 @@ class Eligibility:
         from .staffing import people_index
         self.index = people_index(self.data)
         self.audience = audience
-        self.data = {**self.index['fast'], '_person_dates_cache': self.index['dates'], '_participation_cache': {}}
+        self.data = {**self.index['fast'], '_person_dates_cache': self.index['dates'], '_assignment_presence_cache': {}}
         self.supervision_qualification = {**self.data, '_supervision_commitments': {}}
         from packages.domain.quotas import applicable_policies
         self.data['_quota_policies'] = applicable_policies(self.data)
@@ -559,6 +567,8 @@ class Eligibility:
             self.row_contexts[present] = {name: [r for pid in sorted(present) for r in by_person.get(pid, ())]
                 for name, by_person in self.index["rows_of"].items() if name in self.data}
         trial = {**self.data, "shifts": shifts, "focus_ids": sorted(focus),
+            '_staffing_selection_source': self.index['fast'], '_participation_cache': {}, '_series_candidate_cache': {},
+            '_categories_cache': {}, '_capabilities_cache': {},
             "_partial": {"shifts": touched, "people": people, "include_resources": True,
                          **({'coverage_focus': touched} if self.audience else {})}, "quota_subjects": people,
             **self.row_contexts[present],
@@ -599,6 +609,8 @@ class Eligibility:
             return f'A person in this swap already has another duty {when}. Offer the overlapping duty in return or choose a different duty.'
         reasons = {
             'MIN_REST': 'This swap leaves too little rest between duties.',
+            DUTY_RUN_CODES[REST]: 'This swap leaves too little rest after a run of duties.',
+            DUTY_RUN_CODES[CAP]: 'This swap would exceed the limit on consecutive duty days.',
             'FORBIDDEN_TRANSITION': 'These duties cannot be worked on consecutive days.',
             'QUOTA_ABOVE_MAXIMUM': 'This swap would exceed a person’s duty limit.',
             'MAX_DUTIES': 'This swap would exceed a person’s duty limit.',

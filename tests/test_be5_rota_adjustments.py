@@ -43,7 +43,7 @@ def test_scoped_adjustment_applies_immediately_only_to_person_line_and_dates_and
     snapshot = h.snapshot(rota)
     resolved = active_rules(snapshot['policies'], context=snapshot)
     for pid, expected in ((h.seed['people'][0], 2), (h.seed['people'][1], 1)):
-        a, b = aware('2026-10-04T08:00:00+03:00'), aware('2026-10-04T12:00:00+03:00')
+        a, b = aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00')
         matches = [p for p in resolved if p['id'] == policy['id'] and p['starts_on'] <= '2026-10-04'
                    and (not p.get('ends_on') or '2026-10-04' < p['ends_on']) and
                    scope_applies(snapshot, p['definition']['scope'], pid, snapshot['shifts'][0], a, b)]
@@ -87,32 +87,86 @@ def test_multiple_scopes_coexist_replace_by_scope_and_clear_only_the_selected_sc
 
 
 def test_projection_retains_source_strength_precedence_and_dates_without_changing_other_slots():
+    _assert_projection_retains_source_strength_precedence_and_dates('max')
+
+
+def test_projection_retains_source_strength_precedence_and_dates_for_minimum_slot():
+    _assert_projection_retains_source_strength_precedence_and_dates('min')
+
+
+def _assert_projection_retains_source_strength_precedence_and_dates(number):
     person_id, policy_id = str(uuid4()), str(uuid4())
     binding = line(numbers={'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 4, 'level': 'high'}},
                    starts_on='2026-10-01', ends_on='2026-11-01')
     policy = {'id': policy_id, 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None,
-              'definition': {'rule': {'kind': 'catalogue', 'id': 'duties_per_week', 'lines': [binding]}}}
-    # This catalogue has only max; use hours, whose min/max slots both exist.
-    policy['definition']['rule']['id'] = 'hours_per_week'
-    entry = {**scoped_payload(policy, binding, person_id), 'id': str(uuid4()), 'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
+              'definition': {'rule': {'kind': 'catalogue', 'id': 'hours_per_week', 'lines': [binding]}}}
+    entry = {**scoped_payload(policy, binding, person_id, number=number), 'id': str(uuid4()),
+             'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
     original = copy.deepcopy(policy)
     result = adjusted_rules(policy, [entry])
     assert policy == original
     copies = active_rules([result])
-    [minimum] = [p['definition']['rule'] for p in copies if p['template_line']['slot'] == 'min']
-    maximum = [p for p in copies if (p.get('template_line') or {}).get('slot') == 'max']
+    minimum = [p for p in copies if p['template_line']['slot'] == 'min']
+    maximum = [p for p in copies if p['template_line']['slot'] == 'max']
     assert maximum and all(p['definition']['severity'] == 'advisory' and p['definition']['strength'] == 'high' for p in maximum)
-    assert (minimum['kind'], minimum['metric'], minimum['comparison'], minimum['amount']) == (
-        'block_quota', 'scheduled_hours', 'minimum', 1)
-    assert {p['definition']['rule']['amount'] for p in maximum} == {2, 4}
-    for p in maximum:
-        bound = p['definition']['rule']
-        assert bound == {**minimum, 'comparison': 'maximum', 'amount': bound['amount'],
-                         'starts_on': p['starts_on'], 'ends_on': p['ends_on']}
+    assert minimum and all(p['definition']['severity'] == 'mandatory' for p in minimum)
+    measures = ('kind', 'metric', 'assignment_type_ids', 'participation', 'overtime',
+                'window_alignment', 'window_days', 'window_anchor_on', 'repeat')
+    authored = active_rules([policy])[0]['definition']['rule']
+    for bounds, comparison, amount, slot in ((minimum, 'minimum', 1, 'min'), (maximum, 'maximum', 4, 'max')):
+        assert {p['definition']['rule']['amount'] for p in bounds} == ({amount, 2} if slot == number else {amount})
+        for p in bounds:
+            bound = p['definition']['rule']
+            assert (bound['kind'], bound['metric'], bound['comparison']) == ('block_quota', 'scheduled_hours', comparison)
+            assert {key: bound[key] for key in measures} == {key: authored[key] for key in measures}
+            assert (bound['starts_on'], bound['ends_on']) == (p['starts_on'], p['ends_on'])
     assert all(p['template_line']['id'] == binding['id'] and p['template_line']['line'] == 0 for p in copies)
-    assert any(p['starts_on'] == '2026-10-10' and p['ends_on'] == '2026-10-20' for p in maximum)
-    assert any(p['ends_on'] == '2026-10-10' for p in maximum)
-    assert any(p['starts_on'] == '2026-10-20' for p in maximum)
+    split, unchanged = (minimum, maximum) if number == 'min' else (maximum, minimum)
+    assert sorted((p['starts_on'], p['ends_on']) for p in split) == [
+        ('2026-10-01', '2026-10-10'), ('2026-10-10', '2026-10-20'),
+        ('2026-10-10', '2026-10-20'), ('2026-10-20', '2026-11-01')]
+    assert [(p['starts_on'], p['ends_on']) for p in unchanged] == [('2026-10-01', '2026-11-01')]
+
+
+@pytest.mark.parametrize('version', [1, 2])
+@pytest.mark.parametrize('number', ['min', 'max'])
+def test_days_in_a_row_adjustment_preserves_range_kind_and_mandatory_limit(version, number):
+    binding = line(numbers={'min': {'value': 2, 'level': 'high'}, 'max': {'value': 4, 'level': 'high'}},
+                   starts_on='2026-10-01', ends_on='2026-11-01')
+    hard = line(numbers={'max': {'value': 6, 'level': 'mandatory'}})
+    policy = {'id': str(uuid4()), 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None,
+              'definition': {'rule': {'kind': 'catalogue', 'catalogue_version': version, 'id': 'days_in_a_row',
+                                      'lines': [binding, hard]}}}
+    entry = {**scoped_payload(policy, binding, str(uuid4()), number=number, amount=3), 'id': str(uuid4()),
+             'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
+    original = copy.deepcopy(policy)
+    copies = active_rules([adjusted_rules(policy, [entry])])
+    assert policy == original
+    runs = [p for p in copies if p['template_line']['id'] == binding['id']]
+    assert all((p['kind'], p['definition']['severity'], p['definition']['strength']) == ('run_length', 'advisory', 'high')
+               for p in runs)
+    field, amounts = ('minimum', [2, 2, 2, 3]) if number == 'min' else ('maximum', [3, 4, 4, 4])
+    assert sorted(p['definition']['rule'][field] for p in runs if p['template_line']['slot'] == number) == amounts
+    [unchanged] = [p['definition']['rule'] for p in runs if p['template_line']['slot'] != number]
+    assert (unchanged['minimum'], unchanged['maximum']) == ((None, 4) if number == 'min' else (2, None))
+    [limit] = [p for p in copies if p['template_line']['id'] == hard['id']]
+    assert (limit['kind'], limit['definition']['severity'], limit['definition']['rule']['maximum']) == (
+        'max_consecutive_days', 'mandatory', 6)
+
+
+def test_days_in_a_row_minimum_adjustment_keeps_a_mandatory_maximum_on_the_same_line():
+    binding = line(numbers={'min': {'value': 2, 'level': 'medium'}, 'max': {'value': 4, 'level': 'mandatory'}},
+                   settings={'max_consecutive_days': {'include_overtime': False}})
+    policy = {'id': str(uuid4()), 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None,
+              'definition': {'rule': {'kind': 'catalogue', 'catalogue_version': 2, 'id': 'days_in_a_row',
+                                      'lines': [binding]}}}
+    entry = {**scoped_payload(policy, binding, str(uuid4()), number='min', amount=3), 'id': str(uuid4()),
+             'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
+    [before] = [p['definition'] for p in active_rules([policy]) if p['template_line']['slot'] == 'max']
+    [after] = [p['definition'] for p in active_rules([adjusted_rules(policy, [entry])]) if p['template_line']['slot'] == 'max']
+    assert after == before
+    assert after['severity'] == 'mandatory'
+    assert after['rule']['kind'] == 'max_consecutive_days'
 
 
 @pytest.mark.parametrize(('number', 'duties', 'expected_status'), [
@@ -134,8 +188,8 @@ def test_cp_sat_enforces_person_scoped_duties_per_month_quota(h, number, duties,
     policy = approve(h, propose(h, 'duties_per_month', [binding], settings=settings)['record'])
     rota = h.workspace(start=first, end=last)
     for day in range(4, 4 + len(duties)):
-        rota = h.shift(rota, start=f'2026-10-{day:02}T08:00:00+03:00',
-                       end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+        rota = h.shift(rota, start=f'2026-10-{day:02}T08:00:00+02:00',
+                       end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
     rota = h.command('coordinator', 'workspace.rule_adjust', scoped_payload(policy, binding, adjusted, number=number),
                      rota['id'], rota['revision'])['workspace']
     data = h.snapshot(rota)
@@ -259,10 +313,10 @@ def test_department_scale_person_projection_stays_disjoint_with_bounded_conditio
     def depth(tree):
         return 1 + max((depth(row) for row in (tree or {}).get('conditions', [])), default=0)
     assert max(depth(row.get('who')) for row in result['definition']['rule']['lines']) <= 3
-    a, b = aware('2026-10-04T08:00:00+03:00'), aware('2026-10-04T12:00:00+03:00')
+    a, b = aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00')
     for pid, maximum in ((people[0], 2), (people[-1], 2), (str(uuid4()), 1)):
         assert [p['definition']['rule']['maximum'] for p in copies
-                if scope_applies({'organisation': {'timezone': 'Asia/Riyadh'}}, p['definition']['scope'], pid, None, a, b)] == [maximum]
+                if scope_applies({'organisation': {'timezone': 'Etc/GMT-2'}}, p['definition']['scope'], pid, None, a, b)] == [maximum]
 
 
 def preview(h, rota, adjustment, status=200, **more):
@@ -320,9 +374,9 @@ def test_adjustment_effect_is_read_only_and_matches_command_then_replacement_and
 def test_cap_fit_uses_eligibility_current_absence_and_joint_overlap_without_saving(h):
     binding, policy, rota = binding_fixture(h)
     for _ in range(2):
-        rota = h.shift(rota, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+        rota = h.shift(rota, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][2], 'kind': 'actual_absence',
-        'start': '2026-10-06T00:00:00+03:00', 'end': '2026-10-07T00:00:00+03:00',
+        'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00',
         'private_reason': 'Private absence must never appear in ranked fit'})
     value = scoped_payload(policy, binding, h.seed['people'][0], amount=3)
     stored, detail = state(h), h.detail(rota)
@@ -348,7 +402,7 @@ def test_cap_fit_excludes_full_lead_only_sessions_from_open_place_ranking(h):
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}],
                        'lead': {'minimum': 1, 'maximum': 1,
                                 'capability_ids': [h.seed['supervisor_capability']], 'category_ids': []}}})['id']
-    full = h.shift(rota, start='2026-10-07T08:00:00+03:00', end='2026-10-07T12:00:00+03:00',
+    full = h.shift(rota, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00',
                    typ=typ, people=h.seed['people'][1:])['workspace']
     lead_shift_id = h.detail(full)['shifts'][-1]['id']
     result = preview(h, full, scoped_payload(policy, binding, h.seed['people'][0], amount=3),

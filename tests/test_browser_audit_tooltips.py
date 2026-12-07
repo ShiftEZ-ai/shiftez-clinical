@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import Error as PlaywrightError, expect
 
-from .test_browser import browser, live_server, navigate, sign_in, keyboard_focus  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, keyboard_focus, open_app  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -138,6 +138,9 @@ def test_shared_tooltips_fit_edges_and_preserve_hover_focus_and_actions(browser,
         page.keyboard.press('Escape')
         expect(popup).to_have_count(0)
         expect(menu).to_be_focused()
+        # Focus handed back by a closing popover never reopens the opener's hover help.
+        page.clock.fast_forward(500)
+        expect(tip).to_have_count(0)
 
         # A top-layer tooltip inside a modal is readable. Help shown by keyboard focus alone never costs an extra
         # Escape: one press hides it and closes the modal.
@@ -281,11 +284,10 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
     finally:
         authenticated.close()
     context = browser.new_context(storage_state=state, has_touch=True, viewport={'width': 390, 'height': 900},
-                                  locale='en-GB', timezone_id='Asia/Riyadh')
+                                  locale='en-GB', timezone_id='Etc/GMT-2')
     try:
-        page = context.new_page()
         # Register capture listeners before the app so nested focus events follow their cause in the log.
-        page.add_init_script("""(() => {
+        context.add_init_script("""(() => {
           const tooltip = '[role="tooltip"]';
           const hidden = '[hidden], [aria-hidden="true"]';
           const capture = {capture: true, passive: true};
@@ -316,10 +318,10 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
           const captureEvent = event => {
             if (!window.tooltipEvents) return;
             recordMutations(observer.takeRecords());
-            record(event.type, event.target, event.pointerType);
+            record(event.type, event.target, event.key === ' ' ? 'Space' : event.key || event.pointerType);
           };
           for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchend',
-                              'touchcancel', 'click', 'contextmenu', 'focusin', 'focusout']) {
+                              'touchcancel', 'click', 'contextmenu', 'focusin', 'focusout', 'keydown', 'keyup']) {
             document.addEventListener(type, captureEvent, capture);
           }
           window.addEventListener('scroll', captureEvent, capture);
@@ -335,7 +337,7 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
             record('recording started', document.activeElement);
           };
         })()""")
-        page.goto(live_server)
+        page = open_app(context, live_server)
         expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
         if surface == 'page':
             navigate(page, 'programmes')
@@ -346,24 +348,28 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
             navigate(page, 'insights/workload')
             page.evaluate("""async () => {
               const {quotaPanel}=await window.importBundle('quotas.js');
-              document.querySelector('#main').replaceChildren(quotaPanel({metric_version:'fixture',timezone:'Asia/Riyadh',
+              document.querySelector('#main').replaceChildren(quotaPanel({metric_version:'fixture',timezone:'Etc/GMT-2',
                 basis:'Synthetic quota calculation basis.',complete:false,rows:[]}));
             }""")
             trigger = page.get_by_role('button', name='How this is calculated', exact=True)
-            text = 'Synthetic quota calculation basis. Times in Asia/Riyadh.'
+            text = 'Synthetic quota calculation basis. Times in Etc/GMT-2.'
         tip = page.get_by_role('tooltip')
         page.evaluate('window.startTooltipRecording()')
         try:
-            for activate in [trigger.tap, lambda: trigger.press('Enter'), lambda: trigger.press('Space')]:
+            for method, activate in [('Tap', trigger.tap), ('Enter', lambda: trigger.press('Enter')),
+                                     ('Space', lambda: trigger.press('Space'))]:
+                if method == 'Space':
+                    # Chromium can release the tap's :active state between Space down and up, swallowing the click.
+                    expect(trigger.and_(page.locator(':active'))).to_have_count(0)
                 activate()
-                expect(tip).to_have_text(text)
+                expect(tip, f'{method} should open the explanation').to_have_text(text)
                 expect(trigger).to_be_focused()
                 assert tip.get_attribute('id') in trigger.get_attribute('aria-describedby').split()
                 page.keyboard.press('Escape')
                 expect(tip).to_have_count(0)
                 expect(trigger).to_be_focused()
             trigger.tap()
-            expect(tip).to_have_text(text)
+            expect(tip, 'Tap should reopen the explanation before tapping outside').to_have_text(text)
             page.locator('.topbar h1').tap()
             expect(tip).to_have_count(0)
         except AssertionError as error:

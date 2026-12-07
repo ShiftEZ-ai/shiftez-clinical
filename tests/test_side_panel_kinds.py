@@ -17,7 +17,7 @@ KINDS = {
     'timeline-item', 'report-duties', 'fix-list', 'close-away',
     # lists and drill-downs moved out of modal dialogs (C26)
     'published-versions', 'archived-rotas', 'new-issues', 'fairness-month', 'fairness-goal', 'duty-people', 'publication-changes', 'affected-duties',
-    'matched-automatically', 'self-approved',
+    'matched-automatically', 'self-approved', 'baseline-review', 'reconciliation-receipt',
     # page panels (sidePanel)
     'auto-schedule', 'rules-in-context', 'schedule', 'day-summary', 'merge', 'notifications', 'published-changes',
     'rule-proposal',
@@ -58,7 +58,7 @@ def test_every_panel_kind_is_known():
 DIALOGS = {
     ('accounts.ts', 'title,link?`Send thi'),
     ('app.ts', "'Keyboard shortcuts'"),
-    ('app.ts', '`About ${brand().sho'),
+    ('app.ts', '`About ${brand().app'),
     ('app.ts', "'Print sheet','',(bo"),
     ('app.ts', "'Calendar subscripti"),  # the subscription panel's small form (one button, its link), as on Exports
     ('app.ts', 'actionLabel(c),c.sen'),
@@ -68,7 +68,7 @@ DIALOGS = {
     ('app.ts', "'Import source evide"),
     ('app.ts', "(result.kind==='vali"),
     ('app.ts', "'Edit the draft now?"),
-    ('app.ts', "'Refresh draft basel"),  # nothing to apply: one line, no form (D-068)
+    ('app.ts', "'Refresh draft basel"),  # Editable refresh with nothing to apply.
     ('app.ts', "'Institutional sign-"),
     ('bulk.ts', "'Paste names or code"),
     ('candidate_review.ts', "'Candidates consider"),  # a list opened from the Auto-schedule results modal: moves when that does (C26)

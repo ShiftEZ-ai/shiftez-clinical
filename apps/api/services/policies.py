@@ -15,7 +15,7 @@ from packages.domain.validation import evaluate, finding_observations
 from packages.domain.feasibility import unchanged_input_issues
 from packages.domain.solver_rules import definition_issues, COMPILER_VERSION
 from packages.domain.rule_map import numeric_limit
-from packages.domain.rule_lines import mandatory_safety_copies, weakens_safety_rules
+from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_editor_definition, weakens_safety_rules
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
 from apps.api.auth import department_person, require_catalogue_read, require_permission, require_role, person_access, current_roles
@@ -152,7 +152,8 @@ def policy_versions(db, actor, rows):
         definition = row['definition']
         stored = definition.get('severity', 'mandatory')
         severity = effective_severity(definition['rule']['kind'], stored)
-        result.append({**row, 'approved_by_name': identities.get(approval_by, (None, None))[0],
+        result.append({**row, 'definition': trainee_place_editor_definition(definition),
+                       'approved_by_name': identities.get(approval_by, (None, None))[0],
                        'approved_at': at, 'reason': reason,
                        **({'effective_severity': severity, 'severity_reason': s.SAFETY_MANDATORY_REASON}
                           if severity != stored else {})})
@@ -304,7 +305,7 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, s.SupervisionLimit):
         for category_id in definition.rule.trainee_category_ids:
             scoped(db, m.Category, category_id, actor)
-    if isinstance(definition.rule, s.BlockQuota):
+    if isinstance(definition.rule, (s.BlockQuota, s.DutyRun)):
         for type_id in definition.rule.assignment_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
     if isinstance(definition.rule, s.TravelBuffer):
@@ -504,8 +505,10 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
         data, a, b = people_period(db, actor, starts_on, ends_on) if starts_on else people or people_data(db, actor, day)
         from .scoring_defaults import seeded_rows
         query = select(m.Policy).where(m.Policy.department_id == actor.department_id)
-        # Bound catalogue sources can follow replacement links through retired versions.
-        if not data.get('source_bindings'):
+        # Catalogue bindings and fact source references can need retired versions.
+        if not (data.get('source_bindings') or any(
+                fact['data'].get('goal_ref') or (fact['data'].get('line') or {}).get('source_bindings')
+                for fact in data.get('scheduling_facts') or ())):
             query = query.where(m.Policy.status.in_(('active', 'proposed')))
         policies = seeded_rows(db, [record(p) for p in db.scalars(query)])
         data['policies'] = [p for p in policies if not p['definition'].get('workspace_id')]
@@ -557,6 +560,8 @@ def check_policy(db, actor, definition, *, preview=True):
                               'starts_on': None, 'ends_on': None, 'definition': value.model_dump(mode='json')}
             check_definition_count_budget(data, preview_record['definition'])
             data['policies'] = [preview_record]
+            # This preview contains only the proposed rule, without other rules' source bindings.
+            data['_catalogue_v2_materialized'] = True
             result['reach_details'] = reach(data, with_tags(data)['policies'], a, b, details=True)['details'].get('preview', {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)
@@ -731,6 +736,13 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
     source_hashes = {p.id: snapshot_hash(source_records[p.id] if source_records is not None else record(p)) for p in policies}
     checked_hashes = {p.id: snapshot_hash(checked_records[p.id] if checked_records is not None else {**record(p), 'status': 'active'})
                       for p in policies}
+    safety_ids = {p.id for p in policies if s.safety_rule(
+        (checked_records[p.id].get('definition', p.definition) if checked_records is not None else p.definition) or {})}
+    safety_selectors = {}
+    if safety_ids:
+        from apps.api.workspace_baselines import safety_selector_currency
+        selector_currency = safety_selector_currency(db, actor)
+        safety_selectors = dict.fromkeys(safety_ids, selector_currency)
     jobs = [scoped(db, m.Job, ident, actor, options=CHECK_RECEIPT) for ident in {i for d in decisions for i in d.check_job_ids}]
     positions = dict(db.execute(select(m.Job.id, m.Job.seq).where(m.Job.id.in_([job.id for job in jobs]))).all()) if jobs else {}
     workspaces = affected_workspaces(db, actor, policies)
@@ -763,7 +775,8 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
         valid = []
         for job in candidates:
             result = check_result(job)
-            if receipt_current(job, result, feasibility_currencies.get(workspace.id), source_hashes, checked_hashes):
+            if receipt_current(job, result, feasibility_currencies.get(workspace.id), source_hashes, checked_hashes,
+                               safety_selectors=safety_selectors):
                 valid.append(job)
         # Missing receipts are explicit unresolved evidence, never a successful or feasible check.
         if not valid and acknowledged and len(policies) == 1:
@@ -1115,9 +1128,10 @@ def activate_policies(db, actor, commands, require_checks=False):
             require(old.definition["rule"]["kind"] == policy.definition["rule"]["kind"], "REPLACEMENT_KIND",
                     "A rule can only replace active rules of the same type", 422)
             if old_id in deferred:
-                pending_retirements.append(policy_transition(db, actor, Line(
+                waiting = policy_transition(db, actor, Line(
                     kind='policy.retire', target_id=old.id, expected_revision=old.revision,
-                    payload={'reason': reason}), start_retirement=True))
+                    payload={'reason': reason}), start_retirement=True)
+                pending_retirements.append({**waiting, 'replacement_id': policy.id})
                 continue
             guard_goal_change(db, actor, [old.id])
             old.status, old.active = "retired", False
@@ -1223,8 +1237,8 @@ def activate_many(db, actor, command, require_checks=False):
     return activate_policies(db, actor, _activation_commands(command), require_checks)
 
 
-def transition_approval_state(db, actor, policy, *, excluded=()):
-    """Replay revision-bound votes once; withdrawals cancel only their signing account's vote."""
+def transition_approval_state(db, actor, policy, *, excluded=(), signer=None):
+    """Replay eligible votes, or one signer's votes for Undo even if their authority changed."""
     proposers = set(excluded)
     if policy.created_by:
         proposers.add(independence.person_key(db, policy.created_by))
@@ -1242,15 +1256,19 @@ def transition_approval_state(db, actor, policy, *, excluded=()):
         value = approval.snapshot
         if value.get("policy_revision") != policy.revision:
             continue
-        identity = db.get(m.Identity, approval.actor_id)
-        person = independence.person_key(db, approval.actor_id)
+        # The approver completing activation Undo can differ from the original signer.
+        voter = value["approved_by"] if value.get("withdrawn") else approval.actor_id
+        if signer is not None and voter != signer:
+            continue
+        identity = db.get(m.Identity, voter)
+        person = independence.person_key(db, voter)
         key = (value["action"], person)
         if value.get("withdrawn"):
-            if (key in approved and approved[key].actor_id == approval.actor_id
+            if (key in approved and approved[key].actor_id == voter
                     and approved[key].snapshot["decision_hash"] == value["decision_hash"]):
                 approved.pop(key)
-        elif identity is not None and not identity.disabled and person not in proposers and "approver" in current_roles(
-                db, approval.actor_id, actor.department_id):
+        elif signer is not None or (identity is not None and not identity.disabled and person not in proposers
+                and "approver" in current_roles(db, voter, actor.department_id)):
             # A newer effects decision supersedes the person's old vote, even if effects later change back.
             approved[key] = approval
     return max([last_revision, *(row.object_revision for row in pending)]), approved
@@ -1293,6 +1311,7 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
     last_revision, votes = transition_approval_state(db, actor, policy, excluded=excluded)
     approved = {key[1]: row.actor_id for key, row in votes.items()
         if key[0] == action and row.snapshot["decision_hash"] == decision_hash}
+    recorded_vote = {}
     if not start_only or not approved:
         require(reviewer not in approved, "DUPLICATE_REVIEWER", "Each approval must represent a different person", 409)
         db.add(m.DefinitionHistory(department_id=actor.department_id, kind="policy_transition_approval", object_id=policy.id,
@@ -1301,26 +1320,53 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
                       "approved_by": actor.identity_id}, actor_id=actor.identity_id, reason=reason,
             batch_id=db.info.get("bulk", {}).get("batch_id")))
         approved[reviewer] = actor.identity_id
+        if start_only:
+            recorded_vote["recorded_vote_revision"] = last_revision + 1
     return {"approvals_required": required, "approvals_received": len(approved), "complete": len(approved) >= required,
-            "policy_revision": policy.revision, "action": action, "approved_by": sorted(approved.values())}
+            "policy_revision": policy.revision, "action": action, "approved_by": sorted(approved.values()),
+            **recorded_vote}
 
 
-def withdraw_transition_approval(db, actor, command):
-    """Undo of a retire or restore approval that is still waiting for other approvers: nothing was applied, so the
-    signed-in approver's own approval is withdrawn (recorded, never deleted). Refused once the change was applied."""
+def withdraw_transition_approval(db, actor, command, *, activation_vote=None):
+    """Withdraw one's own pending vote, or the exact vote bound to an authorized activation Undo."""
     require_role(actor, "approver")
     value = s.Decision.model_validate(command.payload)
     policy = scoped(db, m.Policy, command.target_id, actor)
-    expected(policy, command.expected_revision)
-    last_revision, votes = transition_approval_state(db, actor, policy)
     action = {"active": "retire", "retired": "restore"}.get(policy.status)
-    mine = next((row for key, row in votes.items() if key[0] == action and row.actor_id == actor.identity_id), None)
-    require(mine is not None, "WORKFLOW_STATE", "There is no approval of yours waiting to withdraw", 409)
+    if activation_vote is None:
+        expected(policy, command.expected_revision)
+        last_revision, votes = transition_approval_state(db, actor, policy)
+        vote = next((row for key, row in votes.items() if key[0] == action and row.actor_id == actor.identity_id), None)
+        require(vote is not None, "WORKFLOW_STATE", "There is no approval of yours waiting to withdraw", 409)
+    else:
+        if action != "retire":
+            return None
+        signer, revision = activation_vote
+        last_revision, votes = transition_approval_state(db, actor, policy, signer=signer)
+        vote = next((row for key, row in votes.items() if key[0] == action and row.object_revision == revision), None)
+        if vote is None:
+            return None
     # The shared history sequence is the optimistic token: a racing vote rolls back on its unique constraint.
-    db.add(m.DefinitionHistory(department_id=actor.department_id, kind=mine.kind, object_id=policy.id,
-        object_revision=last_revision + 1, snapshot={**mine.snapshot, "withdrawn": True},
+    db.add(m.DefinitionHistory(department_id=actor.department_id, kind=vote.kind, object_id=policy.id,
+        object_revision=last_revision + 1, snapshot={**vote.snapshot, "withdrawn": True},
         actor_id=actor.identity_id, reason=value.reason, batch_id=db.info.get("bulk", {}).get("batch_id")))
     return {"record": record(policy), "withdrawn": action}
+
+
+def _withdraw_activation_retirement_votes(db, actor, votes, reason):
+    from .audit_log import command_event
+
+    batch = db.info["bulk"]
+    source = db.get(m.CommandReceipt, batch["undo_source"])
+    for policy_id, revision in votes.items():
+        withdrawal = withdraw_transition_approval(db, actor, Line(target_id=policy_id, payload={"reason": reason}),
+                                                  activation_vote=(source.actor_id, revision))
+        if withdrawal:
+            db.add(command_event(db, "policy.withdraw_approval", withdrawal, department_id=actor.department_id,
+                actor_id=actor.identity_id, target_id=policy_id, reason=reason,
+                correlation_id=db.info.get("correlation_id") or "bulk-preview", detail={
+                    "batch_id": batch["batch_id"], "receipt_id": db.info.get("receipt_id"),
+                    "activation_receipt_id": source.id, "vote_revision": revision}))
 
 
 def policy_transition(db, actor, command, require_checks=False, *, start_retirement=False):
@@ -1328,13 +1374,15 @@ def policy_transition(db, actor, command, require_checks=False, *, start_retirem
     if command.kind == "policy.activate":
         result = activate_policies(db, actor, [command], require_checks)
         return {**result, "record": result["records"][0]}
-    retirement_reason = None
+    retirement_reason, retirement_votes = None, {}
     if command.kind == "policy.retire" and (db.info.get("bulk") or {}).get("undo_source"):
         class RetirementUndo(s.Decision):
             retirement_reason: s.Reason | None = None
+            retirement_votes: dict[s.ID, int] = s.Field(default_factory=dict)
 
         value = RetirementUndo.model_validate(command.payload)
         retirement_reason = value.retirement_reason
+        retirement_votes = value.retirement_votes
     else:
         value = s.Decision.model_validate(command.payload)
     policy = scoped(db, m.Policy, command.target_id, actor)
@@ -1360,6 +1408,8 @@ def policy_transition(db, actor, command, require_checks=False, *, start_retirem
         minimum=2 if start_retirement else 1, start_only=start_retirement)
     if approval and (start_retirement or not approval["complete"]):
         return {"record": record(policy), "impact": [], "restored_ids": [], "restored": [], "approval": approval}
+    if retirement_votes:
+        _withdraw_activation_retirement_votes(db, actor, retirement_votes, value.reason)
     retirement = {'retirement_approvers': approval['approved_by']} if policy.active and approval else None
     policy.status, policy.active = "retired", False
     impact = []

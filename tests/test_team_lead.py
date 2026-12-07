@@ -11,7 +11,7 @@ from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate
 from packages.contracts import schemas as s
 
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 def lead_type(h, lead=None, **definition):
@@ -152,8 +152,8 @@ def test_lead_settings_are_checked_and_findings_explain_gaps(h):
     # A dated skill: the lead's supervision ends at midnight during an overnight duty.
     night = copy.deepcopy(data)
     shift = night['shifts'][0]
-    shift['start'] = '2026-10-04T20:00:00+03:00'
-    shift['end'] = '2026-10-05T04:00:00+03:00'
+    shift['start'] = '2026-10-04T20:00:00+02:00'
+    shift['end'] = '2026-10-05T04:00:00+02:00'
     for p in shift['participants']:
         p['start'], p['end'] = shift['start'], shift['end']
     assert 'LEAD_NOT_QUALIFIED' not in codes(night)
@@ -161,7 +161,7 @@ def test_lead_settings_are_checked_and_findings_explain_gaps(h):
         if g['person_id'] == lead:
             g['ends_on'] = '2026-10-05'
     found = [f for f in evaluate(night)['findings'] if f['code'] == 'LEAD_NOT_QUALIFIED']
-    assert found and datetime.fromisoformat(found[0]['start']) == datetime.fromisoformat('2026-10-05T00:00:00+03:00')
+    assert found and datetime.fromisoformat(found[0]['start']) == datetime.fromisoformat('2026-10-05T00:00:00+02:00')
 
 
 def test_solver_picks_one_qualified_lead_and_keeps_existing_leads(h):
@@ -197,6 +197,35 @@ def test_solver_keeps_lead_flag_when_a_person_is_rewritten(h):
     result = generate(data, 10)
     assert result['status'] == 'candidate_feasible', result
     assert [(r['participant']['overtime'], r['participant']['team_lead']) for r in result['additions']] == [(False, True)]
+
+
+def test_solver_clears_ineligible_lead_in_every_workload_entry(h, monkeypatch):
+    from packages.domain import cp_sat_workload
+
+    split, regular, qualified = h.seed['people']
+    typ = lead_type(h, lead={'minimum': 1, 'maximum': 3, 'capability_ids': [h.seed['supervisor_capability']]},
+                    requirements=[{'minimum': 3, 'maximum': 3}])
+    h.policy({'kind': 'allocation_overtime'}, {'person_id': split, 'assignment_type_id': typ}, 'advisory')
+    workspace = h.shift(h.workspace(), typ=typ, people=[
+        {'person_id': pid, 'start': START, 'end': END, 'team_lead': True}
+        for pid in (split, regular, qualified)])['workspace']
+    data = only_lead_capable(h.snapshot(workspace), qualified)
+    data['generation_options'] = {'mode': 'rebalance'}
+    before = copy.deepcopy(data)
+    add_limits = cp_sat_workload.add_workload_limits
+    observed = []
+
+    def observe(model, data, by_person, pairings, penalise):
+        observed.append({pid: [(p['overtime'], p['team_lead']) for _, p, *_ in entries]
+                         for pid, entries in by_person.items()})
+        return add_limits(model, data, by_person, pairings, penalise)
+
+    monkeypatch.setattr(cp_sat_workload, 'add_workload_limits', observe)
+    result = generate(data, 5, deterministic=True)
+    assert observed == [{split: [(False, False), (True, False)], regular: [(False, False)],
+                         qualified: [(False, True)]}]
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
+    assert data == before
 
 
 def test_greedy_names_a_lead_among_assigned_people(h):
@@ -295,10 +324,10 @@ def test_who_may_lead_uses_the_shared_conditions_on_any_dimension(h):
 def test_lead_conditions_split_at_dated_membership_and_drive_solver_greedy_and_options(h):
     a, b, c = h.seed['people']
     _, typ = programme_lead(h, c, ends_on='2026-10-05')
-    night = {'start': '2026-10-04T20:00:00+03:00', 'end': '2026-10-05T04:00:00+03:00'}
+    night = {'start': '2026-10-04T20:00:00+02:00', 'end': '2026-10-05T04:00:00+02:00'}
     w = h.shift(h.workspace(), typ=typ, people=[a, {'person_id': c, **night, 'team_lead': True}], **night)['workspace']
     found = [f for f in h.detail(w)['workspace']['validation']['findings'] if f['code'] == 'LEAD_NOT_QUALIFIED']
-    assert found and datetime.fromisoformat(found[0]['start']) == datetime.fromisoformat('2026-10-05T00:00:00+03:00')
+    assert found and datetime.fromisoformat(found[0]['start']) == datetime.fromisoformat('2026-10-05T00:00:00+02:00')
     _, typ = programme_lead(h, c)
     result = generate(h.snapshot(h.shift(h.workspace('Solver'), typ=typ, people=[])['workspace']), 10)
     assert result['status'] == 'candidate_feasible', result
@@ -340,7 +369,7 @@ def week(h, typ, name, first, people, days=4):
     """A week's draft from day `first` of October with one session a day for `days` days; `people(start, end)`."""
     w = h.workspace(name, start=f'2026-10-{first:02}', end=f'2026-10-{first + 7:02}')
     for day in range(first, first + days):
-        s, e = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        s, e = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         w = h.shift(w, start=s, end=e, typ=typ, people=[p if isinstance(p, dict) else {'person_id': p, 'start': s, 'end': e}
                                                         for p in people(s, e)])['workspace']
     return w

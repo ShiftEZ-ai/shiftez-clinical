@@ -40,8 +40,8 @@ def counts(reply):
 def test_roles_see_only_their_work(h):
     me = h.seed['people'][0]
     w = h.shift(h.workspace('Home draft'), people=[])['workspace']  # one session nobody is on yet
-    request = h.command('staff', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+03:00',
-        'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'Private family arrangement'})['record']
+    request = h.command('staff', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+02:00',
+        'end': '2026-10-06T12:00:00+02:00', 'private_reason': 'Private family arrangement'})['record']
     h.command('coordinator', 'policy.create', {'name': 'Home proposed rule', 'owner': 'Test policy owner', 'source': 'Constructed fixture',
         'starts_on': '2020-01-01', 'definition': {'rule': {'kind': 'maximum_participants', 'maximum': 3}, 'scope': {}, 'severity': 'mandatory'}})
     identity(h, 'programme', ['programme_lead'])
@@ -105,8 +105,8 @@ def test_self_approved_row_opens_decisions_the_reader_may_read(h):
 def test_home_cache_is_scoped_to_the_actor(h):
     leave_type = h.get('staff', '/api/leave-types')['leave_types'][0]['id']
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave',
-        'leave_type_id': leave_type, 'start': '2026-10-06T09:00:00+03:00',
-        'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'Actor cache probe'})['record']
+        'leave_type_id': leave_type, 'start': '2026-10-06T09:00:00+02:00',
+        'end': '2026-10-06T12:00:00+02:00', 'private_reason': 'Actor cache probe'})['record']
     own = h.get('staff', '/api/home')['my_requests']
     coordinator = h.get('coordinator', '/api/home')['my_requests']
     assert request['id'] in {row['id'] for row in own}
@@ -169,8 +169,8 @@ def test_home_counts_only_decisions_this_person_may_take(h):
     without a self-approval permission), so Home does not offer them; someone else's are offered."""
     me = h.seed['people'][0]
     identity(h, 'staff-approver', ['staff', 'approver', 'coordinator'], me)
-    h.command('staff-approver', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+03:00',
-        'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'Own request'})
+    h.command('staff-approver', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+02:00',
+        'end': '2026-10-06T12:00:00+02:00', 'private_reason': 'Own request'})
     h.command('staff-approver', 'availability_pattern.propose', {'person_id': me, 'weekdays': [1], 'start_time': '08:00',
         'end_time': '12:00', 'starts_on': '2026-10-04'})
     h.command('staff-approver', 'policy.create', {'name': 'Own proposed rule', 'owner': 'Test policy owner', 'source': 'Constructed fixture',
@@ -200,7 +200,7 @@ def _check_distant_rota_review(h):
     start = clock_now().date() + timedelta(days=99)
 
     def submitted(name, role, day):
-        at = lambda hour: f'{day.isoformat()}T{hour:02}:00:00+03:00'
+        at = lambda hour: f'{day.isoformat()}T{hour:02}:00:00+02:00'
         w = h.command(role, 'workspace.create', {'name': name, 'starts_on': day.isoformat(),
                       'ends_on': (day + timedelta(days=7)).isoformat()})['workspace']
         w = h.shift(w, start=at(8), end=at(12), role=role)['workspace']
@@ -246,8 +246,8 @@ def test_people_attention_counts_only_active_people_with_the_relevant_gap(h):
 
 def test_decided_and_offered_work_moves_between_people(h):
     me = h.seed['people'][0]
-    request = h.command('staff', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+03:00',
-        'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'Private'})['record']
+    request = h.command('staff', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+02:00',
+        'end': '2026-10-06T12:00:00+02:00', 'private_reason': 'Private'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approved for cover'}, request['id'], request['revision'])
     assert 'requests' not in keys(h.get('approver', '/api/home'))
     assert h.get('staff', '/api/home')['my_requests'][0]['status'] == 'approved'
@@ -258,7 +258,7 @@ def test_decided_and_offered_work_moves_between_people(h):
 
 
 def test_swap_rows_name_both_people_and_the_offered_duty(h):
-    start = (clock_now() + timedelta(days=3)).astimezone(timezone(timedelta(hours=3))).replace(hour=8, minute=0, second=0, microsecond=0)
+    start = (clock_now() + timedelta(days=3)).astimezone(timezone(timedelta(hours=2))).replace(hour=8, minute=0, second=0, microsecond=0)
     day = start.date().isoformat()
     w = h.shift(h.workspace('Home swap rota', day, (start.date() + timedelta(days=7)).isoformat()),
                 start.isoformat(), (start + timedelta(hours=4)).isoformat())['workspace']
@@ -292,8 +292,8 @@ def agreed_home_swap(h):
 def test_home_keeps_one_action_for_an_actionable_swap_amendment(h):
     swap_automation(h, prepare=False, publish=False)
     original = h.workspace('A separate rota', '2026-10-03', '2026-10-04')
-    separate_start = '2026-10-03T12:00:00+03:00'
-    original = h.shift(original, separate_start, '2026-10-03T14:00:00+03:00')['workspace']
+    separate_start = '2026-10-03T12:00:00+02:00'
+    original = h.shift(original, separate_start, '2026-10-03T14:00:00+02:00')['workspace']
     publication = h.publish(original)['publication_id']
     swap = agreed_home_swap(h)
     assert swap['status'] == 'accepted' and swap['workspace_id'] is None
@@ -507,7 +507,7 @@ def big_department(h, people=160, months=12, per_day=18, today_sessions=0):
             db.add(m.Publication(department_id=s['department_id'], workspace_id=w.id, sequence=k + 1, starts_on=start, ends_on=end, current=True,
                                  published_by=coordinator, fingerprint='0' * 64,
                                  validation={'contracts': {'block_quota': METRIC_VERSION, 'programmes': 'programmes-v1'}},
-                                 snapshot={'timezone': 'Asia/Riyadh', 'shifts': shifts, 'services': {s['services'][0]: {'name': 'Continuity clinic'}},
+                                 snapshot={'timezone': 'Etc/GMT-2', 'shifts': shifts, 'services': {s['services'][0]: {'name': 'Continuity clinic'}},
                                            'locations': {s['locations'][0]: {'name': 'North'}, s['locations'][1]: {'name': 'South'}}}))
             start = end
         for k in range(3):
@@ -648,3 +648,61 @@ def test_department_scale_home_postgres_wall_benchmark(department_home_postgres_
 @pytest.mark.postgres
 def test_roles_postgres(pg):
     test_roles_see_only_their_work(pg)
+
+
+def test_cold_list_and_home_show_current_submitted_rota_and_outside_months(h):
+    """Cold lists and Home show a current submitted rota accurately and expose only submitted rotas for the Rota card."""
+    today = clock_now().date()
+    k = today.year * 12 + today.month - 1 + 5
+    start = date(k // 12, k % 12 + 1, 1)
+
+    def make_rota(name, day):
+        at = lambda hour: f'{day.isoformat()}T{hour:02}:00:00+02:00'
+        w = h.workspace(name, day.isoformat(), (day + timedelta(days=7)).isoformat())
+        return h.shift(w, start=at(8), end=at(12))['workspace']
+
+    far_published = h.publish(make_rota('Far published rota', start + timedelta(days=21)))
+    far_submitted = h.lifecycle(make_rota('Far submitted rota', start), 'submit')['workspace']
+    far_approved = h.lifecycle(
+        h.lifecycle(make_rota('Far approved rota', start + timedelta(days=7)), 'submit')['workspace'],
+        'approve', 'approver')['workspace']
+    far_draft = make_rota('Far draft rota', start + timedelta(days=14))
+
+    # Cold read after an unrelated input revision bump, before the background worker runs.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    listed = {row['id']: row for row in h.get('approver', '/api/workspaces?limit=50&offset=0')['workspaces']}
+    assert listed[far_submitted['id']]['outdated'] is False
+    assert listed[far_approved['id']]['outdated'] is False
+
+    approver_home = h.get('approver', '/api/home')
+    review = next(item for item in approver_home['attention'] if item['key'] == 'reviews')
+    assert review['rota_ids'] == [far_submitted['id']]
+    assert [row['id'] for row in approver_home['review_rotas']] == [far_submitted['id']]
+    assert approver_home['review_rotas'][0]['status'] == 'submitted'
+    assert approver_home['review_rotas'][0]['outdated'] is False
+    assert far_draft['id'] not in {row['id'] for row in approver_home['review_rotas']}
+    assert far_approved['id'] not in {row['id'] for row in approver_home['review_rotas']}
+    assert far_published['workspace']['id'] not in {row['id'] for row in approver_home['review_rotas']}
+
+    coordinator_home = h.get('coordinator', '/api/home')
+    assert 'resubmit' not in keys(coordinator_home)
+    assert [row['id'] for row in coordinator_home['review_rotas']] == [far_submitted['id']]
+    assert coordinator_home['review_rotas'][0]['outdated'] is False
+    assert h.get('staff', '/api/home')['review_rotas'] == []
+
+    # A mandatory rule change marks the submitted rota outdated on cold lists and Home review_rotas.
+    h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'})
+    listed_after = {row['id']: row for row in h.get('approver', '/api/workspaces?limit=50&offset=0')['workspaces']}
+    assert listed_after[far_submitted['id']]['outdated'] is True
+    assert 'reviews' not in keys(h.get('approver', '/api/home'))
+    coord_after = h.get('coordinator', '/api/home')
+    assert 'resubmit' in keys(coord_after)
+    assert coord_after['review_rotas'][0]['id'] == far_submitted['id']
+    assert coord_after['review_rotas'][0]['outdated'] is True
+
+
+@pytest.mark.postgres
+def test_cold_list_and_home_show_current_submitted_rota_and_outside_months_postgres(pg):
+    test_cold_list_and_home_show_current_submitted_rota_and_outside_months(pg)

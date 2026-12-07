@@ -75,9 +75,9 @@ def test_new_draft_says_when_there_are_no_recurring_sessions_yet(browser, live_s
 def test_a_reviewer_sees_draft_duties_a_leave_request_breaks_before_approving(browser, live_server, h):
     from .test_browser_requests import day
     draft = h.workspace('Next rota', day(), day(7))
-    h.shift(draft, f'{day(1)}T08:00:00+03:00', f'{day(1)}T12:00:00+03:00', people=[h.seed['people'][0]])
+    h.shift(draft, f'{day(1)}T08:00:00+02:00', f'{day(1)}T12:00:00+02:00', people=[h.seed['people'][0]])
     h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave', 'private_reason': 'Planned leave',
-        'start': f'{day()}T00:00:00+03:00', 'end': f'{day(2)}T00:00:00+03:00'})
+        'start': f'{day()}T00:00:00+02:00', 'end': f'{day(2)}T00:00:00+02:00'})
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'requests')
