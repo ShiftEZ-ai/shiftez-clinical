@@ -11,13 +11,17 @@ from .time import aware
 from packages.contracts.schemas import GENERATION_STAGE_LABELS
 
 
+FIRST_TRAINEE_STAGE_PREFIX = 'fill:trainee_places:'
 STAGE_ORDER = ('mandatory_cover', 'mandatory_quota', 'desired')
 STAGE_LABELS = {stage: GENERATION_STAGE_LABELS[stage].lower() for stage in STAGE_ORDER}
 
 
 def stage_label(name):
     """Return the user-facing name for a fill or objective stage."""
-    stage = name.split(':', 2)[1] if name.startswith('fill:') else name
+    parts = name.split(':', 2)
+    stage = parts[1] if parts[0] == 'fill' and len(parts) > 1 else name
+    if stage == 'fixed' and len(parts) == 3:
+        stage = parts[2]
     if stage == 'coverage':
         stage = STAGE_ORDER[0]
     elif stage == 'diagnostic_minima':
@@ -255,7 +259,7 @@ def first_trainee_place_objectives(rows, allocation_order, model, editable):
     tiers = []
     for priority in sorted(credits, key=lambda row: (-row[0], row[1])):
         rank, ordinal = priority
-        name = f'fill:trainee_places:{rank}' + (f':{ordinal}' if ordinal > 1 else '')
+        name = f'{FIRST_TRAINEE_STAGE_PREFIX}{rank}' + (f':{ordinal}' if ordinal > 1 else '')
         tiers.append((name, [-sum(credits[priority])], 0))
     return tiers
 
@@ -572,10 +576,12 @@ def mandatory_order_groups(data, shifts, focus):
 
 
 class FillPriority:
-    def __init__(self, model, tiers, *, include_unranked=False):
+    def __init__(self, model, tiers, assignments=None, *, include_unranked=False, tiered_trainees=None):
         self.model = model
         self.costs = defaultdict(list)
         self.tiers = tiers
+        self.assignments = {} if assignments is None else assignments
+        self.tiered_trainees = tiered_trainees
         self.enabled = any(self.tiers.values())
         # Zero must keep its position ahead of every explicitly deferred place.
         self.include_unranked = include_unranked or min(tiers.values(), default=0) < 0
@@ -591,53 +597,136 @@ class FillPriority:
         def fixed_presence(choice):
             return choice == 1 if isinstance(choice, int) else choice.domain.min() == 1
 
-        # Fixed work already fills this target. Later objectives can request
-        # additional assignments without altering its credit or excess.
-        if sum(quantity for quantity, chosen, _ in terms if fixed_presence(chosen)) >= amount:
-            terms = [(quantity, fixed_presence(chosen), [(key, fixed_presence(source)) for key, source in sources])
-                     for quantity, chosen, sources in terms]
-
         unit = gcd(amount, *(quantity for quantity, _, _ in terms))
         amount //= unit
         terms = [(quantity // unit, chosen, sources) for quantity, chosen, sources in terms]
         model = self.model
         credited = defaultdict(list)
         all_credits = []
+        fixed_credits, fixed_supply, fixed_available = [], [], []
+        has_variable_fixed = False
+        movable_supply = []
+        movable_upper = 0
+
+        def present(choices):
+            if len(choices) == 1:
+                return choices[0]
+            flag = model.new_bool_var('fill_stage_present')
+            model.add_max_equality(flag, choices)
+            return flag
+
         for quantity, chosen, sources in terms:
             by_tier = defaultdict(list)
+            tiered_sources = []
+            plain_sources = []
             for key, source in sources:
                 tier = self.tiers[key]
-                if tier or self.include_unranked:
-                    by_tier[tier].append(source)
+                fixed = fixed_presence(self.assignments.get(key, source))
+                if fixed or tier or self.include_unranked:
+                    by_tier[tier, fixed].append(source)
+                if not fixed and self.tiered_trainees is not None and (flag := self.tiered_trainees(key)) is not None:
+                    tiered_sources.append(flag)
+                else:
+                    plain_sources.append(source)
             credits = []
-            for tier, eligible in sorted(by_tier.items()):
-                present = eligible[0]
-                if len(eligible) > 1:
-                    present = model.new_bool_var('fill_stage_present')
-                    model.add_max_equality(present, eligible)
+            fixed_sources = []
+            for (tier, fixed), eligible in sorted(by_tier.items()):
+                supplied = present(eligible)
                 credit = model.new_int_var(0, min(quantity, amount), 'fill_stage_credit')
-                model.add(credit <= quantity * present)
-                credited[tier].append(credit)
+                model.add(credit <= quantity * supplied)
+                if tier or self.include_unranked:
+                    credited[tier].append(credit)
+                if fixed:
+                    fixed_sources.append(supplied)
+                    fixed_credits.append(credit)
                 credits.append(credit)
-            model.add(sum(credits) <= quantity * chosen)
-            all_credits.extend(credits)
-        model.add(sum(all_credits) <= amount * active)
-        maximum = sum(quantity for quantity, _, _ in terms)
-        upper = max(0, maximum - amount)
-        excess = model.new_int_var(0, upper, 'fill_stage_excess')
-        model.add_max_equality(excess, [0, sum(quantity * chosen for quantity, chosen, _ in terms) - amount])
-        if not isinstance(active, int):
-            gated = model.new_int_var(0, upper, 'active_fill_excess')
-            model.add_min_equality(gated, [excess, upper * active])
-            excess = gated
+            fixed_chosen = 0
+            if fixed_sources:
+                supplied = present(fixed_sources)
+                fixed_available.append(quantity * supplied)
+                if supplied is not chosen and not fixed_presence(supplied):
+                    fixed_chosen = model.new_bool_var('fill_stage_fixed_present')
+                    model.add_min_equality(fixed_chosen, [supplied, chosen])
+                    has_variable_fixed = True
+                else:
+                    fixed_chosen = chosen
+                    if fixed_chosen is not supplied:
+                        has_variable_fixed = True
+                fixed_supply.append(quantity * fixed_chosen)
+            effective_chosen = chosen
+            if tiered_sources and not fixed_presence(fixed_chosen):
+                # A tiered trainee place added above cover neither buys rank credit nor blocks later trainee rounds.
+                extra = model.new_bool_var('fill_stage_trainee_extra')
+                model.add(extra <= chosen)
+                model.add(extra <= present(tiered_sources))
+                if plain_sources:
+                    model.add(extra + present(plain_sources) <= 1)
+                effective_chosen = chosen - extra
+            if credits:
+                model.add(sum(credits) <= quantity * effective_chosen)
+                all_credits.extend(credits)
+            if fixed_chosen is not chosen:
+                movable_supply.append(quantity * (effective_chosen - fixed_chosen))
+                movable_upper += quantity
+        capacity = amount * active
+        # A shared credit budget lets the ordered objectives decide how to divide credit among tiers.
+        model.add(sum(all_credits) <= capacity)
+        achievable_fixed = None
+        if fixed_credits:
+            # Only excess fixed supply can go uncredited while there is room in the target.
+            max_fixed = sum(quantity for quantity, _, _ in terms)
+            fixed_excess = model.new_int_var(0, max_fixed, 'fixed_fill_excess')
+            model.add_max_equality(fixed_excess, [0, sum(fixed_supply) - capacity])
+            reserved = sum(fixed_supply) - fixed_excess
+            model.add(sum(fixed_credits) >= reserved)
+            if has_variable_fixed:
+                avail_excess = model.new_int_var(0, max_fixed, 'fixed_avail_excess')
+                model.add_max_equality(avail_excess, [0, sum(fixed_available) - capacity])
+                achievable_fixed = sum(fixed_available) - avail_excess
+                credited['fixed'] = fixed_credits
+            open_capacity = capacity - reserved
+        else:
+            open_capacity = capacity
+
+        upper = max(0, movable_upper - amount) if not fixed_credits else movable_upper
+        if upper == 0:
+            excess = 0
+        elif not fixed_credits:
+            excess = model.new_int_var(0, upper, 'fill_stage_excess')
+            model.add_max_equality(excess, [0, sum(movable_supply) - amount])
+            if not isinstance(active, int):
+                gated = model.new_int_var(0, upper, 'active_fill_excess')
+                model.add_min_equality(gated, [excess, upper * active])
+                excess = gated
+        else:
+            raw_excess = model.new_int_var(0, upper, 'fill_stage_excess')
+            model.add_max_equality(raw_excess, [0, sum(movable_supply) - open_capacity])
+            has_open = model.new_bool_var('fill_open_capacity')
+            model.add(open_capacity >= 1).only_enforce_if(has_open)
+            model.add(open_capacity == 0).only_enforce_if(has_open.Not())
+            excess = model.new_int_var(0, upper, 'active_fill_excess')
+            model.add_min_equality(excess, [raw_excess, upper * has_open])
+
         for tier, credits in credited.items():
-            # A surplus unit gains at most one credit and incurs one excess: adding unnecessary work earns nothing.
-            bound = amount + max(0, maximum - amount)
-            # shortcut: existing 1/1000 preference units; raise scored precision if smaller differences matter.
-            cost = model.new_int_var(0, -(-1000 * bound // amount), 'fill_stage_cost')
-            model.add(cost * amount >= 1000 * (amount * active - sum(credits) + excess))
+            if tier == 'fixed':
+                # shortcut: existing 1/1000 preference units; raise scored precision if smaller differences matter.
+                cost = model.new_int_var(0, 1000, 'fill_stage_fixed')
+                model.add(cost * amount >= 1000 * (achievable_fixed - sum(credits)))
+            else:
+                # A surplus unit gains at most one credit and incurs one excess: adding unnecessary work earns nothing.
+                bound = amount + upper
+                # shortcut: existing 1/1000 preference units; raise scored precision if smaller differences matter.
+                cost = model.new_int_var(0, -(-1000 * bound // amount), 'fill_stage_cost')
+                model.add(cost * amount >= 1000 * (capacity - sum(credits) + excess))
             self.costs[stage, tier].append(cost)
 
-    def objectives(self):
-        return [(f'fill:{group}:{tier}', self.costs[group, tier], 0)
-                for group, tier in sorted(self.costs, key=lambda key: (STAGE_ORDER.index(key[0]), -key[1]))]
+    def fixed_objectives(self, stage=None):
+        stages = STAGE_ORDER if stage is None else (stage,)
+        return [(f'fill:fixed:{group}', self.costs[group, 'fixed'], 0)
+                for group in stages if (group, 'fixed') in self.costs]
+
+    def objectives(self, stage=None):
+        stages = STAGE_ORDER if stage is None else (stage,)
+        ranks = sorted({tier for group, tier in self.costs if group in stages and isinstance(tier, int)}, reverse=True)
+        return [(f'fill:{group}:{rank}', self.costs[group, rank], 0)
+                for group in stages for rank in ranks if (group, rank) in self.costs]

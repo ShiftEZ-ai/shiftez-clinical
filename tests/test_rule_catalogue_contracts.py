@@ -16,7 +16,7 @@ def rule(entry, *lines, **more):
 
 
 def test_every_entry_names_real_kinds_fields_and_families():
-    assert len(RULE_CATALOGUE) == 28 and len(CATALOGUE_BY_ID) == 28
+    assert len(RULE_CATALOGUE) == 30 and len(CATALOGUE_BY_ID) == 30
     assert CATALOGUE_BY_ID['preferences']['name'] == 'Preferred people'
     families = {f for f, _ in FAMILIES}
     for entry in RULE_CATALOGUE:
@@ -40,7 +40,7 @@ def test_every_entry_names_real_kinds_fields_and_families():
 def test_safety_entries_are_the_never_overridden_kinds():
     safe = {e['id'] for e in RULE_CATALOGUE if e['safety']}
     assert {'team_leads', 'people_per_session', 'kind_per_session', 'supervision', 'rest_between_duties', 'not_after', 'companion_cover',
-            'protected_time', 'keep_off'} == safe
+            'protected_time', 'keep_off', 'consecutive_duty_days', 'rest_after_duty_run'} == safe
 
 
 def test_count_sides_follow_the_shared_workload_count_contract():
@@ -81,6 +81,8 @@ def test_companion_trigger_and_count_validate_together_after_line_inheritance():
         ({'when_conditions': {'conditions': [{'field': 'person_ids', 'values': [str(uuid.uuid4())]}]}},
          'cannot filter on: person_ids'),
         ({'when_conditions': {'conditions': [{'field': 'roles', 'values': ['unknown']}]}}, 'Choose a known role'),
+        ({'when_conditions': {'conditions': [{'conditions': [{'field': 'roles', 'values': ['unknown']}]}]}},
+         'Choose a known role'),
     ):
         invalid = {**line, 'settings': {'minimum_cover': {'when_conditions': trigger, **extra}}}
         with pytest.raises(ValidationError, match=message):

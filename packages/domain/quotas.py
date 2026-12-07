@@ -17,8 +17,9 @@ import math
 from typing import get_args
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
-                                        WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, _canonical_tree)
+                                        WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, _canonical_tree, line_rule)
 from .patterns import presence_weekends
+from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import inactive
 from .participation import presence_intervals
 from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
@@ -352,6 +353,39 @@ def quota_context_bounds(policy, zone, *, effective=None):
             first, last = (date.fromisoformat(day) for day in full)
             return local_stamp(first, '00:00', zone), local_stamp(last, '00:00', zone)
     return effective or period_bounds(policy, zone)
+
+
+def _period_days(rule):
+    """The longest single period `applicable_policies` counts this rule over, in days."""
+    window = rule.get('window_days')
+    if window is not None and (isinstance(window, bool) or not isinstance(window, int) or window < 1):
+        raise ValueError('window_days')
+    starts_on = date.fromisoformat(rule['starts_on'])
+    alignment = rule.get('window_alignment', 'rolling')
+    if rule.get('prorate_department_days') or alignment not in ('fixed', 'calendar_week', 'calendar_month') and not window:
+        span = (date.fromisoformat(rule['ends_on']) - starts_on).days  # The whole block is one period.
+        if span < 1:
+            raise ValueError('empty block')
+        return max(span, window or 0)
+    if rule.get('ends_on') is not None:
+        date.fromisoformat(rule['ends_on'])
+    if alignment in ('calendar_week', 'calendar_month'):
+        return max(7 if alignment == 'calendar_week' else 31, window or 0)
+    if not window:
+        raise ValueError('fixed periods need window_days')
+    return window
+
+
+def stored_quota_reach_days(definition):
+    """The longest period a stored direct quota rule or any of its person lines counts over, in days; None when the
+    stored values cannot prove a finite period. Authoring bounds a quota to BLOCK_QUOTA_MAX_DAYS, but a direct rule is
+    read at its stored width (catalogue and fact quotas are revalidated on read). Never changes `definition`."""
+    try:
+        rule = definition['rule']
+        rows = definition.get('per_person') or []
+        return max(_period_days(r) for r in [rule, *(line_rule(rule, row, None) for row in rows)])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
 
 
 def membership_overlaps(row, start, end):
@@ -807,8 +841,13 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
 
 
 def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, line_id=None, explain=None,
-                    contribution_cache=None, person_shifts=None, include_evaluation_policy=False):
-    """Report quotas, optionally carrying the exact policy for internal solver compilation."""
+                    contribution_cache=None, person_shifts=None, include_evaluation_policy=False,
+                    draft_assignment_save=False):
+    """Report quotas, optionally carrying the exact policy for internal solver compilation.
+
+    Draft admission checks source completeness for the affected people and leaves allowed limits to settle.
+    """
+    assert not draft_assignment_save or data.get('quota_subjects') is not None
     catalogue = data['_quota_policies'] if '_quota_policies' in data else applicable_policies(data)
     context = data.get("quota_context", {})
     # Expansion can stop before a requested rule or window is reached.
@@ -904,6 +943,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     from .validation import category_scope_ids, named_people, scope_intervals
     quality_measurements = {}
     measure_quality = not include_evaluation_policy and data.get('quota_subjects') is None
+    deferred_rows = 0
     for policy in sorted(policies, key=lambda p: p["id"]):
         data.get('_check_budget', lambda: None)()
         policy_id = policy["id"]
@@ -951,7 +991,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 return report
             continue
         subjects = {pid for pid in audience if witnesses[pid]}
-        if len(subjects) > MAX_SUBJECTS or len(report["rows"]) + len(subjects) > MAX_ROWS:
+        if len(subjects) > MAX_SUBJECTS or deferred_rows + len(report["rows"]) + len(subjects) > MAX_ROWS:
             unresolved("QUOTA_SCOPE_LIMIT", "Quota subject/report bound exceeded (2,000 people per rule; 10,000 rows); no truncated certification", policy)
             continue
         if not subjects:
@@ -1022,6 +1062,10 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 continue
             except ValueError as error:
                 unresolved('QUOTA_PRORATION_UNRESOLVED', str(error), policy, pid)
+                continue
+            if not invalid and draft_assignment_save and defer_draft_assignment_rule(policy['definition'], quota_amount=amount):
+                # Scope, proration and malformed-presence refusals still belong to admission.
+                deferred_rows += 1
                 continue
             actual = (len(duties) if metric in {"duties", "lead_turns"} else len(weekends) if metric == "weekends"
                       else sum(session_units.values()) if metric == "session_units"

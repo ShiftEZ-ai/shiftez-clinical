@@ -1,13 +1,13 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,needText,needCount,CAPABILITY} from './dom.js';
+import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,needText,needCount,CAPABILITY} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
-import {upcoming} from './agenda.js';
+import {upcoming,type DutyCalendar} from './agenda.js';
 import {get,command,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
@@ -17,9 +17,9 @@ import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,nameText,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
-import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type RequestListPage} from './generated.js';
+import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
-import {reportAbsence,absenceWords,absenceCategoryWord} from './published_changes_api.js';
+import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
 import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
 import {UNLINKED_STAFF,unlinkedStaff} from './terms.js';
@@ -38,6 +38,7 @@ export interface HomeHooks {
   selfApproved:()=>void;
   /** The calendar subscription panel (Insights › Exports has the same one). */
   subscription:HomeSubscription;
+  readDutyCalendar:(path:string)=>Promise<DutyCalendar>;
   /** False once another page render started (a late reply must not touch the new page's title). */
   allowed:(page:string)=>boolean;
   /** Drawn for a phone: the employee Home, whatever else the account does; Needs you keeps
@@ -46,13 +47,16 @@ export interface HomeHooks {
   /** A draft's Fix list: the Planner's panel on a desktop, the page on a phone (FIXLIST-UX). */
   fixList?:(rota:string)=>void;
   reviewCount:(count:number)=>void;
+  /** Syncs the shell's setup count with Home's once rotas and deferred counts arrive. */
+  setupProgress?:(rotas:number|null,counts:Record<string,number>)=>void;
 }
 
 interface Item {key:string;count:number;classification?:string;rota_id?:string;rota_ids?:string[];rota_name?:string;rotas?:number;checked_at?:string;
   /** A draft row (home.py): false while its check is out of date or running; its fix_list is then the last check's. */checked?:boolean;sample?:Row[];link_target?:string;fix_list?:{summary?:unknown};action?:PublishedOperationalAction|null;
   /** ME-28: the first rota to review amends a published one: its changes and their reasons (Sick, Leave…). */
   amendment?:{changes:number;reasons:string[]}}
-export interface HomeData {attention:Item[];rotas:number|null;my_requests:Row[];recent_changes:Row[];review_refresh_in_ms?:number}
+type ReviewRota=Omit<HomeRotaRow,'health'|'proposal'>;
+export interface HomeData {attention:Item[];rotas:number|null;review_rotas?:ReviewRota[];my_requests:Row[];recent_changes:Row[];review_refresh_in_ms?:number}
 export const reviewAttention=(data:HomeData)=>data.attention.find(i=>i.key==='reviews');
 /** One row of Needs you: a count pill (tone and number), a title, one muted line of context and one action. */
 type Need={tone:BadgeTone;count:number;title:string;context:string;action:string;go:()=>void;to?:string;/** Shown on a phone too (a person's own published duty, a draft's blocking tasks and open places). */phone?:boolean;/** The server's key (a test and agent hook: data-need) */key?:string;
@@ -101,12 +105,13 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
 
   // Get the app, then Turn on alerts: offered on a phone until Not now, on this device only (P1–P3, D31).
   if(phone)main.append(offerRow());
-  const duties=me.person_id&&hooks.allowed('schedule')?dutyPanels(ctx,hooks,!team,reading):null;
+  const duties=me.person_id&&hooks.allowed('schedule')?dutyPanels(ctx,hooks,!team):null;
   if(duties?.hero)main.append(duties.hero);
   // Whoever watches the service keeps its health one click away, healthy or not.
   const needs=needsCard(ctx,hooks,phone,reading,!phone&&grants(me.roles,'system.operations')?link('Service health',()=>ctx.navigate('system/operations')):null,
-    text=>{if(!said)status.replaceChildren(el('span',{class:'truncate'},text));},review=>{
-      hooks.reviewCount(review?.count??0);rota?.showReviews(review?.rota_ids??[]);});
+    text=>{if(!said)status.replaceChildren(el('span',{class:'truncate'},text));},data=>{
+      const review=reviewAttention(data);
+      hooks.reviewCount(review?.count??0);rota?.showReviews(review?.rota_ids??[],data.review_rotas??[]);});
   main.append(needs.node);
   // A staff sign-in without a staff profile: say why no duties or requests show, and who links it (SCA-02); after Needs
   // you, never the page's first element (maintenance).
@@ -114,7 +119,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   void reading.then(data=>{
     if(data instanceof Error)return;
     // Setup counts read deferred lists (rules, opening hours): the card waits for them, never showing false gaps.
-    if(!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))void setupCounts(ctx).then(counts=>{if(!counts)return;const card=setupCard(ctx,counts,data.rotas,can(CAPABILITY.ADMIN),can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),can(CAPABILITY.COORDINATOR),new Set(data.attention.map(i=>i.key)));if(!card)return;if(head.parentNode===target)head.after(card);else target.prepend(card);},()=>{});
+    if(!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))void setupCounts(ctx).then(counts=>{if(!counts)return;hooks.setupProgress?.(data.rotas,counts);const card=setupCard(ctx,counts,data.rotas,can(CAPABILITY.ADMIN),can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),can(CAPABILITY.COORDINATOR),new Set(data.attention.map(i=>i.key)));if(!card)return;if(head.parentNode===target)head.after(card);else target.prepend(card);},()=>{});
   });
   const rota=planner?rotaStrip(ctx,today,say):null;
   if(rota)main.append(rota.node);
@@ -226,6 +231,7 @@ function showOffline(e:Error){
 export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
   const zone=ctx.me.organisation.timezone,items=home.attention;
   const rota=(i:Item)=>()=>{ctx.setWorkspace(i.rota_id!);ctx.navigate('schedule');};
+  const phoneRota=(i:Item)=>()=>{ctx.setWorkspace(i.rota_id!);ctx.navigate('schedule?rota='+encodeURIComponent(i.rota_id!));};
   const resolve=(i:Item)=>()=>hooks.fixList?hooks.fixList(i.rota_id!):ctx.navigate(`schedule/issues?draft=${encodeURIComponent(i.rota_id!)}`);
   const named=(i:Item)=>i.rota_name?i.rota_name+((i.rotas||1)>1?` and ${plural(i.rotas!-1,'other')}`:''):'';
   const span=(r:Row)=>leaveDates({type:'',starts_on:toLocal(r.start,zone).slice(0,10),ends_on:toLocal(new Date(Date.parse(r.end)-1).toISOString(),zone).slice(0,10)});
@@ -280,7 +286,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'published_absence_conflicts':{
         // SW-29: one cause, one row — a single overlap that is someone's approved "Can't make it" is that row (with its
         // Replace). Several are left to the server's counts (shortcut: a server-side merge when both lists are long).
-        const same=(r:Row)=>!!x&&r.status==='approved'&&r.person_id===x.person_id&&Date.parse(r.start)===Date.parse(x.start);
+        const same=(r:Row)=>!!x&&r.status==='approved'&&r.person_id===x.person_id&&r.replace_action?.shift_id===x.shift_id;
         if(n===1&&items.some(o=>o.key==='absence_reported'&&(o.sample||[]).some(same)))continue;
         const a=i.action,own=!!x&&x.person_id===ctx.me.person_id&&!a,person=x&&!own?(ctx.catalogues.people||[]).find(p=>p.id===x.person_id)?.display_name:'';
         // SW3-C-01: Needs you holds what the reader can act on. Their own duty with no action for them is the
@@ -294,7 +300,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         // (a pinned ?source= is left on a superseded version once an amendment is published, SW3-C-13).
         const show=()=>ctx.navigate(x?`schedule/week/${day}?${a?`source=${enc(a.publication_id||x.publication_id)}&`:''}shift=${enc(a?.shift_id||x.shift_id)}${replace&&x.assignment_id?`&replace=${enc(x.assignment_id)}`:''}`:'schedule');
         row={tone:a?'err':'warn',title:publishedAbsenceLabel(n),
-          action:amend?'Open amendment':replace?'Replace':'Show',go:amend||show,phone:replace,
+          action:amend?'Open amendment':replace?'Replace':'Show',go:amend||show,phone:!amend,
           context:[person,x?when(x):'',n>1?`${n-1} more`:''].filter(Boolean).join(' · ')};break;}
       case 'failed_notifications':row={tone:'err',title:s(n,'Notification not sent','Notifications not sent'),action:'Open',go:()=>ctx.navigate('system/operations'),context:'Delivery failed'};break;
       case 'failed_runs':row={tone:'err',title:s(n,'Auto-schedule run failed','Auto-schedule runs failed'),action:'Open',go:()=>ctx.navigate('system/operations'),context:'In the last 24 hours'};break;
@@ -309,15 +315,16 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'requests':{const leave=(i.sample||[]).every(r=>r.kind==='leave')&&n<=(i.sample||[]).length;
         row={tone:'warn',title:leave?s(n,'Leave request','Leave requests'):s(n,'Request to decide','Requests to decide'),action:'Review',go:()=>ctx.navigate('requests?status=waiting'),to:'requests',
           context:x?`${x.person} ${span(x)}`+(n>1?` · ${n-1} more`:''):'Waiting for your decision'};break;}  // one short line: the first and how many more
-      case 'resubmit':row={tone:'warn',title:s(n,'Rota to resubmit','Rotas to resubmit'),...open('Open'),context:[named(i),'review out of date'].filter(Boolean).join(' · ')};break;
-      case 'overlap':row={tone:'warn',title:s(n,'Overlapping rota','Overlapping rotas'),...open('Open')};break;
+      case 'resubmit':row={tone:'warn',title:s(n,'Rota to resubmit','Rotas to resubmit'),...open('Open',i.rota_id?phoneRota(i):rota(i)),phone:!!i.rota_id,context:[named(i),'review out of date'].filter(Boolean).join(' · ')};break;
+      case 'overlap':row={tone:'warn',title:s(n,'Overlapping rota','Overlapping rotas'),...open('Open',i.rota_id?phoneRota(i):rota(i)),phone:!!i.rota_id};break;
       // F7 (maintenance): a staff "Can't make it" reaches the coordinator at once; pending is said, approved asks for cover.
       // Approved: Replace opens on that duty (replace_action); still waiting: its week, the session marked. Each report is its own line (G-02).
       case 'absence_reported':
         each(i,{tone:'warn',title:ABSENCE_REPORT_LABEL,phone:true},x=>{const a=x.replace_action as {shift_id?:string;assignment_id?:string}|undefined,
           replace=!!a?.shift_id&&!!a.assignment_id&&x.status==='approved';
           return {action:replace?'Replace':'Open',context:[x.person,when(x),x.status==='approved'?'needs cover':'waiting for approval'].filter(Boolean).join(' · '),
-            go:()=>ctx.navigate(`schedule/week/${dayOf(x)}?edit=none${a?.shift_id?'&shift='+enc(a.shift_id):''}${replace?'&replace='+enc(a!.assignment_id!):''}`)};},
+            go:replace?()=>openAbsenceReplacement(ctx,String(x.request_id))
+              :()=>ctx.navigate(`schedule/week/${dayOf(x)}?edit=none${a?.shift_id?'&shift='+enc(a.shift_id):''}`)};},
           {action:'Show',go:()=>ctx.navigate('requests?type=other')});
         continue;
       case 'patterns':row={tone:'warn',title:'Weekly availability',action:'Review',go:()=>ctx.navigate('requests?status=waiting'),to:'requests',context:'Waiting for approval'};break;
@@ -348,7 +355,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;
-      case 'self_approved':row={tone:'info',title:s(n,'Self-approved decision','Self-approved decisions'),action:'Open',go:hooks.selfApproved,context:'In the last 30 days'};break;
+      case 'self_approved':row={tone:'info',title:s(n,'Self-approved decision','Self-approved decisions'),action:'Open',go:hooks.selfApproved,phone:true,context:'In the last 30 days'};break;
     }
     if(row)out.push({...row,count:n,key:i.key});  // an unknown key (an older client) is skipped
   }
@@ -362,7 +369,7 @@ export const onPhone=(n:Need)=>n.to==='requests'||!!n.phone;
  *  "All clear" while one waits. Its Retry reads /api/home again, nothing else (H-13). No count in the head or the footer: the
  *  rows are there (D-021). */
 function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<HomeData|Error>,extra:HTMLElement|null,status:(text:string)=>void,
-  showReviews:(item:Item|undefined)=>void){
+  showReviews:(data:HomeData)=>void){
   const heading=el('h2',{id:'home-needs-title',tabindex:-1},'Needs you'),body=el('div',{class:'home-body'});
   const node=el('section',{class:'panel home-card home-needs','aria-labelledby':'home-needs-title'},el('div',{class:'home-head'},heading,el('span',{class:'home-aside home-links'},extra||'')),body);
   // away: items a phone leaves to a desktop; they still count, so a phone never says All clear while one waits.
@@ -393,7 +400,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
       const failed=loadFailed('what needs you',data,again,'needs');
       void put(body,[failed]);if(retried)failed.querySelector('button')?.focus();return;}
     recovered('needs');const every=needsOf(ctx,hooks,data);rows=every.filter(n=>!phone||onPhone(n));away=every.filter(n=>phone&&!onPhone(n));draw();
-    showReviews(reviewAttention(data));if(retried)heading.focus();
+    showReviews(data);if(retried)heading.focus();
     if(typeof data.review_refresh_in_ms==='number'){
       const delay=Math.min(Math.max(1,data.review_refresh_in_ms),2**31-1);
       reviewTimer=window.setTimeout(()=>{if(node.isConnected&&!lifetime.aborted)read(false,true);},delay);
@@ -420,14 +427,19 @@ const monthStart=(day:string,n:number)=>{const d=new Date(day.slice(0,7)+'-01T12
  *  live and published rotas of those months (one bounded read). */
 function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
   const coordinator=ctx.permits(CAPABILITY.COORDINATOR);
-  let rotas:Row[]|null=null,reviewIds=new Set<string>(),drawnReviews=reviewIds;
+  const first=monthStart(today,-1),after=monthStart(today,3);
+  let rotas:Row[]|null=null,reviewIds=new Set<string>(),reviewRows:ReviewRota[]=[],reviewKey='',drawnKey='';
   const node=card('rota','Rota',async()=>{
-    const first=monthStart(today,-1),after=monthStart(today,3);
     rotas=(await get<{workspaces:Row[]}>('/api/home/rotas?'+new URLSearchParams({start:first,end:after,limit:'100'}))).workspaces;
     return draw(rotas);
-  },'',body=>{if(rotas&&drawnReviews!==reviewIds)body.replaceChildren(...draw(rotas));});
+  },'',body=>{if(rotas&&drawnKey!==reviewKey)body.replaceChildren(...draw(rotas));});
+  const openMonth=(id:string,month:string,proposal='')=>()=>{ctx.setWorkspace(id);
+    ctx.navigate(`schedule/month/${month}?edit=${encodeURIComponent(id)}${proposal}`);};
   function draw(rotas:Row[]){
-    drawnReviews=reviewIds;
+    drawnKey=reviewKey;
+    const byId=new Map(reviewRows.map(w=>[w.id,w]));
+    const outdatedOf=(w:Row)=>rotaOutdated(byId.get(w.id)||w);
+    const outside=reviewRows.filter(w=>w.status==='submitted'&&(w.ends_on<=first||w.starts_on>=after));
     const gap=coordinator?missingSetupWords(ctx):'';
     const published=rotas.filter(w=>w.status==='published'),live=rotas.filter(w=>w.status!=='published').sort((a,b)=>a.starts_on.localeCompare(b.starts_on));
     const covers=(day:string)=>published.find(w=>w.starts_on<=day&&day<w.ends_on);
@@ -444,7 +456,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       if(sessions)return `${plural(sessions,'session')} with open places`;
       return s.session_count===0?'':NO_MINIMUM;};
     // No rota at all yet (a new department): one line instead of four empty months (H-25).
-    if(!rotas.length)return [emptyLine('No rota yet.',null,'home-none')];
+    if(!rotas.length&&!outside.length)return [emptyLine('No rota yet.',null,'home-none')];
     let footerDraft='',amendment='';
     const months=[0,1,2,3].map(k=>{
       const start=monthStart(today,k-1),end=monthStart(today,k),length=Math.round((Date.parse(end)-Date.parse(start))/864e5);
@@ -465,7 +477,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       if(start<=today&&today<end){const mark=el('span',{class:'home-now',title:'Today, '+shortDay(today)});mark.style.setProperty('--at',`${((Date.parse(today)-Date.parse(start))/864e5+.5)/length*100}%`);bar.append(mark);}
       let word:string,action:HTMLElement|string='',state:HTMLElement|string='';
       const pubWord=shown===length?'Published':shown?'Published '+ranges.map(([a,b])=>leaveDates({type:'',starts_on:a,ends_on:b})).join(', '):'';
-      const stateWord=(w:Row)=>w.status==='draft'?(pubWord?'draft':'Draft'):statusLabel(rotaOutdated(w)?'outdated':w.status);
+      const stateWord=(w:Row)=>w.status==='draft'?(pubWord?'draft':'Draft'):statusLabel(outdatedOf(w)?'outdated':w.status);
       if(selected){
         const otherDrafts=selected.status==='draft'?otherActions.filter(w=>w.status==='draft').length-1:0;
         const more=reviews.length>1?` · +${plural(reviews.length-1,'rota')} to review`:otherDrafts?` +${plural(otherDrafts,'draft')}`:'';
@@ -477,7 +489,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         // it on that draft (Auto-schedule › Review); the run stays the server's to check again.
         // A proposal a newer run replaced is not ready: its state (the shared badge) and Review opens the latest run.
         const replaced=selected.status==='draft'&&selected.proposal?.currency==='superseded',ready=selected.status==='draft'&&!!selected.proposal&&!replaced;
-        const open=()=>{ctx.setWorkspace(selected.id);ctx.navigate(`schedule/month/${start}?edit=${encodeURIComponent(selected.id)}${ready||replaced?'&review=proposal':''}`);};
+        const open=openMonth(selected.id,start,ready||replaced?'&review=proposal':'');
         if(ready)word+=' · proposal ready';
         if(replaced)state=badge(SUPERSEDED.state);
         action=selected.status==='submitted'?link('Review',()=>{ctx.setWorkspace(selected.id);ctx.navigate('schedule?approve='+encodeURIComponent(selected.id));},
@@ -495,18 +507,26 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         if(coordinator&&end>today&&!gap)action=link('Start',()=>workspaceForm(ctx,undefined,{name:`${monthName(start,'long')} rota`,starts_on:start,ends_on:end}),
           {'aria-label':`Start the ${monthName(start,'long')} rota`});}
       const shownRota=selected||inWork[0];
-      if(shownRota?.status==='submitted')state=statusBadge(rotaOutdated(shownRota)?'outdated':'submitted');
-      return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),el('span',{class:'muted home-month-state'},...word.split(' · ').flatMap((v,i)=>[i?' · ':'',el('span',{},v)])),action),state,bar);
+      if(shownRota?.status==='submitted')state=statusBadge(outdatedOf(shownRota)?'outdated':'submitted');
+      const parts=word?word.split(' · ').filter(Boolean):[];
+      const meta=parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
+      return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state);
     });
     // Only whoever plans the draft hears its status (D-099); the others read the months above. No dates in the footer
     // reviewed: the months show them.
     if(coordinator)say(footerDraft||amendment);
-    return [el('div',{class:'home-months'},...months)];
+    return [el('div',{class:'home-months'},...months),...outside.length?[el('ul',{class:'home-review-months'},...outside.map(w=>{
+      const month=monthStart(w.starts_on,0);
+      return el('li',{class:'home-month-head'},el('strong',{},`${monthName(month,'long')} ${month.slice(0,4)}`),
+        statusBadge(rotaOutdated(w)?'outdated':'submitted'),link('Open',openMonth(w.id,month),{'aria-label':`Open ${w.name}`}));
+    }))]:[]];
   }
-  return {node,showReviews(ids:string[]){
-    if(ids.length===reviewIds.size&&ids.every(id=>reviewIds.has(id)))return;
-    reviewIds=new Set(ids);
-    if(rotas&&node.querySelector('.home-months'))node.querySelector('.home-body')?.replaceChildren(...draw(rotas));
+  return {node,showReviews(ids:string[],rows:ReviewRota[]){
+    const key=JSON.stringify([ids,rows]);
+    if(key===reviewKey)return;
+    reviewKey=key;reviewIds=new Set(ids);reviewRows=rows;
+    const body=node.querySelector('.home-body');
+    if(rotas&&body?.querySelector('.home-months,.home-none'))body.replaceChildren(...draw(rotas));
   }};
 }
 
@@ -552,11 +572,46 @@ function todayTable(ctx:Context,today:string,phone=false){
       return el('div',{class:'home-chips'},...list.map(openChip).filter((x):x is HTMLSpanElement=>!!x),said('home-filled mono',String(on),`${on} on duty`));};
     if(phone){const now=new Date().toISOString();
       const groups=[...rows].flatMap(([name,cells])=>cells.filter(l=>l.length).map(list=>({name,list,start:String(list[0].start),end:String(list[0].end),
-        open:list.reduce((n,s)=>n+short(s),0),short:list.some(isShort)})));
-      const gaps=groups.filter(g=>g.short&&g.end>now),shown=[...gaps,...groups.filter(g=>!g.short&&g.end>now).sort((a,b)=>a.start.localeCompare(b.start))].slice(0,Math.max(3,gaps.length));
+        open:list.reduce((n,s)=>n+short(s),0),shortList:list.filter(isShort)})));
+      const gaps=groups.filter(g=>g.shortList.length&&g.end>now),shown=[...gaps,...groups.filter(g=>!g.shortList.length&&g.end>now).sort((a,b)=>a.start.localeCompare(b.start))].slice(0,Math.max(3,gaps.length));
       const rest=new Set(groups.filter(g=>!shown.some(x=>x.name===g.name)).map(g=>g.name)).size;
-      return [el('ul',{class:'home-duty-list home-today-list'},...shown.map(g=>el('li',{},el('span',{class:'home-clinic',title:g.name},g.name),el('span',{class:'mono muted'},part(g.list[0]).split('–')[0]),
-        g.open?el('span',{class:'rp open'},`${g.open} open`):g.short?openChip(g.list.find(isShort)!)!:el('span',{class:'muted'},`${heads(g.list)} on duty`))),
+      // Tapping a short row opens that published duty directly when one duty is short, or opens that day, time and
+      // service on the published Schedule with every short duty in the group marked.
+      const openShort=(g:typeof groups[number])=>{
+        const first=g.shortList[0],day=toLocal(first.start,zone).slice(0,10);
+        if(g.shortList.length===1){
+          ctx.navigate(`schedule/day/${day}?edit=none&shift=${encodeURIComponent(String(first.id))}&panel=session`);
+          return;
+        }
+        const q=new URLSearchParams({edit:'none'});
+        const services=[...new Set(g.shortList.flatMap(s=>(s.service_ids as string[])||[]))];
+        if(services.length)q.set('service',services.join(','));
+        else{
+          const locations=[...new Set(g.shortList.map(s=>String(s.location_id||'')).filter(Boolean))];
+          if(locations.length===1)q.set('location',locations[0]);
+          else{
+            const types=[...new Set(g.shortList.map(s=>String(s.assignment_type_id||'')).filter(Boolean))];
+            if(types.length===1)q.set('type',types[0]);
+          }
+        }
+        q.set('shifts',g.shortList.map(s=>String(s.id)).join(','));
+        q.set('time',`${formatTime(first.start,zone)}–${formatTime(first.end,zone)}`);
+        ctx.navigate(`schedule/day/${day}?${q.toString()}`);
+      };
+      return [el('ul',{class:'home-duty-list home-today-list'},...shown.map(g=>{
+        const startLabel=part(g.list[0]).split('–')[0];
+        const statusNode=g.open?el('span',{class:'rp open'},`${g.open} open`):g.shortList.length?openChip(g.shortList[0])!:el('span',{class:'muted'},`${heads(g.list)} on duty`);
+        if(!g.shortList.length)return el('li',{},el('span',{class:'home-clinic',title:g.name},g.name),el('span',{class:'mono muted'},startLabel),statusNode);
+        const gapWords=statusNode.textContent||'Open place';
+        const label=g.shortList.length===1
+          ?`Open ${g.name}, ${part(g.list[0])}, ${gapWords}`
+          :`Open ${g.name}, ${part(g.list[0])}, ${gapWords}, ${plural(g.shortList.length,'short session')}`;
+        const rowButton=el('button',{type:'button',class:'home-today-row','aria-label':label},
+          el('span',{class:'home-today-main'},el('span',{class:'home-clinic',title:g.name},g.name),el('span',{class:'mono muted'},startLabel),statusNode),
+          icon('chevronRight'));
+        rowButton.addEventListener('click',()=>openShort(g));
+        return el('li',{class:'home-today-short'},rowButton);
+      }),
         rest?el('li',{class:'muted home-today-more'},`${plural(rest,'more clinic')} · all filled`):null)];}
     const people=(list:Row[])=>list.length?el('div',{class:'home-chips'},...list.flatMap(s=>[
       ...(s.participants as Row[]).slice().sort((a,b)=>name(a.person_id).localeCompare(name(b.person_id))).map(p=>personChip(p.person_id,data.people[p.person_id]?.display_name||'',p,key,`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}`)),
@@ -580,7 +635,7 @@ const DUTY_LIST_LIMIT=8;
 
 /** The person's next duties from one read: staff get the next one as the hero card and up to eight after it as Coming up;
  *  planners get My next duties. No footer status: the hero says it (D-111). */
-function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,reading:Promise<HomeData|Error>){
+function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   const zone=ctx.me.organisation.timezone;
   const day=(iso:string)=>formatDay(iso,zone);
   const time=(e:Row)=>`${formatTime(e.start,zone)}–${formatTime(e.end,zone)}`;
@@ -590,9 +645,9 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,reading:Promise<Ho
   // Add to calendar sits on the hero when there is one, else beside All.
   const subscribe=calendarButton(hooks.subscription,true);
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
-    const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0));
+    const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),hooks.readDutyCalendar);
     const next=duties[0];
-    if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),time(next),clinic(next),reading);subscribe.hidden=true;}
+    if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),clinic(next));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
     if(list.isConnected)restoreHomeSubscription(hooks.subscription);
     const rest=staff?duties.slice(1):duties,key=legend('Tags');  // Coming up takes the column's height (LIVE-53)
@@ -601,7 +656,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,reading:Promise<Ho
     const offerable=staff?canOffer():null;
     return [el('ul',{class:'home-duty-list'},...rest.map(e=>el('li',{},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
       el('span',{class:'home-clinic',title:[e.label,e.location_name].filter(Boolean).join(' · ')},clinic(e)),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
-      offerable?dutyMenu(ctx,e,clinic(e),offerable,reading):null))),key.root];
+      offerable?dutyMenu(ctx,e,clinic(e),offerable):null))),key.root];
   },el('span',{class:'home-links'},subscribe,
     // Staff-only accounts reach Insights (their hours and fairness) from here, not the sidebar.
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,
@@ -641,7 +696,7 @@ function calendarCard(hooks:HomeHooks){
   return node;
 }
 
-function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Record<string,string>,day:string,time:string,clinic:string,reading:Promise<HomeData|Error>){
+function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Record<string,string>,day:string,span:string,clinic:string){
   const zone=ctx.me.organisation.timezone,today=toLocal(new Date().toISOString(),zone).slice(0,10);
   const days=Math.round((Date.parse(toLocal(e.start,zone).slice(0,10))-Date.parse(today))/864e5);
   const when=Date.parse(e.start)<=Date.now()?'On duty now':`Next duty · ${days===0?'today':days===1?'tomorrow':`in ${days} days`}`;
@@ -665,72 +720,54 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
   const calendar=calendarButton(hooks.subscription);
   const [offer,cant]=dutyButtons(ctx,e,clinic,canOffer());
   const facts=el('p',{},[clinic,withWho].filter(Boolean).join(' · '),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
-  hero.replaceChildren(el('small',{class:'home-hero-when'},when),el('h2',{id:'home-hero-title'},`${day} · ${time}`),facts,...(box?[box]:[]),
-    el('div',{class:'actions'},offer,calendar,cant),key.root);
-  // Already reported (their request waits for cover): the hero says so instead of offering the duty's actions.
-  void reading.then(d=>{if(d instanceof Error||!reportedOn(d,e))return;  // also before the hero is on the page
-    // The report's time is when it was made; whether anyone was told yet is not known here, so it is not claimed.
-    hero.replaceChildren(el('small',{class:'home-hero-when'},`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`),el('h2',{id:'home-hero-title'},`${day} · ${time}`),facts,...(box?[box]:[]),
-      el('div',{class:'home-hero-status'},badge('Reported · waiting for approval','warn','',{icon:'clock'})),key.root);
-    if(hero.isConnected)restoreHomeSubscription(hooks.subscription);});
+  const reported=e.own_report_status;
+  const status=reported==='approved'?'Reported · approved':'Reported · waiting for approval';
+  hero.replaceChildren(el('small',{class:'home-hero-when'},reported?`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`:when),
+    el('h2',{id:'home-hero-title'},span),facts,...(box?[box]:[]),
+    reported?el('div',{class:'home-hero-status'},badge(status,'warn','',{icon:'clock'})):el('div',{class:'actions'},offer,calendar,cant),key.root);
   hero.hidden=false;
 }
 
 /** Offer swap is always offered for a duty ahead: whether a colleague can receive it is said by the swap sheet itself
  *  (offerFields), so Home never reads the swap options (one of the slowest reads, every Home load: SW3-C-03/P01). */
 const canOffer=()=>Promise.resolve(true);
-/** Their "Can't make it" already waits for cover on this duty (Home's request summary carries the duty's dates, maintenance). */
-const reportedOn=(d:HomeData,e:Row)=>d.my_requests.some(r=>isAbsenceReport(r)&&r.stage==='waiting'&&Date.parse(r.start)===Date.parse(e.start)&&Date.parse(r.end)===Date.parse(e.end));
-
 /** SW-05 (B6, D13): what a person can do about one of their own published duties still ahead — Offer swap (before it
  *  starts) and Can't make it (until it ends; the coordinator is told and finds cover). One definition for Home's hero,
  *  each Coming up row and the Schedule's duty panel. `e` is the calendar duty: its id is the assignment, source_id the
  *  publication. */
 function dutyActs(ctx:Context,e:Row,clinic:string){
-  const zone=ctx.me.organisation.timezone,day=formatDay(e.start,zone),time=`${formatTime(e.start,zone)}–${formatTime(e.end,zone)}`;
+  const zone=ctx.me.organisation.timezone,span=formatDutySpan(e.start,e.end,zone,{weekday:true,sameDaySep:' · '});
   const own=!!ctx.me.person_id&&ctx.permits(CAPABILITY.STAFF);
   return {offer:own&&ctx.me.staff_swap_access&&Date.parse(e.start)>Date.now()?()=>ctx.navigate('requests?new=1&type=swap&duty='+encodeURIComponent(e.id)):null,
-    cant:own&&canCreateRequest(ctx)&&Date.parse(e.end)>Date.now()?()=>cantMakeIt(ctx,e,day,time,clinic):null};
+    cant:own&&canCreateRequest(ctx)&&Date.parse(e.end)>Date.now()?()=>cantMakeIt(ctx,e,span,clinic):null};
 }
-/** Duties reported this visit (the reply is in before any list is read again). */
-const reportedNow=new Set<string>();
-/** SX-19: the person's own Can't make it already covers this duty (waiting or approved): it is never offered twice. */
-export const reportedDuty=(ctx:Context,e:Row)=>get<{items:Row[]}>('/api/requests/all?type=other&status=waiting,approved&limit=100').then(p=>p.items.some(r=>isAbsenceReport(r)&&r.person_id===ctx.me.person_id
-    &&Date.parse(r.start)===Date.parse(e.start)&&Date.parse(r.end)===Date.parse(e.end)),()=>false);
-/** The duty actions as buttons [Offer swap, Can't make it] (hero, Schedule panel); Offer swap is always offered; the swap sheet
- *  says when nobody can receive it (canOffer). `reported`: once the duty is reported, Can't make it says Reported. */
-export function dutyButtons(ctx:Context,e:Row,clinic:string,offerable=canOffer(),reported?:Promise<boolean>):(HTMLElement|null)[]{
+export function dutyButtons(ctx:Context,e:Row,clinic:string,offerable=canOffer()):(HTMLElement|null)[]{
   const a=dutyActs(ctx,e,clinic);
   const offer=a.offer?button('Offer swap',a.offer,'secondary small'):null;
   if(offer)void offerable.then(ok=>{if(!ok)offer.remove();});
   if(!a.cant)return [offer,null];
-  const ask=button(ABSENCE_REPORT_LABEL,a.cant,'ghost small'),said=badge('Reported','warn');
-  // The server's list decides (a report withdrawn elsewhere offers it again).
-  void reported?.then(yes=>{const now=[ask,said].find(alive),next=yes?said:ask;if(!yes)reportedNow.delete(String(e.id));if(now&&now!==next)now.replaceWith(next);});
-  return [offer,reportedNow.has(String(e.id))?said:ask];
+  return [offer,e.own_report_status?badge('Reported','warn'):button(ABSENCE_REPORT_LABEL,a.cant,'ghost small')];
 }
 /** A Coming up row's ⋯ with the same actions; a duty already reported says so instead. */
-function dutyMenu(ctx:Context,e:Row,clinic:string,offerable:Promise<boolean>,reading:Promise<HomeData|Error>){
+function dutyMenu(ctx:Context,e:Row,clinic:string,offerable:Promise<boolean>){
   const a=dutyActs(ctx,e,clinic);if(!a.offer&&!a.cant)return null;
+  if(e.own_report_status)return badge('Reported','warn');
   const when=`${formatDay(e.start,ctx.me.organisation.timezone)} ${formatTime(e.start,ctx.me.organisation.timezone)}`;
   // Whether a swap may be offered is read with Home; the menu opens once it is known (it usually already is).
   const b=opens(iconButton(`Actions for ${when}`,'dots',()=>void offerable.then(ok=>menu(b,`Actions for ${when}`,[
     ...(ok&&a.offer?[{label:'Offer swap',icon:'swap' as const,run:()=>a.offer!()}]:[]),
     ...(a.cant?[{label:ABSENCE_REPORT_LABEL,icon:'leave' as const,run:()=>a.cant!()}]:[])],{placement:'below-end'})),{class:'bare home-duty-more'}),'menu');
-  if(reportedNow.has(String(e.id)))return badge('Reported','warn');
-  // Home's read may land before this row is put on the page: replace it then too (no-op once the row is gone).
-  void reading.then(d=>{if(!(d instanceof Error)&&reportedOn(d,e))b.replaceWith(badge('Reported','warn'));});
   return b;
 }
 
 /** "Can't make it?" (B6, D13): the reason (the contract's reporter categories) and an optional note, sent as the person's own
  *  report on this duty (published_changes_api.ts reportAbsence). The coordinator is told; Undo withdraws it. */
-function cantMakeIt(ctx:Context,e:Row,day:string,time:string,clinic:string){
+function cantMakeIt(ctx:Context,e:Row,span:string,clinic:string){
   // What a reporter may choose (DL-035: never leave, which is a Leave request): the contract's own list.
   type Choice=typeof ABSENCE_REPORTER_CATEGORIES[number];
   const REASONS=ABSENCE_REPORTER_CATEGORIES.map(c=>[c,absenceCategoryWord(c)] as [Choice,string]);
   let reason=REASONS[0][0];
-  formDialog(ABSENCE_REPORT_LABEL+'?',`${day} · ${time} · ${clinic}`,form=>{
+  formDialog(ABSENCE_REPORT_LABEL+'?',`${span} · ${clinic}`,form=>{
     const id='cant-reason';
     const note=area('Note for the coordinator','',2);note.input.placeholder='Optional';note.input.maxLength=500;
     form.append(el('div',{class:'field span-2'},el('span',{class:'field-label',id},'Reason'),segmented('Reason',REASONS.map(([value,label])=>[value,label]),reason,v=>{reason=v as Choice;},{labelledBy:id})),note.wrap);
@@ -738,11 +775,10 @@ function cantMakeIt(ctx:Context,e:Row,day:string,time:string,clinic:string){
     return async()=>{
       // The duty's publication and assignment (the calendar's source_id and participant id), as maintenance asks.
       const {record,message}=await reportAbsence({publication_id:String(e.source_id),assignment_id:String(e.id),reason,category:reason,note:note.input.value.trim()||undefined});
-      reportedNow.add(String(e.id));
       notify(message,'success',{label:'Undo',run:()=>withdrawRequest({id:record.id,revision:record.revision},'Undo: reported by mistake')
-        .then(()=>{reportedNow.delete(String(e.id));notify('Report withdrawn.');void ctx.refresh();},(err:Error)=>notify(err.message,'error',undefined,err))});
+        .then(()=>{notify('Report withdrawn.');void ctx.refresh();},(err:Error)=>notify(err.message,'error',undefined,err))});
       void offerAlertsAfterReport();
-      void ctx.refresh();};
+      await ctx.refresh();};
   },'Tell the coordinator');
 }
 
@@ -865,7 +901,7 @@ function myRequests(ctx:Context,waiting:Row[],shown:number){
   const zone=ctx.me.organisation.timezone;
   return el('section',{class:'panel home-card home-requests','aria-labelledby':'home-requests-title'},
     el('div',{class:'home-head'},el('h2',{id:'home-requests-title'},'My requests'),
-      el('span',{class:'home-aside home-links'},waiting.length===shown&&shown>=5?'5+ waiting':`${waiting.length} waiting`,link('All',()=>ctx.navigate('requests'),{'aria-label':'All my requests'}))),
+      el('span',{class:'home-aside home-links'},el('span',{class:'home-waiting'},waiting.length===shown&&shown>=5?'5+ waiting':`${waiting.length} waiting`),link('All',()=>ctx.navigate('requests'),{'aria-label':'All my requests'}))),
     el('ul',{class:'home-request-list'},...waiting.slice(0,3).map(r=>el('li',{},needText(requestTitle(r),requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)),
       // A "Can't make it" waiting for cover is withdrawn here too (B6).
       isAbsenceReport(r)?withdrawReport(r,()=>void ctx.refresh()):null))));

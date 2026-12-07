@@ -46,7 +46,7 @@ export function scoreWhy(score:Row,nameOf:(personId:string)=>string,openShift?:(
   const bars=el('div',{class:'popover-section score-bars'},...parts.map(([name,c])=>el('div',{class:'score-bar'},
     el('span',{class:'score-bar-label'},COMPONENT_LABELS[name]||name),
     el('meter',{min:'0',max:'1',low:'0.6',high:'0.85',optimum:'1',value:String(c.value),'aria-label':`${COMPONENT_LABELS[name]} ${Math.round(c.value*100)}%`}),
-    el('small',{class:'muted'},c.lost?'−'+c.lost.toFixed(1):'—'))));
+    el('small',{class:'muted'},c.lost?`−${Math.round(c.lost*10)/10} pts`:'—'))));
   // The cap is not a lost point of the number shown (blocking issues are said in the head), so its line is left out.
   const lines:Row[]=(score.why||[]).filter((w:Row)=>w.component!=='gate'||score.uncapped_score==null);
   const why=el('div',{class:'popover-section'},el('span',{class:'popover-label'},'Why this score'),lines.length?el('ul',{class:'menu-list score-why'},...lines.map(w=>{

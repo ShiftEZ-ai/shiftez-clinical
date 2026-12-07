@@ -1,5 +1,6 @@
 """Catalogue v2 uses the existing Rules/People surfaces and independent decision workflow."""
-from .browser_seed import seeded
+import json
+from .browser_seed import authenticated, seeded
 import os
 import re
 import uuid
@@ -17,8 +18,12 @@ from apps.api.db import transaction
 from packages.contracts.rule_catalogue import RULE_CATALOGUE_V2
 from packages.contracts.schemas import ROLE_NAMES, SupervisionLimit
 from packages.domain.rule_lines import expand
+from .conftest import TEST_PASSWORD
 from .governance_support import identity, retirement_vote
-from .test_browser import add_filter, browser, condition, holding, live_server, fonts_ready, navigate, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import (  # noqa: F401
+    PAGE_LOAD_MS, add_filter, browser, condition, expect_loaded, fonts_ready, holding, live_server,
+    navigate, new_context, open_app, route_fetch, sign_in, wait_held,
+)
 from .test_browser_rule_catalogue import flag, rule_action, rules_action
 from .test_browser_rule_filter_builder import pick, rota_this_week
 from .test_browser_shared_controls import panel_has_handle
@@ -49,11 +54,21 @@ def shot(page, name, width, theme):
 
 
 def themed(browser, origin, role, width=1440, theme='light'):
-    context, page = sign_in(browser, origin, role, {'width': width, 'height': 1000 if width == 1440 else 844})
-    page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
-    page.reload()
-    expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
-    return context, page
+    context = new_context(browser, {'width': width, 'height': 1000 if width == 1440 else 844})
+    try:
+        prefs = json.dumps({'forms': 'all', 'theme': theme})
+        context.add_init_script(f"try{{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',{json.dumps(prefs)});}}catch(e){{}}")
+        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
+        if not authenticated(context, origin, cookies):
+            reply = context.request.post(origin + '/auth/login', data={'username': role, 'password': TEST_PASSWORD}, headers={'origin': origin})
+            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
+        page = open_app(context, origin)
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        return context, page
+    except BaseException:
+        context.close()
+        raise
 
 
 def line(numbers, **more):
@@ -85,6 +100,7 @@ def converted_world(h):
     return rule
 
 
+@seeded
 def simple_legacy(h):
     flag(h, legacy=False)
     h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
@@ -118,6 +134,7 @@ def test_allocation_order_editor_offers_mandatory_and_keeps_it_in_the_proposal(b
         context.close()
 
 
+@seeded
 def blank_strength_children(h, *, workload_donor_ends=None):
     """Each donor line and a narrower child for the first seeded person with its own amount, the child's strength then
     set to blank on the same line ids by an approved edit (first authoring fills blank strengths); and one historical
@@ -239,7 +256,8 @@ def test_a_blank_strength_reads_as_applied_in_the_list_editor_and_both_pack_form
     assert [(r['rule_id'], r.get('revision')) for r in again['rules']] == [(r['rule_id'], r.get('revision')) for r in explained['rules']]
 
 
-UNREAD = 'Some strengths couldn’t be read. Reload the pack before signing it.'
+UNREAD = ('Some strengths couldn’t be read here because they depend on duty, role or period facts outside this pack. '
+          'Each duty is still checked at the strength that applies to it; check those lines on a rota before signing.')
 UNRESOLVED_WORDS = 'Strength couldn’t be read'
 
 
@@ -302,6 +320,7 @@ def test_a_varying_strength_and_one_that_couldnt_be_read_in_the_list_editor_and_
         dialog.locator('.export-preset').click()
         page.get_by_role('menu', name='Presets').get_by_role('menuitemradio', name='Sign-off pack · A4 portrait', exact=True).click()
         expect(preview.locator('.rp-unread')).to_have_text(UNREAD)
+        expect(preview.locator('.rp-unread')).not_to_contain_text(re.compile(r'reload', re.I))
         rule = lambda key: preview.locator('.rp-rule').filter(has=page.locator('.rp-name strong', has_text=re.compile(f'^{re.escape(named[key])}$')))
         expect(rule('workload_limit').locator('ul li').filter(has_text='≤ 3')).to_contain_text('Strength varies · Mandatory, Advisory · high')
         expect(rule('allocation_order').locator('ul li').filter(has_text='session priority 10')).to_contain_text(UNRESOLVED_WORDS)
@@ -311,9 +330,114 @@ def test_a_varying_strength_and_one_that_couldnt_be_read_in_the_list_editor_and_
             dialog.get_by_role('button', name='Save TXT', exact=True).click()
         text = Path(pending.value.path()).read_text(encoding='utf-8').splitlines()
         at = text.index(UNREAD)
+        assert 'reload' not in text[at].casefold()
         assert at < next(i for i, x in enumerate(text) if x.startswith(named['workload_limit'] + ' · '))
         assert any(x.startswith('- ') and '≤ 3' in x and 'Strength varies · Mandatory, Advisory · high' in x for x in text)
         assert any(x.startswith('- ') and 'session priority 10' in x and UNRESOLVED_WORDS in x for x in text)
+    finally:
+        context.close()
+
+
+def test_rules_list_strength_summary_matches_visible_line_badges_for_future_ended_and_no_one_lines(browser, live_server, h):
+    """Future and ended lines show their known applied strength on the Rules list, while an active blank-strength
+    line reaching no one today hides its candidate strengths from both the line and the rule summary."""
+    flag(h, legacy=False)
+    day = h.get('coordinator', '/api/rules/catalogue?version=2')['day']
+    today = date.fromisoformat(day)
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    earlier = (today - timedelta(days=10)).isoformat()
+    services = h.seed['services'][:2]
+    people = h.seed['people']
+    empty_tag = h.configure('tags', {'name': 'Empty strength tag', 'labels': ['people']})['record']['id']
+    named = {e['id']: e['name'] for e in RULE_CATALOGUE_V2}
+    period = {'measure': 'duties', 'period': {'kind': 'calendar_week'}}
+    clinic_a = {'conditions': [{'field': 'service_ids', 'values': [services[0]]}]}
+    clinic_b = {'conditions': [{'field': 'service_ids', 'values': [services[1]]}]}
+
+    # Workload limit: mandatory active/ended lines at clinic A; high advisory donor + future/ended blank-strength children at clinic B.
+    wl_current = v2_rule(h, 'workload_limit', [
+        line({'max': {'value': 6, 'level': 'mandatory'}}, where=clinic_a, **period),
+        line({'max': {'value': 7, 'level': 'mandatory'}}, who=person(people[0]), where=clinic_a, starts_on=earlier, ends_on=day, **period),
+        line({'max': {'value': 5, 'level': 'high'}}, where=clinic_b, **period),
+        line({'max': {'value': 3, 'level': 'high'}}, who=person(people[0]), where=clinic_b, starts_on=tomorrow, **period),
+        line({'max': {'value': 2, 'level': 'high'}}, who=person(people[1]), where=clinic_b, starts_on=earlier, ends_on=day, **period),
+    ])
+    wl_lines = deepcopy(wl_current['definition']['rule']['lines'])
+    wl_future, wl_ended = wl_lines[3], wl_lines[4]
+    wl_future['numbers']['max']['level'] = None
+    wl_ended['numbers']['max']['level'] = None
+    wl_check = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check',
+                                            json={'catalogue_version': 2, 'lines': wl_lines})
+    assert wl_check.status_code == 200, wl_check.text
+    wl_active = approve(h, propose_rule(h, 'workload_limit', wl_lines, revision=wl_current['revision'], policy_id=wl_current['id'],
+                                        acknowledged=[row['line_id'] for row in wl_check.json()['overlaps']],
+                                        catalogue_version=2)['record'])
+    # Place the rule's start before today so its ended lines were genuinely active before ending on `day`.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Policy, wl_active['id']).starts_on = date.fromisoformat(earlier)
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    # Allocation order: active mandatory donor ending tomorrow + active blank-strength empty-tag line reaching no one today.
+    # Its candidate strengths span both mandatory (today) and medium (after donor ends), so it would wrongly make the rule
+    # summary read mixed unless hidden blank-strength lines are excluded from both the line and the summary.
+    ao_current = v2_rule(h, 'allocation_order', [
+        line({'session_priority': {'value': 20, 'level': 'mandatory'}}, ends_on=tomorrow),
+        line({'session_priority': {'value': 10, 'level': 'mandatory'}},
+             who={'match': 'all', 'conditions': [{'field': 'tags', 'values': [empty_tag]}]}),
+    ])
+    ao_lines = deepcopy(ao_current['definition']['rule']['lines'])
+    ao_no_one = ao_lines[1]
+    ao_no_one['numbers']['session_priority']['level'] = None
+    ao_check = h.client('coordinator').post('/api/rules/catalogue/allocation_order/check',
+                                            json={'catalogue_version': 2, 'lines': ao_lines})
+    assert ao_check.status_code == 200, ao_check.text
+    approve(h, propose_rule(h, 'allocation_order', ao_lines, revision=ao_current['revision'], policy_id=ao_current['id'],
+                            acknowledged=[row['line_id'] for row in ao_check.json()['overlaps']],
+                            catalogue_version=2)['record'])
+
+    # Confirm the real catalogue response carries reach=0 with known applied strengths on future/ended and candidates on no-one.
+    entries = {e['id']: e for e in h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true')['entries']}
+    assert entries['workload_limit']['reach'][wl_future['id']] == 0
+    assert entries['workload_limit']['reach'][wl_ended['id']] == 0
+    assert entries['workload_limit']['applied_strengths'][wl_future['id']] == {'max': ['high']}
+    assert entries['workload_limit']['applied_strengths'][wl_ended['id']] == {'max': ['high']}
+    assert entries['allocation_order']['reach'][ao_no_one['id']] == 0
+    assert sorted(entries['allocation_order']['applied_strengths'][ao_no_one['id']]['session_priority']) == ['mandatory', 'medium']
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules')
+        main = page.locator('#main')
+
+        # Active no-one line with blank strength stays silent on both the rule summary and its line row.
+        ao_item = main.locator('li.rt-item[data-rule="allocation_order"]')
+        expect(ao_item.locator('.rt-title > .rt-levels .rc-level')).to_have_text(['Mandatory'])
+        ao_item.get_by_role('button', name=f'{named["allocation_order"]} lines', exact=True).click()
+        no_one_row = ao_item.locator(f'li.rt-ln[data-line="{ao_no_one["id"]}"]')
+        expect(no_one_row.locator('.rt-ln-flags')).to_contain_text('⚠ No one')
+        expect(no_one_row.locator('.rt-ln-after .rc-level')).to_have_count(0)
+
+        # Future blank-strength line shows its known applied strength alongside Starts later.
+        wl_item = main.locator('li.rt-item[data-rule="workload_limit"]')
+        wl_badges = wl_item.locator('.rt-title > .rt-levels .rc-level')
+        expect(wl_badges).to_have_count(2)
+        assert set(wl_badges.all_text_contents()) == {'Mandatory', 'Advisory'}
+        wl_item.get_by_role('button', name=f'{named["workload_limit"]} lines', exact=True).click()
+        future_row = wl_item.locator(f'li.rt-ln[data-line="{wl_future["id"]}"]')
+        expect(future_row.locator('.rt-ln-flags')).to_contain_text('Starts later')
+        expect(future_row.locator('.rt-ln-after .rc-level')).to_have_text(['Advisory · high'])
+
+        # Ended blank-strength line (revealed via Filter › Lines: Valid = Ended) also shows its known applied strength.
+        main.get_by_role('button', name=re.compile('^Filter')).click()
+        condition(page.locator('.dt-pop'), 'Lines: Valid', ['Ended'])
+        page.keyboard.press('Escape')
+
+        expect(wl_badges).to_have_count(2)
+        assert set(wl_badges.all_text_contents()) == {'Mandatory', 'Advisory'}
+        ended_row = wl_item.locator(f'li.rt-ln[data-line="{wl_ended["id"]}"]')
+        expect(ended_row).to_be_visible()
+        expect(ended_row.locator('.rt-ln-flags')).to_contain_text('Ended')
+        expect(ended_row.locator('.rt-ln-after .rc-level')).to_have_text(['Advisory · high'])
     finally:
         context.close()
 
@@ -347,7 +471,12 @@ def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, l
         counting.get_by_role('radio', name='Own value', exact=True).click()
         counting.get_by_role('combobox', name='Count trainee placements', exact=True).select_option('distinct_trainees')
         settings.get_by_role('button', name='Keep', exact=True).click()
-        expect(panel.locator('.rc-lp-settings')).to_contain_text('Trainee place with each supervisor')
+        expect(settings).to_be_hidden()
+        summary = panel.locator('.rc-lp-settings').get_by_role('listitem')
+        place_row = summary.filter(has_text='Trainee place with each supervisor')
+        count_row = summary.filter(has_text='Count trainee placements')
+        expect(place_row.locator('b')).to_have_text('2')
+        expect(count_row.locator('b')).to_have_text('Distinct trainees each week')
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
@@ -699,14 +828,21 @@ def test_measure_or_period_alone_refreshes_draft_reach(browser, live_server, h, 
         context.close()
 
 
-@pytest.mark.parametrize('role', READERS)
-@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
-def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h, role, width, theme):
+@seeded
+def role_permissions_world(h, role):
     original = converted_world(h)
     if role not in h.seed['identities']:
         identity(h, role, [role])
-    person = h.get('staff', '/api/me')['person_id'] if role == 'staff' else h.seed['people'][0]
-    active_facts(h, person)
+    who = h.get('staff', '/api/me')['person_id'] if role == 'staff' else h.seed['people'][0]
+    active_facts(h, who)
+    h.client(role)
+    return original, who
+
+
+@pytest.mark.parametrize('role', READERS)
+@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
+def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h, role, width, theme):
+    original, person = role_permissions_world(h, role)
     context, page = themed(browser, live_server, role, width, theme)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -1520,8 +1656,11 @@ def test_old_rule_link_opens_its_v2_rule_and_unknown_id_says_so(browser, live_se
     flag(h, legacy=False)
     context, page = themed(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules/keep_off')
+        # The app replaces the old address, so the page loads as rules/workload_limit, never as keep_off (navigate's wait).
+        page.evaluate("location.hash = 'rules/keep_off'")
         expect(page).to_have_url(re.compile(r'#rules/workload_limit$'))
+        expect_loaded(page, 'rules/workload_limit')
+        expect(page.locator('#main [role=alert]')).to_have_count(0)
         expect(page.locator('#main').get_by_role('heading', name='Workload limit')).to_be_visible()
         expect(page.get_by_text('This rule is not available. Choose one from Rules.', exact=True)).to_have_count(0)
         navigate(page, 'rules/no_such_rule')

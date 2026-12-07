@@ -170,7 +170,9 @@ def test_postgres_department_row_lock_serializes_shared_view_capacity_without_gl
 
     def observe(_connection, _cursor, statement, _parameters, _context, _many):
         normalized = ' '.join(statement.lower().split())
-        if normalized.startswith('select') and 'departments' in normalized and 'for update' in normalized:
+        # Both serialize writers of one department row; FOR SHARE and FOR KEY SHARE would not.
+        if normalized.startswith('select') and 'departments' in normalized and (
+                'for update' in normalized or 'for no key update' in normalized):
             locks.append(get_ident())
 
     def attempt(actor, target):

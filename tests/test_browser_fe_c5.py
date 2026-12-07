@@ -280,22 +280,24 @@ def test_a_groups_last_day_is_saved_as_typed_and_the_count_follows_an_add(browse
 
 def test_a_duty_already_reported_says_reported_on_the_schedule(browser, live_server, h):
     from .test_browser_fe_c4 import my_duties
-    _, days, _ = my_duties(h)
+    _, days, assignments = my_duties(h)
+    day = days[1].isoformat()
     context, page = sign_in(browser, live_server, 'staff', DESKTOP)
+    duty = page.locator(f'#schedule-view .pchip[data-assignment="{assignments[day]}"]:visible')
     try:
-        show(page, f'schedule/week/{days[1].isoformat()}')
-        page.locator('#schedule-view .pchip:visible').nth(1).click()
+        show(page, f'schedule/week/{day}')
+        duty.click()
         panel = page.locator('.dock-panel')
         panel.get_by_role('button', name=ABSENCE_REPORT_LABEL).click()
         dialog = page.get_by_role('dialog', name=ABSENCE_REPORT_LABEL + '?')
         dialog.get_by_role('button', name='Tell the coordinator').click()
         expect(dialog).to_have_count(0)
-        page.locator('#schedule-view .pchip:visible').nth(1).click()
+        duty.click()
         panel = page.locator('.dock-panel')
         expect(panel.get_by_text('Reported', exact=True)).to_be_visible()
         expect(panel.get_by_role('button', name=ABSENCE_REPORT_LABEL)).to_have_count(0)
         page.reload()  # the server's list decides after a reload too
-        page.locator('#schedule-view .pchip:visible').nth(1).click()
+        duty.click()
         expect(page.locator('.dock-panel').get_by_text('Reported', exact=True)).to_be_visible()
         shot(page, 'SX-19-reported-duty')
     finally:
@@ -473,9 +475,18 @@ def test_month_week_labels_start_at_one_edge(browser, live_server, h):
         expect(corners.first).to_be_visible()
         lefts = corners.evaluate_all("cs => cs.map(c => Math.round(c.firstChild.nodeType === 3 ? (()=>{const r=document.createRange();r.selectNodeContents(c.firstChild);return r.getBoundingClientRect().left;})() : c.firstElementChild.getBoundingClientRect().left))")
         assert len(set(lefts)) == 1, lefts  # every "Wk n · …" starts at the same edge, short or long
-        head = page.locator('#schedule-view .wk-rowhead').first
-        dot, name = head.locator('.wk-swatch'), head.locator('.clamp-2')
-        assert abs(dot.bounding_box()['y'] - name.bounding_box()['y']) < 12  # the dot stays on the name's first line
+        row = page.locator('#schedule-view .wk-rowhead').first
+        # Read both positions in the same frame while the month view can move.
+        swatch, name = row.evaluate("""row => ['.wk-swatch', '.clamp-2'].map(selector => {
+            const element = row.querySelector(selector);
+            if (!element?.checkVisibility({visibilityProperty: true})) return null;
+            const {y, width, height} = element.getBoundingClientRect();
+            return {y, width, height};
+        })""")
+        assert swatch is not None and swatch['width'] > 0 and swatch['height'] > 0, 'Month row swatch must be visible'
+        assert name is not None and name['width'] > 0 and name['height'] > 0, 'Month row name must be visible'
+        offset = abs(swatch['y'] - name['y'])
+        assert offset < 12, f'Month row swatch is {offset:.3f} px from the top of the row name'
         shot(page, 'SX-14-month-labels')
     finally:
         context.close()

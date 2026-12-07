@@ -31,7 +31,7 @@ class WorkflowPrivacyTests(unittest.TestCase):
             text=(root/name).read_text()
             self.assertNotIn('pull_request_target',text)
         guard=yaml.load((root/'working-policy.yml').read_text(),Loader=yaml.BaseLoader)
-        self.assertEqual(set(guard['on']),{'pull_request','merge_group'})
+        self.assertEqual(set(guard['on']),{'pull_request'})
         self.assertEqual(guard['permissions'],{'contents':'read'})
         steps = guard['jobs']['policy']['steps']
         bootstrap = next(index for index, step in enumerate(steps) if step.get('id') == 'bootstrap')
@@ -209,13 +209,13 @@ class DefaultBranchTests(unittest.TestCase):
                 if "refs/heads/dev" in line or "branch=dev" in line or "queue/dev/" in line or line.strip() == "- dev":
                     offenders.append(where)
         self.assertEqual(offenders, [])
-        for name, branches in (("ci.yml", ["main", "release/*"]),
+        for name, branches in (("ci.yml", ["release/*"]), ("main-guard.yml", ["main"]),
                                ("dependency-graph.yml", ["main"]), ("image.yml", ["main"])):
             doc = yaml.load((self.REPO / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
             self.assertEqual(doc["on"]["push"]["branches"], branches)
         ci = yaml.load((self.REPO / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertNotIn("branches", ci["on"]["pull_request"])
-        self.assertEqual(ci["on"]["merge_group"], {"types": ["checks_requested"]})
+        self.assertNotIn("merge_group", ci["on"])
         self.assertNotIn("paths", ci["on"]["pull_request"])
         self.assertNotIn("paths-ignore", ci["on"]["pull_request"])
         for suite in ("unit", "browser"):
@@ -455,6 +455,9 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         ("release", "edit", tag, "--draft=false", "--prerelease"),
     ]
     assert run_handoff(ci_runs=({**main_push, "event": "workflow_dispatch"},), draft=True)[0] == 0
+    full_suite = {**gate, "steps": [step for step in gate["steps"]
+                                    if step["name"] == "Trusted source/node/canary/allowance verdict"]}
+    assert run_handoff(ci_runs=({**main_push, "event": "schedule"},), current_gate=full_suite, draft=True)[0] == 0
     record = json.loads(asset.read_text())
     assert record["created_at"].endswith("+00:00")
     assert {key: value for key, value in record.items() if key != "created_at"} == {

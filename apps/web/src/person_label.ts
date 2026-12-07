@@ -71,6 +71,10 @@ export const useLabel=(next:()=>PersonLabel)=>{current=next;};
 /** The label without the parts the contract shows only with contact visibility (LABEL_PART_DEFINITIONS `requires`): a
  *  line that names a person, such as a duty's supervisor, is not a contact card. */
 export const withoutContact=(label:PersonLabel=current()):PersonLabel=>({...label,parts:label.parts.filter(p=>{const d=LABEL_PART_DEFINITIONS[p];return !('requires' in d&&d.requires==='contact_visibility');})});
+/** Group copies can reach people outside the coordinator's audience. Export only unrestricted label parts. */
+export const groupExportLabel=(label:PersonLabel):PersonLabel=>({
+  ...label,parts:label.parts.filter(part=>!('requires' in LABEL_PART_DEFINITIONS[part])),
+});
 /** No name part is shown (only codes, numbers, ranks or pagers): keys list who each code is. */
 export const namesHidden=()=>!current().parts.some(p=>p==='short'||p==='full');
 /** "Dr L. Haddad · R4": the parts that have a value, in order. Nothing to show falls back to the code, then the name. */
@@ -96,6 +100,13 @@ export function distinctNames(people:Iterable<Row|undefined>,label:PersonLabel=c
     for(const p of left)expand.set(p.id,level+1);
   }
   return person=>person?personLabel(person,label,undefined,expand.get(person.id)||0):fullNameOf(person);
+}
+/** Labels for paper (schedule_print.ts, planner_people.ts): strips configured honorifics (`honorific: 'none'`)
+ *  and expands any colliding short labels across the exported person set back to distinguishing / full names. */
+export function paperLabels(people:Iterable<Row|undefined>,label:PersonLabel=current(),by?:PersonLabel):(person:Row|undefined)=>string{
+  const paper:PersonLabel={...label,honorific:'none'};
+  const matchBy:PersonLabel=by?{...by,honorific:'none'}:paper;
+  return distinctNames(people,paper,matchBy);
 }
 /** A name pill's narrower forms (LEAD-UIUX live audit L7): the short form (initial and family name, no title) and the
  *  person's code. The pill shows them only when its cell is too narrow for `shown` (person_pill.ts, app.css @container

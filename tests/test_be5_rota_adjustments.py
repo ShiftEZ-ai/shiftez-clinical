@@ -13,8 +13,7 @@ from apps.api.services.rota_adjustments import adjustment_review_items, remove_r
 from apps.worker.main import claim_job, prepare_deferred_generation
 from packages.contracts import schemas as s
 from packages.domain.conditions import active_rules, scope_applies
-from packages.domain import rule_map
-from packages.domain.rule_map import weakens_safety
+from packages.domain.rule_map import adjustment_safety_reason, weakens_safety
 from packages.domain.time import aware
 from .governance_support import identity
 from .test_be5_governance import binding_fixture
@@ -87,32 +86,86 @@ def test_multiple_scopes_coexist_replace_by_scope_and_clear_only_the_selected_sc
 
 
 def test_projection_retains_source_strength_precedence_and_dates_without_changing_other_slots():
+    _assert_projection_retains_source_strength_precedence_and_dates('max')
+
+
+def test_projection_retains_source_strength_precedence_and_dates_for_minimum_slot():
+    _assert_projection_retains_source_strength_precedence_and_dates('min')
+
+
+def _assert_projection_retains_source_strength_precedence_and_dates(number):
     person_id, policy_id = str(uuid4()), str(uuid4())
     binding = line(numbers={'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 4, 'level': 'high'}},
                    starts_on='2026-10-01', ends_on='2026-11-01')
     policy = {'id': policy_id, 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None,
-              'definition': {'rule': {'kind': 'catalogue', 'id': 'duties_per_week', 'lines': [binding]}}}
-    # This catalogue has only max; use hours, whose min/max slots both exist.
-    policy['definition']['rule']['id'] = 'hours_per_week'
-    entry = {**scoped_payload(policy, binding, person_id), 'id': str(uuid4()), 'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
+              'definition': {'rule': {'kind': 'catalogue', 'id': 'hours_per_week', 'lines': [binding]}}}
+    entry = {**scoped_payload(policy, binding, person_id, number=number), 'id': str(uuid4()),
+             'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
     original = copy.deepcopy(policy)
     result = adjusted_rules(policy, [entry])
     assert policy == original
     copies = active_rules([result])
-    [minimum] = [p['definition']['rule'] for p in copies if p['template_line']['slot'] == 'min']
-    maximum = [p for p in copies if (p.get('template_line') or {}).get('slot') == 'max']
+    minimum = [p for p in copies if p['template_line']['slot'] == 'min']
+    maximum = [p for p in copies if p['template_line']['slot'] == 'max']
     assert maximum and all(p['definition']['severity'] == 'advisory' and p['definition']['strength'] == 'high' for p in maximum)
-    assert (minimum['kind'], minimum['metric'], minimum['comparison'], minimum['amount']) == (
-        'block_quota', 'scheduled_hours', 'minimum', 1)
-    assert {p['definition']['rule']['amount'] for p in maximum} == {2, 4}
-    for p in maximum:
-        bound = p['definition']['rule']
-        assert bound == {**minimum, 'comparison': 'maximum', 'amount': bound['amount'],
-                         'starts_on': p['starts_on'], 'ends_on': p['ends_on']}
+    assert minimum and all(p['definition']['severity'] == 'mandatory' for p in minimum)
+    measures = ('kind', 'metric', 'assignment_type_ids', 'participation', 'overtime',
+                'window_alignment', 'window_days', 'window_anchor_on', 'repeat')
+    authored = active_rules([policy])[0]['definition']['rule']
+    for bounds, comparison, amount, slot in ((minimum, 'minimum', 1, 'min'), (maximum, 'maximum', 4, 'max')):
+        assert {p['definition']['rule']['amount'] for p in bounds} == ({amount, 2} if slot == number else {amount})
+        for p in bounds:
+            bound = p['definition']['rule']
+            assert (bound['kind'], bound['metric'], bound['comparison']) == ('block_quota', 'scheduled_hours', comparison)
+            assert {key: bound[key] for key in measures} == {key: authored[key] for key in measures}
+            assert (bound['starts_on'], bound['ends_on']) == (p['starts_on'], p['ends_on'])
     assert all(p['template_line']['id'] == binding['id'] and p['template_line']['line'] == 0 for p in copies)
-    assert any(p['starts_on'] == '2026-10-10' and p['ends_on'] == '2026-10-20' for p in maximum)
-    assert any(p['ends_on'] == '2026-10-10' for p in maximum)
-    assert any(p['starts_on'] == '2026-10-20' for p in maximum)
+    split, unchanged = (minimum, maximum) if number == 'min' else (maximum, minimum)
+    assert sorted((p['starts_on'], p['ends_on']) for p in split) == [
+        ('2026-10-01', '2026-10-10'), ('2026-10-10', '2026-10-20'),
+        ('2026-10-10', '2026-10-20'), ('2026-10-20', '2026-11-01')]
+    assert [(p['starts_on'], p['ends_on']) for p in unchanged] == [('2026-10-01', '2026-11-01')]
+
+
+@pytest.mark.parametrize('version', [1, 2])
+@pytest.mark.parametrize('number', ['min', 'max'])
+def test_days_in_a_row_adjustment_preserves_range_kind_and_mandatory_limit(version, number):
+    binding = line(numbers={'min': {'value': 2, 'level': 'high'}, 'max': {'value': 4, 'level': 'high'}},
+                   starts_on='2026-10-01', ends_on='2026-11-01')
+    hard = line(numbers={'max': {'value': 6, 'level': 'mandatory'}})
+    policy = {'id': str(uuid4()), 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None,
+              'definition': {'rule': {'kind': 'catalogue', 'catalogue_version': version, 'id': 'days_in_a_row',
+                                      'lines': [binding, hard]}}}
+    entry = {**scoped_payload(policy, binding, str(uuid4()), number=number, amount=3), 'id': str(uuid4()),
+             'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
+    original = copy.deepcopy(policy)
+    copies = active_rules([adjusted_rules(policy, [entry])])
+    assert policy == original
+    runs = [p for p in copies if p['template_line']['id'] == binding['id']]
+    assert all((p['kind'], p['definition']['severity'], p['definition']['strength']) == ('run_length', 'advisory', 'high')
+               for p in runs)
+    field, amounts = ('minimum', [2, 2, 2, 3]) if number == 'min' else ('maximum', [3, 4, 4, 4])
+    assert sorted(p['definition']['rule'][field] for p in runs if p['template_line']['slot'] == number) == amounts
+    [unchanged] = [p['definition']['rule'] for p in runs if p['template_line']['slot'] != number]
+    assert (unchanged['minimum'], unchanged['maximum']) == ((None, 4) if number == 'min' else (2, None))
+    [limit] = [p for p in copies if p['template_line']['id'] == hard['id']]
+    assert (limit['kind'], limit['definition']['severity'], limit['definition']['rule']['maximum']) == (
+        'max_consecutive_days', 'mandatory', 6)
+
+
+def test_days_in_a_row_minimum_adjustment_keeps_a_mandatory_maximum_on_the_same_line():
+    binding = line(numbers={'min': {'value': 2, 'level': 'medium'}, 'max': {'value': 4, 'level': 'mandatory'}},
+                   settings={'max_consecutive_days': {'include_overtime': False}})
+    policy = {'id': str(uuid4()), 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None,
+              'definition': {'rule': {'kind': 'catalogue', 'catalogue_version': 2, 'id': 'days_in_a_row',
+                                      'lines': [binding]}}}
+    entry = {**scoped_payload(policy, binding, str(uuid4()), number='min', amount=3), 'id': str(uuid4()),
+             'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
+    [before] = [p['definition'] for p in active_rules([policy]) if p['template_line']['slot'] == 'max']
+    [after] = [p['definition'] for p in active_rules([adjusted_rules(policy, [entry])]) if p['template_line']['slot'] == 'max']
+    assert after == before
+    assert after['severity'] == 'mandatory'
+    assert after['rule']['kind'] == 'max_consecutive_days'
 
 
 @pytest.mark.parametrize(('number', 'duties', 'expected_status'), [
@@ -204,6 +257,8 @@ def test_a_count_safety_line_tightens_for_everyone_but_never_for_one_person(cata
 
 
 def test_a_scoped_safety_number_compares_only_in_a_known_direction_of_its_own_field(monkeypatch):
+    from packages.contracts.rule_catalogue import CATALOGUE_BY_ID
+
     binding = line(numbers={'max': {'value': 2, 'level': 'mandatory'}})
     cap = catalogue_policy('people_per_session', 1, binding)
     assert not weakens_safety(cap, line_entry(cap, binding, 'max', 1))
@@ -214,8 +269,12 @@ def test_a_scoped_safety_number_compares_only_in_a_known_direction_of_its_own_fi
     assert weakens_safety(rest_rule, line_entry(rest_rule, rest, 'min', 10))
     supervisor = line(numbers={'max': {'value': 2}})
     supervision = catalogue_policy('supervision', 1, supervisor, {'supervision_limit': {'mode': 'capacity'}})
-    assert weakens_safety(supervision, line_entry(supervision, supervisor, 'max', 1))  # No direction for this kind.
-    monkeypatch.setitem(rule_map.NUMBERS, 'maximum_participants', ('minimum', 'people', 'lower'))
+    assert not weakens_safety(supervision, line_entry(supervision, supervisor, 'max', 1))
+    assert weakens_safety(supervision, line_entry(supervision, supervisor, 'max', 3))
+    no_number = line(numbers={'apply': {}})
+    restriction = catalogue_policy('keep_off', 1, no_number)
+    assert weakens_safety(restriction, line_entry(restriction, no_number, 'apply', 1))
+    monkeypatch.setitem(CATALOGUE_BY_ID['people_per_session']['numbers']['max'][0], 'field', 'minimum')
     assert weakens_safety(cap, line_entry(cap, binding, 'max', 1))  # The slot writes another field.
 
 
@@ -230,6 +289,80 @@ def test_a_person_scoped_cap_on_a_count_safety_rule_is_refused_by_the_command(h)
     rota = h.command('coordinator', 'workspace.rule_adjust', {**value, 'person_id': None}, rota['id'], rota['revision'])['workspace']
     resolved = [p for p in active_rules(h.snapshot(rota)['policies']) if p['id'] == policy['id']]
     assert resolved and any(p['definition']['rule']['maximum'] == 1 for p in resolved)
+
+
+@pytest.mark.parametrize('version', [1, 2])
+def test_companion_cover_refuses_a_person_adjustment_but_applies_it_to_everyone(h, version):
+    binding = line(numbers={'min': {'value': 1}}, settings={'minimum_cover': {'when_person_ids': h.seed['people'][:1]}})
+    policy = approve(h, propose(h, 'companion_cover', [binding], catalogue_version=version)['record'])
+    rota = h.shift(h.workspace())['workspace']
+    value = scoped_payload(policy, binding, h.seed['people'][1], number='min')
+    refused = h.command('coordinator', 'workspace.rule_adjust', value, rota['id'], rota['revision'], status=409)
+    assert refused['error']['code'] == 'SAFETY_RULE'
+    assert h.detail(rota)['workspace']['rule_adjustments'] == []
+    rota = h.command('coordinator', 'workspace.rule_adjust', {**value, 'person_id': None}, rota['id'], rota['revision'])['workspace']
+    resolved = [p for p in active_rules(h.snapshot(rota)['policies']) if p['id'] == policy['id']]
+    assert any(p['definition']['rule']['minimum'] == 2 for p in resolved)
+
+
+def test_rule_map_explains_why_a_stored_person_adjustment_no_longer_applies(h):
+    binding = line(numbers={'max': {'value': 1, 'level': 'mandatory'}})
+    policy = approve(h, propose(h, 'spread_evenly', [binding], catalogue_version=2)['record'])
+    rota = h.workspace()
+    value = scoped_payload(policy, binding, None, amount=0)
+    rota = h.command('coordinator', 'workspace.rule_adjust', value, rota['id'], rota['revision'])['workspace']
+    [saved] = rota['rule_adjustments']
+    legacy = {**saved, 'id': str(uuid4()), 'person_id': h.seed['people'][0], 'amount': 1,
+              'reason': 'Saved before person adjustments were refused'}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, rota['id']).rule_adjustments = [legacy, saved]
+    mapped = h.get('coordinator', f"/api/workspaces/{rota['id']}/rule-map")
+    entry = next(row for row in mapped['rules'] if row['id'] == policy['id'])
+    ignored, applies = entry['scoped_adjustments']
+    assert ignored['id'] == legacy['id'] and ignored['reason'] == legacy['reason'] and not ignored['applied']
+    assert ignored['unapplied_reason'] == 'This rule counts people together, so an adjustment must apply to everyone on the line.'
+    assert applies['id'] == saved['id'] and applies['applied'] and applies['unapplied_reason'] is None
+    assert h.detail(rota)['workspace']['rule_adjustments'] == [legacy, saved]
+
+
+def test_command_adds_a_cap_where_the_safety_line_has_no_limit(h):
+    binding = line(numbers={'min': {'value': 1}, 'max': {'value': None}})
+    policy = approve(h, propose(h, 'people_per_session', [binding], catalogue_version=2)['record'])
+    rota = h.shift(h.workspace(), people=h.seed['people'][:2])['workspace']
+    assert not [f for f in rota['validation']['findings'] if f.get('rule_id') == policy['id']]
+    result = h.command('coordinator', 'workspace.rule_adjust', scoped_payload(policy, binding, None, amount=1),
+                       rota['id'], rota['revision'])
+    [limit] = [f for f in result['validation']['findings'] if f.get('rule_id') == policy['id']]
+    assert limit['code'] == 'SCOPED_PARTICIPANT_LIMIT' and limit['severity'] == 'error'
+    assert limit['detail']['maximum'] == 1
+
+
+@pytest.mark.parametrize('key,strict,loose', [('min', 2, 0), ('max', 1, 3)])
+def test_team_lead_counts_are_never_adjusted_for_a_rota(key, strict, loose):
+    for original in ((1 if key == 'min' else 2), None):
+        binding = line(numbers={key: {'value': original}})
+        policy = catalogue_policy('team_leads', 2, binding)
+        for amount in (strict, loose):
+            entry = line_entry(policy, binding, key, amount)
+            assert adjustment_safety_reason(policy, entry) == 'Change team lead counts in the department rule.'
+            assert adjusted_rules(copy.deepcopy(policy), [entry]) == policy
+
+
+@pytest.mark.parametrize('kind,key,field,base,strict,loose', [
+    ('supervision', 'max', 'maximum', 2, 1, 3),
+])
+def test_safety_adjustment_uses_its_declared_slot_direction(kind, key, field, base, strict, loose):
+    for original in (base, None):
+        binding = line(numbers={key: {'value': original}})
+        policy = catalogue_policy(kind, 2, binding)
+        entry = line_entry(policy, binding, key, strict)
+        assert not weakens_safety(policy, entry)
+        projected = adjusted_rules(policy, [entry])
+        assert any(p['definition']['rule'][field] == strict for p in active_rules([projected]))
+        assert policy['definition']['rule']['lines'][0]['numbers'][key]['value'] == original
+        assert weakens_safety(policy, {**entry, 'mode': 'off'})
+        if original is not None:
+            assert weakens_safety(policy, {**entry, 'amount': loose})
 
 
 def test_shared_rejection_helpers_preserve_other_rows_and_support_legacy_ids():

@@ -988,3 +988,27 @@ def test_empty_calendar_week_offers_the_next_scheduled_day(browser, live_server,
         expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Week view')
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 390, 'height': 844}], ids=['desktop', 'phone'])
+def test_calendar_subscription_initial_state_explains_what_it_does_and_shares(browser, live_server, h, viewport):
+    """W-14: before subscribing, Calendar subscription explains in plain English what Subscribe creates and shares."""
+    context, page = sign_in(browser, live_server, 'staff', viewport, phone_notice=True)
+    try:
+        navigate(page, 'schedule')
+        page.get_by_role('button', name='Schedule tools', exact=True).click()
+        page.get_by_role('menu', name='Schedule tools').get_by_role('menuitem', name='Subscribe in my calendar…', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Calendar subscription', exact=True)
+        expect(dialog.get_by_role('button', name='Subscribe in my calendar', exact=True)).to_be_visible()
+        expect(dialog).to_contain_text('Creates a private read-only calendar link with your published duties and events.')
+        expect(dialog).to_contain_text('Your calendar app updates it automatically; you can replace or stop the link at any time.')
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
+        dialog.get_by_role('button', name='Close dialog', exact=True).click()
+        expect(dialog).to_have_count(0)
+        if viewport['width'] >= 1024:
+            navigate(page, 'insights/exports')
+            panel = page.locator('#main .subscription')
+            expect(panel).to_contain_text('Creates a private read-only calendar link with your published duties and events.')
+            assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
+    finally:
+        context.close()

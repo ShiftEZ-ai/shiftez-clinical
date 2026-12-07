@@ -5,6 +5,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -15,7 +16,7 @@ from apps.api import main as api, models as m
 from apps.api.db import make_engine, transaction
 from apps.api.settings import Settings
 from apps.worker import main as worker
-from packages.domain import cp_sat
+from packages.domain import cp_sat, solver_resume
 from tests.test_planning_groups_drafts import group
 from tests.test_scheduler_performance import seed_department_preparation
 
@@ -55,21 +56,47 @@ def queue(harness, workspace, role='coordinator', **options):
     return job, {'wall_seconds': wall_seconds, 'writer_seconds': phases['committed'] - phases['locked']}
 
 
+def timed(totals, name, function):
+    def run(*args, **kwargs):
+        started = time.perf_counter()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            totals[name] += time.perf_counter() - started
+    return run
+
+
 def profile_worker(job_id):
     settings = Settings(environment='test', generation_engine='cp_sat', database_url=os.environ['TEST_POSTGRES_URL'])
     engine = make_engine(settings.database_url, settings=settings)
-    prepare = cp_sat._prepare
-    model_seconds = 0.0
+    originals = {(cp_sat, '_prepare'): cp_sat._prepare,
+                 (solver_resume, 'prepared_state'): solver_resume.prepared_state,
+                 (solver_resume, 'compress_state'): solver_resume.compress_state,
+                 (worker, 'checkpoint_job'): worker.checkpoint_job, (worker, 'retry_write'): worker.retry_write}
+    totals = {'model_preparation_seconds': 0.0, 'checkpoint_pack_seconds': 0.0, 'checkpoint_compress_seconds': 0.0,
+              'checkpoint_write_seconds': 0.0}
+    # Heartbeats write from another thread; attribute only this thread's preparation write.
+    writing = threading.local()
 
-    def timed_prepare(*args, **kwargs):
-        nonlocal model_seconds
+    def checkpoint_job(db, claim, state, *, prepared=None, **options):
+        if prepared is not None:
+            writing.preparation = True
+        return originals[worker, 'checkpoint_job'](db, claim, state, prepared=prepared, **options)
+
+    def retry_write(engine, operation, *args, **kwargs):
+        # The durable write of the immutable preparation, including retried transactions and the commit.
+        writing.preparation = False
         started = time.perf_counter()
         try:
-            return prepare(*args, **kwargs)
+            return originals[worker, 'retry_write'](engine, operation, *args, **kwargs)
         finally:
-            model_seconds += time.perf_counter() - started
+            if writing.preparation:
+                totals['checkpoint_write_seconds'] += time.perf_counter() - started
 
-    cp_sat._prepare = timed_prepare
+    cp_sat._prepare = timed(totals, 'model_preparation_seconds', cp_sat._prepare)
+    solver_resume.prepared_state = timed(totals, 'checkpoint_pack_seconds', solver_resume.prepared_state)
+    solver_resume.compress_state = timed(totals, 'checkpoint_compress_seconds', solver_resume.compress_state)
+    worker.checkpoint_job, worker.retry_write = checkpoint_job, retry_write
     try:
         started = time.perf_counter()
         assert cProfile.Profile().runcall(worker.process_one, engine, settings=settings, solver_workers=1)
@@ -77,17 +104,19 @@ def profile_worker(job_id):
         with transaction(engine) as db:
             job = db.get(m.Job, job_id)
             assert job.status == 'succeeded', job.error_code
-            return {'wall_seconds': wall_seconds, 'model_preparation_seconds': model_seconds,
+            return {'wall_seconds': wall_seconds, **totals,
                     'status': job.result.get('status'), 'solver_status': job.result.get('solver_status'),
                     'phase_timings': job.result.get('phase_timings')}
     finally:
-        cp_sat._prepare = prepare
+        for (module, name), function in originals.items():
+            setattr(module, name, function)
         engine.dispose()
 
 
 @pytest.mark.postgres
 def test_generation_profile_at_department_scale(pg, request, tmp_path):
     harness = pg
+    # PostgreSQL stores 1,001 rule versions. The reachable snapshot carries the 12 active rules.
     data, rule_versions = seed_department_preparation(harness)
     for client in harness.clients.values():
         client.close()

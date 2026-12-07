@@ -90,6 +90,11 @@ def test_a_queued_check_nobody_starts_reads_as_not_started_with_check_again(clie
     assert out['running'] == ['Checking the rota', False]
 
 
+def test_a_complete_check_uses_the_same_words_when_nothing_must_be_fixed(client_modules):
+    out = run(client_modules, "out.words=[r.checkSettledWords(0,0),r.checkSettledWords(1,0)];")
+    assert out['words'] == ['Rota checked: Nothing must be fixed.', 'Rota checked: 1 cleared. Nothing must be fixed.']
+
+
 def test_a_failed_or_refused_check_stopped(client_modules):
     out = run(client_modules, WAIT +
               "out.ended=await follow('running','failed');out.said=said;"
@@ -250,7 +255,7 @@ def test_home_and_the_fix_list_word_a_check_from_its_jobs_status(client_modules)
     gate = (src / 'fix_list.ts').read_text(encoding='utf-8')
     home = (src / 'home.ts').read_text(encoding='utf-8')
     # The Fix list gate (page, panel, run card) and Home's draft row read the one wording; no second rule.
-    assert "s.checking_words||summaryCheckWords(s)||" in gate
+    assert "summaryGateCheck(" in gate
     assert "summaryCheckWords(fix)||(i.checked===false||unchecked?'Needs a check':'')" in home
     for text in (gate, home):
         assert '.check_status' not in text and 'Waiting to check' not in text  # read nowhere else
@@ -266,3 +271,38 @@ def test_the_footer_check_line_always_names_its_operation(client_modules):
     assert all(out['said']), dict(zip(map(str, statuses), out['said']))
     app = (ROOT / 'apps/web/src/app.ts').read_text(encoding='utf-8')
     assert "const checkSaid=()=>checkingWords(checkJob?checkJob.status:checkSync?'running':'queued')||checkingWords('running');" in app
+
+
+def test_await_job_retries_transient_network_and_gateway_errors_until_terminal(client_modules):
+    """Issue 3092: a dropped connection or transient gateway error on GET /api/jobs/{id}/status must not abort awaitJob
+    or falsely report the check stopped; it retries with backoff (and wakes on reconnect) until the job settles, while
+    non-transient failures and an exhausted retry budget still reject."""
+    out = run(client_modules, r"""
+let calls=0;
+const steps=[
+  ()=>{throw new TypeError('connection dropped');},
+  ()=>new Response('{"error":{"code":"GATEWAY","message":"restarting"}}',{status:503,headers:{'Content-Type':'application/json'}}),
+  ()=>new Response(JSON.stringify({job:{id:'j1',status:'running'}}),{status:200,headers:{'Content-Type':'application/json'}}),
+  ()=>{throw new TypeError('second drop');},
+  ()=>new Response(JSON.stringify({job:{id:'j1',status:'succeeded'}}),{status:200,headers:{'Content-Type':'application/json'}}),
+];
+globalThis.fetch=async p=>{if(!String(p).includes('/status'))return {ok:true};calls++;return (steps.shift()||(()=>new Response('{}',{status:500})))();};
+const seen=[];
+const ok=await a.awaitJob({id:'j1',status:'queued'},{every:1,seen:j=>seen.push(j.status),retryWindowMs:5000});
+out.recovered={status:ok?.status,calls,seen};
+
+// Non-transient 500 still fails immediately (1 call, no retry).
+let hardCalls=0;
+globalThis.fetch=async()=>{hardCalls++;return new Response('{"error":{"code":"INTERNAL_ERROR","message":"boom"}}',{status:500,headers:{'Content-Type':'application/json'}});};
+const hard=await a.awaitJob({id:'j2',status:'running'},{every:1,retryWindowMs:5000}).then(()=>'ok',e=>e.code);
+out.hard={hard,hardCalls};
+
+// Exhausted retry window rejects with the transient error instead of looping forever.
+let dropCalls=0;
+globalThis.fetch=async()=>{dropCalls++;throw new TypeError('still offline');};
+const dropped=await a.awaitJob({id:'j3',status:'running'},{every:1,retryWindowMs:0}).then(()=>'ok',e=>e.code);
+out.dropped={dropped,dropCalls};
+""")
+    assert out['recovered'] == {'status': 'succeeded', 'calls': 5, 'seen': ['running', 'succeeded']}, out
+    assert out['hard'] == {'hard': 'INTERNAL_ERROR', 'hardCalls': 1}, out
+    assert out['dropped'] == {'dropped': 'READ_UNAVAILABLE', 'dropCalls': 1}, out

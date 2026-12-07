@@ -1,6 +1,8 @@
 """Requests page: leave, weekly availability, wishes and swaps in one list with one status flow, per role, on desktop and
 phone, light and dark; New request for every kind; review (single and bulk), Undo, deep links and the schedule it changes."""
 from packages.domain.time import now as clock_now
+import json
+import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -13,10 +15,13 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from .browser_seed import authenticated, seeded
+from .conftest import TEST_PASSWORD
 from .governance_support import add_department_people, identity, swap_automation
 from .test_staff_wishes import department_settings
-from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, filter_by, toolbar, close_popover, route_fetch, choose  # noqa: F401
-from .test_browser import whole_list, reconnect, wait_until
+from .test_browser import (browser, live_server, new_context, PAGE_LOAD_MS, sign_in, navigate, expect_loaded, wait_held,  # noqa: F401
+                           filter_by, toolbar, close_popover, route_fetch, choose)
+from .test_browser import whole_list, reconnect, wait_until, holding
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
@@ -27,12 +32,14 @@ def day(n=0):
     return (SOON + timedelta(days=n)).isoformat()
 
 
+@seeded
 def leave(h, role='staff', person=None, on=None, kind='leave'):
     on = on or day()
     return h.command(role, 'request.create', {'person_id': person or h.seed['people'][0], 'start': f'{on}T00:00:00+02:00',
                                               'end': f'{on}T23:59:00+02:00', 'private_reason': 'Family matter', 'kind': kind})['record']
 
 
+@seeded
 def published(h, people=None, days=1):
     """A published rota from SOON with the staff member's duty on its first day (and a colleague's on the next)."""
     w = h.workspace('Requests rota', day(), day(7))
@@ -40,6 +47,101 @@ def published(h, people=None, days=1):
     if days > 1:
         w = h.shift(w, f'{day(1)}T08:00:00+02:00', f'{day(1)}T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     return h.publish(w)['publication_id']
+
+
+def _sign_in_themed(browser, origin, role, viewport, theme):
+    context = new_context(browser, viewport, color_scheme=theme)
+    try:
+        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
+        if not authenticated(context, origin, cookies):
+            reply = context.request.post(origin + '/auth/login', data={'username': role, 'password': TEST_PASSWORD}, headers={'origin': origin})
+            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
+        context.add_init_script(f"try{{localStorage.setItem('rota.prefs',JSON.stringify({{forms:'all',theme:{json.dumps(theme)}}}))}}catch(e){{}}")
+        page = context.new_page()
+        if os.getenv('PW_CPU_THROTTLE'):
+            context.new_cdp_session(page).send('Emulation.setCPUThrottlingRate', {'rate': float(os.environ['PW_CPU_THROTTLE'])})
+        page.goto(origin, wait_until='domcontentloaded')
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        expect(page.locator('html')).to_have_attribute('data-theme', theme)
+        return context, page
+    except BaseException:
+        context.close()
+        raise
+
+
+@seeded
+def _change_waiting_request(h):
+    person = h.seed['people'][0]
+    start = f'{day()}T09:00:00+02:00'
+    return h.command('staff', 'request.create', {'person_id': person, 'start': start,
+        'end': f'{day()}T11:00:09.654321+02:00', 'kind': 'administrative', 'private_reason': 'Initial request note'})['record']
+
+
+@seeded
+def _each_role_requests(h):
+    published(h)
+    leave(h)
+    h.command('staff', 'availability_pattern.propose', {'person_id': h.seed['people'][0], 'weekdays': [1], 'start_time': '13:00', 'end_time': '17:00', 'starts_on': day()})
+    h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'first_day': day(40), 'last_day': day(40), 'kind': 'prefer_off', 'points': 2})
+    leave(h, 'coordinator', h.seed['people'][1], day(2), 'meeting')
+
+
+@seeded
+def _bulk_decision_requests(h, source):
+    for n in range(3):
+        if source == 'request':
+            leave(h, 'coordinator', h.seed['people'][1], day(1 + n))
+        else:
+            h.command('staff', 'availability_pattern.propose', {'person_id': h.seed['people'][0], 'weekdays': [n],
+                      'start_time': '13:00', 'end_time': '17:00', 'starts_on': day()})
+
+
+@seeded
+def _paging_requests(h, waiting, approved):
+    with transaction(h.app.state.engine, write=True) as db:
+        start = datetime.fromisoformat(f'{day()}T08:00:00+02:00')
+        made = [m.RequestRecord(department_id=h.seed['department_id'], person_id=h.seed['people'][1], kind='leave',
+                               start=start + timedelta(days=n), end=start + timedelta(days=n, hours=4),
+                               private_reason='Bulk paging fixture', status='submitted', created_by=h.seed['identities']['coordinator'])
+                for n in range(waiting)]
+        made.extend(m.RequestRecord(department_id=h.seed['department_id'], person_id=h.seed['people'][1], kind='leave',
+                                    start=start - timedelta(days=300 - n), end=start - timedelta(days=300 - n) + timedelta(hours=4),
+                                    private_reason='Previously approved fixture', status='approved', created_by=h.seed['identities']['coordinator'])
+                    for n in range(approved))
+        db.add_all(made)
+        db.flush()
+        return {r.id for r in made}
+
+
+@seeded
+def _profile_requests(h):
+    people = h.get('coordinator', '/api/catalogues')['people']
+    b = next(p for p in people if p['id'] == h.seed['people'][1])
+    leave(h)  # another person's request: not in this person's list
+    second = leave(h, 'coordinator', b['id'], day(1))
+    third = leave(h, 'coordinator', b['id'], day(2), 'meeting')
+    return b, second, third
+
+
+@seeded
+def _three_leaves(h):
+    for n in range(3):
+        leave(h, 'coordinator', h.seed['people'][n % 2], day(n))
+
+
+@seeded
+def _legacy_withdrawal_request(h):
+    from .test_published_changes import issued
+    publication, shifts = issued(h)
+    request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': publication,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
+    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Synthetic withdrawal'},
+              request['id'], request['revision'])
+    note = 'Private withdrawal panel wording'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.RequestRecord, request['id']).decision_reason = note
+    return request, note
 
 
 def rows(page):
@@ -174,10 +276,7 @@ def test_busy_requests_list_shows_read_words_and_retries(browser, live_server, h
 
 @pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, PHONE])
 def test_change_a_waiting_request_and_undo(browser, live_server, h, viewport):
-    person = h.seed['people'][0]
-    start = f'{day()}T09:00:00+02:00'
-    request = h.command('staff', 'request.create', {'person_id': person, 'start': start,
-        'end': f'{day()}T11:00:09.654321+02:00', 'kind': 'administrative', 'private_reason': 'Initial request note'})['record']
+    request = _change_waiting_request(h)
     url = '/api/requests/all?id=' + request['id']
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     try:
@@ -252,15 +351,9 @@ CONTRAST = '''els => els.map(el => {
     ('staff', None, 'light'), ('staff', PHONE, 'dark'), ('coordinator', None, 'dark'), ('coordinator', PHONE, 'light'),
     ('approver', None, 'light'), ('approver', PHONE, 'dark')])
 def test_each_role_sees_its_list_on_desktop_and_phone(browser, live_server, h, role, viewport, theme):
-    published(h)
-    leave(h)
-    h.command('staff', 'availability_pattern.propose', {'person_id': h.seed['people'][0], 'weekdays': [1], 'start_time': '13:00', 'end_time': '17:00', 'starts_on': day()})
-    h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'first_day': day(40), 'last_day': day(40), 'kind': 'prefer_off', 'points': 2})
-    leave(h, 'coordinator', h.seed['people'][1], day(2), 'meeting')
-    context, page = sign_in(browser, live_server, role, viewport)
+    _each_role_requests(h)
+    context, page = _sign_in_themed(browser, live_server, role, viewport, theme)
     try:
-        page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
-        page.reload()
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))
         navigate(page, 'requests')
@@ -309,9 +402,10 @@ def test_empty_requests_keep_wish_controls_and_load_calendar_only_when_opened(br
         expect(calendar).to_be_visible()
         if viewport and role != 'staff':
             # No points beside it: on a phone the calendar sits among the toolbar's icon tools, never on a row of its own.
-            tool = controls.locator(':scope > .dt-tool').first
+            tool = controls.locator(':scope > .dt-tool:not(.dt-saved)').first
             expect(tool).to_be_visible()
             assert abs(calendar.bounding_box()['y'] - tool.bounding_box()['y']) < 4
+            assert calendar.bounding_box()['y'] < controls.locator('.dt-search-wrap').bounding_box()['y']
         expect(calendar).to_have_attribute('aria-expanded', 'false')
         expect(calendar).to_have_attribute('aria-controls', 'request-wish-calendar')
         assert not reads, reads  # The calendar is read only when opened.
@@ -577,9 +671,13 @@ def test_new_request_layout_and_a_kind_with_nothing_to_send(browser, live_server
         dialog.get_by_role('radio', name=re.compile('^Swap a duty')).check()
         expect(dialog.get_by_text('No colleague can receive a swap offer yet: offers go to colleagues whose staff sign-in is linked to their profile.')).to_be_visible()
         expect(dialog.get_by_role('button', name='Ask your coordinator instead', exact=True)).to_be_visible()
-        expect(dialog.get_by_role('button', name='Send offer', exact=True)).to_be_disabled()
+        send_offer = dialog.get_by_role('button', name='Send offer', exact=True)
+        expect(send_offer).to_be_disabled()
+        expect(dialog.locator('#' + send_offer.get_attribute('aria-describedby'))).to_have_text('Nothing to send for this request.')
         dialog.get_by_role('radio', name=re.compile('^Leave')).check()
-        expect(dialog.get_by_role('button', name='Send request', exact=True)).to_be_enabled()
+        send_request = dialog.get_by_role('button', name='Send request', exact=True)
+        expect(send_request).to_be_enabled()
+        expect(send_request).not_to_have_attribute('aria-describedby', re.compile('.+'))
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         page.get_by_role('button', name=re.compile('^Discard')).click()
         page.evaluate("id => location.hash = 'requests?open=' + id", made['id'])
@@ -666,6 +764,196 @@ def test_status_views_replace_status_tabs_with_counts_and_a_warning(browser, liv
         context.close()
 
 
+def test_all_requests_opens_once_when_counts_arrive_during_a_press(browser, live_server, h):
+    check_all_requests_press(browser, live_server, h, None)
+
+
+@pytest.mark.parametrize('drag_away', [False, True], ids=['stationary', 'drag-away'])
+def test_phone_saved_view_press_during_counts(browser, live_server, h, drag_away):
+    check_all_requests_press(browser, live_server, h, PHONE, drag_away)
+
+
+def test_phone_saved_view_right_edge_with_classic_scrollbar(browser, live_server, h):
+    check_all_requests_press(browser, live_server, h, PHONE, right_edge=True)
+
+
+def test_all_requests_press_survives_counts_then_saved_view_catalogue(browser, live_server, h):
+    check_all_requests_press(browser, live_server, h, None, late_catalogue=True)
+
+
+def check_all_requests_press(browser, live_server, h, viewport, drag_away=False, right_edge=False, late_catalogue=False):
+    waiting = leave(h)
+    approved = leave(h, on=day(1))
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'},
+              approved['id'], approved['revision'])
+    context, page = sign_in(browser, live_server, 'approver', viewport)
+    counts = '**/api/requests/all?limit=1&offset=0'
+    all_rows = re.compile(r'/api/requests/all\?limit=100&offset=0$')
+    reads = []
+    records = page.locator('#main article.dt-card[data-row]') if viewport else rows(page)
+    page.on('request', lambda r: reads.append(r.url) if all_rows.search(r.url) else None)
+    try:
+        with holding(page) as held:
+            held.hold(counts)
+            catalogue_url = '**/api/table-views?table=requests'
+            if late_catalogue:
+                held.hold(catalogue_url)
+                navigate(page, 'requests')
+                wait_held(page, held[catalogue_url])
+            else:
+                with page.expect_response(catalogue_url) as catalogue:
+                    navigate(page, 'requests')
+                catalogue.value.finished()
+            wait_held(page, held[counts])
+            views = page.locator('#main .dt-saved')
+            expect(views).to_have_accessible_name('Saved views: Waiting for you')
+            expect(records).to_have_count(1)
+            views.click()
+            menu = page.get_by_role('menu', name='Saved views')
+            choice = menu.get_by_role('menuitemradio', name=re.compile('^All requests'))
+            expect(choice.locator('.hint')).to_have_text('0')
+            if right_edge:
+                context.new_cdp_session(page).send('Emulation.setScrollbarsHidden', {'hidden': False})
+                menu.evaluate('''m => {
+                    const sheet = new CSSStyleSheet();
+                    const cap = m.scrollHeight;
+                    sheet.replaceSync(`.popover .menu-list{max-height:${cap}px}.popover .menu-list::-webkit-scrollbar{display:block;width:18px}`);
+                    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+                }''')
+                assert menu.evaluate('m => m.scrollHeight <= m.clientHeight')
+            choice.hover()
+            box = choice.bounding_box()
+            x = box['width'] - 3 if right_edge else box['width'] / 2
+            point = [box['x'] + x, box['y'] + box['height'] / 2]
+            page.mouse.move(*point)
+            page.mouse.down()
+            held.release(counts)
+            expect(choice.locator('.hint')).to_have_text('2')
+            expect(choice).to_be_focused()
+            expect(menu.get_by_role('menuitemradio', name=re.compile('^Approved')).locator('.hint')).to_have_text('1')
+            if late_catalogue:
+                # The real catalogue sync rewrites the trigger label even for an empty catalogue.
+                original = choice.element_handle()
+                views.evaluate('''b => {
+                    const seen = new MutationObserver(() => {seen.disconnect(); b.dataset.catalogueSync = 'seen';});
+                    seen.observe(b, {attributes: true, attributeFilter: ['aria-label']});
+                }''')
+                with page.expect_response(catalogue_url) as catalogue:
+                    held.release(catalogue_url)
+                assert catalogue.value.ok
+                expect(views).to_have_attribute('data-catalogue-sync', 'seen')
+                assert choice.evaluate('(button, before) => button === before', original)
+            if right_edge:
+                assert menu.evaluate('m => m.scrollHeight > m.clientHeight && m.offsetWidth - m.clientWidth >= 12')
+            assert choice.evaluate('(button, p) => button.contains(document.elementFromPoint(...p))', point)
+            assert not reads
+            if drag_away:
+                menu.get_by_role('menuitemradio', name=re.compile('^Approved')).hover()
+                page.mouse.up()
+                expect(menu).to_be_visible()
+                expect(views).to_have_accessible_name('Saved views: Waiting for you')
+                assert not reads
+            with page.expect_response(all_rows) as loaded:
+                if drag_away:
+                    choice.click()
+                else:
+                    page.mouse.up()
+            expected = {waiting['id'], approved['id']}
+            assert {item['id'] for item in loaded.value.json()['items']} == expected
+            expect(menu).to_be_hidden()
+            expect(views).to_contain_text('All requests')
+            expect(records).to_have_count(2)
+            assert set(records.evaluate_all('rs => rs.map(r => r.dataset.row)')) == expected
+            views.click()
+            expect(choice).to_have_attribute('aria-checked', 'true')
+            expect(choice.locator('.hint')).to_have_text('2')
+            assert len(reads) == 1
+            menu.get_by_role('menuitemradio', name=re.compile('^Approved')).press('Enter')
+            expect(views).to_contain_text('Approved')
+            expect(records).to_have_count(1)
+            expect(records).to_have_attribute('data-row', approved['id'])
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('drag_away', [False, True], ids=['stationary', 'drag-away'])
+def test_search_count_removing_a_view_above_a_pressed_choice(browser, live_server, h, drag_away):
+    waiting = leave(h)
+    declined = leave(h, on=day(1))
+    approved = leave(h, 'coordinator', h.seed['people'][1], day(2))
+    h.command('approver', 'request.decide', {'decision': 'reject', 'reason': 'Already covered'},
+              declined['id'], declined['revision'])
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'},
+              approved['id'], approved['revision'])
+    people = h.get('coordinator', '/api/catalogues')['people']
+    name = next(p['display_name'] for p in people if p['id'] == h.seed['people'][0])
+    context, page = sign_in(browser, live_server, 'approver', PHONE)
+    cards = page.locator('#main article.dt-card[data-row]')
+    views = page.locator('#main .dt-saved')
+    menu = page.get_by_role('menu', name='Saved views')
+    choice = menu.get_by_role('menuitemradio', name=re.compile('^Declined'))
+    preceding = menu.get_by_role('menuitemradio', name=re.compile('^Approved'))
+    counts = re.compile(r'/api/requests/all\?q=[^&]+&limit=1&offset=0$')
+
+    def declined_rows(response):
+        u = urlparse(response.url)
+        q = parse_qs(u.query)
+        return (u.path == '/api/requests/all' and q.get('q') == [name] and
+                q.get('status') == ['declined'] and q.get('limit') == ['100'])
+
+    reads = []
+    page.on('request', lambda r: reads.append(r.url) if declined_rows(r) else None)
+    try:
+        with page.expect_response('**/api/table-views?table=requests') as catalogue:
+            navigate(page, 'requests')
+        catalogue.value.finished()
+        views.click()
+        expect(preceding.locator('.hint')).to_have_text('1')
+        choice.press('Escape')
+        with holding(page) as held:
+            held.hold(counts)
+            with page.expect_response(re.compile(r'/api/requests/all\?q=[^&]+&for_me=1&limit=100&offset=0$')) as scoped:
+                page.get_by_role('searchbox', name='Search requests').fill(name)
+            assert {r['id'] for r in scoped.value.json()['items']} == {waiting['id']}
+            wait_held(page, held[counts])
+            expect(cards).to_have_attribute('data-row', waiting['id'])
+            views.click()
+            expect(preceding.locator('.hint')).to_have_text('1')
+            preceding_height = preceding.bounding_box()['height']
+            pad_before = menu.evaluate('m => parseFloat(getComputedStyle(m).paddingBlockStart)')
+            choice.hover()
+            assert menu.evaluate('m => m.scrollTop') < preceding_height
+            box = choice.bounding_box()
+            point = [box['x'] + box['width'] / 2, box['y'] + box['height'] / 2]
+            page.mouse.move(*point)
+            page.mouse.down()
+            held.release(counts)
+            expect(preceding).to_have_count(0)
+            expect(menu.get_by_role('menuitemradio', name=re.compile('^All requests')).locator('.hint')).to_have_text('2')
+            assert menu.evaluate('m => m.scrollTop') == 0
+            assert menu.evaluate('m => parseFloat(getComputedStyle(m).paddingBlockStart)') > pad_before
+            assert choice.evaluate('(b, p) => b.contains(document.elementFromPoint(...p))', point)
+            assert not reads
+            if drag_away:
+                menu.get_by_role('menuitemradio', name=re.compile('^All requests')).hover()
+                page.mouse.up()
+                expect(menu).to_be_visible()
+                expect(views).to_have_accessible_name(re.compile(r'^Saved views: Waiting for you\b'))
+                assert not reads
+            with page.expect_response(declined_rows) as loaded:
+                if drag_away:
+                    choice.click()
+                else:
+                    page.mouse.up()
+            assert [r['id'] for r in loaded.value.json()['items']] == [declined['id']]
+            expect(views).to_have_accessible_name(re.compile(r'^Saved views: Declined\b'))
+            expect(cards).to_have_count(1)
+            expect(cards).to_have_attribute('data-row', declined['id'])
+            assert len(reads) == 1
+    finally:
+        context.close()
+
+
 @pytest.fixture
 def department_scale_request_list(browser, live_server, h):
     """150 people and years of requests: the first page shows the waiting ones first and loads quickly; more on demand."""
@@ -683,6 +971,7 @@ def department_scale_request_list(browser, live_server, h):
         context.close()
 
 
+@seeded
 def scale_requests(h):
     """3,000 fictional leave requests of 150 people, 15 of them waiting."""
     with transaction(h.app.state.engine, write=True) as db:
@@ -754,12 +1043,7 @@ def test_approvals_can_be_undone_singly_and_in_bulk(browser, live_server, h):
 def test_bulk_decision_and_undo_use_one_command_each(browser, live_server, h, role, source, decision):
     """A held batch answer keeps the list waiting; one command decides all, and its one Undo puts all back."""
     from .test_browser import route_fetch
-    for n in range(3):
-        if source == 'request':
-            leave(h, 'coordinator', h.seed['people'][1], day(1 + n))
-        else:
-            h.command('staff', 'availability_pattern.propose', {'person_id': h.seed['people'][0], 'weekdays': [n],
-                      'start_time': '13:00', 'end_time': '17:00', 'starts_on': day()})
+    _bulk_decision_requests(h, source)
     context, page = sign_in(browser, live_server, role)
     held, commands = [], []
     draining = False
@@ -921,19 +1205,7 @@ def test_bulk_refusal_reports_no_committed_decisions(browser, live_server, h):
 @pytest.mark.parametrize('waiting,approved,refresh_first', [pytest.param(130, 0, False, id='130-0'), pytest.param(50, 180, False, id='50-180'),
                                                              pytest.param(50, 180, True, id='50-180-refresh-first')])
 def test_bulk_decision_preserves_unloaded_rows_and_undo_when_paging(browser, live_server, h, waiting, approved, refresh_first):
-    with transaction(h.app.state.engine, write=True) as db:
-        start = datetime.fromisoformat(f'{day()}T08:00:00+02:00')
-        made = [m.RequestRecord(department_id=h.seed['department_id'], person_id=h.seed['people'][1], kind='leave',
-                               start=start + timedelta(days=n), end=start + timedelta(days=n, hours=4),
-                               private_reason='Bulk paging fixture', status='submitted', created_by=h.seed['identities']['coordinator'])
-                for n in range(waiting)]
-        made.extend(m.RequestRecord(department_id=h.seed['department_id'], person_id=h.seed['people'][1], kind='leave',
-                                    start=start - timedelta(days=300 - n), end=start - timedelta(days=300 - n) + timedelta(hours=4),
-                                    private_reason='Previously approved fixture', status='approved', created_by=h.seed['identities']['coordinator'])
-                    for n in range(approved))
-        db.add_all(made)
-        db.flush()
-        ids = {r.id for r in made}
+    ids = _paging_requests(h, waiting, approved)
     context, page = sign_in(browser, live_server, 'approver')
     appends, refreshes = [], []
     draining = False
@@ -1023,9 +1295,11 @@ def test_an_open_requests_page_shows_others_wishes_and_weekly_availability(brows
         expect(page.get_by_role('heading', name='Nothing to review', exact=True)).to_be_visible()
         # Someone else adds a wish and proposes weekly availability: this open page shows both without a reload.
         h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'first_day': day(40), 'last_day': day(40), 'kind': 'prefer_off', 'points': 1})
+        page.clock.fast_forward(10_000)
         expect(rows(page).filter(has_text='Day off')).to_have_count(1, timeout=30000)
         h.command('staff', 'availability_pattern.propose', {'person_id': h.seed['people'][0], 'weekdays': [1], 'start_time': '13:00',
                                                              'end_time': '17:00', 'starts_on': day()})
+        page.clock.fast_forward(10_000)
         expect(rows(page).filter(has_text='Every week')).to_have_count(1, timeout=30000)
         expect(page.locator('#department-nav [data-route=requests] .nav-count')).to_have_text('1', timeout=30000)  # one to approve
     finally:
@@ -1062,11 +1336,7 @@ def test_a_link_filters_on_top_of_saved_filters_without_changing_them(browser, l
 
 @pytest.mark.parametrize('width', [1440, 1024])
 def test_profile_requests_are_a_compact_list_with_a_link_to_the_collection(browser, live_server, h, width):
-    people = h.get('coordinator', '/api/catalogues')['people']
-    b = next(p for p in people if p['id'] == h.seed['people'][1])
-    leave(h)  # another person's request: not in this person's list
-    second = leave(h, 'coordinator', b['id'], day(1))
-    third = leave(h, 'coordinator', b['id'], day(2), 'meeting')
+    b, second, third = _profile_requests(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
     try:
         main = page.locator('#main [data-table="requests"]')
@@ -1260,8 +1530,7 @@ def test_new_request_is_names_only_and_a_phone_keeps_the_fields_at_the_top(brows
 def test_decline_many_is_one_armed_dialog_at_every_width(browser, live_server, h, viewport):
     """R-15: Decline N is the same dialog on a desktop and a phone (reason, schedule impact, armed solid-red confirm);
     Approve N takes an optional note, as a single Approve does."""
-    for n in range(3):
-        leave(h, 'coordinator', h.seed['people'][n % 2], day(n))
+    _three_leaves(h)
     context, page = sign_in(browser, live_server, 'approver', viewport)
     try:
         navigate(page, 'requests')
@@ -1318,15 +1587,7 @@ def test_your_own_request_reads_as_yours_and_a_decider_keeps_the_decision_in_rea
 
 @pytest.mark.parametrize('role', ['staff', 'approver'])
 def test_request_panel_keeps_legacy_withdrawal_wording_with_the_reporter(browser, live_server, h, role):
-    from .test_published_changes import issued
-    publication, shifts = issued(h)
-    request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': publication,
-        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
-    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Synthetic withdrawal'},
-              request['id'], request['revision'])
-    note = 'Private withdrawal panel wording'
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.RequestRecord, request['id']).decision_reason = note
+    request, note = _legacy_withdrawal_request(h)
     context, page = sign_in(browser, live_server, role)
     try:
         navigate(page, f"requests?open={request['id']}")
@@ -1585,6 +1846,70 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
         context.close()
 
 
+def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h):
+    """S-09: opening New request with no kind chosen explains why Send request is disabled, then clears the reason."""
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='New request', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New request')
+        send = dialog.get_by_role('button', name='Send request', exact=True)
+        expect(send).to_be_disabled()
+        why_id = send.get_attribute('aria-describedby')
+        assert why_id
+        why = dialog.locator('#' + why_id)
+        expect(why).to_be_visible()
+        expect(why).to_have_text('Choose what you need first.')
+        dialog.get_by_role('radio', name=re.compile('^Leave')).check()
+        expect(send).to_be_enabled()
+        expect(why).to_be_hidden()
+        expect(send).not_to_have_attribute('aria-describedby', re.compile('.+'))
+    finally:
+        context.close()
+
+
+def test_saving_new_request_updates_in_place_without_loading_wipe_or_triple_read(browser, live_server, h):
+    """W-12: sending a request on desktop updates the Requests list in place without dropping back to
+    'Loading Requests…' and performs at most one /api/requests/all refresh read after the save."""
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        expect(page.locator('#main .dt-toolbar')).to_be_visible()
+        page.evaluate("""() => {
+          document.querySelector('#main .dt-toolbar').dataset.kept = 'yes';
+          window._requestWipes = 0;
+          new MutationObserver(() => {
+            if (document.querySelector('#main .page-sk') || document.querySelector('#main')?.textContent?.includes('Loading Requests'))
+              window._requestWipes++;
+          }).observe(document.querySelector('#main'), {childList: true, subtree: true});
+        }""")
+        dialog = new_request(page, 'Leave')
+        dialog.get_by_label('All day').check()
+        dialog.get_by_label('First day', exact=True).fill(day())
+        dialog.get_by_label('Last day', exact=True).fill(day())
+        dialog.get_by_label('Type', exact=True).select_option(label='Annual')
+        dialog.get_by_label('Reason', exact=True).fill('Conference travel')
+        post_save_reads = []
+        saved_flag = {'done': False}
+
+        def track(req):
+            if req.method == 'POST' and req.url.endswith('/api/commands') and 'request.create' in (req.post_data or ''):
+                saved_flag['done'] = True
+            elif saved_flag['done'] and req.method == 'GET' and '/api/requests/all' in req.url:
+                post_save_reads.append(req.url)
+
+        page.on('request', track)
+        dialog.get_by_role('button', name='Send request', exact=True).click()
+        expect(page.get_by_text('Request submitted, not yet approved.')).to_be_visible()
+        expect(row(page, 'Annual')).to_be_visible()
+        page.clock.run_for(1200)
+        assert page.evaluate("document.querySelector('#main .dt-toolbar')?.dataset.kept") == 'yes', 'Requests page was rebuilt'
+        assert page.evaluate("window._requestWipes") == 0, 'Requests wiped to Loading Requests…'
+        assert len(post_save_reads) == 1, post_save_reads
+    finally:
+        context.close()
+
+
 def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdrawn(browser, live_server, h):
     """A swap offer declined by the invited colleague reads Declined with their name (and Declined in history),
     while the proposer withdrawing their own offer stays Withdrawn."""
@@ -1639,6 +1964,64 @@ def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdr
         expect(panel.locator('.request-status .badge.neutral')).to_have_text('Withdrawn')
         expect(panel.locator('.request-status')).to_contain_text('Withdrawn before it was published')
         expect(panel.locator('.request-history')).to_contain_text('Withdrawn')
+    finally:
+        context.close()
+
+
+def test_request_cards_have_button_semantics_and_accessible_name_on_phone(browser, live_server, h):
+    """S-34: clickable request cards expose role=button, a concise accessible name, keyboard Enter/Space open, and
+    independently operable inner buttons."""
+    leave(h)
+    context, page = sign_in(browser, live_server, 'approver', PHONE)
+    try:
+        navigate(page, 'requests')
+        whole_list(page)
+        card = page.locator('#main article.dt-card').filter(has_text='Leave').first
+        expect(card).to_be_visible()
+        expect(card).to_have_attribute('tabindex', '0')
+        expect(card).to_have_attribute('role', 'button')
+        expect(card).to_have_attribute('aria-label', re.compile(r'^Open .+'))
+        expect(card.get_by_role('button', name='Approve', exact=True)).to_be_visible()
+        card.focus()
+        page.keyboard.press('Enter')
+        panel = page.locator('.dock-panel.request-panel')
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(card).to_be_focused()
+        page.keyboard.press('Space')
+        expect(panel).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_escape_closes_docked_request_panel_at_desktop_even_with_tooltip_visible(browser, live_server, h):
+    """S-35: at 1440 px, hovering the Close button tooltip ('Close · Esc') or another passive tooltip does not swallow
+    Escape before the docked request panel closes, while an open modal dialog still takes Escape first."""
+    leave(h)
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'requests')
+        whole_list(page)
+        row(page, 'Leave').locator('td[data-col=type]').click()
+        panel = page.locator('.dock-panel.request-panel')
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Close panel', exact=True).hover()
+        expect(page.locator('.help-tooltip')).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(page.locator('.help-tooltip')).to_have_count(0)
+        # Reopen and open Approve modal on top: Escape closes the modal first, then a second Escape closes the panel.
+        row(page, 'Leave').locator('td[data-col=type]').click()
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Approve', exact=True).click()
+        dialog = page.get_by_role('dialog')
+        expect(dialog).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
     finally:
         context.close()
 
@@ -1700,3 +2083,128 @@ def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server
         no_horizontal_scroll(page)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'approver'])
+def test_requests_view_selector_stays_legible_on_phone(browser, live_server, h, role):
+    """Issue 2967: at 390 px phone width on Requests, the active view selector keeps its full title legible instead of
+    collapsing beside the toolbar icon buttons, with zero horizontal page overflow."""
+    leave(h)
+    context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 844})
+    try:
+        navigate(page, 'requests')
+        bar = page.locator('#main .dt-toolbar')
+        saved = bar.locator('.dt-saved')
+        label = saved.locator('.dt-tool-label')
+        expect(saved).to_be_visible()
+        metrics = bar.evaluate("""t => {
+            const btn = t.querySelector('.dt-saved'), lbl = btn.querySelector('.dt-tool-label');
+            const br = btn.getBoundingClientRect(), lr = lbl.getBoundingClientRect();
+            return {
+                text: (lbl.textContent || '').trim(),
+                btnWidth: br.width,
+                labelWidth: lr.width,
+                labelScroll: lbl.scrollWidth,
+                labelClient: lbl.clientWidth,
+            };
+        }""")
+        assert len(metrics['text']) >= 8, metrics
+        assert metrics['labelWidth'] >= 80, metrics
+        assert metrics['labelScroll'] <= metrics['labelClient'] + 1, metrics
+        no_horizontal_scroll(page)
+    finally:
+        context.close()
+
+
+def _pick_leave_day(page, dialog, iso_day, is_phone):
+    if is_phone:
+        dialog.get_by_role('button', name='Choose dates', exact=True).click()
+        pop = page.locator('.date-pop')
+        expect(pop).to_be_visible()
+        target = pop.locator(f'.dp-day[data-day="{iso_day}"]')
+        target.click()
+        target.click()
+        pop.get_by_role('button', name=re.compile('^Use')).click()
+        expect(pop).to_have_count(0)
+    else:
+        dialog.get_by_label('First day', exact=True).fill(iso_day)
+        dialog.get_by_label('Last day', exact=True).fill(iso_day)
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, PHONE], ids=['desktop', 'phone'])
+def test_leave_form_hint_names_published_duty_on_phone_and_desktop(browser, live_server, h, viewport):
+    """Leave request form hint matches the Requests list's published-duty overlap on open, on date changes,
+    and after submission at both desktop 1440px and phone 390px light."""
+    from sqlalchemy import delete
+    staff_id = h.seed['people'][0]
+    today_iso = clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date().isoformat()
+    w = h.workspace('Published duties rota', today_iso, day(7))
+    w = h.shift(w, f'{today_iso}T12:00:00+02:00', f'{today_iso}T16:00:00+02:00', people=[staff_id])['workspace']
+    w = h.shift(w, f'{day()}T08:00:00+02:00', f'{day()}T12:00:00+02:00', people=[staff_id])['workspace']
+    h.publish(w)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(m.Membership).where(m.Membership.person_id == staff_id))
+    is_phone = viewport['width'] <= 720
+    context, page = _sign_in_themed(browser, live_server, 'staff', viewport, 'light')
+    try:
+        navigate(page, 'requests')
+        dialog = new_request(page, 'Leave')
+        clash = dialog.locator('.request-clash')
+        # Initial default date (today) immediately names the published duty instead of saying no duty.
+        expect(clash).to_contain_text('On these dates you have 1 duty')
+        expect(clash).not_to_contain_text('No duty of yours on these dates.')
+        # Switching to a day without a duty cleanly updates to the empty-duty hint.
+        _pick_leave_day(page, dialog, day(2), is_phone)
+        expect(clash).to_contain_text('No duty of yours on these dates.')
+        # Switching back to a day with a published duty names the duty again.
+        _pick_leave_day(page, dialog, day(), is_phone)
+        expect(clash).to_contain_text('On these dates you have 1 duty')
+        expect(clash).not_to_contain_text('No duty of yours on these dates.')
+        # Submitting produces a request whose list row agrees ("You're on duty").
+        dialog.get_by_label('Type', exact=True).select_option(label='Annual')
+        dialog.get_by_label('Reason', exact=True).fill('Family matter')
+        dialog.get_by_role('button', name='Send request', exact=True).click()
+        expect(dialog).to_have_count(0)
+        expect(page.locator('#main')).to_contain_text("You're on duty")
+    finally:
+        context.close()
+
+
+def test_leave_form_hint_names_overnight_duty_crossing_rota_end(browser, live_server, h):
+    """An overnight duty starting the night before a rota replacement date (effective_until == leave day) is named by
+    the Leave form hint for both all-day and timed leave, matching the Requests list's "You're on duty"."""
+    staff_id, other_id = h.seed['people'][0], h.seed['people'][1]
+    w = h.workspace('Overnight boundary rota', day(), day(7))
+    w = h.shift(w, f'{day()}T20:00:00+02:00', f'{day(1)}T08:00:00+02:00', people=[staff_id])['workspace']
+    first_pub = h.publish(w)['publication_id']
+    replacement = h.command('coordinator', 'workspace.create', {
+        'name': 'Replacement rota',
+        'starts_on': day(1),
+        'ends_on': day(7),
+        'replaces_publication_id': first_pub,
+    })['workspace']
+    replacement = h.shift(replacement, f'{day(3)}T08:00:00+02:00', f'{day(3)}T12:00:00+02:00', people=[other_id])['workspace']
+    h.publish(replacement)
+    context, page = sign_in(browser, live_server, 'staff', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'requests')
+        dialog = new_request(page, 'Leave')
+        clash = dialog.locator('.request-clash')
+        dialog.get_by_label('First day', exact=True).fill(day(1))
+        dialog.get_by_label('Last day', exact=True).fill(day(1))
+        expect(clash).to_contain_text('On these dates you have 1 duty')
+        expect(clash).not_to_contain_text('No duty of yours on these dates.')
+        # Switching to timed leave overlapping the morning tail of the overnight duty still names it.
+        dialog.get_by_label('All day').uncheck()
+        dialog.get_by_label('Request from', exact=True).fill(f'{day(1)}T00:00')
+        dialog.get_by_label('Request until', exact=True).fill(f'{day(1)}T08:00')
+        dialog.get_by_label('Request until', exact=True).blur()
+        expect(clash).to_contain_text('On these dates you have 1 duty')
+        # Moving to a day with no duty clears back to the no-duty hint.
+        dialog.get_by_label('All day').check()
+        dialog.get_by_label('First day', exact=True).fill(day(2))
+        dialog.get_by_label('Last day', exact=True).fill(day(2))
+        expect(clash).to_contain_text('No duty of yours on these dates.')
+    finally:
+        context.close()
+

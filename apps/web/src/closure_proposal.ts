@@ -3,7 +3,7 @@
  *  keep, gives one reason and closes the ticked ones with the existing session Close: one change, one Undo. A session
  *  a cover line still counts starts unticked; ticking it stays allowed, and the consequence is said before the confirm. */
 import {el,area,field,button,badge,icon,plural,readFailed,table,checkTarget,armed,disabledWhy,inlineCheck,formatDay,formatTime,labelOf} from './dom.js';
-import {dateRange,lastDayIncluded,shiftDay} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,setDateValue,shiftDay} from './date_picker.js';
 import {dockPanel} from './side_panel.js';
 import {get,command} from './api.js';
 import {fullNameOf} from './person_label.js';
@@ -106,17 +106,18 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
     }
     async function read(){
       const mine=++serial;rows=[];ticked.clear();list.replaceChildren();drawSelection();
-      if(!from.input.checkValidity()||!until.input.checkValidity()||from.input.value>=until.input.value){
+      const a=dateValue(from.input),b=dateValue(until.input);
+      if(!from.input.checkValidity()||!until.input.checkValidity()||a>=b){
         status.textContent='Choose a period within the draft.';return;
       }
       status.textContent='Reading sessions…';
       try{
-        const whole=from.input.value===w.starts_on&&until.input.value===w.ends_on;
-        const value=await get<{ends_on:string;sessions:Proposed[]}>(`/api/workspaces/${encodeURIComponent(String(w.id))}/closure-proposal?starts_on=${encodeURIComponent(from.input.value)}&ends_on=${encodeURIComponent(until.input.value)}`,{fresh:true});
+        const whole=a===w.starts_on&&b===w.ends_on;
+        const value=await get<{ends_on:string;sessions:Proposed[]}>(`/api/workspaces/${encodeURIComponent(String(w.id))}/closure-proposal?starts_on=${encodeURIComponent(a)}&ends_on=${encodeURIComponent(b)}`,{fresh:true});
         if(mine!==serial)return;
         if(whole&&value.ends_on<w.ends_on){
           from.input.max=until.input.max=shiftDay(value.ends_on,-1);
-          until.input.value=value.ends_on;until.input.dispatchEvent(new Event('input'));
+          setDateValue(until.input,value.ends_on);until.input.dispatchEvent(new Event('input'));
         }
         rows=value.sessions;for(const r of rows)if(r.selected&&!required(r))ticked.add(r.shift_id);draw();
       }catch(e){if(mine!==serial)return;status.textContent='';list.replaceChildren(readFailed('sessions',e,()=>void read()));}

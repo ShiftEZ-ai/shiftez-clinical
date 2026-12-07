@@ -8,14 +8,13 @@ import csv
 import io
 import re
 import zipfile
-from dataclasses import replace
 
 from PIL import Image, ImageChops
 import pytest
 from playwright.sync_api import expect
 
-from apps.api.main import create_app
 from packages.contracts.schemas import PRINT_IMAGE_DPI, PRINT_IMAGE_DPI_DEFAULT
+from .browser_seed import seeded
 from .test_browser import (browser, live_server, sign_in, navigate, planner_tool, toolbar,  # noqa: F401
                            close_popover, filter_by, view_settings, fonts_ready, show_names)
 from .test_browser_qa_planner import checked_rota, settled
@@ -26,6 +25,46 @@ from .test_browser_schedule_team_pills import full_names
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
 NAMES = ('Staff 01(test)', 'Staff 02(test)')
+
+
+@seeded
+def _checked_rota(h):
+    return checked_rota(h)
+
+
+@seeded
+def _csv_rota(h):
+    workspace, typ = checked_rota(h)
+    # Distinct distractors exercise date, person and clinic. Keep the canonical roster for every command.
+    workspace = h.shift(workspace, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00',
+                        people=[h.seed['people'][2]], typ=typ)['workspace']
+    workspace = h.shift(workspace, '2026-10-04T14:00:00+02:00', '2026-10-04T18:00:00+02:00',
+                        people=h.seed['people'][:2], service=1, typ=typ)['workspace']
+    workspace = h.shift(workspace, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+                        people=h.seed['people'][:1], typ=typ)['workspace']
+    h.lifecycle(workspace, 'validate')
+    catalogues = h.get('coordinator', '/api/catalogues')
+    service = next(s['name'] for s in catalogues['services'] if s['id'] == h.seed['services'][0])
+    place = next(s['name'] for s in catalogues['locations'] if s['id'] == h.seed['locations'][0])
+    return service, place
+
+
+@seeded
+def _list_restore_rota(h):
+    checked_rota(h)
+    return h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Export alternate List',
+        'definition': {'planner': {'mode': 'list', 'range': 'week'}}})['view']
+
+
+@seeded
+def _tagged_rota(h):
+    checked_rota(h)
+    tags = [h.configure('tags', {'name': name, 'labels': ['people'], 'colour': colour})['record']
+            for name, colour in [('Export teaching', 'violet'), ('Export clinical', 'blue')]]
+    for tag in tags:
+        h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': h.seed['people'][0]}],
+                  'reason': 'Fictional export display'}, tag['id'], tag['revision'])
+    return tags
 
 
 PHONE_FORMATS = {'Print / PDF': 'PDF', 'Image (PNG)': 'Image', 'Data (CSV)': 'CSV'}
@@ -144,7 +183,7 @@ def tag_bounds(scope):
 
 @pytest.mark.parametrize('dpi', tuple(PRINT_IMAGE_DPI), ids=lambda dpi: f'{dpi}dpi')
 def test_png_selected_quality_is_exact_at_both_device_densities(browser, live_server, h, tmp_path, dpi):
-    checked_rota(h)
+    _checked_rota(h)
     # The pair shares the tiny API fixture, but fresh contexts prevent session settings leaking between DPRs.
     for dpr in (1, 2):
         width, scheme = {96: (1440, 'light'), 150: (1440, 'dark'),
@@ -189,7 +228,7 @@ def test_png_selected_quality_is_exact_at_both_device_densities(browser, live_se
 
 
 def test_multipage_png_saves_only_the_chosen_page_and_keeps_dialog(browser, live_server, h, tmp_path):
-    checked_rota(h)
+    _checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'schedule/week'); settled(page)
@@ -220,7 +259,7 @@ def test_multipage_png_saves_only_the_chosen_page_and_keeps_dialog(browser, live
 
 
 def test_multipage_png_all_pages_saves_one_zip_with_every_page(browser, live_server, h, tmp_path):
-    checked_rota(h)
+    _checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     downloads = []
     def record_download(download):
@@ -274,7 +313,7 @@ def test_multipage_png_all_pages_saves_one_zip_with_every_page(browser, live_ser
 
 
 def test_key_repeats_on_every_page_and_goes_with_include_key(browser, live_server, h):
-    checked_rota(h)
+    _checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'schedule/month'); settled(page)
@@ -285,10 +324,10 @@ def test_key_repeats_on_every_page_and_goes_with_include_key(browser, live_serve
         zoom.fill('200'); zoom.dispatch_event('change')
         pages = preview.locator('.export-page')
         expect(pages.nth(1)).to_be_visible()
-        # One key per page, between the rows and the footer, inside the sheet.
-        placed = pages.evaluate_all('''ps=>ps.map(p=>{const k=p.querySelectorAll('.view-legend'),b=p.querySelector('.export-body');
-            if(k.length!==1)return k.length;const r=k[0].getBoundingClientRect(),s=p.getBoundingClientRect();
-            return r.top>=b.getBoundingClientRect().bottom-1&&r.bottom<=p.querySelector('.export-foot').getBoundingClientRect().top+1
+        # One compact key per page, below the rows and sharing the bottom baseline with the footer & Page N of M.
+        placed = pages.evaluate_all('''ps=>ps.map(p=>{const k=p.querySelectorAll('.view-legend'),b=p.querySelector('.export-body'),f=p.querySelector('.export-foot');
+            if(k.length!==1||!f)return k.length;const r=k[0].getBoundingClientRect(),s=p.getBoundingClientRect(),fr=f.getBoundingClientRect();
+            return r.top>=b.getBoundingClientRect().bottom-1&&r.bottom<=fr.bottom+1&&Math.abs(r.bottom-fr.bottom)<=4
                 &&r.left>=s.left-1&&r.right<=s.right+1&&k[0].innerText.trim()!=='';})''')
         assert len(placed) >= 2 and all(p is True for p in placed), placed
         dialog.get_by_role('checkbox', name='Key', exact=True).uncheck()
@@ -302,18 +341,7 @@ def test_key_repeats_on_every_page_and_goes_with_include_key(browser, live_serve
 @pytest.mark.parametrize('layout', ['week', 'day', 'people', 'list'])
 @pytest.mark.parametrize('query', ['Staff 01(test)', 'No such export person'], ids=['match', 'zero'])
 def test_csv_uses_the_original_dates_filter_and_person_search(browser, live_server, h, tmp_path, layout, query):
-    workspace, typ = checked_rota(h)
-    # Distinct distractors exercise date, person and clinic. Keep the canonical roster for every command.
-    workspace = h.shift(workspace, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00',
-                        people=[h.seed['people'][2]], typ=typ)['workspace']
-    workspace = h.shift(workspace, '2026-10-04T14:00:00+02:00', '2026-10-04T18:00:00+02:00',
-                        people=h.seed['people'][:2], service=1, typ=typ)['workspace']
-    workspace = h.shift(workspace, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
-                        people=h.seed['people'][:1], typ=typ)['workspace']
-    h.lifecycle(workspace, 'validate')
-    catalogues = h.get('coordinator', '/api/catalogues')
-    service = next(s['name'] for s in catalogues['services'] if s['id'] == h.seed['services'][0])
-    place = next(s['name'] for s in catalogues['locations'] if s['id'] == h.seed['locations'][0])
+    service, place = _csv_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'schedule/' + layout + '/2026-10-04'); settled(page)
@@ -384,12 +412,12 @@ def test_csv_uses_the_original_dates_filter_and_person_search(browser, live_serv
 
 @pytest.mark.parametrize('exit_path', ['cancel-close', 'escape', 'back', 'navigation', 'reset', 'what'])
 def test_export_list_columns_wrap_and_order_restore_exact_screen_and_device(browser, live_server, h, tmp_path, exit_path):
-    checked_rota(h)
-    other = h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Export alternate List',
-        'definition': {'planner': {'mode': 'list', 'range': 'week'}}})['view']
+    other = _list_restore_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'home'); navigate(page, 'schedule/list'); settled(page)
+        if exit_path == 'back':
+            navigate(page, 'home')
+        navigate(page, 'schedule/list'); settled(page)
         # Establish a nondefault device state before capture, so restoring defaults cannot pass.
         panel = view_settings(page.locator('.planner-toolbar'), 'Columns')
         panel.get_by_role('checkbox', name='Status', exact=True).uncheck()
@@ -474,7 +502,7 @@ def test_export_list_columns_wrap_and_order_restore_exact_screen_and_device(brow
 def test_export_axes_properties_density_and_wrapping_reach_searchable_output(browser, live_server, h, tmp_path):
     import pypdfium2
 
-    checked_rota(h)
+    _checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'schedule/week'); settled(page)
@@ -528,12 +556,7 @@ def test_export_axes_properties_density_and_wrapping_reach_searchable_output(bro
 
 @pytest.mark.parametrize('layout', ['week', 'month'])
 def test_tags_are_opt_in_ordered_by_id_and_follow_rename_recolour(browser, live_server, h, tmp_path, layout):
-    checked_rota(h)
-    tags = [h.configure('tags', {'name': name, 'labels': ['people'], 'colour': colour})['record']
-            for name, colour in [('Export teaching', 'violet'), ('Export clinical', 'blue')]]
-    for tag in tags:
-        h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': h.seed['people'][0]}],
-                  'reason': 'Fictional export display'}, tag['id'], tag['revision'])
+    tags = _tagged_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'schedule/' + layout); settled(page)
@@ -612,7 +635,7 @@ def test_tags_are_opt_in_ordered_by_id_and_follow_rename_recolour(browser, live_
 
 
 def test_preset_quality_reload_revision_history_and_undo(browser, live_server, h):
-    checked_rota(h)
+    _checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'schedule/week'); settled(page)
@@ -633,6 +656,9 @@ def test_preset_quality_reload_revision_history_and_undo(browser, live_server, h
         page.reload(); settled(page)
         dialog, _ = open_export(page)
         preset(page, dialog, 'Export quality history').click()
+        # Choosing a preset preserves the current Format (Print / PDF); switching to Image (PNG) shows its saved quality.
+        expect(dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True)).to_have_attribute('aria-checked', 'true')
+        format_as(dialog, 'Image (PNG)')
         expect(dialog.get_by_role('radiogroup', name='Image quality').get_by_role('radio', name=PRINT_IMAGE_DPI[300], exact=True)).to_have_attribute('aria-checked', 'true')
         dialog.get_by_role('radiogroup', name='Image quality').get_by_role('radio', name=PRINT_IMAGE_DPI[PRINT_IMAGE_DPI_DEFAULT], exact=True).click()
         dialog.get_by_role('button', name=re.compile('^Preset: ')).click()
@@ -662,7 +688,7 @@ def test_preset_quality_reload_revision_history_and_undo(browser, live_server, h
 
 @pytest.mark.parametrize('exit_path', ['cancel', 'escape'])
 def test_preview_finishing_during_save_cannot_enable_duplicate_or_download_after_close(browser, live_server, h, exit_path):
-    checked_rota(h)
+    _checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     downloads = []
     page.on('download', lambda d: downloads.append(d))
@@ -717,22 +743,29 @@ REALLY_CUT = '''p=>[...p.querySelectorAll('.export-body *')].filter(n=>{const s=
   .map(n=>n.className+': '+n.textContent.slice(0,40))'''
 
 
+@seeded
 def busy_week(h):
     """A full week: two clinics, a morning and an afternoon session every day, three long-named people on each, checked."""
-    people = []
-    for name in LONG_NAMES:
-        pid = h.configure('people', {'display_name': name})['record']['id']
-        h.command('coordinator', 'membership.create', {'person_id': pid, 'starts_on': '2020-01-01', 'category_id': h.seed['category']})
-        for service in h.seed['services'][:2]:
-            h.command('credentialer', 'eligibility.create', {'person_id': pid, 'service_id': service, 'starts_on': '2020-01-01'})
-        people.append(pid)
+    people = [h.configure('people', {'display_name': name})['record']['id'] for name in LONG_NAMES]
+    h.command('coordinator', 'membership.bulk_create', {'person_ids': people, 'starts_on': '2020-01-01',
+              'category_id': h.seed['category'], 'reason': 'Synthetic membership for busy print week'})
+    h.command('credentialer', 'eligibility.bulk_create', {'person_ids': people, 'service_ids': h.seed['services'][:2],
+              'starts_on': '2020-01-01', 'reason': 'Synthetic eligibility for busy print week'})
     w = h.workspace('Fictional busy print week', '2026-10-04', '2026-10-11')
+    items = []
     for day in range(4, 11):
         for start, end in (('08:00', '12:00'), ('13:00', '17:00')):
+            a, b = f'2026-10-{day:02}T{start}:00+02:00', f'2026-10-{day:02}T{end}:00+02:00'
             for service in (0, 1):
                 crew = [people[(day + service + k) % len(people)] for k in range(3)]
-                w = h.shift(w, f'2026-10-{day:02}T{start}:00+02:00', f'2026-10-{day:02}T{end}:00+02:00', people=crew, service=service)['workspace']
-    return h.lifecycle(w, 'validate')['workspace']
+                items.append({'item_kind': 'shift.create', 'target_id': w['id'], 'expected_revision': w['revision'],
+                    'payload': {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'],
+                        'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][service]],
+                        'start': a, 'end': b, 'participants': [{'person_id': p, 'start': a, 'end': b} for p in crew],
+                        'attributes': {}}})
+    h.command('coordinator', 'bulk.apply', {'items': items, 'reason': 'Synthetic assignments for busy print week'},
+              hydrate_validation=False)
+    return h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
 
 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
@@ -802,35 +835,33 @@ FIRST = ('Abdulwahhab', 'Saranoura', 'Reemas', 'Mohanned', 'Nouflah', 'Faisalan'
 FAMILY = ('Alkhuzaymah', 'Binqassimah', 'Alghadhbani', 'Linnet', 'Alqahtaniyah', 'Alshammarani')
 
 
+@seeded
 def department_week(h):
     """About department scale: 8 clinics, 2–4 sessions a day each, 3–6 people a session, 24 invented long names, checked."""
-    # About 400 fixture commands in one window (192 by the credentialer alone): the command rate limit has its own
-    # tests (test_rate_limits.py), so the harness lifts it for this build, as test_golden_scenarios does.
-    h.app.state.engine.dispose()
-    h.settings = replace(h.settings, rate_commands_per_minute=10_000)
-    h.app, h.clients = create_app(h.settings), {}
     seed = h.get('admin', '/api/catalogues')
     services = [h.configure('services', {'name': f'Fictional clinic {i + 1}', 'starts_on': '2020-01-01'})['record']['id'] for i in range(8)]
-    people = []
-    for i in range(24):
-        pid = h.configure('people', {'display_name': f'Dr. Fictional {FIRST[i % len(FIRST)]} {FAMILY[i % len(FAMILY)]}'})['record']['id']
-        h.command('coordinator', 'membership.create', {'person_id': pid, 'starts_on': '2020-01-01', 'category_id': h.seed['category']})
-        for service in services:
-            h.command('credentialer', 'eligibility.create', {'person_id': pid, 'service_id': service, 'starts_on': '2020-01-01'})
-        people.append(pid)
+    people = [h.configure('people', {'display_name': f'Dr. Fictional {FIRST[i % len(FIRST)]} {FAMILY[i % len(FAMILY)]}'})['record']['id']
+              for i in range(24)]
+    h.command('coordinator', 'membership.bulk_create', {'person_ids': people, 'starts_on': '2020-01-01',
+              'category_id': h.seed['category'], 'reason': 'Synthetic membership for print scale test'})
+    h.command('credentialer', 'eligibility.bulk_create', {'person_ids': people, 'service_ids': services,
+              'starts_on': '2020-01-01', 'reason': 'Synthetic eligibility for print scale test'})
     assert seed['locations'], 'the seed has a place'
     w = h.workspace('Fictional department print week', '2026-10-04', '2026-10-11')
     times = (('08:00', '12:00'), ('12:00', '16:00'), ('16:00', '20:00'), ('20:00', '23:00'))
+    items = []
     for day in range(4, 11):
         for c, service in enumerate(services):
             for t, (start, end) in enumerate(times[:2 + (c % 3)]):
                 a, b = f'2026-10-{day:02}T{start}:00+02:00', f'2026-10-{day:02}T{end}:00+02:00'
                 crew = [people[(c * 3 + t * 5 + day + k) % len(people)] for k in range(3 + (c + t + day) % 4)]
-                w = h.command('coordinator', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'],
-                    'location_id': h.seed['locations'][0], 'service_ids': [service], 'start': a, 'end': b,
-                    'participants': [{'person_id': p, 'start': a, 'end': b} for p in crew], 'attributes': {},
-                    'override_reason': 'Synthetic assignment for the print scale test'}, revision=w['revision'])['workspace']
-    return h.lifecycle(w, 'validate')['workspace']
+                items.append({'item_kind': 'shift.create', 'target_id': w['id'], 'expected_revision': w['revision'],
+                    'payload': {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'],
+                        'location_id': h.seed['locations'][0], 'service_ids': [service], 'start': a, 'end': b,
+                        'participants': [{'person_id': p, 'start': a, 'end': b} for p in crew], 'attributes': {}}})
+    h.command('coordinator', 'bulk.apply', {'items': items, 'reason': 'Synthetic assignment for the print scale test'},
+              hydrate_validation=False)
+    return h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
 
 
 def test_department_week_prints_on_few_pages_and_fits_one_page_when_asked(browser, live_server, h, record_property):
@@ -848,18 +879,35 @@ def test_department_week_prints_on_few_pages_and_fits_one_page_when_asked(browse
         count = pages.count()
         record_property('print_pages', count)
         print(f'print_pages={count}')
-        # Pills share lines: more pills than lines in a busy cell (one pill per line was the old 17-page layout).
-        shared = preview.evaluate('''p=>[...p.querySelectorAll('.wk-cell')].some(c=>{const tops=new Set([...c.querySelectorAll(':scope>.pchip')]
-            .map(x=>Math.round(x.getBoundingClientRect().top)));return c.querySelectorAll(':scope>.pchip').length>tops.size;})''')
-        assert shared, 'no cell put two pills on one line'
+        # Paper Week cells flow multi-person pills in compact wrapping flex rows with unclipped names (never stacked
+        # one-per-line at screen padding into 17+ pages).
+        flow = preview.evaluate('''p=>{const cells=[...p.querySelectorAll('.sp-grid.sp-week .sp-cell')];
+            const busy=cells.filter(c=>c.querySelectorAll('.pchip').length>=4);
+            const rowWrap=busy.length>0&&busy.every(c=>{const cs=getComputedStyle(c);
+                return cs.display.includes('flex')&&cs.flexDirection==='row'&&cs.flexWrap==='wrap';});
+            const compactRows=busy.some(c=>{const ps=[...c.querySelectorAll('.pchip')];
+                const h=c.getBoundingClientRect().height;return ps.length>=4&&h/ps.length<=24;});
+            return {cells:cells.length,busy:busy.length,rowWrap,compactRows};}''')
+        assert flow['busy'] > 0 and flow['rowWrap'] and flow['compactRows'], flow
         # shortcut: provisional budget (AGENTS › Limits: measure before limits); set it to the recorded count plus one
         # once CI has measured it at this scale.
         assert 1 <= count <= 6, count
         dialog.get_by_label('Scale', exact=True).select_option('fit_page')
-        expect(pages).to_have_count(1)
+        # Readability floor (default 0.8): Fit on one page never shrinks below the floor; a department-scale week on A4
+        # splits cleanly across readable pages and explains why with an A3 suggestion.
+        expect(dialog.get_by_role('status')).to_contain_text(re.compile(r"Doesn't fit on one page at a readable size: \d+ pages"))
+        expect(dialog.get_by_role('status')).to_contain_text('Try A3 paper.')
+        fit_count = pages.count()
+        assert 2 <= fit_count <= 6, fit_count
         zoom = float(preview.locator('.export-body').first.evaluate("b=>getComputedStyle(b).zoom||'1'"))
+        assert zoom >= 0.8 - 1e-3, zoom
         record_property('print_fit_zoom', zoom)
         print(f'print_fit_zoom={zoom:.2f}')
+        dialog.get_by_label('Paper', exact=True).select_option('a3')
+        expect(dialog.get_by_role('status')).to_contain_text('A3 landscape')
+        expect(dialog.get_by_role('status')).not_to_contain_text('Try A3 paper.')
+        a3_zoom = float(preview.locator('.export-body').first.evaluate("b=>getComputedStyle(b).zoom||'1'"))
+        assert a3_zoom >= 0.8 - 1e-3, a3_zoom
         dialog.get_by_role('button', name='Cancel', exact=True).click()
     finally:
         context.close()
@@ -890,25 +938,28 @@ def test_printed_names_are_never_cut_or_ellipsized(browser, live_server, h):
         context.close()
 
 
+@seeded
 def small_clinics(h, clinic='Fictional small clinic'):
     """Five clinics, one morning session a day each with one long-named person: rows short enough for several clinics
     to share a page."""
     services = [h.configure('services', {'name': f'{clinic} {i + 1}', 'starts_on': '2020-01-01'})['record']['id'] for i in range(5)]
-    people = []
-    for i, service in enumerate(services):
-        pid = h.configure('people', {'display_name': LONG_NAMES[i % len(LONG_NAMES)] + f' {i}'})['record']['id']
-        h.command('coordinator', 'membership.create', {'person_id': pid, 'starts_on': '2020-01-01', 'category_id': h.seed['category']})
+    people = [h.configure('people', {'display_name': LONG_NAMES[i % len(LONG_NAMES)] + f' {i}'})['record']['id'] for i in range(5)]
+    h.command('coordinator', 'membership.bulk_create', {'person_ids': people, 'starts_on': '2020-01-01',
+              'category_id': h.seed['category'], 'reason': 'Synthetic membership for print flow test'})
+    for pid, service in zip(people, services, strict=True):
         h.command('credentialer', 'eligibility.create', {'person_id': pid, 'service_id': service, 'starts_on': '2020-01-01'})
-        people.append(pid)
     w = h.workspace(clinic + 's print week', '2026-10-04', '2026-10-11')
+    items = []
     for day in range(4, 11):
+        a, b = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         for c, service in enumerate(services):
-            a, b = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
-            w = h.command('coordinator', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'],
-                'location_id': h.seed['locations'][0], 'service_ids': [service], 'start': a, 'end': b,
-                'participants': [{'person_id': people[c], 'start': a, 'end': b}], 'attributes': {},
-                'override_reason': 'Synthetic assignment for the print flow test'}, revision=w['revision'])['workspace']
-    return h.lifecycle(w, 'validate')['workspace']
+            items.append({'item_kind': 'shift.create', 'target_id': w['id'], 'expected_revision': w['revision'],
+                'payload': {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'],
+                    'location_id': h.seed['locations'][0], 'service_ids': [service], 'start': a, 'end': b,
+                    'participants': [{'person_id': people[c], 'start': a, 'end': b}], 'attributes': {}}})
+    h.command('coordinator', 'bulk.apply', {'items': items, 'reason': 'Synthetic assignment for the print flow test'},
+              hydrate_validation=False)
+    return h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
 
 
 def test_clinics_flow_onto_the_first_page(browser, live_server, h):

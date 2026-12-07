@@ -222,6 +222,17 @@ def test_no_confirmation_budget_means_unknown(clock, wall, deterministic, spent)
     assert len(solver.calls) == 1
 
 
+def test_fair_share_records_a_time_limit_when_the_original_slice_cannot_run_confirmation(clock):
+    solver = ScriptedSolver(clock, [cp_model.INFEASIBLE], deterministic=1)
+    control = SolverControl()
+    control.search_budget = 5
+    control.fairness_plateau = True
+
+    assert control.solve(solver, None, 0) == cp_model.UNKNOWN
+    assert len(solver.calls) == 1
+    assert control.last_search_stop_reason == control.last_search['stop_reason'] == 'time_limit'
+
+
 def test_confirmation_preserves_deadline_and_final_check_reserve(clock):
     solver = ScriptedSolver(clock, [cp_model.INFEASIBLE, cp_model.UNKNOWN])
     control = SolverControl()

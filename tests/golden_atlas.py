@@ -98,9 +98,11 @@ def check_first_place_choices(data, ids, spec):
     tiered_repeat = deepcopy(repeat)
     with_fair_share(tiered_repeat)
     tiered_repeat['generation_options']['allocation_order'] = 'tiered'
-    for draft in candidates(tiered_repeat, staffing_order=True):
-        [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == ranked]
-        assert trainee['supervisor_person_id'] == supervisor
+    for first_round_share in (0, 0.5):
+        tiered_repeat['generation_options']['first_round_fill_time_share'] = first_round_share
+        for draft in candidates(tiered_repeat, staffing_order=True):
+            [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == ranked]
+            assert trainee['supervisor_person_id'] == supervisor
 
     for mixed in (True, False):
         load = deepcopy(repeat)
@@ -147,8 +149,23 @@ def check_first_place_choices(data, ids, spec):
     for draft in candidates(another_duty, staffing_order=True):
         [trainee] = [p for p in shift(draft, second)['participants'] if p['person_id'] == ranked]
         assert trainee['supervisor_person_id'] == other
+
+    chosen_supervisor = deepcopy(another_duty)
+    place(chosen_supervisor, second, [])
+    chosen_supervisor['planning_population'] = {
+        **{duty['id']: list(chosen_supervisor['people']) for duty in chosen_supervisor['shifts']},
+        **(chosen_supervisor.get('planning_population') or {}), second: [other, ranked],
+    }
+    for draft in candidates(chosen_supervisor, staffing_order=True):
+        roster = {p['person_id']: p for p in shift(draft, second)['participants']}
+        assert set(roster) == {other, ranked}
+        assert roster[ranked]['supervisor_person_id'] == other
+
     another_duty['generation_options']['allocation_order'] = 'weighted'
     for draft in candidates(another_duty, ((10, 0),)):
+        assert {p['person_id'] for p in shift(draft, second)['participants']} == {other}
+    chosen_supervisor['generation_options']['allocation_order'] = 'weighted'
+    for draft in candidates(chosen_supervisor, ((10, 0),)):
         assert {p['person_id'] for p in shift(draft, second)['participants']} == {other}
 
 
@@ -580,11 +597,23 @@ def check_rota_adjustment(data, ids, spec):
     split['policies'] = [scoped_adjusted_rule(row, entry) if row['id'] == rule_id else row for row in split['policies']]
     assert not finding(split, cap['code'], outside, None, rule_id)
 
+    uncapped = deepcopy(crowded)
+    uncapped_rule = policy(uncapped, rule_id)
+    for line in uncapped_rule['definition']['rule']['lines']:
+        if 'max' in line['numbers']:
+            line['numbers']['max']['value'] = None
+    assert not finding(uncapped, cap['code'], outside, None, rule_id)
+    new_cap = {**entry, 'person_id': None}
+    uncapped['policies'] = [adjusted_rules(row, [new_cap]) if row['id'] == rule_id else row for row in uncapped['policies']]
+    [new_limit] = finding(uncapped, cap['code'], outside, None, rule_id)
+    assert new_limit['severity'] == 'error' and new_limit['detail']['maximum'] == expected['new_cap']['maximum']
+    assert not finding(uncapped, cap['code'], duty, None, rule_id)
+
     filled = set()
     for seed in expected['seed_robustness']['seeds']:
         candidate = feasible(data, solve(data, seed))
         people = {p['person_id'] for p in shift(candidate, duty)['participants']}
         assert len(people) == tightened['required'] and {ids['p0'], ids['p1']} <= people, people
         filled.add(duty)
-    return {'assertions': {'tightened', 'boundary', 'person_cap', 'seed_robustness'},
+    return {'assertions': {'tightened', 'boundary', 'person_cap', 'new_cap', 'seed_robustness'},
             'bindings': {'cover': len(filled) + len(over)}}

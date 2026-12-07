@@ -131,7 +131,9 @@ def test_mixed_sources_reply_audit_and_idempotency(database, decision):
     reply = decide(h, rows, decision, "admin", key=key)
     assert reply["count"] == 2 and reply["batch_id"] and reply["receipt_id"]
     assert [r["source"] for r in reply["records"]] == ["request", "pattern"]
-    expected_inputs = tuple(v + (decision == "approve") for v in inputs_before)
+    # Table-derived before_flush bumps (input_revision, availability_revision) on every
+    # RequestRecord and AvailabilityPattern write, including reject, so caches stay fresh.
+    expected_inputs = tuple(v + 1 for v in inputs_before)
     assert (reply["input_revision"], reply["availability_revision"]) == expected_inputs == state(h)["inputs"]
     assert reply["counts"]["to_decide"] == h.get("admin", "/api/requests/all")["counts"]["to_decide"]
     for patch in reply["records"]:
@@ -154,6 +156,8 @@ def test_mixed_sources_reply_audit_and_idempotency(database, decision):
         generic = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "request.decide_many")).one()
         assert generic.detail["receipt_id"] == reply["receipt_id"]
         assert generic.detail["batch_id"] == reply["batch_id"] and generic.detail["count"] == 2
+        if decision == "reject":
+            assert list(db.scalars(select(m.Availability).where(m.Availability.request_id.in_([r["id"] for r in rows])))) == []
     before = state(h)
     assert decide(h, rows, decision, "admin", key=key) == reply
     assert state(h) == before
@@ -161,7 +165,7 @@ def test_mixed_sources_reply_audit_and_idempotency(database, decision):
               "reason": "Different content"}, key=key, status=409)
     assert state(h) == before
     undone = h.command("admin", "request.undo", {"batch_id": reply["batch_id"], "reason": "Undo mixed batch"})
-    assert (undone["input_revision"], undone["availability_revision"]) == tuple(v + (decision == "approve") for v in expected_inputs)
+    assert (undone["input_revision"], undone["availability_revision"]) == tuple(v + 1 for v in expected_inputs)
     assert undone["counts"]["to_decide"] == h.get("admin", "/api/requests/all")["counts"]["to_decide"]
     assert [r["source"] for r in undone["records"]] == ["request", "pattern"]
     assert [r["status"] for r in undone["records"]] == ["submitted", "proposed"]

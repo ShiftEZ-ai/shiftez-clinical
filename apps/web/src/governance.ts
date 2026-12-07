@@ -1,9 +1,10 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
-import {byLabel} from './dom.js';  // the one name order of every list of people
+import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
+import {closePicker} from './picker.js';
 import {working} from './loading.js';
-import {dateRange,lastDayIncluded} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,setDateValue} from './date_picker.js';
 import {get,command,instant,sessionChanged} from './api.js';
 import {TERMS} from './terms.js';
 import type {Context} from './forms.js';
@@ -82,7 +83,7 @@ function routeForm(ctx:Context,existing?:Row,copy=false,urgentOn=false){
       form.append(name.wrap,purpose.wrap,dateRange('Dates',start,end),el('section',{class:'form-section'},el('h3',{},'Routine review steps'),el('p',{},'Every draft goes through these steps in order.'),routine.body),urgentEnabled.wrap,urgentWrap,
         note('Urgency never bypasses clinical eligibility, availability, coverage or staff consent. Rota review routes cannot overlap each other. Swap review routes may overlap.','warning'),reason.wrap);
       return async()=>{
-        const payload:ReviewRouteInput={name:name.input.value,purpose:purpose.input.value as 'rota'|'swap',starts_on:start.input.value,ends_on:end.input.value||null,
+        const payload:ReviewRouteInput={name:name.input.value,purpose:purpose.input.value as 'rota'|'swap',starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,
           definition:{schema_version:1,steps:routine.read(),urgent_steps:urgentEnabled.input.checked?urgent.read():null},reason:reason.input.value};
         await command(existing&&!copy?'review_route.update':'review_route.create',payload,existing&&!copy?existing.id:undefined,existing&&!copy?existing.revision:undefined);
         await ctx.refresh();notify('Review route proposal saved. Independent activation is still required.');
@@ -105,7 +106,7 @@ function delegationForm(ctx:Context,routes:Row[],reviewers:Row[]){
       const [routeId,stepKey]=step.input.value.split('|');
       if(!routeId||!stepKey||!delegate.input.value)throw new Error('Choose an active step and another eligible reviewer.');
       const payload:ReviewDelegationInput={route_id:routeId,step_key:stepKey,delegate_id:delegate.input.value,
-        starts_at:await instant(start.input.value),expires_at:await instant(end.input.value),reason:reason.input.value};
+        starts_at:await instant(dateValue(start.input)),expires_at:await instant(dateValue(end.input)),reason:reason.input.value};
       await command('review_delegation.create',payload);notify('Review delegation recorded. No candidate was approved.');await ctx.refresh();
     };
   },'Record delegation');
@@ -278,7 +279,7 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
 }
 
 // Same-day duties show the date once: "QA day shift · 1 Dec 2026 08:00–16:00 · Treatment area".
-function assignmentLabel(ctx:Context,a:Row){const sameDay=formatDate(a.start,zone(ctx))===formatDate(a.end,zone(ctx));return `${a.type} · ${dateTime(ctx,a.start)}–${sameDay?formatTime(a.end,zone(ctx)):dateTime(ctx,a.end)} · ${a.location}${a.segments?.length?' · presence '+a.segments.map((part:Row)=>dateTime(ctx,part.start)+'–'+dateTime(ctx,part.end)).join('; ')+' (gaps remain reserved)':''}`;}
+function assignmentLabel(ctx:Context,a:Row){const z=zone(ctx);return `${a.type} · ${formatDutySpan(a.start,a.end,z)} · ${a.location}${a.segments?.length?' · presence '+a.segments.map((part:Row)=>formatDutySpan(part.start,part.end,z)).join('; ')+' (gaps remain reserved)':''}`;}
 function assignmentCard(ctx:Context,title:string,a:Row|null){
   return el('div',{class:'nested-card'},el('h3',{},title),a?el('div',{},el('strong',{},a.person),el('p',{},assignmentLabel(ctx,a)),
     a.overtime?el('p',{},'Overtime'):null):el('p',{},'No duty has been offered in return yet.'));
@@ -311,16 +312,21 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   const kind=select('Kind of offer',kinds,kinds[0].value);
   const duty=select('Your duty to swap',options.assignments.map(a=>({value:a.assignment_id,label:assignmentLabel(ctx,a)})),
     options.assignments.some(a=>a.assignment_id===chosen)?chosen:'');
-  const recipient=select('Swap with',options.recipients.map(r=>({value:r.id,label:r.display_name||r.id})).sort(byLabel));
+  // Eligible colleagues populate only after the chosen duty is checked, and always open in the shared searchable picker.
+  const recipient=select('Swap with',[]);
+  recipient.input.dataset.picker='';
   // The colleague is always chosen by the person, even when only one is possible (LIVE-51).
   const blank=()=>{if(!recipient.input.querySelector('option[value=""]'))recipient.input.prepend(el('option',{value:'',disabled:true,hidden:true},'Choose…'));recipient.input.value='';};
+  const setRecipients=(rows:Row[])=>{closePicker(recipient.input);
+    const choices=distinct(rows.map(x=>({value:x.id,label:x.display_name||x.id})).sort(byLabel));
+    recipient.input.replaceChildren(...choices.map(c=>el('option',{value:c.value},c.label)));blank();};
   blank();
   // F11 (maintenance): only colleagues who can take the chosen duty are offered; nobody, said plainly.
   // SW-03/SW-25: the same for a give-away or an open offer (it goes to every eligible colleague): when nobody can take the
   // duty, Send is off and says why, so an offer is never sent to nobody.
   // SW3-C-06: the check has its own states, said apart: checking, could not check (Retry), nobody, or (hidden) some.
   // #1360: the server says why, from the same check that found nobody (`no_eligible_recipients_reason`).
-  let why='';
+  let why='',wanted='';
   const nobody=()=>`Nobody eligible can take this duty.${why?' '+why:''} Ask your coordinator instead, or choose another duty.`;
   const whoCan=el('div',{id:'swap-check','aria-live':'polite'});whoCan.hidden=true;
   let eligible:number|null=null,checking=false;
@@ -330,24 +336,28 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   const paintSend=(again=true)=>{const b=sendButton();if(!b){if(again)setTimeout(()=>paintSend(false));return;}  // fields built before the sheet attaches them
    const off=checking||eligible===0;b.disabled=off;b.toggleAttribute('data-held',off);
     if(off)b.setAttribute('aria-describedby','swap-check');else b.removeAttribute('aria-describedby');};
+  const syncRecipient=()=>{const off=kind.input.value!=='exchange'||!duty.input.value||checking||!eligible;
+    recipient.input.disabled=off;if(off)closePicker(recipient.input);};
   const show=(...nodes:Node[])=>{whoCan.hidden=!nodes.length;whoCan.replaceChildren(...nodes);};
+  recipient.input.addEventListener('change',()=>{wanted='';});
   // Who can take it depends on the kind: an exchange (named or open) needs a duty in return, a give-away does not.
   const offerKind=()=>kind.input.value==='give'?'give':'exchange';
-  const eligibleFor=async()=>{const id=duty.input.value,k=offerKind();eligible=null;checking=!!id;
-    show(...(id?[working('Checking who can take this duty…')]:[]));recipient.input.disabled=checking||kind.input.value!=='exchange';paintSend();if(!id)return;
+  const eligibleFor=async()=>{const id=duty.input.value,k=offerKind();wanted=recipient.input.value||wanted;eligible=null;checking=!!id;setRecipients([]);
+    show(...(id?[working('Checking who can take this duty…')]:[]));syncRecipient();paintSend();if(!id){wanted='';return;}
     let r:SwapOptions;
     try{r=await swapChoices({assignment_id:id,kind:k});}
     catch(e){if(sessionChanged(e)||duty.input.value!==id||offerKind()!==k)return;checking=false;
-      show(failedNote('Couldn’t check who can take this duty.',e,()=>void eligibleFor()));recipient.input.disabled=kind.input.value!=='exchange';paintSend();return;}
+      show(failedNote('Couldn’t check who can take this duty.',e,()=>void eligibleFor()));syncRecipient();paintSend();return;}
     if(duty.input.value!==id||offerKind()!==k)return;  // a later choice is being checked
-    const ok=r.recipients.filter(x=>x.eligible!==false),chosen=recipient.input.value;
-    recipient.input.replaceChildren(...ok.map(x=>el('option',{value:x.id},x.display_name||x.id)));blank();
-    // A colleague chosen while the list was read stays chosen when they can take the duty.
-    if(ok.some(x=>x.id===chosen))recipient.input.value=chosen;
-    checking=false;eligible=ok.length;why=r.no_eligible_recipients_reason||'';show(...(ok.length?[]:[note(nobody(),'info')]));recipient.input.disabled=!ok.length||kind.input.value!=='exchange';paintSend();};
+    const ok=r.recipients.filter(x=>x.eligible!==false);
+    setRecipients(ok);
+    // A colleague chosen earlier stays chosen only when they can take this duty too.
+    if(wanted&&ok.some(x=>x.id===wanted))recipient.input.value=wanted;
+    wanted='';
+    checking=false;eligible=ok.length;why=r.no_eligible_recipients_reason||'';show(...(ok.length?[]:[note(nobody(),'info')]));syncRecipient();paintSend();};
   duty.wrap.classList.add('span-2');  // the duty's full label (time and clinic) has the form's width
   // A colleague is named only for an exchange; an open offer or a give-away goes to every eligible colleague.
-  const syncKind=()=>{const named=kind.input.value==='exchange';recipient.wrap.hidden=!named;recipient.input.disabled=!named||checking||eligible===0;
+  const syncKind=()=>{const named=kind.input.value==='exchange';recipient.wrap.hidden=!named;syncRecipient();
     // Only the label's words change: its (optional) cue stays.
     const words=[...reason.wrap.querySelector('label')?.childNodes||[]].find(n=>n.nodeType===Node.TEXT_NODE);if(words)words.textContent=named?'Message to them':'Message to colleagues';
     const tip=reason.wrap.querySelector('.hint');if(tip)tip.textContent=`${named?'Your colleague':'Colleagues'} and the reviewers see it: leave out private medical or personal details.`;
@@ -360,7 +370,7 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   // it starts. The latest allowed is the window or the duty's start.
   const updateExpiry=()=>{const a=options.assignments.find(a=>a.assignment_id===duty.input.value);if(!a)return;const start=Date.parse(a.start)-60000;
     const dayBefore=Math.min(Date.parse(a.start)-86400000,Date.now()+days*86400000);
-    expires.input.value=toLocal(new Date(dayBefore>Date.now()?dayBefore:start).toISOString(),zone(ctx));
+    setDateValue(expires.input,toLocal(new Date(dayBefore>Date.now()?dayBefore:start).toISOString(),zone(ctx)));
     expires.input.max=toLocal(new Date(Math.min(Date.now()+days*86400000,start)).toISOString(),zone(ctx));};
   duty.input.addEventListener('change',updateExpiry);updateExpiry();
   duty.input.addEventListener('change',()=>void eligibleFor());void eligibleFor();
@@ -374,7 +384,7 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
     if(checking)throw new Error('Still checking who can take this duty.');if(eligible===0)throw new Error(nobody());
     const k=kind.input.value;
     await command('swap.offer',{kind:k==='give'?'give':'exchange',publication_id:a.publication_id,assignment_id:a.assignment_id,recipient_person_id:k==='exchange'?recipient.input.value:null,
-      expires_at:await instant(expires.input.value),reason:reason.input.value});await ctx.refresh();
+      expires_at:await instant(dateValue(expires.input)),reason:reason.input.value});await ctx.refresh();
     notify(k==='exchange'?'Offer sent. Your duty stays the same until the swap is completed.':'Offer shown to eligible colleagues. Your duty stays the same until the swap is completed.');};
 }
 
@@ -551,13 +561,13 @@ async function selfApprovalForm(ctx:Context,actions:Action[],days?:number,granta
     // D4: an end date by default (the server's default length from the start, until one is typed; left empty, the
     // server applies the same default); an open-ended permission is the explicit "No end date".
     let typed=false;until.input.addEventListener('input',()=>{typed=true;});
-    const defaultEnd=()=>{if(days&&!typed&&start.input.value)until.input.value=new Date(Date.parse(start.input.value+'T12:00:00Z')+days*86400000).toISOString().slice(0,10);};
+    const defaultEnd=()=>{const s=dateValue(start.input);if(days&&!typed&&s)setDateValue(until.input,new Date(Date.parse(s+'T12:00:00Z')+days*86400000).toISOString().slice(0,10));};
     for(const t of ['input','change'])start.input.addEventListener(t,defaultEnd);defaultEnd();
     const noEnd=check('No end date',false);
     // F-A3: "No end date" empties the end (the dates then read open-ended); unticked, the end it had comes back.
     let kept='';until.input.placeholder='No end date';
-    const syncEnd=()=>{const open=noEnd.input.checked;if(open&&until.input.value){kept=until.input.value;until.input.value='';until.input.dispatchEvent(new Event('change'));}
-      else if(!open&&!until.input.value&&kept){until.input.value=kept;until.input.dispatchEvent(new Event('change'));}until.input.disabled=open;};
+    const syncEnd=()=>{const open=noEnd.input.checked,cur=dateValue(until.input);if(open&&cur){kept=cur;setDateValue(until.input,'');until.input.dispatchEvent(new Event('change'));}
+      else if(!open&&!cur&&kept){setDateValue(until.input,kept);until.input.dispatchEvent(new Event('change'));}until.input.disabled=open;};
     noEnd.input.addEventListener('change',syncEnd);syncEnd();
     // SW3-B-18: only the actions the chosen person or role can do as their own work are offered (a permission for work
     // they can never do would never be used); the server refuses the rest too.
@@ -572,7 +582,7 @@ async function selfApprovalForm(ctx:Context,actions:Action[],days?:number,granta
       const picked=boxes.filter(b=>b.box.input.checked).map(b=>b.key);
       if(!picked.length)throw new Error('Tick at least one action.');
       const open=noEnd.input.checked;
-      const value={actions:picked,starts_on:start.input.value,ends_on:open?null:until.input.value||null,...(open?{no_end_date:true}:{}),reason:reason.input.value,
+      const value={actions:picked,starts_on:dateValue(start.input),ends_on:open?null:dateValue(until.input)||null,...(open?{no_end_date:true}:{}),reason:reason.input.value,
         ...(kind.input.value==='person'?{identity_id:person.input.value}:{role:role.input.value})} as SelfApprovalInput;
       await command('self_approval.grant',value);notify('Permission added.');await ctx.refresh();
     };

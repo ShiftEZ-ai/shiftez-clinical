@@ -45,7 +45,8 @@ def test_operations_help_is_readable_and_keyboard_accessible(browser, live_serve
         details = page.get_by_role('dialog', name='How these are measured', exact=True)
         # A-20: plain wording instead of the API's technical basis and metric version.
         expect(details).to_have_text('Counts are read from the database when the page loads; each queue is read separately, '
-                                     'so they can differ by a few seconds.')
+                                     'so they can differ by a few seconds. Worker slot counts show live job leases in this '
+                                     'department against the shared worker limits.')
         box = details.bounding_box()
         assert box and box['x'] >= 0 and box['x'] + box['width'] <= width
         assert details.evaluate('(node) => node.scrollWidth <= node.clientWidth')

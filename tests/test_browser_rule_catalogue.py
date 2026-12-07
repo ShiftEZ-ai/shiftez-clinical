@@ -144,6 +144,121 @@ def test_the_admin_setting_switches_the_rules_page(browser, live_server, h):
     assert h.get('staff', '/api/me')['department']['display_settings']['rule_catalogue'] is True
 
 
+def test_department_settings_waits_for_branding_before_mounting_rules_switch(browser, live_server, h):
+    """Issue 2580: Name and logo (and its manifest preview) settle before Department settings mounts, so late
+    branding growth never shifts the Rules switch or Session settings button out from under a click."""
+    context, page = sign_in(browser, live_server, 'admin')
+    held_branding, held_manifest = [], []
+    try:
+        navigate(page, 'configuration')
+        shown = page.locator('.config-pane').first.element_handle()
+        page.route('**/api/admin/branding', lambda route: held_branding.append(route))
+        page.route('**/manifest.webmanifest*', lambda route: (
+            held_manifest.append(route) if route.request.resource_type == 'fetch' else route.continue_()))
+        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Department settings', exact=True).click()
+        wait_held(page, held_branding, count=1)
+        page.evaluate(FRAMES)
+        assert page.evaluate('pane => pane.isConnected', shown), 'Department settings mounted before /api/admin/branding settled'
+        assert page.get_by_label('Show the Rules page as the rule catalogue').count() == 0
+
+        held_branding.pop(0).continue_()
+        wait_held(page, held_manifest, count=1)
+        page.evaluate(FRAMES)
+        assert page.evaluate('pane => pane.isConnected', shown), 'Department settings mounted before the app manifest settled'
+        assert page.get_by_label('Show the Rules page as the rule catalogue').count() == 0
+
+        held_manifest.pop(0).continue_()
+        page.wait_for_function('pane => !pane.isConnected', arg=shown)
+        expect(page.locator('.config-pane .section-head h2').first).to_have_text('Department settings')
+        # Both Name and logo and its installed-app preview are already drawn on mount (no late vertical shift).
+        assert page.locator('#main .brand-settings .brand-facts').is_visible()
+        assert page.locator('#main .brand-installed .icon-previews').is_visible()
+
+        page.get_by_label('Show the Rules page as the rule catalogue').click()
+        dialog = page.get_by_role('dialog')
+        dialog.get_by_label('Reason', exact=True).fill('Trial the catalogue')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(page.get_by_text('The Rules page now shows the rule catalogue.')).to_be_visible()
+
+        # A failed branding read still lets Department settings open and the Rules switch work.
+        page.unroute('**/api/admin/branding')
+        page.route('**/api/admin/branding', lambda route: route.fulfill(status=500, json={'error': {'message': 'Branding unavailable'}}))
+        previous = page.locator('.config-pane').first.element_handle()
+        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Department settings', exact=True).click()
+        page.wait_for_function('pane => !pane.isConnected', arg=previous)
+        expect(page.locator('#main .brand-settings [role=alert]')).to_contain_text('Couldn’t load the name and logo')
+        page.get_by_label('Show the Rules page as the rule catalogue').click()
+        dialog = page.get_by_role('dialog')
+        expect(dialog.get_by_label('Reason', exact=True)).to_be_visible()
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        for route in (*held_branding, *held_manifest):
+            try:
+                route.continue_()
+            except Exception:
+                pass
+        context.close()
+    assert h.get('staff', '/api/me')['department']['display_settings']['rule_catalogue'] is True
+
+
+def test_department_settings_handles_manifest_failure_and_navigation_away(browser, live_server, h):
+    """Issue 2580: a failed app manifest never blocks Department settings, and leaving while the manifest is in flight
+    aborts cleanly without leaving the top progress bar stuck or clobbering the active page's unsaved-changes guard."""
+    context, page = sign_in(browser, live_server, 'admin')
+    held_manifest = []
+    try:
+        # 1. A failed manifest read still lets Department settings mount and the Rules switch open its confirmation dialog.
+        page.route('**/manifest.webmanifest*', lambda route: (
+            route.fulfill(status=500, json={'error': {'message': 'Manifest unavailable'}})
+            if route.request.resource_type == 'fetch' else route.continue_()))
+        open_config(page, 'Department settings')
+        expect(page.locator('#main .brand-settings .brand-facts')).to_be_visible()
+        expect(page.locator('#main .brand-installed .icon-previews')).to_have_count(0)
+        page.get_by_label('Show the Rules page as the rule catalogue').click()
+        dialog = page.get_by_role('dialog')
+        expect(dialog.get_by_label('Reason', exact=True)).to_be_visible()
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+
+        # 2. Navigating to another page while the manifest read is in flight aborts the read and clears .top-progress.
+        page.unroute('**/manifest.webmanifest*')
+        page.route('**/manifest.webmanifest*', lambda route: (
+            held_manifest.append(route) if route.request.resource_type == 'fetch' else route.continue_()))
+        navigate(page, 'configuration/setup')
+        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Department settings', exact=True).click()
+        wait_held(page, held_manifest, count=1)
+        with page.expect_event('requestfailed', predicate=lambda r: '/manifest.webmanifest' in r.url and r.resource_type == 'fetch'):
+            navigate(page, 'rules')
+        held_manifest.clear()
+        expect(page.locator('.top-progress.on')).to_have_count(0)
+        expect(page.locator('#main .rule-item, #main .empty-state').first).to_be_visible()
+
+        # 3. Switching to another Configuration section while the manifest read is in flight does not clobber leaveCheck.
+        navigate(page, 'configuration/setup')
+        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Department settings', exact=True).click()
+        wait_held(page, held_manifest, count=1)
+        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Names & codes', exact=True).click()
+        expect(page.locator('.config-pane .section-head h2').first).to_have_text('Names & codes')
+        page.get_by_role('radiogroup', name='Show names as').get_by_text('Short code', exact=True).click()
+        expect(page.get_by_role('region', name='Unsaved changes').get_by_role('button', name='Save defaults', exact=True)).to_be_enabled()
+        pending = held_manifest.pop(0)
+        with page.expect_request_finished(lambda r: r == pending.request):
+            pending.continue_()
+        page.evaluate(FRAMES)
+        expect(page.locator('.top-progress.on')).to_have_count(0)
+        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Setup guide', exact=True).click()
+        leave_dialog = page.get_by_role('dialog')
+        expect(leave_dialog.get_by_role('button', name='Discard changes', exact=True)).to_be_visible()
+        leave_dialog.get_by_role('button', name='Keep editing', exact=True).click()
+    finally:
+        for route in held_manifest:
+            try:
+                route.continue_()
+            except Exception:
+                pass
+        context.close()
+
+
 def test_a_catalogue_proposal_is_withdrawn_from_its_toast(browser, live_server, h):
     """U-13: a proposal's message carries Undo (as a legacy rule's does): it withdraws the proposal."""
     flag(h)
@@ -923,6 +1038,124 @@ def test_a_rule_page_discards_its_unproposed_changes(browser, live_server, h):
         expect(page.locator('.app-footer')).not_to_contain_text('not yet proposed')
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
+def test_discarding_rule_changes_resets_existing_and_new_line_panels(browser, live_server, h, width, scheme):
+    """Discarding kept rule changes closes any open line side panel so neither edited in-force lines nor newly drafted
+    lines retain discarded values or can be re-kept."""
+    flag(h)
+    catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Department default')])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    try:
+        page.emulate_media(color_scheme=scheme)
+        navigate(page, 'rules/duties_per_week')
+        main, topbar, panel = page.locator('#main'), page.locator('.topbar'), page.locator('.rc-line-panel')
+
+        def discard_all():
+            topbar.get_by_role('button', name='Discard changes').click()
+            topbar.get_by_role('button', name='Discard all?').click()
+            expect(topbar.get_by_role('button', name='Propose', exact=True)).to_be_disabled()
+            expect(topbar.get_by_role('button', name='Discard changes')).to_be_hidden()
+
+        def open_existing():
+            row = main.locator('[data-row]').filter(has_text='Department default')
+            if width > 720:
+                row.locator('td[data-col="who"]').click()
+            else:
+                row.click()
+            expect(panel).to_be_visible()
+
+        # 1. Existing line edited -> Keep change -> Discard changes (panel stays open on desktop, sheet closes first on phone).
+        open_existing()
+        expect(panel.get_by_label('Maximum', exact=True)).to_have_value('5')
+        panel.get_by_label('Maximum', exact=True).fill('7')
+        panel.get_by_label('Note', exact=True).fill('Draft cap')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        expect(panel.get_by_label('Maximum', exact=True)).to_have_value('7')
+        if width > 720:
+            expect(topbar.get_by_role('button', name='Propose 1 change', exact=True)).to_be_enabled()
+        else:
+            panel.get_by_role('button', name='Close panel', exact=True).click()
+            expect(panel).to_have_count(0)
+            expect(topbar.get_by_role('button', name='Propose 1 change', exact=True)).to_be_enabled()
+        discard_all()
+        expect(panel).to_have_count(0)
+        expect(page.locator('.app-footer')).not_to_contain_text('not yet proposed')
+        # Reopening shows the in-force values and keeping without edits creates no draft change.
+        open_existing()
+        expect(panel.get_by_label('Maximum', exact=True)).to_have_value('5')
+        expect(panel.get_by_label('Note', exact=True)).to_have_value('Department default')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        expect(panel).to_have_count(0)
+        expect(topbar.get_by_role('button', name='Propose', exact=True)).to_be_disabled()
+        expect(topbar.get_by_role('button', name='Discard changes')).to_be_hidden()
+
+        # 1b. Desktop: an open panel that also holds a further unkept edit closes cleanly on Discard all?.
+        if width > 720:
+            open_existing()
+            panel.get_by_label('Maximum', exact=True).fill('8')
+            panel.get_by_role('button', name='Keep change', exact=True).click()
+            panel.get_by_label('Maximum', exact=True).fill('9')
+            discard_all()
+            expect(panel).to_have_count(0)
+            open_existing()
+            expect(panel.get_by_label('Maximum', exact=True)).to_have_value('5')
+            panel.get_by_role('button', name='Close panel', exact=True).click()
+            expect(panel).to_have_count(0)
+
+        # 2. Newly drafted line -> Keep change -> Discard changes closes cleanly and removes the drafted line.
+        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('combobox', name='Search New line').fill('Continuity clinic')
+        page.get_by_role('option', name=re.compile('^Continuity clinic')).first.click()
+        expect(panel).to_be_visible()
+        panel.get_by_label('Maximum', exact=True).fill('4')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        if width <= 720:
+            panel.get_by_role('button', name='Close panel', exact=True).click()
+            expect(panel).to_have_count(0)
+        expect(main.locator('[data-row]')).to_have_count(2)
+        discard_all()
+        expect(panel).to_have_count(0)
+        expect(main.locator('[data-row]')).to_have_count(1)
+        expect(main).not_to_contain_text('Continuity clinic')
+
+        # 3. Deep-linked existing and newly drafted lines from the Rules list clear their line route on discard.
+        if width > 720:
+            navigate(page, 'rules')
+            main.get_by_role('button', name='Duties per week lines').click()
+            main.get_by_role('button', name='Open line 1 of Duties per week', exact=True).click()
+            expect(page).to_have_url(re.compile(r'#rules/duties_per_week/[0-9a-f-]{36}$'))
+            expect(panel).to_be_visible()
+            panel.get_by_label('Maximum', exact=True).fill('6')
+            panel.get_by_role('button', name='Keep change', exact=True).click()
+            discard_all()
+            expect(panel).to_have_count(0)
+            expect(page).to_have_url(re.compile(r'#rules/duties_per_week$'))
+            open_existing()
+            expect(panel.get_by_label('Maximum', exact=True)).to_have_value('5')
+            panel.get_by_role('button', name='Close panel', exact=True).click()
+
+            navigate(page, 'rules')
+            main.get_by_role('button', name='+ New line in Duties per week', exact=True).click()
+            page.get_by_role('combobox', name='Search New line').fill('Continuity clinic')
+            page.get_by_role('option', name=re.compile('^Continuity clinic')).first.click()
+            expect(page).to_have_url(re.compile(r'#rules/duties_per_week/[0-9a-f-]{36}$'))
+            expect(panel).to_be_visible()
+            panel.get_by_label('Maximum', exact=True).fill('4')
+            panel.get_by_role('button', name='Keep change', exact=True).click()
+            expect(main.locator('[data-row]')).to_have_count(2)
+            discard_all()
+            expect(panel).to_have_count(0)
+            expect(page).to_have_url(re.compile(r'#rules/duties_per_week$'))
+            expect(main).not_to_contain_text('This line is not available')
+            expect(main.locator('[data-row]')).to_have_count(1)
+    finally:
+        context.close()
+    assert not errors
 
 
 def test_a_rules_pack_read_that_fails_offers_retry_and_reads_again(browser, live_server, h):

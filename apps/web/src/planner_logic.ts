@@ -87,15 +87,18 @@ export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filte
 /** A session nobody works: closed by a coordinator (cancelled), or closed because every usual assignee of its recurring
  *  session is away for all of it (`closed`, derived by the server: packages/domain/recurrence.py series_state). */
 export const isClosed=(s:Row)=>!!(s.cancelled||s.closed);
-/** Who is absent from a session (SW3-C-02): leave or rotation findings on it, and the viewer's own leave approved after
- *  publication (cover being arranged). The one answer for every layout, its panel and the CSV drawn from the List.
- *  `findings`: the session's own, or any (others are skipped). */
 export const ABSENCE_CODES=['UNAVAILABLE','EXTERNAL_ROTATION'];
-export const absentFrom=(s:Row,findings:readonly object[],me?:string|null)=>{
-  const out=new Set<string>((findings as Row[]).filter(f=>f.shift_id===s.id&&ABSENCE_CODES.includes(String(f.code))).map(f=>String(f.person_id)));
-  if(s.leave_pending&&me)out.add(me);
-  // G-02: a published session's own flags: approved absence (its live conflicts) and a reported Can't make it.
-  for(const c of (s.double_booking_conflicts||[]) as Row[])if(ABSENCE_CODES.includes(String(c.code)))out.add(String(c.person_id));
+/** Live blocking conflicts belong to the duty. A supplemental leave read can confirm more about the viewer. */
+export const unavailableOnDuty=(s:Row)=>{
+  const people=new Set<string>();
+  for(const c of (s.double_booking_conflicts||[]) as Row[])if(ABSENCE_CODES.includes(String(c.code)))people.add(String(c.person_id));
+  return people;};
+/** Published attendance follows current duty conflicts and reports. A draft also uses its checked findings. */
+export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
+  const out=unavailableOnDuty(s);
+  if(status!=='published'&&!s.context){
+    for(const f of findings as Row[])if(f.shift_id===s.id&&ABSENCE_CODES.includes(String(f.code)))out.add(String(f.person_id));
+  }
   for(const r of (s.absence_reports||[]) as Row[])out.add(String(r.person_id));
   return out;};
 export type AwayPerson={person_id:string;code?:string;codes?:string[];leave?:Pick<WhyLeave,'type'>|null};
@@ -116,3 +119,26 @@ export function closureText(s:Row,name:(id:string)=>string):string{
 /** Whether a session of this duty type needs a clinic: the server's rule (planning.py SERVICE_REQUIRED, a staffed duty),
  *  read from the type's definition (TypeDefinition.purpose, "staffed" when unset, as before a type is chosen). */
 export const needsClinic=(type:Row|null|undefined)=>(type?.definition?.purpose||'staffed')==='staffed';
+
+export type StaffingSlot={required:number;available:number;open?:number};
+export type StaffingTally={have:number;need:number;filled:number;open:number;short:boolean;over:boolean;pct:number};
+/** Totals staffing across sessions: `have` is the uncapped count of assigned/available people (so 7 on a session
+ *  needing 2 reads 7/2), while `filled` and `open` keep per-session shortfalls intact so an overfilled session never
+ *  hides an underfilled one on the same day. `pct` is clamped to [0, 100] so progress bars never overflow. */
+export function staffingTally(items:readonly (StaffingSlot|undefined)[],sessions=items.length):StaffingTally{
+  let have=0,need=0,filled=0,open=0;
+  for(const c of items){
+    if(!c)continue;
+    const req=Math.max(0,Number.isFinite(c.required)?c.required:0);
+    const avail=Math.max(0,Number.isFinite(c.available)?c.available:0);
+    const itemOpen=c.open!=null?Math.max(0,c.open,req-avail):Math.max(0,req-avail);
+    have+=avail;need+=req;open+=itemOpen;
+    filled+=Math.max(0,Math.min(req,avail,req-itemOpen));
+  }
+  const short=open>0||filled<need,over=need>0&&have>need;
+  const pct=need?Math.min(100,Math.max(0,Math.round(filled/need*100))):sessions?100:0;
+  return {have,need,filled,open,short,over,pct};
+}
+/** Plain staffing description shared by day headers, counts cells, Coverage and live updates. */
+export const staffingWords=(t:Pick<StaffingTally,'have'|'need'|'open'|'short'|'over'>,sep=' · ')=>
+  `${t.have} of ${t.need} places filled${t.short&&t.over?`${sep}${t.open} ${t.open===1?'open place':'open places'}`:!t.short&&t.over?`${sep}overfilled`:''}`;

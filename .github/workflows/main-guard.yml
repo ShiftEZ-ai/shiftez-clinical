@@ -17,6 +17,8 @@ jobs:
     name: Main fast checks
     if: vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
     runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:8e82a30dbe8f5a95f6f35731ddc1cccbf7facc15321e977718601f979cbbe497
     timeout-minutes: 10
     steps:
     - name: Require GitHub-hosted execution
@@ -33,47 +35,8 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
-    - name: Check out the policy lock used by the CI cache
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: refs/heads/${{ github.event.repository.default_branch }}
-        path: .trusted-controls
-        sparse-checkout: requirements/policy.lock
-        sparse-checkout-cone-mode: false
-        fetch-depth: 1
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-      id: dependency-cache
-      with:
-        path: |-
-          ${{ runner.temp }}/public-ci-wheels
-          ${{ runner.temp }}/public-ci-npm/_cacache
-          ${{ runner.temp }}/runtime-archives
-
-          ${{ runner.temp }}/public-ci-playwright
-        key: public-ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}
-    - name: Install the committed runtime pins
-      run: |
-        python3 .github/scripts/hosted_ci.py runtime --tool python
-        python3 .github/scripts/hosted_ci.py runtime --tool node
-    - name: Install hash-locked dependencies
-      env:
-        CACHE_HIT: ${{ steps.dependency-cache.outputs.cache-hit }}
-        PIP_DISABLE_PIP_VERSION_CHECK: '1'
-        npm_config_prefer_offline: 'true'
-        npm_config_cache: ${{ runner.temp }}/public-ci-npm
-      run: |
-        python3 -m venv "$RUNNER_TEMP/public-ci-venv"
-        if [ "$CACHE_HIT" = true ]; then
-          export PIP_NO_INDEX=1 PIP_FIND_LINKS="$RUNNER_TEMP/public-ci-wheels"
-        fi
-        "$RUNNER_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: \
-          -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock \
-          -r requirements/hosted-lint.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock"
-        printf '%s\n' "$RUNNER_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
-        npm ci --ignore-scripts
+    - name: Link preinstalled Node modules
+      run: ln -sfn /opt/ci/node_modules node_modules
     - name: Check workflow privacy
       run: python -I .github/scripts/workflow_privacy.py .github/workflows
     - name: Lint
@@ -81,7 +44,7 @@ jobs:
         python -m ruff check --select F821,F822,F823 --output-format=concise .
         python scripts/check_web_permission_literals.py
     - name: Typecheck
-      run: npm run typecheck
+      run: node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json
     - name: Generated contracts
       run: python scripts/generate_contracts.py --check
     - name: Require exactly one migration head
@@ -99,11 +62,45 @@ jobs:
       run: python scripts/build_web.py && python scripts/compiled_client.py stamp
     - name: Run fast integration and hard-limit tests
       env:
-        TMPDIR: /dev/shm
         ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
       run: |
         python -m pytest -q -p no:cacheprovider -n 4 --dist=worksteal --max-worker-restart=0 --runxfail \
           -m 'not (browser or postgres or cpu_budget or wall_benchmark)' \
-          tests/test_about.py tests/test_api_startup.py tests/test_data_safety.py tests/test_domain.py \
-          tests/test_legacy_prefix_guard.py tests/test_mandatory_safety_rules.py tests/test_migration_ids.py \
-          tests/test_organisation_isolation.py tests/test_readme_empty.py
+          tests/test_about.py tests/test_api_startup.py tests/test_domain.py \
+          tests/test_legacy_prefix_guard.py tests/test_migration_ids.py tests/test_readme_empty.py
+  split:
+    name: Main hard-limit tests (${{ matrix.part }}/2)
+    if: vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:8e82a30dbe8f5a95f6f35731ddc1cccbf7facc15321e977718601f979cbbe497
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - name: Check out the main candidate
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.event_name == 'push' && github.sha || 'refs/heads/main' }}
+        path: candidate
+        fetch-depth: 1
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Link preinstalled Node modules
+      run: ln -sfn /opt/ci/node_modules node_modules
+    - name: Run this part of the hard-limit tests
+      env:
+        ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
+        PART: ${{ matrix.part }}
+      run: |
+        PYTHONPATH="$PWD/.github/scripts" python -m pytest -q -p no:cacheprovider -n 4 --dist=worksteal --max-worker-restart=0 --runxfail \
+          -m 'not (browser or postgres or cpu_budget or wall_benchmark)' -p main_guard --main-guard-part "$PART" \
+          tests/test_data_safety.py tests/test_mandatory_safety_rules.py tests/test_organisation_isolation.py

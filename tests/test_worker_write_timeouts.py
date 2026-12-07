@@ -13,6 +13,37 @@ from apps.api.db import DatabaseWriteTimeout, transaction
 from apps.worker import main as worker
 
 
+def _cgroup_tree(tmp_path, monkeypatch, quotas, proc_cgroup='0::/\n'):
+    """Point CPU detection at a fake cgroup v2 mount; quotas maps a relative cgroup path to cpu.max content."""
+    root = tmp_path / 'cgroup'
+    root.mkdir()
+    for relative, content in quotas.items():
+        directory = root.joinpath(*[part for part in relative.split('/') if part])
+        directory.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, OSError):
+            (directory / 'cpu.max').mkdir()  # reading a directory raises an OSError, like an unreadable file
+        else:
+            (directory / 'cpu.max').write_text(content, encoding='ascii')
+    proc = tmp_path / 'proc-self-cgroup'
+    if proc_cgroup is not None:
+        proc.write_text(proc_cgroup, encoding='utf-8')
+    monkeypatch.setattr(worker, '_CGROUP_ROOT', root)
+    monkeypatch.setattr(worker, '_PROC_SELF_CGROUP', proc)
+    return root
+
+
+def _process_cpus(monkeypatch, process_cpus, affinity_cpus=None):
+    def affinity(pid):
+        assert process_cpus is None and pid == 0
+        if affinity_cpus is None:
+            raise OSError()
+        return set(range(affinity_cpus))
+
+    monkeypatch.delenv('ROTA_SOLVER_WORKERS', raising=False)
+    monkeypatch.setattr(worker.os, 'process_cpu_count', lambda: process_cpus, raising=False)
+    monkeypatch.setattr(worker.os, 'sched_getaffinity', affinity, raising=False)
+
+
 @pytest.mark.parametrize(('process_cpus', 'affinity_cpus', 'cpu_max', 'expected'), [
     (None, 4, FileNotFoundError(), 4),
     (8, None, '250000 100000\n', 2),
@@ -24,28 +55,106 @@ from apps.worker import main as worker
     (4, None, '100000 0', 4),
     (None, None, FileNotFoundError(), 1),
 ])
-def test_default_solver_workers_respect_process_cpu_limits(monkeypatch, process_cpus, affinity_cpus, cpu_max, expected):
-    def affinity(pid):
-        assert process_cpus is None and pid == 0
-        if affinity_cpus is None:
-            raise OSError()
-        return set(range(affinity_cpus))
-
-    def quota_file(path):
-        assert path == '/sys/fs/cgroup/cpu.max'
-
-        def read_text(*, encoding):
-            if isinstance(cpu_max, OSError):
-                raise cpu_max
-            return cpu_max
-
-        return SimpleNamespace(read_text=read_text)
-
-    monkeypatch.delenv('ROTA_SOLVER_WORKERS', raising=False)
-    monkeypatch.setattr(worker.os, 'process_cpu_count', lambda: process_cpus, raising=False)
-    monkeypatch.setattr(worker.os, 'sched_getaffinity', affinity, raising=False)
-    monkeypatch.setattr(worker, 'Path', quota_file)
+def test_default_solver_workers_respect_process_cpu_limits(tmp_path, monkeypatch, process_cpus, affinity_cpus, cpu_max, expected):
+    quotas = {} if isinstance(cpu_max, FileNotFoundError) else {'/': cpu_max}
+    _cgroup_tree(tmp_path, monkeypatch, quotas)
+    _process_cpus(monkeypatch, process_cpus, affinity_cpus)
     assert worker._solver_worker_count() == expected
+
+
+LEAF = '/user.slice/app.slice/worker.scope'
+
+
+@pytest.mark.parametrize(('quotas', 'expected'), [
+    # Root has no cpu.max (the usual nested-slice case) and the leaf sets the quota.
+    ({LEAF: '200000 100000\n'}, 2),
+    # A max root does not hide a finite leaf.
+    ({'/': 'max 100000\n', LEAF: '300000 100000\n'}, 3),
+    # A finite parent caps a max leaf.
+    ({'/user.slice/app.slice': '200000 100000\n', LEAF: 'max 100000\n'}, 2),
+    # The stricter parent wins over a looser child.
+    ({'/user.slice': '100000 100000\n', LEAF: '400000 100000\n'}, 1),
+    # The stricter child wins over a looser parent.
+    ({'/user.slice': '600000 100000\n', LEAF: '300000 100000\n'}, 3),
+    # Several levels with different periods: the tightest whole-CPU cap binds.
+    ({'/': '700000 100000\n', '/user.slice': '500000 50000\n',
+      '/user.slice/app.slice': '1200000 200000\n', LEAF: '450000 100000\n'}, 4),
+    # A sub-one-CPU ancestor still leaves one worker.
+    ({'/user.slice': '50000 100000\n', LEAF: 'max 100000\n'}, 1),
+    # Unreadable and malformed levels are skipped, not fatal.
+    ({'/user.slice': PermissionError(), '/user.slice/app.slice': 'garbage',
+      LEAF: '-1 100000\n', '/': '300000 100000\n'}, 3),
+    ({'/user.slice': '0 100000\n', LEAF: '100000 -5\n', '/': '1.5 1\n'}, 6),
+    # No limit anywhere leaves the process CPU count.
+    ({}, 6),
+])
+def test_solver_workers_apply_strictest_cgroup_v2_ancestor_quota(tmp_path, monkeypatch, quotas, expected):
+    _cgroup_tree(tmp_path, monkeypatch, quotas, proc_cgroup=f'1:name=systemd:/ignored\n0::{LEAF}\n')
+    _process_cpus(monkeypatch, 6)
+    assert worker._solver_worker_count() == expected
+
+
+@pytest.mark.parametrize(('process_cpus', 'affinity_cpus', 'expected'), [
+    (2, None, 2),     # process CPU count tighter than the quota
+    (8, None, 3),     # quota tighter than the process CPU count
+    (None, 2, 2),     # affinity fallback tighter than the quota
+    (None, 7, 3),     # quota tighter than the affinity fallback
+    (None, None, 1),  # no CPU detection at all still runs one worker
+])
+def test_nested_cgroup_quota_combines_with_affinity(tmp_path, monkeypatch, process_cpus, affinity_cpus, expected):
+    _cgroup_tree(tmp_path, monkeypatch, {'/user.slice': '300000 100000\n'}, proc_cgroup=f'0::{LEAF}\n')
+    _process_cpus(monkeypatch, process_cpus, affinity_cpus)
+    assert worker._solver_worker_count() == expected
+
+
+@pytest.mark.parametrize('proc_cgroup', [
+    None,                                    # /proc/self/cgroup missing
+    '',                                      # empty
+    '12:cpu,cpuacct:/user.slice/app.slice\n',  # cgroup v1 only: no unified entry
+    '0::/\n',                                # process sits at the cgroup root
+    '0:cpu:/user.slice\n',                    # malformed unified entry naming controllers
+])
+def test_root_cpu_max_still_applies_without_a_usable_unified_entry(tmp_path, monkeypatch, proc_cgroup):
+    _cgroup_tree(tmp_path, monkeypatch, {'/': '200000 100000\n', '/user.slice': '100000 100000\n'},
+                 proc_cgroup=proc_cgroup)
+    _process_cpus(monkeypatch, 8)
+    assert worker._solver_worker_count() == 2
+
+
+def test_unreadable_proc_self_cgroup_falls_back_to_root_quota(tmp_path, monkeypatch):
+    _cgroup_tree(tmp_path, monkeypatch, {'/': '300000 100000\n'}, proc_cgroup=None)
+    (tmp_path / 'proc-self-cgroup').mkdir()
+    _process_cpus(monkeypatch, 8)
+    assert worker._solver_worker_count() == 3
+
+
+@pytest.mark.parametrize('relative', [
+    '/../../outside',
+    '/user.slice/../../outside',
+    '/..',
+])
+def test_cgroup_path_never_escapes_the_cgroup_root(tmp_path, monkeypatch, relative):
+    base = tmp_path / 'outer' / 'inner'
+    base.mkdir(parents=True)
+    root = _cgroup_tree(base, monkeypatch, {'/': 'max 100000\n', '/user.slice': 'max 100000\n'},
+                        proc_cgroup=f'0::{relative}\n')
+    # A strict quota beside and above the fake mount must never be read.
+    for escaped in (base, base / 'outside', base.parent, base.parent / 'outside'):
+        escaped.mkdir(exist_ok=True)
+        (escaped / 'cpu.max').write_text('100000 100000\n', encoding='ascii')
+    assert root.parent == base
+    _process_cpus(monkeypatch, 5)
+    assert worker._solver_worker_count() == 5
+
+
+def test_cgroup_limit_helper_accepts_explicit_paths(tmp_path):
+    root = tmp_path / 'mount'
+    (root / 'a' / 'b').mkdir(parents=True)
+    (root / 'a' / 'cpu.max').write_text('250000 100000\n', encoding='ascii')
+    proc = tmp_path / 'cgroup'
+    proc.write_text('0::/a/b\n', encoding='utf-8')
+    assert worker._cgroup_cpu_limit(cgroup_root=root, proc_cgroup=proc) == 2
+    assert worker._cgroup_cpu_limit(cgroup_root=root, proc_cgroup=tmp_path / 'missing') is None
 
 
 @pytest.mark.parametrize('configured', [0, 1, 4, 8, 9])

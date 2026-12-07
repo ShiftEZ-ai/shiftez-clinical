@@ -1,6 +1,6 @@
 import {el,icon,button,desktopNotice,withIcon,armed,field,area,select,check,multiPick,popover,menuItem,empty,note,notify,announce,plural,formatDate,departmentDateTime,footerStatus,phoneQuery,labelOf,departmentToday,type Choice} from './dom.js';
 import type {Catalogues} from './types.js';
-import {lastDayIncluded} from './date_picker.js';
+import {dateValue,lastDayIncluded} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
 import {dataTable,useSheetLayout,tableAsOf,tableAsOfReady,type Column} from './table_view.js';
 import {type Context} from './forms.js';
@@ -355,7 +355,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       if(seed!==undefined)x.input.value=seed;}
     else{const x=field(label,f.kind==='number'?'number':f.kind==='date'?'date':'text',isBlank(v)?'':String(v),{...(f.maxLength?{maxlength:f.maxLength}:{}),...(f.required?{required:true}:{})});
       if(f.lastDay)lastDayIncluded(x.input);
-      wrap=x.wrap;focus=x.input;read=()=>{const t=x.input.value;return t===''?null:f.kind==='number'?Number(t):t;};
+      wrap=x.wrap;focus=x.input;read=()=>{const t=dateValue(x.input);return t===''?null:f.kind==='number'?Number(t):t;};
       if(seed!==undefined&&f.kind!=='date')x.input.value=seed;}
     wrap.querySelector('label')?.classList.add('sr-only');
     const at={...cur};

@@ -281,6 +281,33 @@ class TwoObservationGateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not on the target branch"):
                 policy.pr_test_base(payload(event_base), candidate)
 
+    def test_default_branch_full_suites_use_first_attempt_verdicts(self):
+        import working_policy as policy
+
+        event_path = self.folder / "replica-event.json"
+        event_path.write_text(json.dumps({"repository": {
+            "id": policy.REPOSITORY,
+            "full_name": "ShiftEZ-ai/shiftez-clinical",
+            "default_branch": "main",
+        }}), encoding="utf-8")
+        cases = (
+            ("schedule", "main", False, [1]),
+            ("workflow_dispatch", "main", False, [1]),
+            ("push", "release/v0.1.1", False, [1, 2]),
+            ("workflow_dispatch", "release/v0.1.1", False, [1, 2]),
+            ("schedule", "main", True, [1, 2]),
+            ("workflow_dispatch", "main", True, [1, 2]),
+        )
+        for event, branch, bootstrap, replicas in cases:
+            with self.subTest(event=event, branch=branch, bootstrap=bootstrap), \
+                 patch.dict(os.environ, {"GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/" + branch,
+                                         "GITHUB_EVENT_PATH": str(event_path)}), \
+                 patch.object(maker, "at_revision", return_value=None if bootstrap else self.current):
+                context = maker.context("b" * 40)
+                self.assertEqual(context["bootstrap"], bootstrap)
+                self.assertEqual(context["replicas"], replicas)
+                self.assertEqual(maker.first_attempt_gate(context), replicas == [1])
+
     def test_plan_and_reader_use_event_replica_counts(self):
         import trusted_ci
         from tests import test_cpu_budget
@@ -401,7 +428,9 @@ class TwoObservationGateTests(unittest.TestCase):
             events += [(event, owned, [], "dev", False, False)
                        for event in ("workflow_dispatch", "push", "schedule")]
             events = [(*case, "dev") for case in events]
-            events += [("push", owned, [], "main", False, False, "main"),
+            events += [("schedule", owned, [], "main", False, False, "main"),
+                       ("workflow_dispatch", owned, [], "main", False, False, "main"),
+                       ("push", owned, [], "main", False, False, "main"),
                        ("push", owned, [], "main", False, False, "dev")]
             # After the rename the default branch main selects, and a dev target runs in full.
             events += [("pull_request", owned, [], "main", False, True, "main"),
@@ -417,6 +446,7 @@ class TwoObservationGateTests(unittest.TestCase):
                        ("pull_request", linked_doc, [], "release/v1.2.3", False, True, "main"),
                        ("pull_request", owned, ["full-ci"], "release/v1.2.3", False, False, "main"),
                        ("merge_group", owned, [], "release/v1.2.3", False, False, "main"),
+                       ("workflow_dispatch", owned, [], "release/v1.2.3", False, False, "main"),
                        ("push", owned, [], "release/v1.2.3", False, False, "main")]
             events.append(("pull_request", owned, [], "dev", False, False, "dev"))
             for index, (event, path, labels, branch, deleted, partial, default) in enumerate(events):
@@ -488,7 +518,8 @@ class TwoObservationGateTests(unittest.TestCase):
                      patch.object(trusted_ci.policy, "control_inventory", side_effect=control_inventory), \
                      patch.object(trusted_ci.hosted, "load_durations", return_value=durations), \
                      patch.object(trusted_ci.canaries, "sha", return_value="b" * 64):
-                    single = event in ("pull_request", "merge_group") or (event == "push" and branch == default)
+                    single = (event in ("pull_request", "merge_group")
+                              or (event in ("push", "schedule", "workflow_dispatch") and branch == default))
                     replicas = [1] if single else [1, 2]
                     self.assertEqual(maker.context(base)["replicas"], replicas)
                     at_revision.reset_mock()
@@ -561,7 +592,7 @@ class TwoObservationGateTests(unittest.TestCase):
         binding, = (step for step in verdict_steps if step.get("env", {}).get("TRUSTED_SHA") == planned_sha)
         reader = next(step for step in verdict_steps if "trusted_verdict.py --plan" in step.get("run", ""))
         self.assertEqual(binding["working-directory"], ".trusted-verdict")
-        self.assertEqual(reader["if"], binding["if"] + " && needs.checks.outputs.queue_run == ''")
+        self.assertEqual(reader["if"], binding["if"])
         self.assertLess(verdict_steps.index(binding), verdict_steps.index(reader))
         event = self.folder / "schedule.json"
         event.write_text("{}")

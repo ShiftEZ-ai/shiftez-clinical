@@ -6,7 +6,7 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from uuid import uuid4
-from apps.api import models as m
+from apps.api import live, models as m
 from apps.api.auth import digest, require_role
 from apps.api.errors import require, unique_violation
 from apps.api.serialization import record, job_record, job_progress_record, json_value, generation_defaults_record
@@ -16,7 +16,8 @@ from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, 
                                 publication_score_baseline, snapshot_hash, workspace_content)
 from .common import scoped, expected
 from .planning import draft, changed, chunks, assignment_source
-from .generation_resume import (clear_generation_resume, generation_created_at, resume_current, resume_expired,
+from .generation_resume import (clear_clash_candidate_evidence, clear_generation_resume,
+                                generation_created_at, resume_current, resume_expired,
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
                                 generation_resume_days, generation_admitted, generation_search_receipt,
                                 requeue_conflicted_generation)
@@ -461,7 +462,7 @@ def queue_fill_options(db, actor, value):
     """Queue bounded candidate validation; the HTTP request never evaluates candidate rows."""
     from . import staffing
     value = s.FillOptionsInput.model_validate(value)
-    workspace, source = staffing.fill_options_job_scope(db, actor, value)
+    workspace, source = staffing.fill_options_job_scope(db, actor, value, reuse_projection=True)
     request, key = _fill_options_request_key(workspace, source, value)
     pending = db.scalars(select(m.Job).where(
         m.Job.department_id == actor.department_id, m.Job.workspace_id == workspace.id,
@@ -477,6 +478,7 @@ def queue_fill_options(db, actor, value):
                 input_fingerprint=source, input_snapshot=snapshot)
     db.add(job)
     db.flush()
+    live.signal(db, job.department_id, scope='jobs', id=job.id)
     return _attach_fill_options_consumer(db, actor, job, source, key, joined=False)
 
 
@@ -506,7 +508,7 @@ def attach_fill_options(db, actor, command):
     require_role(actor, 'coordinator')
     payload = command.payload.get('request') or command.payload.get('fill_options') or command.payload
     value = s.FillOptionsInput.model_validate(payload)
-    workspace, source = staffing.fill_options_job_scope(db, actor, value)
+    workspace, source = staffing.fill_options_job_scope(db, actor, value, reuse_projection=True)
     _, key = _fill_options_request_key(workspace, source, value)
     job_id = command.target_id or command.payload.get('job_id')
     if job_id:
@@ -746,6 +748,7 @@ def cancel_job(db, actor, command):
                                            completed_before_cancel=completed_before_cancel):
             clear_generation_resume(db, job_id=job.id)
         retain_terminal_generation_manifest(job)
+        clear_clash_candidate_evidence(db, job)
     if job.kind == "swap_audience":
         from .swaps import store_audience
         store_audience(db, job.input_snapshot, None, "CANCELLED")

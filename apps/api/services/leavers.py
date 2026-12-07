@@ -19,6 +19,8 @@ from apps.api.errors import require
 from apps.api.identity_store import store_for
 from apps.api.serialization import record
 from .accounts import lock_link_account, written
+from .audit_log import (AMBIGUOUS_DECISION_REASON, project_shared_decision, shared_decision_narratives,
+                        shared_overtime_fact, withdrawal_wording)
 from .access import keep_developer, keep_installation_admin
 from .agent_grants import lock_agent_identity, revoke_grants
 from .common import bump_inputs, expected, materialise_defaults
@@ -67,6 +69,18 @@ def _scrub_availability_history(db, person_id, availability_ids):
     return count
 
 
+def _scrub_request_withdrawal(row):
+    wording = withdrawal_wording(row.kind)
+    if row.status != 'withdrawn' or not row.decision_reason or row.decision_reason == wording:
+        return False
+    approval = (row.details or {}).get('withdrawn_approval')
+    if approval is not None and 'decision_reason' not in approval:
+        # Older approved-leave withdrawals kept the prior approval reason in this column for Undo.
+        row.details = {**row.details, 'withdrawn_approval': {**approval, 'decision_reason': row.decision_reason}}
+    row.decision_reason = wording
+    return True
+
+
 def anonymise(db, actor, command, settings):
     require_role(actor, "admin")
     s.Decision.model_validate(command.payload)  # the reason goes to the audit log
@@ -96,19 +110,45 @@ def anonymise(db, actor, command, settings):
     erased[person.id] = record(person)
     scrubbed = {}
     availability_ids = set()
+    shared = shared_decision_narratives(db, erased_subject=person.id)
     for model, fields in ((m.Availability, {"private_reason": ""}),
                           (m.RequestRecord, {"private_reason": "", "private_undo_note": None}),
                           (m.AvailabilityPattern, {"note": ""}), (m.StaffWish, {"note": ""})):
         rows = _person_rows(db, model, person.id)
+        if model is m.RequestRecord and shared:
+            copied = _current_rows(db, model, select(model).where(model.id.in_(shared)).options(
+                undefer(m.RequestRecord.private_undo_note)), lambda row: row.id in shared)
+            rows = list(dict.fromkeys([*rows, *copied]))
         if model is m.Availability:
             availability_ids = {row.id for row in rows}
-        changed = [row for row in rows if any(getattr(row, field) for field in fields)]
-        for row in changed:
-            for field, empty in fields.items():
-                setattr(row, field, empty)
-        erased.update((row.id, record(row, exclude=("private_reason",))) for row in rows)
+        changed = []
+        for row in rows:
+            own = row.person_id == person.id
+            withdrawal = model is m.RequestRecord and own and _scrub_request_withdrawal(row)
+            if model is m.RequestRecord and (own or row.id in shared):
+                proof = shared.get(row.id)
+                fields_before = {key: getattr(row, key) for key in ('decision_reason', 'details', 'overtime')}
+                projected = project_shared_decision(fields_before, proof, status=row.status, revision=row.revision,
+                                                    source={'kind': row.kind})
+                for key in fields_before:
+                    if projected[key] != fields_before[key]:
+                        setattr(row, key, projected[key])
+                        withdrawal = True
+            if withdrawal or (own and any(getattr(row, field) for field in fields)):
+                changed.append(row)
+                if own:
+                    for field, empty in fields.items():
+                        setattr(row, field, empty)
+        erased.update((row.id, record(row, exclude=("private_reason",))) for row in rows
+                      if row.person_id == person.id or row in changed)
         scrubbed[model.__tablename__] = len(changed)
         affected += len(changed)
+    fact = m.SchedulingFact
+    offers = list(db.scalars(select(fact).where(shared_overtime_fact(db, fact, erased_subject=person.id))))
+    for offer in offers:
+        offer.reason = AMBIGUOUS_DECISION_REASON
+    scrubbed["scheduling_facts"] = len(offers)
+    affected += len(offers)
     scrubbed["availability_history"] = _scrub_availability_history(db, person.id, availability_ids)
     from .bulk_staged import scrub_for_person
     scrubbed["bulk_staged"] = scrub_for_person(db, person.id)

@@ -49,16 +49,18 @@ def promote(tmp_path):
     }
 
     def run(*, event="push", branch="main", ci_commit=COMMIT, verdict="success", reused="skipped",
-            analyses=None, alerts=None, default_branch_analyses=None):
+            analyses=None, alerts=None, default_branch_analyses=None, steps=None):
         encoded_ref = {"main": "refs%2Fheads%2Fmain", "release/v1.2.3": "refs%2Fheads%2Frelease%2Fv1.2.3"}[branch]
         ci = {"id": 51, "event": event, "run_attempt": 3, "head_sha": ci_commit, "head_branch": branch,
               "head_repository": {"full_name": repository}, "created_at": "2026-01-01T00:00:00Z",
               "status": "completed", "conclusion": "success"}
+        if steps is None:
+            steps = [
+                {"name": TRUSTED_VERDICT, "conclusion": verdict},
+                {"name": REUSED_REPORTS, "conclusion": reused},
+            ]
         gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": COMMIT,
-                "status": "completed", "conclusion": "success", "steps": [
-                    {"name": TRUSTED_VERDICT, "conclusion": verdict},
-                    {"name": REUSED_REPORTS, "conclusion": reused},
-                ]}
+                "status": "completed", "conclusion": "success", "steps": steps}
         responses = {
             f"git/ref/tags/{tag}": {"object": {"type": "commit", "sha": COMMIT}},
             f"actions/workflows/ci.yml/runs?head_sha={COMMIT}&per_page=100": [{"workflow_runs": [ci]}],
@@ -116,6 +118,19 @@ def test_scheduled_full_suite_at_exact_commit_qualifies(promote):
         "job_id": 61, "run_id": 51, "run_attempt": 3,
         "code_scanning": {"ref": "refs/heads/main", "analyses": 1, "open_high_or_critical": 0},
     }
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
+def test_scheduled_full_suite_without_retired_reuse_step_qualifies(promote, event):
+    record = promote(event=event, steps=[{"name": TRUSTED_VERDICT, "conclusion": "success"}])
+    assert record["commit"] == COMMIT
+
+
+@pytest.mark.parametrize("steps", [[], [{"name": TRUSTED_VERDICT, "conclusion": "failure"}]],
+                         ids=["missing-verdict", "failed-verdict"])
+def test_scheduled_full_suite_without_retired_reuse_step_requires_trusted_verdict(promote, steps):
+    with pytest.raises(SystemExit, match="needs a full-suite CI run at the exact tag commit"):
+        promote(event="schedule", steps=steps)
 
 
 def test_scheduled_full_suite_on_another_commit_cannot_qualify(promote):

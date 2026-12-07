@@ -8,6 +8,7 @@ import json
 
 from pydantic import ValidationError
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, PolicyDefinition, GenerationOptions, GENERATION_SCOPE_CAPABILITY
+from .duty_runs import CODES as DUTY_RUN_CODES
 from .rule_serialization import stored_definition
 
 # Bump when translation semantics change; receipts and proposals bind this version.
@@ -26,7 +27,8 @@ from .rule_serialization import stored_definition
 # 50: combine baseline safety with mandatory supervision spread on selected attendance and named pairs.
 # 51: bind distinct scoped cover, time for safe subsets, and lead priority objectives.
 # 53: bind cover citations, saved lead floors and diagnostic lead qualification to prepared results.
-COMPILER_VERSION = 'cp-sat-53'
+# 54: reserve fixed fill credits and keep tiered trainee places neutral to cover surplus.
+COMPILER_VERSION = 'cp-sat-54'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 
@@ -41,7 +43,7 @@ def session_span_days(shifts):
 SUPPORTED_RULES = frozenset({
     'team_lead_requirement', 'restriction', 'min_rest', 'minimum_cover', 'maximum_participants',
     'supervision_limit', 'spread_evenly', 'max_hours', 'max_duties', 'block_quota',
-    'forbidden_transition', 'max_consecutive_days', 'travel_buffer',
+    'forbidden_transition', 'max_consecutive_days', 'travel_buffer', *DUTY_RUN_CODES,
     'max_consecutive_weekends', 'allocation_overtime', 'allocation_preference', 'balance_goal',
     'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart',
     'catalogue',  # its lines are the kinds above (packages/domain/rule_lines.py), each checked here

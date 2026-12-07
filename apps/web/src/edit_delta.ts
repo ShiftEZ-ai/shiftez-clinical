@@ -1,5 +1,5 @@
 import type {Row,WorkspaceData} from './types.js';
-import {SCHEDULE_DETAIL_FIELDS,type LiveChange,type ScheduleParticipant,type ScheduleSession} from './generated.js';
+import {SCHEDULE_DETAIL_FIELDS,type LiveChange,type LiveScope,type ScheduleParticipant,type ScheduleSession} from './generated.js';
 
 function withoutDetail(row:Row,fields:readonly string[]):Row{
   const kept={...row};
@@ -31,6 +31,47 @@ export function withoutOwnCheck(changes:LiveChange[]|null,own:(c:LiveChange)=>bo
   return {changes:rest,skip:rest.length<changes.length&&!rest.length&&!moved};
 }
 
+/** Whether a live pulse touches any catalogue list scope (`listScopes`) outside this tab's own writes (or an
+ *  unspecified activity move where anything may have changed). Used to mark held catalogues stale when the open page
+ *  does not reload them immediately. */
+export function hasListChange(
+  changes:readonly LiveChange[]|null,
+  own:(c:LiveChange)=>boolean,
+  listScopes:readonly LiveScope[],
+  moved:boolean,
+):boolean{
+  if(!changes)return moved;
+  return changes.some(c=>!own(c)&&listScopes.includes(c.scope));
+}
+
+/** Catalogue keys (`<kind>:<id>`) referenced by schedule shifts that are absent from `catalogues` and not already
+ *  recorded in `checked` as absent or inaccessible for this session. */
+export function missingCatalogueRefs(
+  shifts:readonly Pick<ScheduleSession,'service_ids'|'location_id'|'assignment_type_id'|'participants'>[],
+  catalogues:Partial<Record<'services'|'locations'|'assignment_types'|'people',readonly {id:string}[]>>,
+  checked?:ReadonlySet<string>,
+):string[]{
+  if(!shifts.length)return [];
+  const have=(kind:'services'|'locations'|'assignment_types'|'people')=>new Set((catalogues[kind]||[]).map(r=>r.id));
+  const services=have('services'),locations=have('locations'),types=have('assignment_types'),people=have('people');
+  const missing=new Set<string>();
+  const need=(kind:string,id:string|null|undefined,known:Set<string>)=>{
+    if(!id||known.has(id))return;
+    const key=`${kind}:${id}`;
+    if(!checked?.has(key))missing.add(key);
+  };
+  for(const s of shifts){
+    need('locations',s.location_id,locations);
+    need('assignment_types',s.assignment_type_id,types);
+    for(const sid of s.service_ids||[])need('services',sid,services);
+    for(const p of s.participants||[]){
+      need('people',p.person_id,people);
+      need('people',p.supervisor_person_id,people);
+    }
+  }
+  return [...missing];
+}
+
 /** A draft edit's delta (edit, Undo and Redo replies: build/handoff/EDIT-DELTA.md): what changed from `base_revision`
  * to `revision`. Findings and coverage are replaced inside their scope, never merged by guess. */
 export interface EditDelta {
@@ -47,6 +88,34 @@ export interface CompleteCheckDelta {
   current_fingerprint?:string;validation:Row;health?:WorkspaceData['health']|null;
 }
 
+function compareCheckedAt(a:unknown,b:unknown):number{
+  if(!a&&!b)return 0;
+  if(!a)return -1;
+  if(!b)return 1;
+  const sa=String(a),sb=String(b),ta=Date.parse(sa),tb=Date.parse(sb);
+  if(Number.isFinite(ta)&&Number.isFinite(tb)&&ta!==tb)return ta-tb;
+  return sa<sb?-1:sa>sb?1:0;
+}
+
+/** Chooses the newer full draft copy when an earlier whole-rota read resolves after an edit or completed check. */
+export function keepNewerDraft(held:WorkspaceData|undefined,incoming:WorkspaceData):WorkspaceData{
+  if(!held||held.partial||String(held.workspace.id)!==String(incoming.workspace.id))return incoming;
+  const heldRev=Number(held.workspace.revision),nextRev=Number(incoming.workspace.revision);
+  if(heldRev>nextRev)return held;
+  if(nextRev>heldRev)return incoming;
+  const heldInputs=Number(held.current_input_revision??0),nextInputs=Number(incoming.current_input_revision??0);
+  const heldAvail=Number(held.current_availability_revision??0),nextAvail=Number(incoming.current_availability_revision??0);
+  if(nextInputs>heldInputs||nextAvail>heldAvail)return incoming;
+  if(heldInputs>nextInputs||heldAvail>nextAvail)return held;
+  if(held.current_fingerprint!==incoming.current_fingerprint)return incoming;
+  const heldV=held.workspace.validation,nextV=incoming.workspace.validation;
+  const heldCurrent=held.workspace.validation_current===true&&heldV?.scope!=='command_changes';
+  const nextCurrent=incoming.workspace.validation_current===true&&nextV?.scope!=='command_changes';
+  if(heldCurrent&&!nextCurrent)return held;
+  if(nextCurrent&&!heldCurrent)return incoming;
+  return compareCheckedAt(heldV?.evaluated_at,nextV?.evaluated_at)>0?held:incoming;
+}
+
 /** Applies a terminal complete-check envelope to the held full rota. A partial,
  * stale or missing envelope must use the authoritative workspace read. */
 export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
@@ -56,7 +125,7 @@ export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|unde
     ||!Array.isArray(d.validation.findings)||!Array.isArray(d.validation.coverage))return null;
   const previous=held.workspace.validation,fingerprint=d.current_fingerprint??d.validation.fingerprint;
   if(!fingerprint||fingerprint!==held.current_fingerprint||d.validation.fingerprint!==fingerprint
-    ||previous?.evaluated_at&&(!d.validation.evaluated_at||d.validation.evaluated_at<previous.evaluated_at))return null;
+    ||previous?.evaluated_at&&(!d.validation.evaluated_at||compareCheckedAt(d.validation.evaluated_at,previous.evaluated_at)<0))return null;
   const validation={...withoutDetail(d.validation,SCHEDULE_DETAIL_FIELDS.check),coverage:scheduleCoverage(d.validation.coverage)};
   return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health};
 }
@@ -95,9 +164,15 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   const findings=replaced(old.findings,d.findings,true),coverage=replaced(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
   // The reply's workspace carries the check as a summary (counts, fingerprint); the held findings and coverage, patched, stay.
   // (serialization.compact_reply puts it on the workspace, or beside it as `validation`).
+  // Provisional check fields belong only to the reply that carries them, never inherited from an earlier provisional check.
   const summary=(w.validation||reply!.validation||{}) as Row;
-  const validation={...old,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage};
-  return {...held,workspace:{...held.workspace,...w,validation},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;
+  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage};
+  const hasCurrent=summary.scope==='command_changes'||typeof w.validation_current==='boolean'||typeof held.workspace.validation_current==='boolean';
+  const current=summary.scope==='command_changes'?false
+    :typeof w.validation_current==='boolean'?w.validation_current
+    :Boolean(summary.fingerprint&&summary.fingerprint===d.current_fingerprint&&!summary.scope);
+  return {...held,workspace:{...held.workspace,...w,validation,...(hasCurrent?{validation_current:current}:{})},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
     current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision};
 }
 

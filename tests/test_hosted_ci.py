@@ -1,7 +1,10 @@
 """Offline regression checks for the public CI planner and required aggregate."""
-import importlib.util
+import base64
 from datetime import date
+import gzip
 import hashlib
+import http.client
+import importlib.util
 import io
 import json
 import os
@@ -10,6 +13,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import urllib.error
 import xml.etree.ElementTree as ET
 from fnmatch import fnmatchcase
 
@@ -140,6 +144,7 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
     ("apps/api/services/test_owner.py", [{"name": "full-ci"}], True),
     # Append cases to keep pytest's positional IDs for existing label lists.
     ("apps/api/services/test_large_owner.py", [], False),
+    ("apps/api/services/test_heavy_owner.py", [], False),
 ])
 def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp_path, path, labels, full):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
@@ -157,7 +162,10 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
              "pull_request": {"base": {"ref": "main"}, "labels": labels}}
     unit_inventory = set(files) - {browser}
     small = not full and path == "apps/api/services/test_owner.py"
-    unit_seconds = 24 if small else 130
+    heavy = path == "apps/api/services/test_heavy_owner.py"
+    seconds = dict.fromkeys(unit_inventory, 24 if small or heavy else 130)
+    if heavy:
+        seconds[unit] = 450
 
     def owners(paths, inventory, *, direct_only, optional_unowned):
         assert set(paths) == changed and inventory == set(files)
@@ -197,7 +205,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
     monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
     monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": owners})
     monkeypatch.setattr(trusted_ci.hosted, "load_durations", lambda path: {
-        "suites": {"unit": {"files": dict.fromkeys(unit_inventory, unit_seconds)},
+        "suites": {"unit": {"files": seconds},
                    "browser": {"files": {browser: 240}}},
     })
 
@@ -206,7 +214,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
     assert plan["replicas"] == [1]
     assert plan["suites"]["browser"]["shards"] == []
     shards = plan["suites"]["unit"]["shards"]
-    assert len(shards) == (1 if small else 2)
+    assert len(shards) == (1 if small else 4 if full or heavy else 3)
     expected = unit_inventory if full else required
     assert {path for shard in shards for path in shard["files"]} == expected
 
@@ -216,6 +224,9 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setattr(sys, "argv", ["trusted_ci.py", "plan", "--base-sha", base])
     trusted_ci.main()
+    stored = (tmp_path / ".run/reports/shard-plan.json").read_bytes()
+    assert json.loads(stored) == plan
+    assert len(base64.b64encode(gzip.compress(stored, mtime=0))) <= 65536
     values = dict(line.split("=", 1) for line in output.read_text().splitlines())
     affected = values.get("affected_unit_files", "")
     if full:
@@ -224,7 +235,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         assert json.loads(affected) == sorted(expected)
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
-    counts = {"unit": 25, "browser": 28}
+    counts = {"unit": 34, "browser": 52}
 
     def verify(candidate_plan):
         return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, changed,
@@ -232,6 +243,15 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
                                                 pr_labels=labels)
 
     assert verify(plan) == expected
+    if heavy:
+        assert [row["node_bucket"] for row in shards if unit in row["files"]] == [
+            {"file": unit, "bucket": index, "buckets": 2} for index in range(2)]
+        # The same file set and shard count are insufficient to prove the bucket assignment.
+        for value in (1, False):
+            shards[0]["node_bucket"]["bucket"] = value
+            with pytest.raises(ValueError, match="verified balanced shards"):
+                verify(plan)
+        shards[0]["node_bucket"]["bucket"] = 0
     with pytest.raises(ValueError, match="Unit-only plan differs"):
         verify(dict(plan, replicas=[1, 2]))
     plan["suites"]["browser"]["shards"] = [{"files": [browser]}]
@@ -243,7 +263,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
     plan["suites"]["unit"]["shards"] = (
         [{"files": [path]} for path in sorted(expected)] if small else [{"files": sorted(expected)}]
     )
-    with pytest.raises(ValueError, match="balanced shard count"):
+    with pytest.raises(ValueError, match="verified balanced shards"):
         verify(plan)
     plan["suites"]["unit"]["shards"] = [{"files": sorted(trusted_ci.PR_SMOKE - {browser})}]
     with pytest.raises(ValueError, match="Unit-only plan differs"):
@@ -292,6 +312,64 @@ def test_duration_shards_rejects_invalid_worker_count(monkeypatch, workers):
 
     with pytest.raises(ValueError, match="^Worker count must be a positive integer$"):
         duration_shards(["a"], {"a": 100}, 2, 2, workers=workers)
+
+
+@pytest.mark.parametrize(("seconds", "expected"), [({"a": 230, "b": 230}, 2), ({"a": 120, "b": 120}, 1)])
+def test_pr_unit_duration_target(monkeypatch, seconds, expected):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import duration_shards
+
+    assert len(duration_shards(list(seconds), seconds, 8, 8, workers=4)) == 1
+    shards = duration_shards(list(seconds), seconds, 8, 8, workers=4, target_seconds=60)
+    assert [row["expected_seconds"] for row in shards] == [sum(seconds.values()) / expected] * expected
+
+
+def test_heavy_pr_unit_files_use_only_available_shards(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import pr_unit_shards
+
+    seconds = {"one.py": 450, "other.py": 300, "threshold.py": 280}
+    full = pr_unit_shards(list(seconds), seconds, 3, 3, workers=4)
+    assert len(full) == 3 and all("node_bucket" not in row for row in full)
+    bounded = pr_unit_shards(list(seconds), seconds, 4, 4, workers=4)
+    assert len(bounded) == 4
+    assert [row["node_bucket"] for row in bounded if "node_bucket" in row] == [
+        {"file": "one.py", "bucket": index, "buckets": 2} for index in range(2)]
+    assert pr_unit_shards(list(reversed(seconds)), seconds, 4, 4, workers=4) == bounded
+    assert sorted(path for row in bounded for path in row["files"]) == ["one.py", "one.py", "other.py", "threshold.py"]
+    single_file = pr_unit_shards(["one.py"], seconds, 25, 25, workers=4)
+    assert len(single_file) == 2
+    assert all(row["files"] == ["one.py"] and row["expected_seconds"] == 225 for row in single_file)
+    assert pr_unit_shards(["threshold.py"], seconds, 25, 25, workers=4) == [
+        {"files": ["threshold.py"], "expected_seconds": 280}]
+
+
+def test_golden_scenario_buckets_cover_real_collection_without_splitting_scenarios(monkeypatch, tmp_path):
+    controls = Path(hosted_ci.__file__).parent
+    monkeypatch.syspath_prepend(str(controls))
+    from trusted_ci import partition_nodes
+
+    path = "tests/test_golden_scenarios.py"
+    census = tmp_path / "collection.json"
+    subprocess.run([sys.executable, "-m", "pytest", "-p", "sentinel_plugin", "-n", "0", "--collect-only", "-q",
+                    "-m", hosted_ci.execution_marker("unit"), path],
+                   cwd=controls.parents[1], check=True, capture_output=True,
+                   env={**os.environ, "PYTHONPATH": str(controls), "TRUSTED_COLLECTION_OUTPUT": str(census)})
+    nodes = json.loads(census.read_bytes())
+    first, second = partition_nodes(nodes, 2)
+    assert [first, second] == partition_nodes(list(reversed(nodes)), 2)
+    assert first | second == set(nodes) and not first & second
+    assert 0.45 <= len(first) / len(nodes) <= 0.55
+    families = ("test_golden_scenario", "test_golden_compiler_is_idempotent_by_scenario",
+                "test_golden_configuration_reaches_api_generation_snapshot_by_scenario")
+    groups = {}
+    for node in nodes:
+        function, _, case = node.split("::")[1].partition("[")
+        if function in families:
+            groups.setdefault(case, set()).add(node)
+    triples = [group for group in groups.values() if len(group) == 3]
+    assert triples and sum(len(group) for group in triples) + 1 == sum(map(len, groups.values()))
+    assert all(group <= first or group <= second for group in groups.values())
 
 
 @pytest.mark.parametrize(("width", "emitted"), [(140, True), (141, False), (220, False)])
@@ -733,7 +811,7 @@ def test_bootstrap_settings_reject_invalid_worker_counts(tmp_path, monkeypatch, 
     pytest.param([1], False, "merge_group", "main", "main", "unit", "4", id="renamed-main-group-retirement"),
     pytest.param([1], False, "push", "main", "main", "unit", "4", id="default-branch-push"),
     pytest.param([1], False, "push", "main", "dev", "unit", "4", id="non-default-push"),
-    pytest.param([1], False, "pull_request", "main", "main", "browser", "2", id="browser-workers"),
+    pytest.param([1], False, "pull_request", "main", "main", "browser", "3", id="browser-workers"),
 ])
 def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
         tmp_path, monkeypatch, replicas, smoke, event, branch, default, suite, expected_workers):
@@ -750,8 +828,8 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
                  "suites": {suite: {"shards": [{"files": [path]}]}}}
     calls = []
 
-    def invocation(targets, suite, report, extra, workers, base_targets, *, partial, nightly_nodes):
-        assert not nightly_nodes
+    def invocation(targets, suite, report, extra, workers, base_targets, *, partial, nightly_nodes, node_bucket):
+        assert not nightly_nodes and node_bucket is None
         calls.append((targets, workers))
         nodes = [red, listed, quarantined, new_flake] if targets == [path] else targets
         cases = ET.Element("testsuite")
@@ -906,11 +984,83 @@ def test_nightly_node_executes_in_the_full_suite_and_has_a_queue_representative(
         trusted_ci.nightly_deselections([source + "::test_a[1]"], {queued}, ())
 
 
+def test_bucket_runner_and_verdict_require_exact_execution_of_each_partition(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+    import trusted_verdict
+
+    source = "tests/test_heavy.py"
+    (tmp_path / "tests").mkdir()
+    (tmp_path / source).write_text(
+        "import pytest\n"
+        "def test_case():\n"
+        "    pass\n"
+        "@pytest.mark.parametrize('case', ['A-REST-01'])\n"
+        "def test_case_by_scenario(case):\n"
+        "    pass\n"
+        "@pytest.mark.parametrize('case', ['A-REST-01'])\n"
+        "def test_other_family(case):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_RUN_ID", "fixture")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: "a" * 40)
+    shards = trusted_ci.pr_unit_shards([source], {source: 450}, 25, 25, workers=4)
+    plan = {"sha": "a" * 40, "tree": "a" * 40, "replicas": [1], "smoke": False,
+            "selection": trusted_ci.PR_UNIT_ONLY, "suites": {"unit": {"shards": shards}, "browser": {"shards": []}}}
+    reports = tmp_path / "artifacts"
+    expected = [[f"{source}::test_case_by_scenario[A-REST-01]", f"{source}::test_other_family[A-REST-01]"],
+                [f"{source}::test_case"]]
+    for index, (shard, nodes) in enumerate(zip(shards, expected, strict=True), 1):
+        folder = reports / f"ci-test-1-unit-{index}-1"
+        folder.mkdir(parents=True)
+        report = folder / "junit.xml"
+        row = trusted_ci.invocation_receipt(shard["files"], "unit", report, [], "2", None,
+                                            partial=True, node_bucket=shard["node_bucket"])
+        assert row["exit_code"] == 0
+        assert json.loads(report.with_suffix(".selection.json").read_bytes()) == nodes
+        assert json.loads(report.with_suffix(".deselected.json").read_bytes()) == expected[2 - index]
+        (folder / "shard-receipt.json").write_text(json.dumps({
+            "schema": 1, "sha": plan["sha"], "tree": plan["tree"], "plan_sha256": hosted_ci.digest(plan),
+            "suite": "unit", "shard": index, "replica": 1, "run_id": "fixture", "run_attempt": "1", "reports": [row],
+        }), encoding="utf-8")
+
+    trusted_verdict.validate_selected_reports(plan, reports)
+    trusted_verdict.verify_canaries(reports, allow_product_errors=False, partial=True)
+    evidence = trusted_ci.maker.ReportEvidence()
+    assert trusted_ci.maker.collect_reports(plan, reports, "fixture", "1", evidence=evidence) == [
+        {trusted_ci.canonical_node(node): "passed" for group in expected for node in group}]
+    trusted_verdict.verify_bucket_reports(plan, reports, evidence.first_receipts)
+
+    first = evidence.first_receipts[("unit", 1, 1)]
+    selection = first.with_name("junit.selection.json")
+    for changed in (expected[0][1:], expected[0] + expected[1]):
+        selection.write_text(json.dumps(changed), encoding="utf-8")
+        with pytest.raises(ValueError, match="Reported nodes differ from bucket 0"):
+            trusted_verdict.verify_bucket_reports(plan, reports, evidence.first_receipts)
+    selection.write_text(json.dumps(expected[0]), encoding="utf-8")
+    second = evidence.first_receipts[("unit", 2, 1)]
+    census = second.with_name("junit" + trusted_ci.BUCKET_COLLECTION_SUFFIX)
+    census.write_text(json.dumps(expected[1]), encoding="utf-8")
+    with pytest.raises(ValueError, match="Missing or changed bucket collection"):
+        trusted_verdict.verify_bucket_reports(plan, reports, evidence.first_receipts)
+    receipt = json.loads(second.read_bytes())
+    receipt["reports"][0]["sha256"][census.name] = trusted_ci.canaries.sha(census)
+    second.write_text(json.dumps(receipt), encoding="utf-8")
+    with pytest.raises(ValueError, match="Bucket collections disagree"):
+        trusted_verdict.verify_bucket_reports(plan, reports, evidence.first_receipts)
+
+
 @pytest.mark.parametrize("private,counts", [
     (False, (2, 2)),
     (None, (2, 2)),
     ("true", (2, 2)),
-    (True, (25, 18)),
+    (True, (34, 52)),
 ])
 def test_smoke_requires_private_visibility_and_two_shards(private, counts):
     hosted_ci.require_smoke(True, 2, 2)
@@ -918,18 +1068,22 @@ def test_smoke_requires_private_visibility_and_two_shards(private, counts):
         hosted_ci.require_smoke(private, *counts)
 
 
-@pytest.mark.parametrize("fault", [None, "archive", "binary"])
-def test_runtime_hashes_are_checked_before_exporting_a_path(tmp_path, monkeypatch, fault):
-    content = b"synthetic executable"
+def synthetic_node_runtime(content=b"synthetic executable"):
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w") as package:
         entry = tarfile.TarInfo("tool/bin/node")
         entry.size = len(content)
         package.addfile(entry, io.BytesIO(content))
     raw = archive.getvalue()
-    pin = {"url": "https://example.org/locked.tar", "root": "tool",
-           "sha256": hashlib.sha256(raw).hexdigest(),
-           "files": {"bin/node": hashlib.sha256(content).hexdigest()}}
+    return raw, {"url": "https://example.org/locked.tar", "root": "tool",
+                 "sha256": hashlib.sha256(raw).hexdigest(),
+                 "files": {"bin/node": hashlib.sha256(content).hexdigest()}}
+
+
+@pytest.mark.parametrize("fault", [None, "archive", "binary"])
+def test_runtime_hashes_are_checked_before_exporting_a_path(tmp_path, monkeypatch, fault):
+    content = b"synthetic executable"
+    raw, pin = synthetic_node_runtime(content)
     if fault == "archive":
         pin["sha256"] = "0" * 64
     elif fault == "binary":
@@ -941,6 +1095,58 @@ def test_runtime_hashes_are_checked_before_exporting_a_path(tmp_path, monkeypatc
     else:
         folder = hosted_ci.install_runtime("node", pin, tmp_path)
         assert (folder / "node").read_bytes() == content
+
+
+class TruncatedBody(io.BytesIO):
+    """A response that sends a few bytes, then loses the connection."""
+
+    def read(self, size=-1):
+        if self.tell():
+            raise http.client.IncompleteRead(b"")
+        return super().read(4)
+
+
+def http_error(code):
+    return urllib.error.HTTPError("https://example.org/locked.tar", code, "synthetic", None, None)
+
+
+@pytest.mark.parametrize(("failures", "error", "attempts"), [
+    ([urllib.error.URLError(ConnectionResetError("reset"))], None, 2),
+    ([http_error(503), http_error(429)], None, 3),
+    (["truncated", TimeoutError("read timed out")], None, 3),
+    ([ConnectionRefusedError("refused")] * 3, ConnectionRefusedError, 3),
+    ([http_error(502)] * 3, urllib.error.HTTPError, 3),
+    ([http_error(404)], urllib.error.HTTPError, 1),
+    ([http_error(403), http_error(503)], urllib.error.HTTPError, 1),
+    (["wrong"], ValueError, 1),
+])
+def test_runtime_download_retries_only_transient_network_failures(
+        tmp_path, monkeypatch, capsys, failures, error, attempts):
+    raw, pin = synthetic_node_runtime()
+    responses, calls, delays = list(failures), [], []
+
+    def urlopen(url, timeout):
+        calls.append((url, timeout))
+        outcome = responses.pop(0) if responses else raw
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return {"truncated": TruncatedBody(raw), "wrong": io.BytesIO(b"other bytes")}.get(outcome, io.BytesIO(raw))
+
+    monkeypatch.setattr(hosted_ci.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(hosted_ci.time, "sleep", delays.append)
+    archive = tmp_path / "runtime-archives" / (pin["sha256"] + ".tar")
+    if error:
+        with pytest.raises(error):
+            hosted_ci.install_runtime("node", pin, tmp_path)
+        assert not list(tmp_path.glob("runtime-node-*"))
+        # A failed transfer leaves no partial archive; a completed wrong one still fails its hash lock.
+        assert archive.is_file() == (error is ValueError)
+    else:
+        assert (hosted_ci.install_runtime("node", pin, tmp_path) / "node").read_bytes() == b"synthetic executable"
+        assert archive.read_bytes() == raw
+    assert calls == [(pin["url"], 60)] * attempts
+    assert delays == [5, 10][:attempts - 1]
+    assert capsys.readouterr().err.count("::warning::Runtime download attempt") == len(delays)
 
 
 @pytest.mark.parametrize("workers", ["0", "2"])

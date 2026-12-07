@@ -2826,6 +2826,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -3260,9 +3262,17 @@
           "code": {
             "enum": [
               "LEAD_NOT_QUALIFIED",
-              "LEAD_NOT_ENABLED"
+              "LEAD_NOT_ENABLED",
+              "NOT_ELIGIBLE",
+              "EXTERNAL_ROTATION",
+              "UNAVAILABLE",
+              "RESTRICTION"
             ],
             "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
             "type": "string"
           },
           "sources": {
@@ -3277,6 +3287,7 @@
           "start",
           "end",
           "code",
+          "message",
           "sources"
         ],
         "title": "LeadContextFailure",
@@ -5142,6 +5153,39 @@
         "title": "ConsecutiveDays",
         "type": "object"
       },
+      "ConsecutiveDutyDays": {
+        "additionalProperties": false,
+        "properties": {
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "kind": {
+            "const": "max_consecutive_duty_days",
+            "title": "Kind",
+            "type": "string"
+          },
+          "maximum": {
+            "maximum": 31,
+            "minimum": 1,
+            "title": "Maximum",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assignment_type_ids",
+          "kind",
+          "maximum"
+        ],
+        "title": "ConsecutiveDutyDays",
+        "type": "object"
+      },
       "ConsecutiveWeekends": {
         "additionalProperties": false,
         "properties": {
@@ -5465,6 +5509,14 @@
             "maximum": 1,
             "minimum": 0,
             "title": "Fill-priority time share (0\u20131)",
+            "type": "number"
+          },
+          "first_round_fill_time_share": {
+            "default": 0,
+            "description": "Reserve this share of the remaining fill-priority time for each first-round trainee stage. 0 keeps the even split.",
+            "maximum": 0.5,
+            "minimum": 0,
+            "title": "First-round fill time share (0\u20130.5)",
             "type": "number"
           },
           "pair_limit_max_opportunities": {
@@ -6260,12 +6312,14 @@
                 "days_off_run": "#/$defs/DaysOffRun",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
+                "max_consecutive_duty_days": "#/$defs/ConsecutiveDutyDays",
                 "max_consecutive_weekends": "#/$defs/ConsecutiveWeekends",
                 "max_duties": "#/$defs/MaxDuties",
                 "max_hours": "#/$defs/MaxHours",
                 "maximum_participants": "#/$defs/MaximumParticipants",
                 "min_rest": "#/$defs/MinRest",
                 "minimum_cover": "#/$defs/MinimumCover",
+                "rest_after_duty_run": "#/$defs/RestAfterDutyRun",
                 "restriction": "#/$defs/Restriction",
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
@@ -6296,6 +6350,12 @@
               },
               {
                 "$ref": "#/$defs/ConsecutiveDays"
+              },
+              {
+                "$ref": "#/$defs/ConsecutiveDutyDays"
+              },
+              {
+                "$ref": "#/$defs/RestAfterDutyRun"
               },
               {
                 "$ref": "#/$defs/ConsecutiveWeekends"
@@ -6605,6 +6665,46 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "RestAfterDutyRun": {
+        "additionalProperties": false,
+        "properties": {
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "kind": {
+            "const": "rest_after_duty_run",
+            "title": "Kind",
+            "type": "string"
+          },
+          "run_days": {
+            "maximum": 31,
+            "minimum": 1,
+            "title": "Run Days",
+            "type": "integer"
+          },
+          "hours": {
+            "exclusiveMinimum": 0,
+            "maximum": 168,
+            "title": "Hours",
+            "type": "number"
+          }
+        },
+        "required": [
+          "assignment_type_ids",
+          "kind",
+          "run_days",
+          "hours"
+        ],
+        "title": "RestAfterDutyRun",
         "type": "object"
       },
       "Restriction": {
@@ -6965,6 +7065,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -11168,7 +11270,8 @@
               "stop_by",
               "slice_limit",
               "operator_stop",
-              "conflict"
+              "conflict",
+              "failed"
             ],
             "type": "string"
           },
@@ -12059,6 +12162,14 @@
             "title": "Fill-priority time share (0\u20131)",
             "type": "number"
           },
+          "first_round_fill_time_share": {
+            "default": 0,
+            "description": "Reserve this share of the remaining fill-priority time for each first-round trainee stage. 0 keeps the even split.",
+            "maximum": 0.5,
+            "minimum": 0,
+            "title": "First-round fill time share (0\u20130.5)",
+            "type": "number"
+          },
           "pair_limit_max_opportunities": {
             "default": 50000,
             "maximum": 1000000,
@@ -12421,6 +12532,20 @@
         ],
         "default": null
       },
+      "print_min_scale": {
+        "anyOf": [
+          {
+            "maximum": 1.0,
+            "minimum": 0.6,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Print Min Scale"
+      },
       "bulk_settings": {
         "anyOf": [
           {
@@ -12702,6 +12827,17 @@
         ],
         "default": null,
         "title": "Event Receipt Window Days"
+      },
+      "cover_alert_lead_hours": {
+        "items": {
+          "maximum": 168,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxItems": 8,
+        "minItems": 1,
+        "title": "Cover Alert Lead Hours",
+        "type": "array"
       },
       "reason": {
         "maxLength": 500,
@@ -18918,6 +19054,39 @@
         "title": "ConsecutiveDays",
         "type": "object"
       },
+      "ConsecutiveDutyDays": {
+        "additionalProperties": false,
+        "properties": {
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "kind": {
+            "const": "max_consecutive_duty_days",
+            "title": "Kind",
+            "type": "string"
+          },
+          "maximum": {
+            "maximum": 31,
+            "minimum": 1,
+            "title": "Maximum",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assignment_type_ids",
+          "kind",
+          "maximum"
+        ],
+        "title": "ConsecutiveDutyDays",
+        "type": "object"
+      },
       "ConsecutiveWeekends": {
         "additionalProperties": false,
         "properties": {
@@ -19796,12 +19965,14 @@
                 "days_off_run": "#/$defs/DaysOffRun",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
+                "max_consecutive_duty_days": "#/$defs/ConsecutiveDutyDays",
                 "max_consecutive_weekends": "#/$defs/ConsecutiveWeekends",
                 "max_duties": "#/$defs/MaxDuties",
                 "max_hours": "#/$defs/MaxHours",
                 "maximum_participants": "#/$defs/MaximumParticipants",
                 "min_rest": "#/$defs/MinRest",
                 "minimum_cover": "#/$defs/MinimumCover",
+                "rest_after_duty_run": "#/$defs/RestAfterDutyRun",
                 "restriction": "#/$defs/Restriction",
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
@@ -19832,6 +20003,12 @@
               },
               {
                 "$ref": "#/$defs/ConsecutiveDays"
+              },
+              {
+                "$ref": "#/$defs/ConsecutiveDutyDays"
+              },
+              {
+                "$ref": "#/$defs/RestAfterDutyRun"
               },
               {
                 "$ref": "#/$defs/ConsecutiveWeekends"
@@ -20080,6 +20257,46 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "RestAfterDutyRun": {
+        "additionalProperties": false,
+        "properties": {
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "kind": {
+            "const": "rest_after_duty_run",
+            "title": "Kind",
+            "type": "string"
+          },
+          "run_days": {
+            "maximum": 31,
+            "minimum": 1,
+            "title": "Run Days",
+            "type": "integer"
+          },
+          "hours": {
+            "exclusiveMinimum": 0,
+            "maximum": 168,
+            "title": "Hours",
+            "type": "number"
+          }
+        },
+        "required": [
+          "assignment_type_ids",
+          "kind",
+          "run_days",
+          "hours"
+        ],
+        "title": "RestAfterDutyRun",
         "type": "object"
       },
       "Restriction": {
@@ -20408,6 +20625,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -22554,6 +22773,14 @@
           "$ref": "#/$defs/PublishedAbsenceReport"
         },
         "title": "Absence Reports",
+        "type": "array"
+      },
+      "own_approved_leave_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "title": "Own Approved Leave Ids",
         "type": "array"
       }
     },
@@ -32001,6 +32228,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -32547,6 +32776,59 @@
         "title": "ExplainedConflictReach",
         "type": "object"
       },
+      "ExplainedPersonBinding": {
+        "additionalProperties": false,
+        "description": "The single binding value the server resolved for one person across overlapping lines.",
+        "properties": {
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "winning_line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Winning Line Id",
+            "type": "string"
+          },
+          "line_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 2,
+            "title": "Line Ids",
+            "type": "array"
+          },
+          "line_refs": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 200,
+            "minItems": 2,
+            "title": "Line Refs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sentence",
+          "number",
+          "reason",
+          "winning_line_id",
+          "line_ids",
+          "line_refs"
+        ],
+        "title": "ExplainedPersonBinding",
+        "type": "object"
+      },
       "ExplainedRule": {
         "additionalProperties": false,
         "description": "A rule grouped in the Rules explained view.",
@@ -32633,6 +32915,15 @@
             "maxItems": 2000,
             "title": "Line Ids",
             "type": "array"
+          },
+          "person_bindings": {
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "$ref": "#/$defs/ExplainedPersonBinding"
+              }
+            },
+            "title": "Person Bindings",
+            "type": "object"
           }
         },
         "required": [
@@ -33315,6 +33606,59 @@
   },
   "ExplainedRule": {
     "$defs": {
+      "ExplainedPersonBinding": {
+        "additionalProperties": false,
+        "description": "The single binding value the server resolved for one person across overlapping lines.",
+        "properties": {
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "winning_line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Winning Line Id",
+            "type": "string"
+          },
+          "line_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 2,
+            "title": "Line Ids",
+            "type": "array"
+          },
+          "line_refs": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 200,
+            "minItems": 2,
+            "title": "Line Refs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sentence",
+          "number",
+          "reason",
+          "winning_line_id",
+          "line_ids",
+          "line_refs"
+        ],
+        "title": "ExplainedPersonBinding",
+        "type": "object"
+      },
       "RuleExplainedSentence": {
         "additionalProperties": false,
         "description": "One server-owned plain-language sentence for an effective rule line.",
@@ -33504,6 +33848,15 @@
         "maxItems": 2000,
         "title": "Line Ids",
         "type": "array"
+      },
+      "person_bindings": {
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "$ref": "#/$defs/ExplainedPersonBinding"
+          }
+        },
+        "title": "Person Bindings",
+        "type": "object"
       }
     },
     "required": [
@@ -34311,6 +34664,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -37609,6 +37964,139 @@
       "patterns_partial"
     ],
     "title": "PersonAvailability",
+    "type": "object"
+  },
+  "AvailabilityList": {
+    "$defs": {
+      "AvailabilityListItem": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "department_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Department Id",
+            "type": "string"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "leave_type": {
+            "title": "Leave Type",
+            "type": "string"
+          },
+          "leave_type_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leave Type Id"
+          },
+          "manual_type_override": {
+            "title": "Manual Type Override",
+            "type": "boolean"
+          },
+          "counts_as_unavailable": {
+            "title": "Counts As Unavailable",
+            "type": "boolean"
+          },
+          "recorded_by": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Recorded By",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "retracted": {
+            "title": "Retracted",
+            "type": "boolean"
+          },
+          "leave_type_name": {
+            "title": "Leave Type Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "created_at",
+          "department_id",
+          "person_id",
+          "start",
+          "end",
+          "kind",
+          "leave_type",
+          "leave_type_id",
+          "manual_type_override",
+          "counts_as_unavailable",
+          "recorded_by",
+          "request_id",
+          "retracted",
+          "leave_type_name"
+        ],
+        "title": "AvailabilityListItem",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "availability": {
+        "items": {
+          "$ref": "#/$defs/AvailabilityListItem"
+        },
+        "title": "Availability",
+        "type": "array"
+      },
+      "availability_partial": {
+        "title": "Availability Partial",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "availability",
+      "availability_partial"
+    ],
+    "title": "AvailabilityList",
     "type": "object"
   },
   "PersonAccounts": {
@@ -58111,6 +58599,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -59412,6 +59902,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -85042,7 +85534,7 @@
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 15,
+        "maxProperties": 16,
         "title": "Event Defaults",
         "type": "object"
       },
@@ -85143,7 +85635,7 @@
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 15,
+        "maxProperties": 16,
         "title": "Event Overrides",
         "type": "object"
       },
@@ -86030,6 +86522,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -87218,6 +87712,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -93524,6 +94020,22 @@
           "overtime": {
             "title": "Overtime",
             "type": "boolean"
+          },
+          "own_report_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "submitted",
+                  "approved"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Own Report Status"
           }
         },
         "required": [
@@ -95226,6 +95738,14 @@
             "title": "Absence Reports",
             "type": "array"
           },
+          "own_approved_leave_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Own Approved Leave Ids",
+            "type": "array"
+          },
           "staffing": {
             "anyOf": [
               {
@@ -95882,6 +96402,14 @@
         "title": "Timezone",
         "type": "string"
       },
+      "current_input_revision": {
+        "title": "Current Input Revision",
+        "type": "integer"
+      },
+      "current_availability_revision": {
+        "title": "Current Availability Revision",
+        "type": "integer"
+      },
       "sources": {
         "items": {
           "$ref": "#/$defs/PublishedScheduleSource"
@@ -95972,6 +96500,8 @@
       "starts_on",
       "ends_on",
       "timezone",
+      "current_input_revision",
+      "current_availability_revision",
       "sources",
       "shifts",
       "coverage",
@@ -95983,6 +96513,181 @@
       "date_set_markers"
     ],
     "title": "ScheduleWindow",
+    "type": "object"
+  },
+  "ScheduleExportInput": {
+    "$defs": {
+      "ScheduleExportDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "draft",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "revision"
+        ],
+        "title": "ScheduleExportDraft",
+        "type": "object"
+      },
+      "ScheduleExportPublished": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "published",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "sequence": {
+            "minimum": 1,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "current": {
+            "title": "Current",
+            "type": "boolean"
+          },
+          "in_force_until": {
+            "format": "date",
+            "title": "In Force Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "sequence",
+          "current",
+          "in_force_until"
+        ],
+        "title": "ScheduleExportPublished",
+        "type": "object"
+      },
+      "ScheduleExportRange": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "ScheduleExportRange",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "source": {
+        "discriminator": {
+          "mapping": {
+            "draft": "#/$defs/ScheduleExportDraft",
+            "published": "#/$defs/ScheduleExportPublished"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ScheduleExportDraft"
+          },
+          {
+            "$ref": "#/$defs/ScheduleExportPublished"
+          }
+        ],
+        "title": "Source"
+      },
+      "format": {
+        "enum": [
+          "csv",
+          "xlsx"
+        ],
+        "title": "Format",
+        "type": "string"
+      },
+      "grouping": {
+        "anyOf": [
+          {
+            "enum": [
+              "day",
+              "person",
+              "service"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Grouping"
+      },
+      "range": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ScheduleExportRange"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "shift_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 2000,
+        "title": "Shift Ids",
+        "type": "array"
+      },
+      "person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Person Id"
+      }
+    },
+    "required": [
+      "source",
+      "format"
+    ],
+    "title": "ScheduleExportInput",
     "type": "object"
   },
   "DepartmentContentPage": {
@@ -102104,6 +102809,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",

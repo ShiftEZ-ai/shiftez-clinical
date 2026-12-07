@@ -1,5 +1,5 @@
 from .services import catalogue_proof_identity  # pins source before application modules are loaded
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
 import copy
@@ -39,6 +39,7 @@ from packages.contracts import schemas as s
 from packages.domain.generation import MANIFEST
 from packages.domain.recurrence import stored_series_definition
 from packages.domain.reports import workload, report_csv, assignments_csv, calendar
+from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
@@ -186,6 +187,13 @@ def create_app(settings: Settings | None = None, engine=None):
     oidc_browser_cookie = "__Host-rota_oidc_browser" if secure else "rota_oidc_browser"
     oidc_reauth_cookie = "__Host-rota_oidc_reauthenticate" if secure else "rota_oidc_reauthenticate"
     oidc_logout_cookie = "__Host-rota_oidc_logout" if secure else "rota_oidc_logout"
+    # Host-bound names come first and win when present. ponytail: the legacy twins (same value) keep pre-Stage-A tabs,
+    # sign-ins started before the switch and a rollback to Stage A lossless (issue 2977). Until they go, a cookie planted
+    # by a sibling host can still steer pre-Stage-A tabs and flows without a host return cookie, as before the switch.
+    # Stage C drops the legacy entries once pre-Stage-A bundles can be shown drained (needs a client build signal).
+    csrf_cookies = ("__Host-rota_csrf", "rota_csrf") if secure else ("rota_csrf",)
+    oidc_return_cookies = (("__Host-rota_oidc_return", "/"), ("rota_oidc_return", "/auth")) if secure else (
+        ("rota_oidc_return", "/auth"),)
 
     def schema_ready(db):
         db.execute(text("SELECT 1"))
@@ -246,6 +254,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     session_header = "X-Session-Id"
 
+    def limit_exports(request):
+        enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
+                "Too many reports or exports in a short time; wait a minute and try again")
+
     def actor_for(request, db, write=False):
         actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
                              settings=settings, expected_session_id=request.headers.get(session_header))
@@ -265,7 +277,20 @@ def create_app(settings: Settings | None = None, engine=None):
             max_age = session_cookie_max_age(values.get("cookie_expires_at", values["expires_at"]))
         options = {"secure": secure, "samesite": "lax", "path": "/", "max_age": max_age}
         response.set_cookie(cookie_name, values["token"], httponly=True, **options)
-        response.set_cookie("rota_csrf", values["csrf"], httponly=False, **options)
+        for name in csrf_cookies:
+            response.set_cookie(name, values["csrf"], httponly=False, **options)
+
+    def oidc_return_route(request):
+        # A present but invalid host cookie fails closed instead of falling back to a cookie another host can plant.
+        present = [name for name, _ in oidc_return_cookies if name in request.cookies]
+        return oidc.return_route(request.cookies[present[0]]) if present else ""
+
+    def set_oidc_return(response, route):
+        for name, path in oidc_return_cookies:
+            if route:
+                response.set_cookie(name, route, httponly=True, secure=secure, samesite="lax", path=path, max_age=300)
+            else:
+                response.delete_cookie(name, path=path, secure=secure, httponly=True, samesite="lax")
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -705,9 +730,10 @@ def create_app(settings: Settings | None = None, engine=None):
         end_session_url = oidc.logout_url(configured, "oidc", state) if institutional else None
         response = JSONResponse({"signed_out": True, **({"end_session_url": end_session_url} if institutional else {})})
         response.delete_cookie(cookie_name, path="/", secure=secure, httponly=True, samesite="lax")
-        response.delete_cookie("rota_csrf", path="/", secure=secure, samesite="lax")
+        for name in csrf_cookies:
+            response.delete_cookie(name, path="/", secure=secure, samesite="lax")
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         if institutional:
             # A late sign-in response must never undo explicit sign-out: subsequent sign-ins keep requiring fresh auth.
             response.set_cookie(oidc_reauth_cookie, "yes", path="/", secure=secure,
@@ -763,8 +789,13 @@ def create_app(settings: Settings | None = None, engine=None):
         liveness_write(engine, operation, context={"route": "auth.password_change"})
         return outcome
 
+    def limit_oidc_peer(request, scope):
+        enforce(engine, scope, [peer_key(request)], settings.password_login_address_limit,
+                settings.password_login_window_seconds, "Too many attempts; try again later")
+
     @app.get("/auth/start")
     def oidc_start(request: Request, next: str = "", identifier: str = Query(default="", max_length=255), remember_me: bool = False):
+        limit_oidc_peer(request, "oidc-start")
         request.state.database.write_intent = True
         try:
             with transaction(engine) as db:
@@ -791,12 +822,14 @@ def create_app(settings: Settings | None = None, engine=None):
         response.set_cookie(oidc_browser_cookie, browser, httponly=True, secure=secure, samesite="lax", path="/", max_age=300)
         response.delete_cookie("rota_oidc_browser", path="/auth", secure=secure, httponly=True, samesite="lax")
         # The page the person was on (an in-app address, "#schedule/week"), so sign-in returns there like the built-in one.
-        if oidc.return_route(next):
-            response.set_cookie("rota_oidc_return", next, httponly=True, secure=secure, samesite="lax", path="/auth", max_age=300)
+        # A flow without one must not inherit an earlier flow's destination.
+        set_oidc_return(response, oidc.return_route(next))
         return response
 
     @app.get("/auth/callback")
     def oidc_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+        # Keep rate refusals outside the sign-in error handler to preserve the pending flow and cookies.
+        limit_oidc_peer(request, "oidc-callback")
         request.state.database.write_intent = True
         phase = "callback"
         try:
@@ -857,17 +890,18 @@ def create_app(settings: Settings | None = None, engine=None):
                 log.error("login_audit_unavailable", extra={"correlation_id": request.state.correlation_id,
                           "error_code": outcome})
             response = RedirectResponse("/?signin_error=" + public_error, status_code=303)
-            response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+            set_oidc_return(response, "")
             return response
         if values.get("department_required"):
             return RedirectResponse("/?" + urlencode({"signin_choice": state}), status_code=303)
-        response = RedirectResponse("/" + oidc.return_route(request.cookies.get("rota_oidc_return", "")), status_code=303)
+        response = RedirectResponse("/" + oidc_return_route(request), status_code=303)
         install_cookies(response, values)
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         return response
 
     @app.get("/auth/oidc/departments", response_model=s.OIDCDepartmentChoices)
     def oidc_departments(request: Request, continuation: str = Query(min_length=1, max_length=500)):
+        limit_oidc_peer(request, "oidc-departments")
         with transaction(engine) as db:
             configured = auth_configuration.effective(db, settings)
             auth_configuration.require_institutional(configured)
@@ -875,6 +909,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/oidc/department", response_model=s.OIDCDepartmentSession)
     def oidc_department(data: s.OIDCDepartmentChoice, request: Request):
+        limit_oidc_peer(request, "oidc-department")
         request.state.database.write_intent = True
         def redeem(db):
             configured = auth_configuration.effective(db, settings)
@@ -886,19 +921,20 @@ def create_app(settings: Settings | None = None, engine=None):
         values = liveness_write(engine, redeem, context={"route": "auth.oidc_department"})
         response = JSONResponse(s.OIDCDepartmentSession(expires_at=values['expires_at'],
             display_name=values['display_name'],
-            return_to="/" + oidc.return_route(request.cookies.get("rota_oidc_return", ""))).model_dump(mode="json"))
+            return_to="/" + oidc_return_route(request)).model_dump(mode="json"))
         install_cookies(response, values)
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         return response
 
     @app.post("/auth/oidc/cancel")
     def oidc_cancel(data: s.OIDCContinuation, request: Request):
+        limit_oidc_peer(request, "oidc-cancel")
         request.state.database.write_intent = True
         liveness_write(engine, lambda db: oidc.cancel_flow(db, request.cookies.get(oidc_browser_cookie),
             request.state.correlation_id, continuation=data.continuation), context={"route": "auth.oidc_cancel"})
         response = JSONResponse({"cancelled": True})
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         return response
 
     @app.get("/api/me")
@@ -963,18 +999,31 @@ def create_app(settings: Settings | None = None, engine=None):
             zone = db.get(m.Organisation, actor.organisation_id).timezone
             return {"instants": [resolve(local, zone) for local in value.locals], "timezone": zone}
 
+    def authorize_live_scope(db, actor, workspace_id, job_ids):
+        if workspace_id:
+            require_role(actor, 'coordinator')
+            scoped(db, m.Workspace, workspace_id, actor)
+        if not job_ids:
+            return
+        from .services.generation_sequence import KIND as SEQUENCE_KIND, require_read_access as require_sequence_read_access
+        watched = db.execute(select(m.Job.id, m.Job.kind).join(m.Workspace, m.Workspace.id == m.Job.workspace_id)
+            .where(m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids))).all()
+        require({row.id for row in watched} == set(job_ids), 'NOT_FOUND', 'Job not found', 404)
+        for row in watched:
+            if row.kind == SEQUENCE_KIND:
+                try:
+                    require_sequence_read_access(db, actor, row.id)
+                except Problem as exc:
+                    if exc.status != 404:
+                        raise
+                    raise Problem(404, 'NOT_FOUND', 'Job not found') from exc
+            else:
+                require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
+
     def pulse_state(request, workspace_id=None, changes=None, job_ids=()):
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            if workspace_id:
-                require_role(actor, 'coordinator')
-                scoped(db, m.Workspace, workspace_id, actor)
-            if job_ids:
-                watched = db.execute(select(m.Job.id, m.Job.kind).join(m.Workspace, m.Workspace.id == m.Job.workspace_id)
-                    .where(m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids))).all()
-                require({row.id for row in watched} == set(job_ids), 'NOT_FOUND', 'Job not found', 404)
-                for row in watched:
-                    require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
+            authorize_live_scope(db, actor, workspace_id, job_ids)
             org = db.get(m.Organisation, actor.organisation_id)
             # Changes when a new frontend is deployed, so open tabs can offer a reload.
             build = available_bundle_version(WEB)
@@ -1019,15 +1068,7 @@ def create_app(settings: Settings | None = None, engine=None):
         def authorize_stream():
             with transaction(engine) as db:
                 actor = actor_for(request, db)
-                if workspace_id:
-                    require_role(actor, 'coordinator')
-                    scoped(db, m.Workspace, workspace_id, actor)
-                if job_ids:
-                    watched = db.execute(select(m.Job.id, m.Job.kind).join(m.Workspace, m.Workspace.id == m.Job.workspace_id)
-                        .where(m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids))).all()
-                    require({row.id for row in watched} == set(job_ids), 'NOT_FOUND', 'Job not found', 404)
-                    for row in watched:
-                        require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
+                authorize_live_scope(db, actor, workspace_id, job_ids)
                 return {'department_id': actor.department_id, 'roles': sorted(actor.roles)}
         actor_state = await run_in_threadpool(authorize_stream)
         NL = chr(10)
@@ -1106,7 +1147,7 @@ def create_app(settings: Settings | None = None, engine=None):
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
         from .services.calendar import calendar
         from .services.conditional_reads import conditional_json
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
                              service_id, location_id, mode)
@@ -1159,7 +1200,7 @@ def create_app(settings: Settings | None = None, engine=None):
         `exclude`: publication or rota ids to leave out (the rota a draft amends).
         `session_id`: keep only the matching visible session in the window."""
         from .services import schedule_view
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= s.SCHEDULE_SESSIONS_MAX_DAYS, "VALUE_INVALID",
@@ -1170,6 +1211,19 @@ def create_app(settings: Settings | None = None, engine=None):
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
         return JSONResponse(jsonable_encoder(body), headers={"ETag": tag})
+
+    @app.post(s.SCHEDULE_EXPORT_PATH, response_class=Response, responses={200: {"content": {
+        media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)
+    }}})
+    def schedule_download(request: Request, value: s.ScheduleExportInput):
+        from .services.schedule_export import download
+        limit_exports(request)
+        admit_before_writer(request, csrf=True)
+        reader = engine.execution_options(isolation_level="REPEATABLE READ") if engine.dialect.name == "postgresql" else engine
+        with transaction(reader, write=True, serialize=False) as db:
+            actor = actor_for(request, db, write=True)
+            require(not request.query_params, "SCHEMA_INVALID", "Put the download scope in the request body")
+            return download(db, actor, value, request.state.correlation_id)
 
     @app.get("/api/content", response_model=s.DepartmentContentPage)
     def department_content(request: Request, page: int = Query(default=1, ge=1, le=100000),
@@ -1914,6 +1968,14 @@ def create_app(settings: Settings | None = None, engine=None):
             log.info("catalogue_preview_recapture", extra={"correlation_id": request.state.correlation_id})
             prepared = prepare()
         return evaluate_preview(build_preview(engine, prepared))
+
+    @app.get("/api/rules/duty-staffing-proposals")
+    def duty_staffing_proposals(request: Request, duty_type_id: s.ID | None = None):
+        from .services import duty_staffing
+
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return {"proposals": duty_staffing.pending(db, actor, duty_type_id)}
 
     @app.get("/api/catalogues/{kind}/{object_id}/history")
     def catalogue_history(kind: str, object_id: str, request: Request):
@@ -2806,7 +2868,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if not postgres:
                 db.execute(text('BEGIN'))
             actor = actor_for(request, db)
-            require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
+            require_permission(actor, "planning.read")
             from .services.conditional_reads import conditional_json, conditional_response, revision_etag
             from .services.workspace_reads import fast_etag
             from .snapshots import fingerprints as read_fingerprints
@@ -3004,16 +3066,27 @@ def create_app(settings: Settings | None = None, engine=None):
         data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'])
         return data
 
+    @contextmanager
+    def duty_reader():
+        """Read the duties, their current attendance and their revision stamps in one snapshot."""
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
+        with transaction(reader) as db:
+            if not postgres:
+                db.execute(text('BEGIN'))
+            yield db
+
     @app.get("/api/publications/{publication_id}")
     def get_publication(publication_id: str, request: Request, response: Response):
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor)
             data = public_projection(actor, pub, db)
             from .services.schedule_view import publication_session_flags
-            data['shifts'] = publication_session_flags(db, actor, pub, data['shifts'],
-                data.get('timezone') or db.get(m.Organisation, actor.organisation_id).timezone)
+            organisation = db.get(m.Organisation, actor.organisation_id)
+            zone = data.get('timezone') or organisation.timezone
+            data['shifts'] = publication_session_flags(db, actor, pub, data['shifts'], zone)
             # Qualification evidence is retained in the immutable publication for audit,
             # but is not part of the read contract used by the schedule UI.  It can be
             # hundreds of times larger than the sessions themselves.
@@ -3021,10 +3094,10 @@ def create_app(settings: Settings | None = None, engine=None):
             data.get('workspace', {}).pop('fairness_qualification', None)
             from .services.published_operational import project
             operational = project(db, actor, [pub], [{**row, 'publication_id': pub.id} for row in data['shifts']],
-                data.get('timezone') or db.get(m.Organisation, actor.organisation_id).timezone,
-                pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
+                zone, pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
             from packages.domain.rota_summary import rota_summary
-            body = {"operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
+            body = {"current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
+                    "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
                     **({'summary': rota_summary(pub.validation)['issued_counts']}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
                     "original_validation": pub.validation if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
@@ -3081,7 +3154,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/publications/{publication_id}/coverage")
     def coverage(publication_id: str, request: Request, response: Response):
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor, options=(
@@ -3120,8 +3193,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.fairness import personal_goals
                 result['goals'] = personal_goals(result.get('goals', []), actor.person_id)
                 result["valid"] = result["error_count"] == 0
-            org = db.get(m.Organisation, actor.organisation_id)
-            return {"evaluation": result, "publication_id": pub.id, "availability_revision": org.availability_revision,
+            return {"evaluation": result, "publication_id": pub.id,
+                    "input_revision": org.input_revision, "availability_revision": org.availability_revision,
                     "as_of": m.now().isoformat(),
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance."}
 
@@ -3129,8 +3202,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,
                layout: str = 'week', on: s.date | None = None, service_id: str | None = None,
                service_ids: list[str] | None = Query(None, max_length=32)):
-        enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
-                "Too many reports or exports in a short time; wait a minute and try again")
+        limit_exports(request)
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
@@ -3266,18 +3338,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 audience_values=('requests', representation))
         return JSONResponse(jsonable_encoder(body), headers=cached)
 
-    @app.get("/api/availability")
-    def availability_list(request: Request):
+    @app.get("/api/availability", response_model=s.AvailabilityList)
+    def availability_list(request: Request, start: date, end: date):
         with transaction(engine) as db:
-            actor = actor_for(request, db)
-            require_role(actor, "staff", "coordinator", "approver")
-            query = select(m.Availability).where(m.Availability.department_id == actor.department_id,
-                                                 availability.visible_record_clause())
-            if not actor.permits("coordinator", "approver"):
-                query = query.where(m.Availability.person_id == actor.person_id)
-            from .services.leave_types import names
-            return {"availability": names(db, actor.department_id,
-                [record(r, exclude=("private_reason",)) for r in db.scalars(query.order_by(m.Availability.start.desc()).limit(500))])}
+            return availability.list_for_window(db, actor_for(request, db), start, end)
 
     @app.get("/api/fairness/goals")
     def fairness_goals(request: Request, response: Response, workspace_id: str | None = None, who: str | None = Query(None, max_length=20000),
@@ -3456,6 +3520,14 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             return leave_balances.balances(db, actor, actor.person_id) if actor.person_id else []
+
+    @app.get('/api/requests/{request_id}/absence-replacement')
+    def absence_replacement(request: Request, request_id: s.ID):
+        from .services.published_changes import current_absence_replacements
+        with duty_reader() as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'coordinator')
+            return {'replace_action': current_absence_replacements(db, actor, [request_id]).get(request_id)}
 
     @app.get('/api/requests/{request_id}/leave-balances', response_model=list[s.LeaveBalance])
     def request_leave_balances(request_id: s.ID, request: Request):
@@ -3747,8 +3819,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.conditional_reads import conditional_response, revision_etag
             department = db.get(m.Department, actor.department_id)
             organisation = db.get(m.Organisation, department.organisation_id)
-            from .services.job_reads import (current_source_digest, generation_currency, job_stamp, legacy_generation_results,
-                                              legacy_projection_versions, metadata, result_stale)
+            from .services.job_reads import (current_source_digest, generation_currency, job_stamp,
+                                              projected_job_metadata, result_stale)
             from .serialization import effective_input_fingerprint
             from .services.jobs import application_recheckable, superseded_flag
             history_fields = (m.Job.kind, m.Job.workspace_id, m.Job.requested_by, m.Job.status,
@@ -3777,7 +3849,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 .options(load_only(*history_fields)).where(*history_filters)
                 .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit + 1)).all()
             rows = [row for row, _ in found]
-            legacy = legacy_generation_results(db, legacy_projection_versions(rows[:limit]))
+            projections = projected_job_metadata(db, rows[:limit])
             superseded = {row.id for row, flag in found if flag and row.kind == 'generation' and row.status == 'succeeded'}
             deferred = {row.id: True if row.read_metadata is None and row.status in {'queued', 'running'} else None
                         for row in rows}
@@ -3806,8 +3878,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                             superseded=row.id in superseded,
                                                                             deferred=deferred.get(row.id))}
                                          if row.kind == 'generation' else {})}
-                            for row in rows[:limit] for projection in [metadata(
-                                row, load_legacy=False, legacy_results=legacy)]
+                            for row in rows[:limit] for projection in [projections[row.id]]
                             for projection in [({**projection, 'input_snapshot': {**projection['input_snapshot'],
                                                                                   '_deferred_generation': True}}
                                                 if deferred.get(row.id) and
@@ -3856,7 +3927,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             from .services.job_reads import (complete_validation_delta, current_source_digest,
-                                              generation_currency, result_stale, status_metadata)
+                                              generation_currency, metadata, result_stale, status_metadata)
+            from .serialization import effective_input_fingerprint
             status_options = (defer(m.Job.input_snapshot), defer(m.Job.result), defer(m.Job.read_metadata))
             from .services.jobs import superseded_flag
             found = db.execute(select(m.Job, superseded_flag(db, m.Job)).where(m.Job.id == job_id)
@@ -3867,7 +3939,13 @@ def create_app(settings: Settings | None = None, engine=None):
             require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
-            projection = status_metadata(db, job.id)
+            if job.kind == 'fill_options':
+                # Candidate read metadata is already small, and contains no generated rota evidence.
+                projection = metadata(job, load_legacy=False)
+                input_fingerprint = effective_input_fingerprint(job, projection=projection)
+            else:
+                projection = status_metadata(db, job.id)
+                input_fingerprint = projection.get('input_fingerprint')
             snapshot = projection['input_snapshot']
             include_events = events and job.kind == 'generation' and job.status == 'running'
             if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
@@ -3876,7 +3954,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     m.Job.id == job.id)) or []}
             value = job_record(job, include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
-                               input_fingerprint=projection.get('input_fingerprint'), include_error_detail=True)
+                               input_fingerprint=input_fingerprint, include_error_detail=True)
             if job.kind == 'generation':
                 from .services.jobs import application_recheckable, superseded_flag
                 deferred = (job.status in {'queued', 'running'}
@@ -3902,11 +3980,13 @@ def create_app(settings: Settings | None = None, engine=None):
     def job_detail(job_id: str, request: Request, full: bool = False):
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            from .services.job_reads import (current_source_digest, full_job_result, generation_currency, legacy_generation_results,
-                                              legacy_projection_versions, legacy_run_context, metadata, result_stale)
+            from .services.job_reads import (current_source_digest, full_job_result, generation_currency,
+                                              legacy_generation_results, legacy_projection_versions, legacy_run_context,
+                                              metadata, result_stale, valid_job_reconciliation_ids)
             from .services.jobs import superseded_flag
             from .serialization import (JOB_RESULT_VISIBILITY, effective_input_fingerprint, job_detail_result,
-                                        job_result_with_reconciliation, public_generation_result)
+                                        job_result_with_reconciliation, public_generation_result,
+                                        result_with_public_reconciliation)
             if full:
                 options = []
             else:
@@ -3932,11 +4012,14 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.id in legacy:
                 result = legacy[job.id]
             elif full and retained.get(JOB_RESULT_VISIBILITY) is not False:
-                result = full_job_result(db, job)
+                result = result_with_public_reconciliation(full_job_result(db, job))
             else:
                 result = job_detail_result(job.kind, (job.result_summary or {}).get('result'))
-                if result is not None and job.kind == 'generation' and job.read_metadata is None:
-                    snapshot = {**snapshot, 'run_context': legacy_run_context(db, job)}
+                if result is not None and job.kind == 'generation':
+                    if 'reconciliation' in result and job.id not in valid_job_reconciliation_ids(db, [job]):
+                        result.pop('reconciliation')
+                    if job.read_metadata is None:
+                        snapshot = {**snapshot, 'run_context': legacy_run_context(db, job)}
             if job.id not in legacy and retained.get(JOB_RESULT_VISIBILITY) is not False:
                 result = job_result_with_reconciliation(job, result)
             result = public_generation_result(result)
@@ -4370,7 +4453,7 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
-        masked = audit_log.displayed_reason(db, actor, e)
+        query, masked = audit_log.with_displayed_reason(db, actor, query)
         shown = audit_log.summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
         if f['collection_filter'].search_options is not None:
             from .services.search import predicate
@@ -4441,6 +4524,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/audit.csv")
     def audit_csv(request: Request, f: dict = Depends(audit_filters)):
+        limit_exports(request)
         import csv, io
         from .streaming import ClosingStreamingResponse as StreamingResponse
         from packages.domain.reports import safe_cell
@@ -4470,7 +4554,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     batch = list(db.execute(query.add_columns(reason).offset(offset).limit(min(1000, cap - offset))))
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
                     for (e, name, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
-                            {'kind': e.action.split('.', 1)[0], 'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
+                            {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
+                             'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
                             for e, _, _ in batch])):
                         writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or e.actor_id,
                                          e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
@@ -4703,7 +4788,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require(receipt is not None, "RECEIPT_NOT_FOUND", "No committed receipt was found for this operation key", 404)
             authorize_receipt(db, actor, receipt)
             return {"status": "committed", "result": receipt_result(receipt.command_kind, receipt.result,
-                                                                  db=db, actor=actor, settings=settings)}
+                                                                  db=db, actor=actor, settings=settings, receipt=receipt)}
 
     @app.get("/api/contracts")
     def contracts(request: Request):

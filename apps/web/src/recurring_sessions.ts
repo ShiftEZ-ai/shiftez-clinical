@@ -6,7 +6,7 @@ import {dataTable,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing} from './table_menu.js';
 import {catalogueForm,peopleChoices,staffNeeded,activeOn,type Context} from './forms.js';
 import {nameText,personName,fullNameOf} from './person_label.js';
-import {dateRange,lastDayIncluded,showDay} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,showDay} from './date_picker.js';
 import type {BulkAction} from './bulk.js';
 import type {Row} from './types.js';
 import {menu} from './dom.js';  // the shared menu (UX › controls S2b)
@@ -111,7 +111,6 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
     const node=el('div',{class:'sr-days-edit'},el('div',{class:'sr-day-boxes',role:'group','aria-label':'Days'},...boxes.map((b,i)=>el('label',{class:'sr-day-box'+(WEEKEND_DAYS.includes(dayOrder[i])?' weekend':'')},b,el('span',{},DAY[dayOrder[i]])))),
       g.series.length>1?el('p',{class:'hint'},'A new day starts with no usual assignee; a day taken off switches its session off.'):null);
     node.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();finish(true);}});
-    setTimeout(()=>boxes[0]?.focus(),0);
     return {node,read:()=>boxes.filter(b=>b.checked).map(b=>Number(b.dataset.day)).sort()};
   },g=>[...g.days.keys()].sort(),(g,want:number[])=>{
     if(!want.length)throw new Error('Keep at least one day. To stop it, switch it off in Status.');
@@ -130,11 +129,12 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
     return steps;});
   const timesEdit=custom((g,finish)=>{
     const [a,b]=(g.times.split(', ')[0]||'').split('–');
-    const start=field('Start','text',a||'08:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',inputmode:'numeric',maxlength:5}),end=field('End','text',b||'16:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00',inputmode:'numeric',maxlength:5});
+    const initialStart=a||'08:00';
+    const start=field('Start','text',initialStart,{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',inputmode:'numeric',maxlength:5}),end=field('End','text',b||'16:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00',inputmode:'numeric',maxlength:5});
     const node=el('div',{class:'sr-times-edit'},el('div',{class:'mini-grid'},start.wrap,end.wrap),g.times.includes(',')?el('p',{class:'hint'},'Its days have different times now; every day gets these.'):null,
       el('p',{class:'hint'},'24-hour time; an end before the start continues into the next day, 24:00 is midnight.'));
     node.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();if(start.input.reportValidity()&&end.input.reportValidity())finish(true);}});
-    setTimeout(()=>start.input.select(),0);
+    setTimeout(()=>{if(start.input.isConnected&&document.activeElement===start.input&&start.input.value===initialStart)start.input.select();},0);
     return {node,read:()=>probeValidity(start.input)&&probeValidity(end.input)?`${start.input.value}–${end.input.value}`:g.times};
   },g=>g.times,(g,value:string)=>{const [start,end]=value.split('–');
     return g.series.map(s=>update(s,{definition:{...s.definition,days:((s.definition.days||[]) as Row[]).map(d=>({...d,start_time:start,end_time:end}))}}));});
@@ -150,12 +150,12 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
     const from=field('Effective from','date',g.starts_on,{required:true}),until=field('Effective until (included)','date',g.ends_on||'');lastDayIncluded(until.input);
     until.input.placeholder='No end date';
     const range=dateRange('Dates',from,until);
-    const check=inlineCheck(until,()=>{const a=from.input.value,b=until.input.value;if(!a||!b)return '';const n=Math.round((Date.parse(b)-Date.parse(a))/864e5);
+    const check=inlineCheck(until,()=>{const a=dateValue(from.input),b=dateValue(until.input);if(!a||!b)return '';const n=Math.round((Date.parse(b)-Date.parse(a))/864e5);
       return n<1?'Choose a last day on or after the first day.':n>366?`More than one year: choose ${showDay(new Date(Date.parse(a)+365*864e5).toISOString().slice(0,10))} or earlier.`:'';});
     from.input.addEventListener('change',check);
     const node=el('div',{class:'sr-dates-edit'},range,el('p',{class:'hint'},'Up to one year per version; leave the last day empty for no end date.'));
     node.addEventListener('keydown',e=>{if(e.key==='Enter'&&!(e.target as HTMLElement).closest('.date-inline')){e.preventDefault();if(from.input.reportValidity()&&until.input.reportValidity())finish(true);}});
-    return {node,read:()=>probeValidity(from.input)&&probeValidity(until.input)?[from.input.value,until.input.value||null]:[g.starts_on,g.ends_on]};
+    return {node,read:()=>probeValidity(from.input)&&probeValidity(until.input)?[dateValue(from.input),dateValue(until.input)||null]:[g.starts_on,g.ends_on]};
   },g=>[g.starts_on,g.ends_on],(g,[starts,ends]:[string,string|null])=>g.series.map(s=>update(s,{starts_on:starts,ends_on:ends})));
   const activeEdit:EditSpec<SeriesGroup>|undefined=deps.editable?{kind:'toggle',value:g=>g.active,afterSave:deps.refresh,
     // Switching on is checked for double bookings like any edit (all the rows together); switching off cannot clash.

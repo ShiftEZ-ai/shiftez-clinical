@@ -29,7 +29,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 10
+_HOME_PROJECTION_VERSION = 15
 
 
 def _pending_acknowledgements(actor, today):
@@ -87,7 +87,8 @@ def rota_strip(db, actor, start, end, limit, offset):
     require(0 < (end - start).days <= 366, 'INVALID_RANGE', 'Choose a period of at most one year')
     W = m.Workspace
     rows = list(db.scalars(select(W).options(load_only(W.id, W.name, W.status, W.starts_on, W.ends_on,
-        W.revision, W.content_revision, W.base_publication_id, W.department_id, W.accepted_issues, W.submitted_fingerprint)).where(
+        W.revision, W.content_revision, W.base_publication_id, W.department_id, W.accepted_issues,
+        W.context_draft_id, W.submitted_fingerprint)).where(
         W.department_id == actor.department_id, W.archived_at.is_(None),
         W.status.in_((*schedule.LIVE, 'published')), W.starts_on < end, W.ends_on > start)
         .order_by(W.starts_on, W.id).offset(offset).limit(limit + 1)))
@@ -162,6 +163,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         return db.scalar(select(func.count()).select_from(cls).where(cls.department_id == dept, *where)) or 0
 
     rotas = None
+    review_rotas = []
     review_workspace_id = None
     if can("coordinator", "approver", "programme_lead", "auditor"):
         W = m.Workspace
@@ -173,7 +175,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         near_until = today + timedelta(days=max_days)
         live = list(db.scalars(select(W).options(load_only(W.id, W.name, W.status, W.starts_on, W.ends_on,
             W.revision, W.content_revision, W.base_publication_id, W.submitted_fingerprint, W.submitted_at, W.review_snapshot,
-            W.return_note,
+            W.return_note, W.context_draft_id,
             W.archived_at, W.department_id, W.accepted_issues)).where(W.department_id == dept, W.archived_at.is_(None),
             W.status.in_(schedule.LIVE), ~W.id.in_(select(m.PublicationChangeList.workspace_id)),
             or_(W.status.in_(('submitted', 'approved')),
@@ -181,29 +183,25 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             .order_by(W.starts_on, W.id)))
         drafts = [w for w in live if w.status == "draft"]
         names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
-        from .rota_summary import checking_workspaces, summary_check
+        from .rota_summary import checking_workspaces
         checking = checking_workspaces(db, [w.id for w in live])
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
+        # Drafts with stale checks stay unchecked until a current check is saved.
         current_inputs = cheap_fingerprints(db, drafts, checks=checks, confirm_catalogue_changes=True)
         _, outdated = reviews.read_input_status(db, live, checks=checks)
+        review_rotas = [
+            {'id': w.id, 'name': names[w.id], 'status': w.status,
+             'starts_on': w.starts_on.isoformat(), 'ends_on': w.ends_on.isoformat(),
+             'base_publication_id': w.base_publication_id, 'outdated': w.id in outdated}
+            for w in live if w.status == 'submitted'
+        ]
         fresh = {w.id for w in drafts if checks[w.id]['checked'] and checks[w.id]['fingerprint'] == current_inputs.get(w.id)}
 
-        summaries = {}
-
         def health(w):
-            stored = checks[w.id]
-            if w.base_publication_id and w.id not in fresh:
-                from .planning import health as checked_health
-                current, validation, _, checked_at = summary_check(db, w, include_shifts=False)
-                stored = checks[w.id] = {**stored, 'health': checked_health(w, validation=validation),
-                                         'evaluated_at': checked_at}
-                if validation.get('fingerprint') == current:
-                    fresh.add(w.id)
-            summary = stored.get('health', {}).get('summary')
+            summary = checks[w.id].get('health', {}).get('summary')
             if not summary:
                 return False, 0, 0, False
-            summaries[w.id] = summary
             check_job = checking.get(w.id)
             summary['fix_list']['summary'].update(
                 checking=bool(check_job and check_job['checking']),
@@ -217,7 +215,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
                 return {}
             row = rows[0]
             stored = checks[row.id]
-            summary = summaries.get(row.id) or stored.get('health', {}).get('summary')
+            summary = stored.get('health', {}).get('summary')
             current = row.id in fresh
             return {"rota_id": rows[0].id, "rota_name": names[rows[0].id], "rotas": len(rows),
                     **({'checked': current} if row.status == 'draft' else {}),
@@ -411,7 +409,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             func.row_number().over(partition_by=group, order_by=(E.created_at.desc(), E.seq.desc())).label("position"))\
             .where(E.department_id == dept, E.action.not_like('auth.%'), audit_log.authentication_read_scope(actor),
                    or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))).subquery()
-        recent = [{**record(e, exclude=("detail",)), "actor_display_name": name, "count": count,
+        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "count": count,
                    "action": ('request.undo' if e.action.endswith('.undo') else 'request.decide')
                              if e.detail.get('batch_id') else e.action} for e, name, count in db.execute(
             select(E, m.Identity.display_name, grouped.c.count).join(grouped, grouped.c.id == E.id)
@@ -440,7 +438,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             mine.append(summary)
 
     return {"attention": [item for _, item in sorted(items, key=lambda x: x[0])], "rotas": rotas,
-            "my_requests": mine, "recent_changes": recent,
+            "review_rotas": review_rotas, "my_requests": mine, "recent_changes": recent,
             **({'_review_expires_at': aware(review_expires_at).isoformat()} if review_expires_at else {})}
 
 

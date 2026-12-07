@@ -3,9 +3,10 @@
  *  and the department's defaults come from GET /api/me/push (build/contracts/PWA-BE.md); two events cannot be turned
  *  off (D28); email shows only where the department has email set up (D35); the lock-screen detail is the department's
  *  maximum and a person may choose less (D27). Shapes: build/contracts/PWA-BE.md and generated.ts. */
-import {el,select,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,historyDialog,table,formatDate,withIcon,brandEmblem,type Child,CAPABILITY,roleForCapability} from './dom.js';
+import {alive,el,select,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,historyDialog,table,formatDate,withIcon,brandEmblem,type Child,CAPABILITY,roleForCapability} from './dom.js';
 import {TERMS} from './terms.js';
-import {get,command,ApiError,sessionChanged} from './api.js';
+import {get,background,command,sessionChanged} from './api.js';
+import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {dockPanel} from './side_panel.js';
 import {brand} from './brand.js';
 import {kindLabel} from './config_kinds.js';
@@ -32,6 +33,70 @@ const choiceOf=(c:Channels,email:boolean)=>CHOICES.find(x=>x.push===(on(c.push)?
  *  counts: the server's unread total (the pulse's `unread`, the list's `unread_total`), never the rows one page holds
  *  (maintenance: the bell said 525 while the first page of 100 said 100). */
 export const unreadCount=(n:number)=>({text:n>99?'99+':String(n),label:n?`${n.toLocaleString('en-GB')} unread`:'All caught up'});
+
+export type InboxAlertItem={id?:unknown;title?:unknown;message?:unknown;read_at?:unknown;acknowledged_at?:unknown;[k:string]:unknown};
+export type InboxAlertState={seen:number|null;toasted:number|null;readSeq:number;settledSeq:number;announced:Set<string>};
+const MAX_ANNOUNCED_IDS=500;
+
+export function freshInboxAlerts():InboxAlertState{
+  return {seen:null,toasted:null,readSeq:0,settledSeq:0,announced:new Set()};
+}
+
+/** Record an authoritative unread baseline (boot's pulse, the bell menu, or a mark-read reply), superseding earlier reads. */
+export function setInboxBaseline(state:InboxAlertState,unread:number|null){
+  state.seen=unread;
+  state.toasted=unread;
+  state.settledSeq=++state.readSeq;
+}
+
+/** Update the seen unread count for a live pulse; return rise metadata only when unread rose above the prior baseline. */
+export function beginInboxRise(state:InboxAlertState,unread:number):{before:number;seq:number}|null{
+  const before=state.seen;
+  // A first pulse or a drop in unread supersedes any pre-drop in-flight read so a late reply cannot raise `toasted` above `seen`.
+  if(before===null||unread<before){setInboxBaseline(state,unread);return null;}
+  state.seen=unread;
+  if(unread===before){if(state.toasted===null||unread<state.toasted)state.toasted=unread;return null;}
+  if(state.toasted===null)state.toasted=before;
+  return {before,seq:++state.readSeq};
+}
+
+/** Roll back `seen` when a rise's notification read fails so a later pulse retries it, unless a newer pulse or read moved on. */
+export function failInboxRise(state:InboxAlertState,seq:number,unread:number,before:number){
+  if(seq<=state.settledSeq)return;
+  if(state.seen===unread)state.seen=state.toasted??before;
+}
+
+/** Select newly arrived unread notifications (oldest first) from a rise's server reply without mutating the caller's list,
+ *  re-toasting pre-baseline unread rows, or duplicating items already announced by an overlapping read. */
+export function takeInboxArrivals<T extends InboxAlertItem>(
+  state:InboxAlertState,seq:number,pulseUnread:number,reply:{notifications:readonly T[];unread_total?:number},
+):T[]{
+  if(seq<=state.settledSeq)return [];
+  const replyUnread=typeof reply.unread_total==='number'?reply.unread_total:pulseUnread;
+  const baseline=state.toasted??pulseUnread;
+  const count=Math.max(0,replyUnread-baseline);
+  state.settledSeq=seq;
+  state.toasted=Math.max(baseline,replyUnread);
+  if(state.seen!==null&&state.toasted>state.seen)state.seen=state.toasted;
+  if(!count)return [];
+  const fresh:T[]=[];
+  for(const item of reply.notifications){
+    if(item.read_at||item.acknowledged_at)continue;
+    const id=item.id!=null?String(item.id):'';
+    if(id&&state.announced.has(id))continue;
+    fresh.push(item);
+    if(fresh.length>=count)break;
+  }
+  for(const item of fresh){
+    if(item.id==null)continue;
+    state.announced.add(String(item.id));
+    if(state.announced.size>MAX_ANNOUNCED_IDS){
+      const oldest=state.announced.values().next().value;
+      if(oldest!==undefined)state.announced.delete(oldest);
+    }
+  }
+  return fresh.reverse();
+}
 
 // ---------------------------------------------------------------- P4 · My notifications
 /** The server lists only the events this person's roles receive (build/contracts/PWA-BE.md). */
@@ -143,7 +208,11 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
   const conflict=el('div',{});
   const draw=(st:PushStatus)=>{
     setLeave(null);
+    conflict.replaceChildren();
     const pol=st.policy,email=st.email_configured,revision=st.policy_revision,ids=Object.keys(pol.events);
+    const stale=watchChangedWhileEditing({slot:conflict,what:'notification settings',scopes:['settings'],
+      reload:async()=>{setLeave(null);forgetPushStatus();s=(await pushStatus(true))||s;if(alive(target)&&s)draw(s);},
+      check:async()=>(await background<PushStatus>('/api/me/push')).policy_revision!==revision});
     const alertOf=(id:string)=>!on(pol.events[id].push)?'off':pol.event_defaults[id]?.urgency==='high'?'urgent':'on';
     const draft={push_enabled:pol.push_enabled,detail:pol.lock_screen_detail,
       events:Object.fromEntries(ids.map(id=>[id,{alert:alertOf(id),email:pol.events[id].email==='on'}]))};
@@ -165,7 +234,7 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
       alert.addEventListener('change',()=>{d.alert=alert.value;changed();});
       const mail=el('input',{type:'checkbox',class:'switch',role:'switch',checked:d.email,'aria-label':`Email for ${ev.label}`});
       mail.addEventListener('change',()=>{d.email=mail.checked;changed();});
-      return [ev.label,el('span',{class:'who'},ev.audience),ev.mandatory?el('span',{class:'dn-alert'},alert,lock('Required')):alert,...(email?[mail]:[])];});
+      return [el('span',{class:'dn-event'},ev.label),el('span',{class:'who'},ev.audience),ev.mandatory?el('span',{class:'dn-alert'},alert,lock('Required')):alert,...(email?[mail]:[])];});
     const cards=el('div',{class:'lvl-cards',role:'radiogroup','aria-labelledby':'dn-lock'},...DETAILS.map(x=>{
       const radio=el('input',{type:'radio',name:'dn-detail',value:x.value,checked:draft.detail===x.value});
       const card=el('label',{class:'lvl-card'+(draft.detail===x.value?' on':'')},el('span',{class:'lvl-head'},radio,x.label),sample(x.value));
@@ -188,17 +257,17 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
       confirmAction('Save notifications','Applies to the next alert sent.',async reason=>{
         try{await command('notification.policy.update',{department_id:departmentId,push_enabled:draft.push_enabled,lock_screen_detail:draft.detail,
           event_defaults:defaults,...(pol.retry?{retry:pol.retry}:{}),...(pol.delivery?{delivery:pol.delivery}:{}),reason},undefined,revision);}
-        catch(e){if(stale(e))return;throw e;}
+        catch(e){if(stale.refused(e))return;throw e;}
         notify('Notifications saved.');s=(await pushStatus(true))||st;draw(s);},'Save',list);}  // said first: its message carries the Undo
     // SW3-D-07: the shared history, with Restore (the server's undo to any version, saved as a new one).
     const history=withIcon(button('History',()=>policyHistory(revision,(v,close)=>confirmAction(`Restore version ${v.revision}`,'Its settings come back as a new version.',async reason=>{
-      try{await command('notification.policy.undo',{department_id:departmentId,version_id:v.id,reason},undefined,revision);}catch(e){if(stale(e))return;throw e;}
+      try{await command('notification.policy.undo',{department_id:departmentId,version_id:v.id,reason},undefined,revision);}catch(e){if(stale.refused(e)){close();return;}throw e;}
       close();s=(await pushStatus(true))||st;draw(s);notify('Earlier notifications restored.');},'Restore')),'ghost'),'history');
     const undo=revision>1?withIcon(button('Undo last change',()=>confirmAction('Undo the last notifications change','The settings before it come back.',async reason=>{
       const {versions}=await get<{versions:{id:string;previous_id:string|null}[]}>('/api/admin/notifications/policy/history?limit=1&offset=0');
       const before=versions[0]?.previous_id;
       if(!before){notify('There is no earlier version to go back to.','info');return;}
-      try{await command('notification.policy.undo',{department_id:departmentId,version_id:before,reason},undefined,revision);}catch(e){if(stale(e))return;throw e;}
+      try{await command('notification.policy.undo',{department_id:departmentId,version_id:before,reason},undefined,revision);}catch(e){if(stale.refused(e))return;throw e;}
       s=(await pushStatus(true))||st;draw(s);notify('Last notifications change undone.');},'Undo'),'ghost'),'undo'):null;
     target.replaceChildren(sectionHead(kindLabel('notifications'),'',history,undo),
       revision>1?el('p',{class:'dn-ver'},`Version ${revision}`):'',conflict,head,
@@ -206,15 +275,14 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
         table(['Event','Who hears it','Alert',...(email?['Email']:[])],rows,'No events.')),
       el('section',{class:'panel dn-panel'},el('div',{class:'np-head'},el('h3',{id:'dn-lock'},'On the lock screen'),help('The most an alert may show before the device is unlocked. People may choose less. No level shows a colleague’s name, a clinic note, a reason or patient data.')),cards),
       saveBar(save,()=>draw(st)));
-    target.querySelector('table')?.classList.add('dn-table');
+    const eventsTable=target.querySelector('table');
+    if(eventsTable){
+      eventsTable.classList.add('dn-table');
+      const cols:[string,string][]=[['event','Event'],['who','Who hears it'],['alert','Alert'],...(email?[['email','Email'] as [string,string]]:[])];
+      eventsTable.querySelectorAll('tbody tr').forEach(tr=>tr.querySelectorAll('td').forEach((td,i)=>{const c=cols[i];if(c){td.dataset.col=c[0];td.dataset.label=c[1];}}));
+    }
     setLeave(()=>!save.disabled);
   };
-  /** A change saved elsewhere since this page was read: say so, with Reload (what was chosen here is not saved). */
-  function stale(e:unknown){
-    if(!(e instanceof ApiError&&e.code==='STALE_REVISION'))return false;
-    const n=note('Someone else changed the notification settings. Reload to see them; your changes here are not saved.','warning');
-    n.append(' ',button('Reload',async()=>{conflict.replaceChildren();s=(await pushStatus(true))||s;draw(s!);},'secondary small'));
-    conflict.replaceChildren(n);conflict.scrollIntoView({block:'nearest'});return true;}
   draw(s);
 }
 

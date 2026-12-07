@@ -22,7 +22,7 @@ def quota_shortfalls(data):
     from .quotas import applicable_policies, evaluate_quotas, quota_contribution
     from .validation import (ancestor_ids, authority_intervals, effective_type_definition, exception_for,
                              is_trainee, participation_for, qualified_supervisor, supervision_capacity,
-                             supervision_limit_policies)
+                             supervision_limit_policies, trainee_cap)
 
     selected = set(selected_session_ids(data))
     editable = {s['id'] for s in data['shifts'] if s['id'] in selected and not s['locked']
@@ -90,7 +90,7 @@ def quota_shortfalls(data):
         paired = [{'person_id': pid} for pid in trainee_ids]
         places = 0
         for pid in supervisors:
-            cap = supervision['trainees_per_supervisor']
+            cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainee_ids))
             for policy in supervision_limit_policies(data, shift, pid, a, b):
                 rule = policy['definition']['rule']
                 if rule['mode'] == 'capacity':
@@ -545,8 +545,9 @@ class FindingCauses:
                 candidates = {pid: 1 for pid in candidates if detail['capability_id'] in capabilities_for(data, pid, peer, a, b)}
             if policy and code != 'LEAD_GAP':
                 if detail.get('supervisor_shortfalls'):
-                    candidates = {pid: 1 for pid in candidates if is_trainee(data, definition['supervision'],
-                        {'person_id': pid, 'participation': self.coverage_roles[key][pid]}, a, b)}
+                    supervision = definition.get('supervision')
+                    candidates = {pid: 1 for pid in candidates if is_trainee(data, supervision,
+                        {'person_id': pid, 'participation': self.coverage_roles[key][pid]}, a, b)} if supervision else {}
                 candidates = staffing_credit(data, policy, peer, a, b, candidates)
             if code == 'LEAD_GAP':
                 candidates = {pid: 1 for pid in candidates if leadership.coverage_qualified(data, pid, peer, a, b)}

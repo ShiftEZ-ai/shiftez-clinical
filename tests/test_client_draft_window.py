@@ -29,17 +29,22 @@ console.log(JSON.stringify({sent,id:ahead.id,epoch:ahead.epoch,range:ahead.range
         'id': 'w', 'epoch': 2, 'range': 'start=2026-10-04&end=2026-10-11'}
 
 
-WHOLE_STATE = r"""
+def whole_state(client_modules):
+    return (
+        f"const {{keepNewerDraft}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
+        + r"""
 let scheduleEpoch=0,draftReadIn='';const schedView='week',wholeSeen=new Set(),wholeReads=new Map(),
-  scheduleCache={drafts:new Map()},sent=[],answers=[];
+  scheduleCache={drafts:new Map()},sent=[],answers=[],forgotten=[];
 function get(path,options){sent.push({path,options});return new Promise((resolve,reject)=>answers.push({resolve,reject}));}
 const rotaWhole=(id,reader)=>reader('/api/workspaces/'+id+'?view=schedule');
-const rota=revision=>({workspace:{id:'w',revision},shifts:[]});
+const forgetRotaRead=id=>forgotten.push(id);
+const rota=(revision,extra={})=>({...extra,workspace:{id:'w',revision,...(extra.workspace||{})},shifts:extra.shifts||[]});
 """
+    )
 
 
 def test_whole_reads_coalesce_until_answered_and_keep_the_newer_draft(client_modules):
-    got = node(WHOLE_STATE + app_function(client_modules, 'wholeRota') + r"""
+    got = node(whole_state(client_modules) + app_function(client_modules, 'wholeRota') + r"""
 const a=wholeRota('w'),b=wholeRota('w');const same=a===b;
 scheduleCache.drafts.set('w',rota(5));answers[0].resolve(rota(4));
 const revisions=(await Promise.all([a,b])).map(d=>d.workspace.revision);
@@ -50,7 +55,7 @@ console.log(JSON.stringify({same,revisions,sent,seen:wholeSeen.has('w'),pending:
 
 
 def test_a_failed_whole_read_is_forgotten_and_the_next_action_can_read_again(client_modules):
-    got = node(WHOLE_STATE + app_function(client_modules, 'wholeRota') + r"""
+    got = node(whole_state(client_modules) + app_function(client_modules, 'wholeRota') + r"""
 const a=wholeRota('w');answers[0].reject(new Error('read failed'));const error=await a.catch(e=>e.message);
 const failed={seen:wholeSeen.has('w'),pending:wholeReads.size,kept:scheduleCache.drafts.size};
 const b=wholeRota('w');answers[1].resolve(rota(3));await b;
@@ -60,7 +65,7 @@ console.log(JSON.stringify({error,failed,reads:sent.length,seen:wholeSeen.has('w
 
 
 def test_an_old_epoch_cannot_cache_a_reply_or_drop_a_newer_read(client_modules):
-    got = node(WHOLE_STATE + app_function(client_modules, 'wholeRota') + r"""
+    got = node(whole_state(client_modules) + app_function(client_modules, 'wholeRota') + r"""
 const old=wholeRota('w');scheduleEpoch++;const current=wholeRota('w');answers[0].resolve(rota(1));await old;
 const afterOld={pending:wholeReads.size,kept:scheduleCache.drafts.size};answers[1].resolve(rota(2));await current;
 console.log(JSON.stringify({afterOld,reads:sent.length,kept:scheduleCache.drafts.get('w').workspace.revision,draftReadIn}));""")
@@ -68,10 +73,49 @@ console.log(JSON.stringify({afterOld,reads:sent.length,kept:scheduleCache.drafts
 
 
 def test_a_fix_list_read_does_not_mark_the_planner_whole_seen(client_modules):
-    got = node(WHOLE_STATE + app_function(client_modules, 'wholeRota') + r"""
+    got = node(whole_state(client_modules) + app_function(client_modules, 'wholeRota') + r"""
 const read=wholeRota('w',true,false);answers[0].resolve(rota(1));await read;
 console.log(JSON.stringify({seen:wholeSeen.has('w'),sent,kept:scheduleCache.drafts.size}));""")
     assert got == {'seen': False, 'sent': [{'path': '/api/workspaces/w?view=schedule', 'options': {'quiet': True}}], 'kept': 1}
+
+
+def test_forget_whole_read_prevents_reuse_and_stops_a_delayed_reply_overwriting_a_newer_check(client_modules):
+    got = node(
+        whole_state(client_modules)
+        + app_function(client_modules, 'forgetWholeRead')
+        + app_function(client_modules, 'wholeRota')
+        + r"""
+const check=(current,scope,at,code)=>rota(4,{current_fingerprint:'fp',current_input_revision:1,current_availability_revision:1,
+  workspace:{validation_current:current,validation:{fingerprint:current?'fp':'old',scope,evaluated_at:at,findings:[{code}],coverage:[]}}});
+const old=wholeRota('w');
+scheduleCache.drafts.set('w',check(true,'full','2026-10-04T08:00:02+00:00','NEW'));
+forgetWholeRead('w');
+const next=wholeRota('w',true,false);
+const reused=next===old;
+answers[0].resolve(check(false,'command_changes','2026-10-04T08:00:01+00:00','OLD'));
+const oldResult=await old;
+const afterOld={
+  oldCode:oldResult.workspace.validation.findings[0].code,
+  keptCode:scheduleCache.drafts.get('w').workspace.validation.findings[0].code,
+  keptCurrent:scheduleCache.drafts.get('w').workspace.validation_current,
+  seen:wholeSeen.has('w'),
+  pending:wholeReads.size,
+};
+answers[1].resolve(check(true,'full','2026-10-04T08:00:03+00:00','FRESH'));
+await next;
+console.log(JSON.stringify({
+  forgotten,reused,reads:sent.length,afterOld,
+  finalCode:scheduleCache.drafts.get('w').workspace.validation.findings[0].code,
+  pending:wholeReads.size,
+}));""")
+    assert got == {
+        'forgotten': ['w'],
+        'reused': False,
+        'reads': 2,
+        'afterOld': {'oldCode': 'NEW', 'keptCode': 'NEW', 'keptCurrent': True, 'seen': False, 'pending': 1},
+        'finalCode': 'FRESH',
+        'pending': 0,
+    }
 
 
 @pytest.mark.parametrize('changed', [False, True])
@@ -361,3 +405,59 @@ const workspaceId='w',scheduleCache={drafts:new Map(heldRevision?[['w',{workspac
   rotaMeta=async()=>{throw new Error('no read expected');};
 """ + draft_on_screen + "\nconsole.log(JSON.stringify((await draftOnScreen()).revision));")
     assert got == revision
+
+
+def test_apply_edit_delta_clears_provisional_scope_when_reply_returns_complete_check(client_modules):
+    """Issue 3092: applyEditDelta must not inherit provisional check fields (scope, stale_since, stale_shift_ids) from
+    the previous draft validation when an Undo or edit reply carries a complete check without those fields."""
+    got = node(
+        f"const {{applyEditDelta}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
+        + r"""
+const base={
+  workspace:{id:'w',revision:4,validation_current:false,validation:{
+    fingerprint:'old',scope:'command_changes',stale_since:'2026-10-04T08:00:00+00:00',stale_shift_ids:['s1'],
+    error_count:1,findings:[],coverage:[]}},
+  shifts:[{id:'s1',start:'2026-10-04T08:00:00+00:00',participants:[]}],
+  current_fingerprint:'fp4',current_input_revision:1,current_availability_revision:1,
+};
+const completeReply={
+  workspace:{id:'w',revision:5,validation:{fingerprint:'fp5',error_count:0,evaluated_at:'2026-10-04T08:00:05+00:00'}},
+  health:{open_places:0},
+  delta:{base_revision:4,revision:5,current_fingerprint:'fp5'},
+};
+const complete=applyEditDelta(base,completeReply);
+const provisionalReply={
+  workspace:{id:'w',revision:6,validation:{fingerprint:'fp5',scope:'command_changes',stale_since:'2026-10-04T08:00:06+00:00',stale_shift_ids:['s1'],error_count:0}},
+  health:{open_places:0},
+  delta:{base_revision:5,revision:6,current_fingerprint:'fp6'},
+};
+const provisional=applyEditDelta(complete,provisionalReply);
+const staleReply={
+  workspace:{id:'w',revision:6,validation:{fingerprint:'fp5',error_count:0}},
+  health:{open_places:0},
+  delta:{base_revision:5,revision:6,current_fingerprint:'fp6'},
+};
+const stale=applyEditDelta(complete,staleReply);
+const omittedBase={...base,workspace:{id:'w',revision:4,validation:{fingerprint:'old',error_count:0,findings:[],coverage:[]}}};
+const omitted=applyEditDelta(omittedBase,completeReply);
+console.log(JSON.stringify({
+  complete:{
+    scope:complete.workspace.validation.scope??null,
+    stale_since:complete.workspace.validation.stale_since??null,
+    stale_shift_ids:complete.workspace.validation.stale_shift_ids??null,
+    current:complete.workspace.validation_current,
+  },
+  provisional:{
+    scope:provisional.workspace.validation.scope??null,
+    stale_since:provisional.workspace.validation.stale_since??null,
+    current:provisional.workspace.validation_current,
+  },
+  staleCurrent:stale.workspace.validation_current,
+  omittedHasCurrent:'validation_current' in omitted.workspace,
+}));""")
+    assert got == {
+        'complete': {'scope': None, 'stale_since': None, 'stale_shift_ids': None, 'current': True},
+        'provisional': {'scope': 'command_changes', 'stale_since': '2026-10-04T08:00:06+00:00', 'current': False},
+        'staleCurrent': False,
+        'omittedHasCurrent': False,
+    }, got

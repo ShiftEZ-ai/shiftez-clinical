@@ -7,7 +7,8 @@ SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 
 def test_no_native_date_inputs():
     """FE-01 / SR-23: no browser date picker anywhere (DESIGN.md "Dates"): a raw date input is always handed to the
-    shared date field (date_picker.ts dateInput), which turns it into a text field with the shared calendar."""
+    shared date field (date_picker.ts dateInput), which turns it into a text field with the shared calendar, and never
+    redefines input.value with Object.defineProperty."""
     loose = []
     for path in SRC.glob('*.ts'):
         text = path.read_text(encoding='utf-8')
@@ -15,6 +16,8 @@ def test_no_native_date_inputs():
             if not re.search(rf"dateInput\({m.group(1)}\b", text):
                 loose.append(f'{path.name}: {m.group(1)} ({m.group(2)})')
     assert not loose, loose
+    date_picker = (SRC / 'date_picker.ts').read_text(encoding='utf-8')
+    assert 'Object.defineProperty' not in date_picker, 'date_picker.ts must not override input.value per element'
 
 
 def test_rota_status_takes_its_tone_from_the_one_palette():
@@ -74,6 +77,41 @@ def test_a_team_box_is_never_a_size_container():
     assert not found, found
 
 
+def test_cards_config_help_events_and_calendar_layout_guards():
+    """Static guards for S-15, S-25, S-26, S-31 and W-14."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    app = (SRC / 'app.ts').read_text(encoding='utf-8')
+    dom = (SRC / 'dom.ts').read_text(encoding='utf-8')
+    home = (SRC / 'home.ts').read_text(encoding='utf-8')
+    notifications = (SRC / 'notifications.ts').read_text(encoding='utf-8')
+
+    # S-15: Home waiting count is a flex item aligned on the same line as the All link.
+    assert re.search(r'\.home-links\{[^}]*align-items:center', css)
+    assert "class:'home-waiting'" in home
+
+    # S-25: .config-nav reveals the active section on both axes after mount; desktop layout keeps stable gutter and head height.
+    assert 'function revealConfigNav(' in app
+    assert 'revealConfigNav(main,!changedPage)' in app
+    assert 'html:has(.config-layout){scrollbar-gutter:stable}' in css
+    assert '.config-pane>.section-head{min-height:36px}' in css
+
+    # S-26: help buttons pair with field labels/legends through attachHelp rather than naked sibling .after() in column .field.
+    assert 'export function attachHelp(' in dom
+    assert '.field-head{display:flex;align-items:center;' in css
+    assert '.help-tail{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}' in css
+    assert not re.search(r"label\?\.after\([^)]*field-help", app)
+
+    # S-31: Events table uses an inline-size container query so Alert selects reflow without sideways scroll or clipping.
+    assert '.dn-panel{container:dn-panel/inline-size}' in css
+    assert '@container dn-panel (max-width:620px)' in css
+    assert 'td.dataset.label=c[1]' in notifications
+
+    # W-14: Calendar subscription's unsubscribed state explains what Subscribe creates and shares.
+    sub = app[app.index('function subscriptionPanel('):app.index('function subscriptionDialog(')]
+    assert "const status=!state.active?''" not in sub
+    assert 'Creates a private read-only calendar link with your published duties and events.' in sub
+
+
 def test_search_wraps_size_from_placeholder_length_and_checkbox_column_aligns():
     """S-16 / S-19 / S-21: collection search boxes use --ph for min-width so placeholders never clip mid-word, the
     empty-view toolbar rule covers every Schedule view, and table selection checkboxes share one left edge."""
@@ -82,3 +120,18 @@ def test_search_wraps_size_from_placeholder_length_and_checkbox_column_aligns():
     assert '#main:has(#schedule-view .empty-state .button.primary) .planner-toolbar .add-session{display:none}' in css
     assert re.search(r'\.dt-check\{[^}]*padding-left:8px!important[^}]*text-align:left', css)
     assert '.dt-table:has(.dt-check-head) td.dt-check{text-align:center}' not in css
+
+
+def test_rule_info_buttons_use_shared_help_button():
+    """Rule About and family info buttons reuse helpButton (data-help + icon-button) so touch taps open them and phone
+    targets reach 44 px through the shared touch-target block."""
+    src = (SRC / 'rule_catalogue.ts').read_text(encoding='utf-8')
+    assert not re.search(r"el\('button',[^)]*'rc-info'", src)
+    assert len(re.findall(r"helpButton\([^)]*'rc-info'", src)) == 2
+
+
+def test_rules_header_duty_staffing_approvals_uses_compact_icon():
+    """Both Rules headers wrap Duty staffing approvals in compact() with an icon so it carries an SVG and shrinks at 1024 px."""
+    for name in ('app.ts', 'rules_tree.ts'):
+        src = (SRC / name).read_text(encoding='utf-8')
+        assert re.search(r"compact\(button\('Duty staffing approvals',[^\n]+\),'clock'\)", src), name
