@@ -42,7 +42,8 @@ function factSolverStatus(result:Row):string{
   return typeof status==='string'&&SOLVER_STATUSES.has(status)?status:'';
 }
 const hasSavedComparison=(result:Row)=>Array.isArray(result.new_or_worse_findings)
-  &&Array.isArray(result.checks?.baseline?.findings)&&Array.isArray(result.checks?.proposed?.findings);
+  &&(result.saved_assignments_compared===true
+    ||(Array.isArray(result.checks?.baseline?.findings)&&Array.isArray(result.checks?.proposed?.findings)));
 /** Server-evaluated mandatory findings for a fact check; older stored results without saved-assignment comparison fall back to findingsDiff. */
 function factFindings(result:Row,diff:{added:Finding[];existing:Finding[]},name:(kind:string,id:string)=>string,zone:string):FactFinding[]{
   if(!Array.isArray(result.new_or_worse_findings)||(!result.new_or_worse_findings.length&&!hasSavedComparison(result)))
@@ -64,7 +65,7 @@ function factUnresolvedDetail(result:Row,added:number):string{
   if(result.newly_introduced_contradiction)return `This change makes a previously feasible rota impossible (${solver||'INFEASIBLE'}). Adjust the change before approving.`;
   if(result.status==='inconclusive'||solver==='UNKNOWN')return compared
     ?(added?`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time. Try Extended, or review the ${plural(added,'new mandatory problem')} on the saved assignments below.`
-      :`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time before proving feasibility. Try Extended before approving.`)
+      :`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time before proving feasibility. No new mandatory problems were found on the saved assignments; try Extended before approving.`)
     :(added?`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time, and this stored check did not compare saved assignments. Try Extended, or review the ${plural(added,'problem')} below.`
       :`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time before proving feasibility, and this stored check did not compare saved assignments. Run a fresh check or try Extended before approving.`);
   if(result.status==='requirements_conflict'||solver==='INFEASIBLE')return compared

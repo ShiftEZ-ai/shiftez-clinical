@@ -179,9 +179,9 @@ def test_pure_approver_discovers_terminal_calendar_protection_and_restores_it(br
     fact = decide(h, fact)['fact']
     fact = decide(h, fact, action='retire')['fact']
     assert h.get('approver', '/api/me')['roles'] == ['approver']
-    context, page = themed(browser, live_server, 'approver', width)
+    context, page = themed(browser, live_server, 'approver', width, theme)
     try:
-        page.emulate_media(color_scheme=theme)
+        expect(page.locator('html')).to_have_attribute('data-theme', theme)
         assert [row['id'] for row in h.get('approver', '/api/requests/all?decided=true&type=other&status=withdrawn')['items']] == [fact['id']]
         navigate(page, 'requests?type=other&status=withdrawn')
         row = page.locator(f'#main [data-row="{fact["id"]}"]')
@@ -298,6 +298,8 @@ def test_infeasible_rota_fact_approval_shows_new_mandatory_findings_before_ackno
         assert process_one(h.app.state.engine)
         checked = h.get('approver', '/api/jobs/' + job['id'])['job']
         result = checked['result']
+        assert result['saved_assignments_compared'] is True
+        assert 'findings' not in result['checks']['baseline'] and 'findings' not in result['checks']['proposed']
         assert result['checks']['baseline']['solver_status'] == 'INFEASIBLE'
         assert result['checks']['proposed']['solver_status'] == proposed_solver_status
         assert not result['full_feasibility_established']
@@ -309,6 +311,11 @@ def test_infeasible_rota_fact_approval_shows_new_mandatory_findings_before_ackno
         review.get_by_role('button', name='Refresh checks', exact=True).click()
         summary = review.locator('.review-fact-summary')
         expect(summary).to_be_visible()
+        # Fresh comparison uses the authoritative server marker, never the legacy fallback wording.
+        expect(summary.locator('h3')).to_have_text(f'New mandatory findings on {rota_name} (4)')
+        expect(summary).not_to_contain_text('did not compare saved assignments')
+        expect(summary).not_to_contain_text('Problems from stored check')
+        expect(summary).to_contain_text('saved assignments')
         # Unresolved feasibility status (verbatim solver status) is shown alongside the mandatory findings,
         # never dressed up as a green pass or "existing problems unchanged".
         expect(review.locator('table .review-result')).to_contain_text([proposed_solver_status])
@@ -433,6 +440,9 @@ def test_infeasible_rota_workload_fact_formats_multiday_span_before_acknowledgem
         review = page.get_by_role('dialog', name='Review Personal workload', exact=True)
         summary = review.locator('.review-fact-summary')
         expect(summary).to_be_visible()
+        expect(summary.locator('h3')).to_contain_text('New mandatory findings on Weekly workload rota')
+        expect(summary).not_to_contain_text('did not compare saved assignments')
+        expect(summary).not_to_contain_text('Problems from stored check')
         expect(summary).to_contain_text('INFEASIBLE')
         expect(summary.locator('.review-findings')).to_contain_text(re.compile(r'\d+–\d+ Oct 2026'))
         expect(summary.locator('.review-findings')).not_to_contain_text('00:00–00:00')
@@ -440,11 +450,113 @@ def test_infeasible_rota_workload_fact_formats_multiday_span_before_acknowledgem
         context.close()
 
 
+@pytest.mark.parametrize('proposed_solver_status,theme', [
+    ('INFEASIBLE', 'light'),
+    ('UNKNOWN', 'dark'),
+], ids=['infeasible-light', 'unknown-dark'])
+def test_infeasible_rota_fact_approval_zero_saved_findings_shows_positive_comparison_and_requires_ack(
+    browser, checked_rule_server, h, monkeypatch, proposed_solver_status, theme,
+):
+    """A fresh unresolved fact check with zero new mandatory findings on saved assignments trusts the
+    authoritative empty server comparison, shows positive zero-findings wording (not legacy fallback),
+    enforces acknowledgement, and clears stale checks before approval."""
+    from uuid import uuid4
+    from apps.worker.main import process_one
+    from packages.domain import feasibility
+
+    duty_type = h.configure('assignment_types', {'name': 'Existing staffing shortage', 'starts_on': '2026-01-01',
+        'definition': {'requirements': [{'minimum': 20, 'maximum': 20}]}})['record']
+    workspace = h.shift(h.workspace('Zero-finding shortage rota'), typ=duty_type['id'], people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
+                        people=[h.seed['people'][0]])['workspace']
+    fact = h.command('coordinator', 'calendar.protection.propose', {
+        'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': h.seed['people'][1],
+        'line': {'id': str(uuid4()), 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}},
+        'reason': 'Synthetic protection for an unassigned clinician on an infeasible rota',
+    })['fact']
+
+    if proposed_solver_status == 'UNKNOWN':
+        generate = feasibility.generate
+
+        def proposed_timeout(data, *args, **kwargs):
+            if any(row['id'] == fact['id'] for row in data['scheduling_facts']):
+                return {'status': 'unknown_time_limit', 'solver_status': 'UNKNOWN'}
+            return generate(data, *args, **kwargs)
+
+        monkeypatch.setattr(feasibility, 'generate', proposed_timeout)
+
+    job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
+        'fact_changes': [{'fact_id': fact['id'], 'expected_revision': fact['revision']}]},
+        revision=workspace['revision'])['job']
+    assert process_one(h.app.state.engine)
+    checked = h.get('approver', '/api/jobs/' + job['id'])['job']
+    result = checked['result']
+    assert result['saved_assignments_compared'] is True
+    assert result['new_or_worse_findings'] == []
+    assert 'findings' not in result['checks']['baseline'] and 'findings' not in result['checks']['proposed']
+    assert result['checks']['proposed']['solver_status'] == proposed_solver_status
+    assert not result['full_feasibility_established']
+
+    context, page = themed(browser, checked_rule_server, 'approver', 1440, theme)
+    try:
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        expect(page.locator('html')).to_have_attribute('data-theme', theme)
+        navigate(page, f'requests?open={fact["id"]}')
+        side = page.get_by_role('region', name='Calendar protection')
+        side.get_by_role('button', name='Approve', exact=True).click()
+        review = page.get_by_role('dialog', name='Review Calendar protection', exact=True)
+        summary = review.locator('.review-fact-summary')
+        expect(summary).to_be_visible()
+        expect(summary.locator('h3')).to_have_text('Feasibility check on Zero-finding shortage rota')
+        expect(summary).to_contain_text(proposed_solver_status)
+        expect(summary).to_contain_text('No new mandatory problems were found on the saved assignments')
+        expect(summary).not_to_contain_text('did not compare saved assignments')
+        expect(summary).not_to_contain_text('Problems from stored check')
+        expect(summary.locator('.review-findings')).to_have_count(0)
+        expect(review.locator('table .review-result.ok')).to_have_count(0)
+
+        acknowledgement = review.get_by_label(
+            'Activate even though some affected rotas are not checked or still have problems.', exact=True)
+        expect(acknowledgement).to_be_visible()
+        expect(acknowledgement).not_to_be_checked()
+        review.get_by_label('Reason', exact=True).fill('Independent approval with zero saved-assignment findings')
+        approve = review.get_by_role('button', name='Approve', exact=True)
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                                  and r.request.post_data_json['kind'] == 'calendar.protection.activate') as refused:
+            approve.click()
+        assert refused.value.status == 409
+        assert refused.value.json()['error']['code'] == 'RULE_CHECK_UNRESOLVED'
+
+        # Editing the rota invalidates the check and requires a fresh check before approval.
+        h.shift(workspace, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00',
+                people=[h.seed['people'][0]])
+        review.get_by_role('button', name='Refresh checks', exact=True).click()
+        expect(review.get_by_text('Inputs changed — check again', exact=True)).to_be_visible()
+        expect(approve).to_be_disabled()
+        review.get_by_role('button', name='Check rota', exact=True).click()
+        expect(review.get_by_text('Waiting to check', exact=True)).to_be_visible()
+        assert process_one(h.app.state.engine)
+        review.get_by_role('button', name='Refresh checks', exact=True).click()
+        expect(summary).to_contain_text('No new mandatory problems were found on the saved assignments')
+        expect(acknowledgement).not_to_be_checked()
+        acknowledgement.check()
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                                  and r.request.post_data_json['kind'] == 'calendar.protection.activate') as approved:
+            approve.click()
+        assert approved.value.status == 200
+        assert approved.value.request.post_data_json['payload']['acknowledge_unresolved'] is True
+        assert not errors, errors
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('legacy_shape', ['missing-comparison', 'empty-without-saved-eval'])
 def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(browser, checked_rule_server, h, legacy_shape):
     """Older stored fact-check results without saved-assignment comparison still show unresolved feasibility,
-    never claim saved assignments had zero new findings, and require acknowledgement."""
+    preserve valid older diagnostic evidence, never claim saved assignments had zero findings, and require acknowledgement."""
     from uuid import uuid4
+    from apps.api.serialization import job_result_projection
     from apps.worker.main import process_one
 
     duty_type = h.configure('assignment_types', {'name': 'Legacy shortage', 'starts_on': '2026-01-01',
@@ -461,6 +573,7 @@ def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(br
     assert process_one(h.app.state.engine)
     stored = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
     legacy = dict(stored)
+    legacy.pop('saved_assignments_compared', None)
     legacy['checks'] = {phase: {k: v for k, v in check.items() if k != 'findings'}
                         for phase, check in stored['checks'].items()}
     if legacy_shape == 'missing-comparison':
@@ -471,7 +584,7 @@ def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(br
         legacy['new_or_worse_findings'] = []
         legacy['comparison_complete'] = False
         # Even when diagnostics match so diff.added is empty, an empty legacy new_or_worse_findings
-        # without checks.*.findings must not claim saved assignments had zero problems.
+        # without saved_assignments_compared must not claim saved assignments had zero problems.
         legacy['checks']['proposed']['diagnostics'] = list(legacy['checks']['baseline'].get('diagnostics') or [])
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
@@ -479,6 +592,7 @@ def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(br
         if payload is not None:
             db.delete(payload)
         row.result = legacy
+        row.result_summary = job_result_projection('feasibility', legacy)
 
     context, page = themed(browser, checked_rule_server, 'approver', 1440, 'light')
     try:
@@ -487,9 +601,16 @@ def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(br
         side = page.get_by_role('region', name='Calendar protection')
         side.get_by_role('button', name='Approve', exact=True).click()
         review = page.get_by_role('dialog', name='Review Calendar protection', exact=True)
+        summary = review.locator('.review-fact-summary')
         expect(review.locator('table .review-result')).to_contain_text(['Feasibility unresolved'])
         expect(review.locator('table .review-result.ok')).to_have_count(0)
-        expect(review.locator('.review-fact-summary')).to_contain_text('did not compare saved assignments')
+        expect(summary).to_contain_text('did not compare saved assignments')
+        if legacy_shape == 'missing-comparison':
+            expect(summary.locator('h3')).to_have_text('Problems from stored check on Legacy shortage rota (1)')
+            expect(summary.locator('.review-findings')).to_contain_text('Legacy shortage')
+        else:
+            expect(summary.locator('h3')).to_have_text('Feasibility check on Legacy shortage rota')
+            expect(summary.locator('.review-findings')).to_have_count(0)
         expect(review).not_to_contain_text('No new mandatory problems were found on the saved assignments')
         expect(review).not_to_contain_text('No new problems from this rule')
         expect(review.get_by_label(
