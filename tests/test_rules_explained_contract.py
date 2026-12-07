@@ -370,3 +370,62 @@ def test_existing_why_stale_revision_still_fails_closed(h):
     response = h.client('coordinator').post('/api/planner/why', json={
         'workspace_id': stale['id'], 'expected_revision': stale['revision'], 'shift_ids': [shift_id]})
     assert response.status_code == 409
+
+
+def test_workspace_rules_explained_isolates_person_bindings_and_uses_display_policies_for_conflicts(h):
+    from apps.api.services import rule_catalogue
+    from packages.domain.rule_lines import catalogue_display_policies
+
+    day = h.get('coordinator', '/api/rules/catalogue')['day']
+    end_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    a, b = h.seed['people'][0], h.seed['people'][1]
+    lines = [
+        line(numbers={'min': {'value': 11}}),
+        line(who={'conditions': [{'field': 'category_ids', 'values': [h.seed['category']]}]}, numbers={'min': {'value': 8}}),
+        line(who={'conditions': [{'field': 'person_ids', 'values': [a]}]}, numbers={'min': {'value': 12}}),
+    ]
+    policy = approve(h, propose(h, 'rest_between_duties', lines)['record'])
+    workspace = h.shift(h.workspace('Binding tenancy', day, end_day),
+                        start=f'{day}T08:00:00+02:00', end=f'{day}T10:00:00+02:00', people=[a, b])['workspace']
+
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        other = m.Department(organisation_id=department.organisation_id, name='Other binding department')
+        db.add(other)
+        db.flush()
+        other_cat = m.Category(department_id=other.id, name='Other rank', short_code='OB', starts_on=date(2020, 1, 1))
+        db.add(other_cat)
+        db.flush()
+        outsider = m.Person(organisation_id=department.organisation_id, display_name='Dr Outsider', active=True)
+        db.add(outsider)
+        db.flush()
+        db.add(m.Membership(department_id=other.id, person_id=outsider.id, category_id=other_cat.id,
+                            starts_on=date(2020, 1, 1)))
+        db.flush()
+        outsider_id = outsider.id
+
+    reply = h.get('coordinator', f'/api/workspaces/{workspace["id"]}/rules-explained')
+    row = next(item for item in reply['rules'] if item['rule_id'] == policy['id'])
+    assert outsider_id not in row['person_bindings']
+    assert row['person_bindings'][a]['number'] == 'at least 12 hours of rest between duties'
+    assert row['person_bindings'][b]['number'] == 'at least 11 hours of rest between duties'
+
+    # Reconstructed safety lines merged by catalogue_display_policies must also be seen by explained_conflicts.
+    snap = h.snapshot(workspace)
+    source_id = '00000000-0000-4000-8000-000000000777'
+    reconstructed = {
+        'id': source_id, 'name': 'Legacy rest', 'department_id': h.seed['department_id'],
+        'status': 'active', 'active': True, 'revision': 1, 'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': {'rule': {'kind': 'min_rest', 'hours': 11}, 'scope': {}, 'severity': 'mandatory'},
+        '_v2_source_lines': {0: lines[0]},
+    }
+    edited = {**next(p for p in snap['policies'] if p['id'] == policy['id'])}
+    edited['definition'] = {**edited['definition'], 'rule': {
+        **edited['definition']['rule'], 'id': 'duty_spacing', 'catalogue_version': 2, 'lines': [lines[1]]}}
+    binding = {'source_policy_id': source_id, 'source_catalogue_id': 'rest_between_duties',
+               'destinations': [{'kind': 'policy', 'id': edited['id'], 'line_id': lines[0]['id'], 'source_line_index': 0}]}
+    combined = {**snap, 'policies': [reconstructed, edited], 'source_bindings': [binding]}
+    assert len(catalogue_display_policies(combined['policies'], combined)[0]['definition']['rule']['lines']) == 2
+    conflicts = rule_catalogue.explained_conflicts(combined)
+    assert any(c['rule_ids'] == [edited['id'], edited['id']] and set(c['line_ids']) == {lines[0]['id'], lines[1]['id']}
+               for c in conflicts)
