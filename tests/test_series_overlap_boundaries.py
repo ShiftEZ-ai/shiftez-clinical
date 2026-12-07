@@ -6,9 +6,12 @@ from random import Random
 import pytest
 from sqlalchemy import event
 from apps.api import models as m
+from apps.api.serialization import record
+from apps.api.snapshots import shift_record
 from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from packages.domain.validation import check_contracts
 from tests.test_schedule_window import _big_month
 from tests.test_series_overlap_api import candidate, preview, reviewed, apply_action, absence
 from tests.test_series_reconciliation import materialise
@@ -141,7 +144,21 @@ def test_series_preview_preserves_issued_closure_when_current_absence_changes(h,
     peer = reviewed(h, value)
     workspace = materialise(h, peer)
     shift_id = h.detail(workspace)['shifts'][0]['id']
-    h.publish(workspace)
+    if initially_absent:
+        # An absence no longer closes a session, so the closure under test is a historical issued one, recorded as
+        # earlier releases published it (publications are immutable: inserted, never edited).
+        with transaction(h.app.state.engine, write=True) as db:
+            draft = db.get(m.Workspace, workspace['id'])
+            issued = {**shift_record(db, db.get(m.Shift, shift_id)), 'series_state_frozen': True, 'closed': True,
+                      'closure_reason': 'usual_assignees_unavailable'}
+            draft.status = 'published'
+            db.add(m.Publication(workspace_id=draft.id, department_id=draft.department_id, sequence=1, current=True,
+                                 starts_on=draft.starts_on, ends_on=draft.ends_on, fingerprint='0' * 64,
+                                 published_by=h.seed['identities']['coordinator'],
+                                 snapshot={'workspace': record(draft), 'shifts': [issued]},
+                                 validation={'contracts': check_contracts()}))
+    else:
+        h.publish(workspace)
     if initially_absent:
         h.command('coordinator', 'availability.retract', {'reason': 'Synthetic availability changed'}, leave['id'], leave['revision'])
     else:
