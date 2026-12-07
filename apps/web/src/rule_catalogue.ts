@@ -322,10 +322,14 @@ export function ruleCounts(lines:readonly RuleLine[],names:Namer,day:string,on:b
 /** A rule's strength, said once on its row: its one level when every number shares it, else Mandatory and Advisory. A
  *  blank strength reads as the live read applies it (`applied`: each level it applies at, Strength couldn’t be read for null);
  *  one the server does not list (a captured source, a changed draft) as the rule's fallback level. `defining`: a number
- *  that varies also adds Strength varies (the pack's Definitions, for the words its lines use). */
-export function ruleLevels(e:RuleCatalogueEntry,lines:readonly RuleLine[],applied?:Applied,defining=false):string[]{
+ *  that varies also adds Strength varies (the pack's Definitions, for the words its lines use). `hideBlank`: lines whose
+ *  blank strength is hidden in the list (reaches no active person today) are skipped so the rule summary matches its lines. */
+export function ruleLevels(e:RuleCatalogueEntry,lines:readonly RuleLine[],applied?:Applied,defining=false,hideBlank?:(line:RuleLine)=>boolean):string[]{
   const all=[...new Set(lines.flatMap((l:RuleLine&LineNumbers)=>Object.entries(l.numbers||{}).flatMap(([k,n]):string[]=>{const cell=applied?.[l.id]?.[k],own=n?.level;
-    return l.mandatory_reasons?.[k]?['mandatory']:own!=null?[own]:cell===undefined?[fallbackLevel(e,k)]:!cell?.length?[UNRESOLVED]:[...cell,...(defining&&cell.length>1?[VARIES]:[])];})))].filter(v=>v!=='off');
+    if(l.mandatory_reasons?.[k])return ['mandatory'];
+    if(own!=null)return [own];
+    if(applied&&hideBlank?.(l))return [];
+    return cell===undefined?[fallbackLevel(e,k)]:!cell?.length?[UNRESOLVED]:[...cell,...(defining&&cell.length>1?[VARIES]:[])];})))].filter(v=>v!=='off');
   return all.length<=1?all:[...new Set(all.map(v=>v==='mandatory'||v===VARIES||v===UNRESOLVED?v:'advisory'))];
 }
 /** Captures show the stored strength, including blank values that inherit from broader lines. */

@@ -459,8 +459,13 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       el('span',{class:'rt-conflict-in'},issueGlyph('error'),el('span',{},c.sentence,refs.length===2?` Lines #${refs[0]} and #${refs[1]}.`:''),
         ids.length?button('Open both',()=>setOpen(ids,true),'secondary small'):''));
   }
+  // Reach is today's: only an active line matching no one today ("No one") hides its blank-strength candidates.
+  // Lines that start later or have ended still have a known strength from applied_strengths; the rule summary uses
+  // the exact same condition so rule and line badges always agree.
+  const reachesNoOne=(e:Entry,l:RuleLine)=>e.reach[l.id]===0&&effective(l)==='active';
+  const lineApplied=(e:Entry,l:RuleLine)=>reachesNoOne(e,l)?undefined:appliedOf(e)?.[l.id];
   // The live read's applied strengths describe the rule in force: a changed draft reads as before until it is checked.
-  const levels=(e:Entry,lines:RuleLine[])=>captured?capturedRuleLevels(lines):ruleLevels(e,lines,appliedOf(e));
+  const levels=(e:Entry,lines:RuleLine[])=>captured?capturedRuleLevels(lines):ruleLevels(e,lines,appliedOf(e),false,l=>reachesNoOne(e,l));
   /** One rule: its catalogue name with what changes what happens (safety, strength, Off, waiting, changes,
    *  attention), over one count line; its lines only when it is opened. Never a sentence about one of its lines. */
   function ruleItem(x:Shown,rows:Shown[]):HTMLElement{
@@ -538,10 +543,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const mode=l.numbers.apply&&e.modes&&!e.measures?unitText(e,l,settingsOf(e)):'';
     const noDuties='apply' in (l.numbers||{})&&appliesWord(e)==='no duties';
     const ranksOnly=allowedRanksApply(e)&&'apply' in (l.numbers||{})&&l.numbers.max?.value==null&&e.inherited?.[l.id]?.max?.value==null;
-    const reached=e.reach[l.id],applied=reached===0?undefined:appliedOf(e)?.[l.id];
+    const reached=e.reach[l.id],applied=lineApplied(e,l);
     const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':ranksOnly?numberLabel(e,'apply'):appliesWord(e)),undefined,applied);
-    // Put strength after the measure in a mixed-strength rule. Candidate strengths for a line that reaches nobody
-    // stay available on its rule page and in the pack.
+    // Put strength after the measure in a mixed-strength rule. Blank-strength candidates for an active line that
+    // reaches no one today stay available on its rule page and in the pack, and are skipped from the rule's summary too.
     const levels=[...num.querySelectorAll<HTMLElement>('.rc-level')];for(const b of levels){if(b.previousSibling?.textContent===' ')b.previousSibling.remove();b.remove();}
     // Measure and period read in the unit words ("duties per calendar week"), not columns of their own.
     // shortcut: the unit shown is the in-force rule's, so a draft that changes the unit shows the old unit here (its page shows the new); upgrade when the catalogue sends each line's effective unit (a server field).
