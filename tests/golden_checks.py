@@ -489,6 +489,10 @@ def check_published_eligibility(data, ids, spec):
     bound = [f for f in findings if f['code'] == 'SCOPED_COVERAGE_GAP'
              and f['rule_id'] == ids['cover'] and f['shift_id'] == duty['id'] and f['severity'] == 'error']
     assert bound
+    unqualified = h.snapshot(detail['workspace'])
+    for seed in spec['expect']['seed_robustness']['seeds']:
+        candidate = feasible(unqualified, solve(unqualified, seed))
+        assert [p['person_id'] for p in shift(candidate, duty['id'])['participants']] == [ids['reserve']]
 
     qualification = {'person_id': person, 'starts_on': expected['qualification_starts_on']}
     h.command('admin', 'membership.create', {**qualification, 'category_id': ids['rank']})
@@ -525,7 +529,7 @@ def check_published_eligibility(data, ids, spec):
         summary = rota_summary(check, compact=True)
         assert summary['issues']['blocking'] == 0
         assert summary['places_filled'] == summary['places_needed'] == expected['filled_places']
-    return {'assertions': {'publication', 'ancestor_closure'}, 'bindings': {'cover': len(bound)}}
+    return {'assertions': {'publication', 'ancestor_closure', 'seed_robustness'}, 'bindings': {'cover': len(bound)}}
 
 
 @register_check
@@ -845,6 +849,23 @@ def check_weekly_limit(data, ids, spec):
         bound.update((session, first) for session in sessions if first in {
             p['person_id'] for p in shift(candidate, session)['participants']})
     return {'assertions': {'validator', 'counterfactual', 'readiness', 'seed_robustness'}, 'bindings': {'workload': len(bound)}}
+
+
+@register_check
+def check_run_length_adjustment(data, ids, spec):
+    expected = spec['expect']
+    result = evaluate(data)
+    assert result['valid'], result['findings']
+    [finding] = [f for f in result['findings'] if f['rule_id'] == ids['pattern']]
+    warning = expected['validator']
+    assert (finding['code'], finding['severity'], finding['person_id']) == (
+        warning['code'], warning['severity'], ids[warning['person']])
+
+    for seed in expected['seed_robustness']['seeds']:
+        candidate = solve(data, seed)
+        assert candidate['solver_status'] == expected['seed_robustness']['status'], candidate
+        assert not candidate['additions'] and not candidate['removals']
+    return {'assertions': {'validator', 'seed_robustness'}, 'bindings': {'pattern': 1}}
 
 
 @register_check

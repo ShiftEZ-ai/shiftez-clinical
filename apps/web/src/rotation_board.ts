@@ -1,4 +1,4 @@
-import {el,legend,icon,button,iconButton,empty,badge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
+import {el,legend,icon,button,iconButton,empty,badge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
@@ -116,7 +116,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
   const nowDay=today>=start&&today<end?today:start;
   const current=(id:string)=>rotationsOf(id).find(r=>r.starts_on<=nowDay&&r.ends_on>nowDay);
   const away=(id:string,day=today)=>leaveOf(id).some(x=>x.starts_on<=day&&x.ends_on>day);
-  const redraw=()=>{box.replaceChildren();draw();};
+  const redraw=()=>{keepFocus(box,()=>{box.replaceChildren();draw();});if(box.isConnected)closeOrphanPopover();};
   const reload=again;
   const on=(layer:string)=>!view.hidden.includes(layer);
   /** Days two rotations of one trainee share: a trainee is on one rotation at a time. */
@@ -330,7 +330,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
         const x=await request<TimelinePreview>('/api/timeline/preview',{method:'POST',body:JSON.stringify(input(c))});
         return {ok:x.can_apply,lines:[...x.conflicts.map(f=>({text:f.message,tone:f.severity==='error'?'error' as const:'warn' as const})),
           ...(x.requires_approval?[{text:'Goes to your programme lead to approve',tone:'warn' as const}]:[])]};},
-      apply:async c=>{try{const x=await command<TimelineRotationResult>('timeline.rotation',input(c) as unknown as Record<string,unknown>);notify(x.message);await ctx.refresh();}  // said before the refresh (see notify, dom.ts): it claims its Undo however slow the read
+      apply:async (c,saved)=>{try{const x=await command<TimelineRotationResult>('timeline.rotation',input(c) as unknown as Record<string,unknown>);notify(x.message);saved();await ctx.refresh();}  // said before the refresh (see notify, dom.ts): it claims its Undo however slow the read
         catch(e){reportError(e);}}};
   }
 

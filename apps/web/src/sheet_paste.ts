@@ -1,4 +1,4 @@
-import {el,select,area,field,check,plural,button,notify,formDialog,latestReading,formatDate,type Choice} from './dom.js';
+import {el,select,area,field,check,plural,button,notify,announce,formDialog,latestReading,formatDate,type Choice} from './dom.js';
 import {parseDay} from './date_picker.js';
 import {ApiError,request,sessionChanged} from './api.js';
 import {BULK_LIMITS,SCORE_CHECK_LIMITS,TIME_RESOLVE_BATCH_MAX,type TimeResolveBatchResult} from './generated.js';
@@ -418,6 +418,6 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       if(adding){const r=records();if(!r.length)throw new Error('Nothing to add: no line is ready.');
         const retractions=source?Object.fromEntries(r.flatMap(({token},index)=>token?[[index,token]]:[])):undefined;
         await o.add!.create(r.map(({value})=>value),retractions);return;}
-      const e=edits();if(!e.length)throw new Error('Nothing to stage: no matched row has a new value.');o.stage(e);notify(`${plural(e.length,'change')} staged · not saved yet.`);};
+      const e=edits();if(!e.length)throw new Error('Nothing to stage: no matched row has a new value.');o.stage(e);announce(`${plural(e.length,'change')} staged · not saved yet.`);};
   },!o.fields.length&&o.add?'Review 0 new rows':'Stage 0 changes');
 }

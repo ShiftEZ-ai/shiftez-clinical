@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard v1.29.49. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r52. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -27,12 +27,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   An unfinished feature may sit behind an existing admin feature flag, off by default, when the off state is safe.
 - Every finding is an issue first, one per root cause. A review's non-blocking findings share one follow-up issue,
   one checklist line each; a finding gets its own issue when it is High or Blocker or another lead owns it.
-- A pull request's title reads like an item title; it becomes the squash commit on `main`. The body starts with
-  "Closes #n" (fully done), "Refs #n" (partial) or "No issue: <reason>" (a small fix with no item) on a line of its
+- A pull request's title is imperative and specific. Use one line of at most 70 characters without status tags or
+  `YYYY-MM-DD` dates. It becomes the squash commit on `main`. Use `.github/pull_request_template.md` for the body.
+  Start with "Closes #n" (fully done), "Refs #n" (partial) or "No issue: <reason>" (a small fix with no item) on a line of its
   own; "Part of #n" and "Fixes #n" are refused. Then `What:` and `Why:` (a sentence or two each), `Test:` (the test
   added or the check that proves it) and `Changelog:` (one line for users, or `none`). Release notes are built from
-  the `Changelog:` lines. The required `ci-gate` checks the issue line and all four sections on every pull request
-  and on body edits. Queue admission uses that pull-request result.
+  the `Changelog:` lines. The required `ci-gate` enforces the title format, issue line and all four body sections
+  before merge on `pull_request`, including `edited`. Dependabot and Renovate are exempt from the format check.
+  Queue admission uses that pull-request result.
 - Commit messages say what changed and where (no backend change under `fix(web)`). Decisions and the options
   considered go in the issue or pull request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
   existing data".
@@ -340,9 +342,11 @@ Operations reports current-department live leases and the shared limits. The lim
   preparation, never per pull request.
 - Run the agent check with the standard client on the candidate digest for every candidate before
   creating the final release tag. Keep the deployment switch off in production until the owner approves enabling it.
-- Release notes are compiled from the pull requests' `Changelog:` lines. They carry a Known issues section built from
-  the open issues on the release milestone (blockers and test or CI issues excluded) and a Limitations section; an
-  open blocker that ships in a candidate by ruling is added by hand.
+- `.github/release.yml` configures GitHub's generated changelog categories. Compile release notes from the pull requests'
+  `Changelog:` lines with the standard GitHub Release sections `Highlights`, `Added`, `Fixed`,
+  `Breaking & Upgrade Notes`, `Security` and `Milestone & Full Diff`. Include `Known issues` and `Limitations`
+  sections. Build `Known issues` from the milestone's open issues, excluding blockers and test or CI issues.
+  Add any open blocker that ships in a candidate by ruling.
 - Only the tag build creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
 - The final GitHub Release is published from the tag with the release notes above and links back to its milestone.
   The milestone then gets its Release line and is closed.
@@ -512,7 +516,10 @@ Operations reports current-department live leases and the shared limits. The lim
   validation. A lost lease can finalize a committed result or run another attempt when the budget permits.
   Continue carries elapsed search time from the preceding run or clash phase. The frozen manifest records the terminal
   state and the retained result, including when a worker fails or a run is cancelled. See `apps/worker/main.py` for cleanup.
-- When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in the same transaction as its result. Like expiring solver resume state, this derived solver output falls outside the data-safety limit.
+- When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in
+  the same transaction as its result. Failure or cancellation removes unreferenced clash evidence in the same
+  transaction as the terminal run update. Like expiring solver resume state, this derived solver output falls
+  outside the data-safety limit.
 - Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
 - Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration
   (30 to 3650 days), following `password_login_audit_retention_days` in `apps/api/settings.py`. Expire rows in

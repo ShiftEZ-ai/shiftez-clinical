@@ -26,9 +26,11 @@ def require_accepted(workspace, result, *, reviewed=False, changed_rules=()):
         row.get('rule_id') in changed_rules or (row.get('detail') or {}).get('refresh_baseline')
         for cause in must if not cause['acknowledgement']
         for row in cause['evidence'])
-    require(not blocked, 'VALIDATION_FAILED',
-            'A department rule changed since this draft was created. Refresh the draft baseline to review the change.'
-            if refresh else 'Fix safety findings and acknowledge each remaining mandatory cause with a reason', 422,
+    message = ('A department rule changed since this draft was created. Refresh the draft baseline to review the change.'
+               if refresh else 'Fix safety findings and acknowledge each remaining mandatory cause with a reason')
+    if (result.get('fix_list_state') or {}).get('assignment_limits'):
+        message = 'Fix the mandatory conflicts found after saving the draft assignment, or undo the edit.'
+    require(not blocked, 'VALIDATION_FAILED', message, 422,
             {**result, 'fix_list': value, **({'refresh_baseline': True} if refresh else {})})
     if reviewed:
         require(all(c['acknowledgement'].get('decisions') for c in must), 'GAPS_NOT_REVIEWED',
@@ -37,6 +39,8 @@ def require_accepted(workspace, result, *, reviewed=False, changed_rules=()):
 
 
 def submit(db, actor, workspace, result, acknowledgements, reason, *, changed_rules=()):
+    if (result.get('fix_list_state') or {}).get('assignment_limits'):
+        return require_accepted(workspace, result, changed_rules=changed_rules)
     value = projection(workspace, result)
     by_id = {c['id']: c for c in value['causes'] if c['level'] == 'must'}
     selected = [a.cause_id for a in acknowledgements]

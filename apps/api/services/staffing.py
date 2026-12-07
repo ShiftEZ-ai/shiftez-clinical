@@ -16,6 +16,7 @@ from packages.contracts import schemas as s
 from packages.domain.solver_summary import REASON_KIND  # reason tags shared with the auto-schedule summary
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.conditions import counting_key, counting_views, policy_rule_ids, reported_rule_id
+from packages.domain.fix_list_facts import candidate_reason_short
 from packages.domain.quotas import quota_deviation_direction
 from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
 from .common import scoped, expected
@@ -370,7 +371,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     all of their duties, every session overlapping this one and the people on those sessions, with the
     session and their neighbouring duties in focus. Only findings that adding them creates are reported,
     so existing problems elsewhere do not hide a good fit. Decision support only: nothing is saved, and
-    assigning still goes through the exact draft preview and save.
+    assigning still goes through draft save admission.
     """
     workspace = fill_options_workspace(db, actor, value)
     source, shift, replaced, focus_ids = _fill_options_scope(db, workspace, value)
@@ -437,9 +438,14 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     finalized = 0
 
     from packages.domain.finding_causes import EDIT_NON_REFUSING_CODES
+    from packages.domain.draft_assignment_rules import assignment_limit_key
 
     def prohibits_override(person_id, finding):
-        if finding['severity'] != 'error' or finding['code'] in EDIT_NON_REFUSING_CODES:
+        if finding['severity'] != 'error':
+            return False
+        if assignment_limit_key({'person_id': person_id, **finding}):
+            return True
+        if finding['code'] in EDIT_NON_REFUSING_CODES:
             return False
         if finding.get('kind') == 'NOT ELIGIBLE' or finding['code'] == 'TIME_OVERLAP':
             return True
@@ -457,8 +463,10 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             refusal = next((i for i, f in enumerate(reasons)
                             if prohibits_override(row['person_id'], f)), None)
             row['override_allowed'] = refusal is None
-            if refusal is not None:
+            if refusal:
                 reasons = [reasons[refusal], *reasons[:refusal], *reasons[refusal + 1:]]
+                row['reason_short'] = candidate_reason_short({**row, 'findings': reasons},
+                    timezone=source['organisation']['timezone'], types=source.get('types'))
             row['findings'] = reasons[:MAX_CANDIDATE_REASONS]
         finalized = len(rows)
         # Every page uses the final row facts and the same best-fit ordering.
@@ -1080,7 +1088,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         return None
 
     def check(pid, mine, week, hours, qualification=None, exclusion=None, *, cover=False):
-        from packages.domain.fix_list_facts import candidate_reason_short
         def explained(row, report=None):
             if not include_reason_short:
                 return ({**row, 'findings': row['findings'][:MAX_CANDIDATE_REASONS]} if 'findings' in row else row)

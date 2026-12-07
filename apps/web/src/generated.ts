@@ -2063,6 +2063,15 @@ export type ExplainedPeopleTable = {
   "rows"?: Array<ExplainedPeopleRow>;
 };
 
+export type ExplainedPersonBinding = {
+  "sentence": string;
+  "number": string;
+  "reason": string;
+  "winning_line_id": string;
+  "line_ids": Array<string>;
+  "line_refs": Array<number>;
+};
+
 export type ExplainedQuestionGroup = {
   "key": string;
   "letter": string;
@@ -2082,6 +2091,7 @@ export type ExplainedRule = {
   "summary_sentence"?: string | null;
   "summary_short"?: string | null;
   "line_ids"?: Array<string>;
+  "person_bindings"?: Record<string, ExplainedPersonBinding>;
 };
 
 export type FactCheckChange = {
