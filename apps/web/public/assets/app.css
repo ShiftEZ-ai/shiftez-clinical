@@ -3,13 +3,14 @@
 
 @font-face{font-family:Geist;src:url(fonts/Geist-Variable.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
 @font-face{font-family:"Geist Mono";src:url(fonts/GeistMono-Variable.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:"Noto Sans Arabic";src:url(fonts/NotoSansArabic-Variable.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap;unicode-range:U+0600-06FF,U+0750-077F,U+0870-08FF,U+FB50-FDFF,U+FE70-FEFF}
 
 /* ---------- Tokens ---------- */
 :root,.export-sheet,.splash-mini.light{
   color-scheme:light;
   /* The brand emblem and app icon sit on white in both themes (D33/D36). */
   --emblem-bg:#FFFFFF;
-  --font:Geist,"Geist Fallback",Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --font:Geist,"Noto Sans Arabic","Geist Fallback",Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   --mono:"Geist Mono",ui-monospace,"SF Mono","Cascadia Mono",Consolas,monospace;
   --bg:#F8FAFC;--surface:#FFFFFF;--subtle:#F9FAFB;--sub:#F1F5F9;--hover:#F1F5F9;--overlay:rgba(15,23,42,.42);
   --line:#E4E7EC;--line-2:#D0D5DD;--line-soft:#EEF1F4;
@@ -5480,7 +5481,7 @@ button.tl-ag-item{cursor:pointer}
 /* Compact footer-baseline key: shares the bottom baseline with footer metadata and Page N of M (key wraps upward on the left). */
 .export-foot{display:flex;align-items:flex-end;gap:4px 12px;margin-top:auto;padding-top:6px;border-top:1px solid var(--line-soft);font-size:9px;line-height:1.35;color:var(--muted)}
 .export-foot>.export-key{flex:1 1 auto;min-width:0}
-.export-foot-right{flex:none;margin-left:auto;display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap}
+.export-foot-right{flex:none;margin-inline-start:auto;display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap}
 .export-foot:not(:has(>.export-key))>.export-foot-right{flex:1 1 auto;justify-content:space-between}
 .export-page-num{white-space:nowrap;font-variant-numeric:tabular-nums}
 /* Greyscale keeps duty types apart: each hue a pattern as well as a grey (colour is never the only signal). */
@@ -5513,10 +5514,10 @@ button.tl-ag-item{cursor:pointer}
 .export-body .sp-week{--wk-head:120px;--wk-col:160px;--pill-fs:10.5px;--sp-gap:2px;--pill-pad:3px}
 .export-body .sp-week .wk-day{padding:3px 5px;font-size:10.5px}
 .export-body .sp-week .wk-group-head{padding:2px 6px;font-size:10.5px}
-.export-body .sp-group-title{display:flex;align-items:center;gap:7px;width:100%;min-height:22px;padding:0 4px;color:var(--ink);font:inherit;font-size:10.5px;text-align:left;min-width:0}
+.export-body .sp-group-title{display:flex;align-items:center;gap:7px;width:100%;min-height:22px;padding:0 4px;color:var(--ink);font:inherit;font-size:10.5px;text-align:start;min-width:0}
 .export-body .sp-group-title strong{font-weight:700;min-width:0;color:var(--duty-ink);white-space:normal;overflow:visible;line-height:1.3}
 .export-body .sp-group-title strong.clamp-2{overflow:hidden}
-.export-body .wk-subgroup .sp-group-title{padding-left:20px}
+.export-body .wk-subgroup .sp-group-title{padding-inline-start:20px}
 .export-body .wk-subgroup .sp-group-title strong{font-weight:600;color:var(--ink)}
 .export-body .sp-week .sp-rowhead{padding:2px 6px}
 .export-body .sp-week .sp-rowhead .sp-duty-pill{font-size:10px;padding:0 4px}
@@ -5581,6 +5582,30 @@ button.tl-ag-item{cursor:pointer}
 .export-body .wk-cell>*{flex:1 1 100%}
 .export-body .wk-cell>.pchip{flex:0 1 auto;max-width:100%}
 .export-body .wk-grid.mo .wk-cell{gap:3px}  /* paper has no pointer targets: Month keeps its denser fit-page scale */
+/* RTL export sheets: logical mirroring for header, footer/key, grids, tables, and supervision trees. */
+.export-page[dir="rtl"]{direction:rtl;text-align:start}
+.export-page[dir="rtl"] :is(.export-head,.export-filters,.export-sign,.export-key,.export-key .view-legend){text-align:start}
+.export-page[dir="rtl"] .export-foot-right{margin-left:0;margin-inline-start:auto}
+.export-page[dir="rtl"] .export-body :is(.wk-head>*,.wk-rowhead,.wk-group-head,.wk-open-head,.pg-head>*,.pg-name,.pg-group-head,.rc-head>*,th,td){inset-inline-start:auto;left:auto;right:auto}
+.export-page[dir="rtl"] .wk-row>*+*{border-left:0;border-inline-start:1px solid var(--line-soft)}
+.export-page[dir="rtl"] .wk-grid>.wk-row>.wk-weekstart{border-inline-start-color:var(--line-2)}
+.export-page[dir="rtl"] :is(.wk-cov,.wk-count){margin-left:0;margin-inline-start:auto}
+.export-page[dir="rtl"] :is(.wk-toggle,.wk-open-item,.wk-rowhead,.pchip,.ag-item,.ag-gap,.ag-what){text-align:start}
+.export-page[dir="rtl"] .ag-what>strong::before{margin-right:0;margin-inline-end:6px}
+.export-page[dir="rtl"] .wk-subgroup .wk-toggle{padding-left:4px;padding-inline-start:20px}
+.export-page[dir="rtl"] .wk-rowhead:not(.sp-rowhead){padding-inline:10px}
+.export-page[dir="rtl"] .pg-name{border-right:0;border-inline-end:1px solid var(--line);text-align:start}
+.export-page[dir="rtl"] :is(.pg-day,.pg-cell){border-left:0;border-inline-start:1px solid var(--line-soft)}
+.export-page[dir="rtl"] :is(.pg-hours,.pg-tot){border-left:0;border-inline-start:1px solid var(--line);text-align:end}
+.export-page[dir="rtl"] .pg-bar>span{transform-origin:right}
+.export-page[dir="rtl"] :is(table,.dt-table) :is(th,td){text-align:start}
+.export-page[dir="rtl"] .dt-table :is(th,td).num{text-align:end}
+.export-page[dir="rtl"] .dt-table .dt-check+:is(td,th){box-shadow:none}
+.export-page[dir="rtl"] .team-box.tree:not(.sp-team)>.tm-kids{margin-inline-start:calc(var(--team-indent) / 2);padding-inline-start:calc(var(--team-indent) / 2);border-inline-start:1px solid var(--control-line)}
+.export-page[dir="rtl"] .sp-team.tree>.tm-kids{margin-inline-start:2px;padding-inline-start:6px;border-inline-start:1px solid var(--control-line)}
+.export-page[dir="rtl"] .sp-branch{display:inline-block;transform:scaleX(-1)}
+.export-page[dir="rtl"] .rp-rule ul{padding-left:0;padding-inline-start:18px}
+.export-page[dir="rtl"] .rp-decision b{margin-right:0;margin-inline-end:6px}
 .export-offscreen{position:fixed;left:-100000px;top:0}
 /* The Rules pack (rules_pack.ts): each rule, definition and the review block is one block, never split across pages. */
 .rp-body{flex:none;display:flex;flex-direction:column;gap:8px}

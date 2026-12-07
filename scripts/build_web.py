@@ -21,5 +21,9 @@ if version != "Version " + pinned:
 if (WEB / "dist").exists(): shutil.rmtree(WEB / "dist")
 subprocess.run([*executable, "-p", str(WEB / "tsconfig.json")], cwd=ROOT, check=True)
 shutil.copytree(WEB / "public", WEB / "dist", dirs_exist_ok=True)
+arabic_font = ROOT / "node_modules/@fontsource-variable/noto-sans-arabic/files/noto-sans-arabic-arabic-wght-normal.woff2"
+if not arabic_font.is_file():
+    raise SystemExit("Pinned Arabic webfont not found. Run npm ci in a connected environment.")
+shutil.copy2(arabic_font, WEB / "dist/assets/fonts/NotoSansArabic-Variable.woff2")
 add_preloads(WEB / "dist")
 print("Frontend built to apps/web/dist; no runtime CDN or npm dependency")

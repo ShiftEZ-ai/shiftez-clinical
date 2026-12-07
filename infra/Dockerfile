@@ -9,7 +9,9 @@ ARG CI_NPM_REGISTRY=""
 RUN if [ -n "$CI_NPM_REGISTRY" ]; then export npm_config_registry="$CI_NPM_REGISTRY"; fi \
     && npm ci --ignore-scripts
 COPY apps/web ./apps/web
-RUN ./node_modules/.bin/tsc -p apps/web/tsconfig.json && cp -R apps/web/public/. apps/web/dist/
+RUN ./node_modules/.bin/tsc -p apps/web/tsconfig.json \
+    && cp -R apps/web/public/. apps/web/dist/ \
+    && cp node_modules/@fontsource-variable/noto-sans-arabic/files/noto-sans-arabic-arabic-wght-normal.woff2 apps/web/dist/assets/fonts/NotoSansArabic-Variable.woff2
 FROM ${PYTHON_IMAGE} AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app

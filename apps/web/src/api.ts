@@ -1086,6 +1086,13 @@ export function logout():Promise<SignOutResult>{
   return signOutRun=Promise.race([run,late]).finally(()=>{clearTimeout(timer);signOutRun=null;signingOut=false;});
 }
 export async function instant(local:string):Promise<string>{return (await get<{instant:string}>(`/api/time/resolve?local=${encodeURIComponent(local)}`)).instant;}
+/** Extracts a download filename from a Content-Disposition header, preferring RFC 5987 UTF-8 `filename*=`. */
+export function dispositionFilename(header:string|null|undefined):string{
+  if(!header)return '';
+  const ext=/filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/i.exec(header);
+  if(ext){try{return decodeURIComponent(ext[1].trim());}catch{/* fall back to ASCII filename */}}
+  return /filename="([^"]+)"/.exec(header)?.[1]||'';
+}
 /** Saves a server export; with no filename the server's Content-Disposition name is used. */
 export async function download(path:string,filename=''){
   const generation=sessionGeneration;
@@ -1094,7 +1101,7 @@ export async function download(path:string,filename=''){
   requireSession(generation);
   if(!response.ok){const data=await response.json();requireSession(generation);throw new Error(data.error?.message||'Export failed');}
   const blob=await response.blob();requireSession(generation);
-  const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=filename||/filename="([^"]+)"/.exec(response.headers.get('content-disposition')||'')?.[1]||'export';anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=filename||dispositionFilename(response.headers.get('content-disposition'))||'export';anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 /** Module state that belongs to the signed-in person (staged Sheet cells, kept selections, cached limits): each module
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */

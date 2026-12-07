@@ -122,9 +122,12 @@ export const fontFaces=(css:string)=>(css.match(/@font-face\s*\{[^}]*\}/g)||[]).
   family:(face.match(/font-family:\s*(["']?)([^;"'}]+)\1/)||[])[2]||'',inlined:!/url\(\s*(?!["']?data:)/.test(face)}));
 async function inlined(sheet:string):Promise<string>{
   let css=await (await fetch(sheet,{credentials:'same-origin'})).text();
+  const origin=typeof location!=='undefined'?location.origin:new URL(sheet).origin;
   for(const url of new Set(css.match(/url\(([^)]+)\)/g)||[])){
     const href=url.slice(4,-1).replace(/^["']|["']$/g,'');if(href.startsWith('data:'))continue;
-    try{css=css.replaceAll(url,`url(${await dataUrl(await (await fetch(new URL(href,sheet),{credentials:'same-origin'})).blob())})`);}catch{/* the fallback font draws it */}
+    const resolved=new URL(href,sheet);
+    if(resolved.origin!==origin)continue;
+    try{const res=await fetch(resolved,{credentials:'same-origin'});if(res.ok===false)continue;css=css.replaceAll(url,`url(${await dataUrl(await res.blob())})`);}catch{/* the fallback font draws it */}
   }
   return css;
 }

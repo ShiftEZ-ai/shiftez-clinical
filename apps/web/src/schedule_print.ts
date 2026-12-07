@@ -2,7 +2,7 @@
  *  structured `PrintData` without cloning interactive screen DOM. Renders softly tinted service blocks with
  *  high-contrast pill headers, vertical start-time stacking separated by dashed rules, hierarchical `├`/`└`
  *  supervision trees, collision-aware `paperLabels`, and enforces `sessionsRendered === sessionsInView`. */
-import {colourOf,el,labelOf,legend,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
+import {bidi,colourOf,el,labelOf,legend,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
 import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
@@ -227,14 +227,14 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     const extras:HTMLElement[]=[];
     if(!s.context){
       if(prop('code').on&&s.type_code){
-        const c=el('span',{class:'pchip-meta','data-part':'code'},s.type_code);
+        const c=el('span',{class:'pchip-meta','data-part':'code'},bidi(s.type_code));
         key.mark(c,'code',el('span',{class:'pchip-meta lg-mark','aria-hidden':'true'},'M'),'Duty code',2);
         extras.push(c);
       }
       if(data.mode==='month'){
-        if(prop('location').on&&s.location_name&&data.group_by!=='location')extras.push(el('span',{class:'pchip-meta','data-part':'location'},s.location_name));
-        if(prop('duty').on&&s.type_name&&data.group_by!=='type')extras.push(el('span',{class:'pchip-meta','data-part':'duty'},s.type_name));
-        if(prop('hours').on&&s.hours)extras.push(el('span',{class:'pchip-meta','data-part':'hours'},s.hours));
+        if(prop('location').on&&s.location_name&&data.group_by!=='location')extras.push(el('span',{class:'pchip-meta','data-part':'location'},bidi(s.location_name)));
+        if(prop('duty').on&&s.type_name&&data.group_by!=='type')extras.push(el('span',{class:'pchip-meta','data-part':'duty'},bidi(s.type_name)));
+        if(prop('hours').on&&s.hours)extras.push(el('span',{class:'pchip-meta','data-part':'hours',dir:'ltr'},s.hours));
       }
     }
     const personTags=!s.context&&prop('tags').on?(data.people[p.person_id]?.tags||[]):[];
@@ -260,9 +260,9 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     }
     if(personTags.length){
       if(tagForm==='text'){
-        tail.push(document.createTextNode(' '),el('span',{class:'pchip-meta pchip-tags','data-part':'tags'},personTags.map(t=>'#'+t.name).join(' ')));
+        tail.push(document.createTextNode(' '),el('span',{class:'pchip-meta pchip-tags','data-part':'tags'},...personTags.flatMap((t,i)=>i?[' ','#',bidi(t.name)]:['#',bidi(t.name)])));
       }else{
-        const chips=personTags.map(t=>el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name));
+        const chips=personTags.map(t=>el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#',bidi(t.name)));
         const first=el('span',{class:'nw sp-tag-first'},chips[0]);
         const rest=chips.slice(1).flatMap(c=>[' ',c]);
         tail.push(document.createTextNode(WORD_JOINER),el('span',{class:'pchip-tags','data-part':'tags'},first,...rest));
@@ -373,8 +373,8 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     for(const d of days){
       const wknd=isWknd(d),out=outside(d),t=tally(onDay(d));
       const short=t.open>0;
-      const cov=data.staffing&&!out?el('span',{class:'wk-cov'},!t.sessions?'—':data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)):null;
-      const markers=(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name));
+      const cov=data.staffing&&!out?el('span',{class:'wk-cov',dir:'ltr'},!t.sessions?'—':data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)):null;
+      const markers=(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},bidi(m.name)));
       const cell=el('div',{class:`wk-day${wknd?' weekend':''}${short?' short':''}${out?' sd-ctx':''}${data.draft_bounds&&d===data.draft_bounds[0]?' sd-edge':''}`,role:'columnheader'},
         el('div',{class:'wk-day-top'},el('strong',{},dayName(d)),el('span',{},String(Number(d.slice(8)))),cov),
         markers.length?el('div',{class:'sp-date-marks'},...markers):'');
@@ -412,13 +412,13 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
       const headed=new Set<string>([data.group_by,thenBy||'']);
       return ROW_FACTS.map(k=>({k,p:prop(k)})).filter(x=>x.p.on&&!headed.has(x.k))
         .sort((a,b)=>data.properties.indexOf(a.p)-data.properties.indexOf(b.p))
-        .map(({k,p})=>el('span',{class:(p.form==='chip'?'wk-fact chip':'wk-fact')+' wk-fact-'+k},text[k]));
+        .map(({k,p})=>el('span',{class:(p.form==='chip'?'wk-fact chip':'wk-fact')+' wk-fact-'+k,dir:k==='time'||k==='hours'?'ltr':undefined},k==='time'||k==='hours'?text[k]:bidi(text[k])));
     };
 
     const groupRow=(name:string,all:PrintSession[],sub:boolean)=>{
       const hue=sub?'slate':groupHue(all);
       const gh=el('div',{class:`wk-group-head sp-group-head duty-${hue}`,role:'rowheader'},
-        el('span',{class:'sp-group-title'},el('span',{class:`wk-swatch duty-${hue}`,'aria-hidden':'true'}),el('strong',{class:'clamp-2'},name),el('span',{class:'wk-count'},String(all.length))));
+        el('span',{class:'sp-group-title'},el('span',{class:`wk-swatch duty-${hue}`,'aria-hidden':'true'}),el('strong',{class:'clamp-2'},bidi(name)),el('span',{class:'wk-count',dir:'ltr'},String(all.length))));
       if(!sub&&all[0]&&coloursGroups&&all[0].colour_key&&!(dropDutyTypes&&isDutyKey(all[0].colour_key.key)))stampColour(gh,all[0].colour_key);
       const row=el('div',{class:'wk-row wk-group'+(sub?' wk-subgroup':''),role:'row'},gh);
       for(const d of days){
@@ -439,7 +439,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         :a.time.localeCompare(b.time)||a.type.localeCompare(b.type)||a.place.localeCompare(b.place));
       for(const r of sorted){
         const rh=el('div',{class:`wk-rowhead sp-rowhead duty-${r.colour}`,role:'rowheader'},
-          el('div',{class:'wk-rowhead-in'},el('span',{class:`sp-duty-pill duty-${r.colour} clamp-2`},r.type),el('small',{},...rowFacts(r))));
+          el('div',{class:'wk-rowhead-in'},el('span',{class:`sp-duty-pill duty-${r.colour} clamp-2`},bidi(r.type)),el('small',{},...rowFacts(r))));
         if(!dropDutyTypes&&r.shifts[0]?.colour_key)stampColour(rh,r.shifts[0].colour_key);
         const row=el('div',{class:'wk-row sp-row',role:'row'},rh);
         for(const d of days){
@@ -454,7 +454,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
           }else if(here.length>1){
             cell.classList.add('sp-multi');
             for(const s of here){
-              const headMeta=s.time&&here.some(x=>x.time!==s.time)?el('div',{class:'sp-session-head'},el('span',{class:`sp-pill duty-${s.colour}`},s.time)):'';
+              const headMeta=s.time&&here.some(x=>x.time!==s.time)?el('div',{class:'sp-session-head'},el('span',{class:`sp-pill duty-${s.colour}`,dir:'ltr'},s.time)):'';
               const block=el('div',{class:`sp-session sp-block duty-${s.colour}`,'data-sp-session':s.id,'data-shift':s.id},headMeta,el('div',{class:'sp-session-body'},...sessionNodes(s)));
               cell.append(block);
             }
@@ -505,8 +505,8 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         const daySessions=inMonth?[...onDay(d)].sort((a,b)=>a.start.localeCompare(b.start)):[];
         const num=Number(d.slice(8)),dayTag=num===1||d===days[0]?`${num} ${monthShort(d)}`:String(num);
         const t=tally(daySessions);
-        const cov=inMonth&&data.staffing&&!out&&t.sessions?el('span',{class:'wk-cov'},data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)):null;
-        const markers=inMonth?(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name)):[];
+        const cov=inMonth&&data.staffing&&!out&&t.sessions?el('span',{class:'wk-cov',dir:'ltr'},data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)):null;
+        const markers=inMonth?(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},bidi(m.name))):[];
         const cell=el('div',{class:`wk-cell sp-cell sp-mo-cell${inMonth?'':' mo-out'}${wknd&&inMonth?' weekend':''}${out?' sd-ctx':''}`,role:'cell','data-day':d},
           el('div',{class:'sp-mo-dayhead'},el('span',{class:'sp-day-num'},dayTag),cov,markers.length?el('span',{class:'sp-date-marks'},...markers):''));
         if(wknd&&inMonth)stampWeekend(cell);
@@ -526,13 +526,13 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
           }
           const ordered=[...blocks.values()].sort((a,b)=>byValue(a.name,b.name,groupWay(data.group_sort,data.group_by)));
           for(const b of ordered){
-            const pill=el('span',{class:`sp-pill duty-${b.hue}`},b.name);
+            const pill=el('span',{class:`sp-pill duty-${b.hue}`},bidi(b.name));
             if(b.colourKey)stampColour(pill,b.colourKey);
             const blockEl=el('div',{class:`sp-block duty-${b.hue}`,'data-sp-group':b.name},el('div',{class:'sp-block-head'},pill));
             const sorted=[...b.sessions].sort((a,b2)=>a.start.localeCompare(b2.start));
             for(const s of sorted){
               const showTime=prop('time').on&&data.group_by!=='time'&&(sorted.length>1||s.time);
-              const meta=showTime?el('div',{class:'sp-session-meta'},el('span',{class:'sp-time'},s.time)):'';
+              const meta=showTime?el('div',{class:'sp-session-meta'},el('span',{class:'sp-time',dir:'ltr'},s.time)):'';
               blockEl.append(el('div',{class:'sp-session','data-sp-session':s.id,'data-shift':s.id},meta,el('div',{class:'sp-session-body'},...sessionNodes(s))));
             }
             cell.append(blockEl);

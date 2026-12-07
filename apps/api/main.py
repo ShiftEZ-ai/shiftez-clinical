@@ -17,7 +17,7 @@ import time
 import traceback
 from collections import OrderedDict
 from threading import Event, Lock
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 from dateutil.relativedelta import relativedelta
 from anyio.to_thread import current_default_thread_limiter
 from fastapi.exceptions import RequestValidationError
@@ -4494,7 +4494,12 @@ def create_app(settings: Settings | None = None, engine=None):
             total = db.scalar(select(func.count()).select_from(audit_query(db, actor, f)[0].limit(cap + 1).subquery()))
             department = db.get(m.Department, actor.department_id).name
         span = f"{f['start'] or 'start'}-to-{f['end'] or 'now'}"
-        filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".csv"
+        filename = re.sub(r"[^A-Za-z0-9._]+", "-", f"decision-history-{department}-{span}").strip("-") + ".csv"
+        safe_dept = re.sub(r'[\\/:*?"<>|\r\n]+', "-", department).strip("- ")
+        utf8_name = f"decision-history-{safe_dept}-{span}.csv" if safe_dept else f"decision-history-{span}.csv"
+        disposition = f'attachment; filename="{filename}"'
+        if any(ord(ch) > 127 for ch in utf8_name):
+            disposition += f"; filename*=UTF-8''{quote(utf8_name, safe='')}"
 
         def rows():
             out = io.StringIO(newline="")
@@ -4525,7 +4530,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     break
                 offset += len(batch)
         return StreamingResponse(rows(), media_type="text/csv; charset=utf-8", headers={
-            "Content-Disposition": f'attachment; filename="{filename}"', **({"X-Export-Truncated": str(cap)} if total > cap else {})})
+            "Content-Disposition": disposition, **({"X-Export-Truncated": str(cap)} if total > cap else {})})
 
     def limit_command_request(token, *, account=False):
         subject = session_identity(engine, token)

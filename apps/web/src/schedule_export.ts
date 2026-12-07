@@ -5,16 +5,18 @@
  *  so it prints as it shows. PDF goes through the browser's print window (vector, searchable text), PNG through the
  *  feedback capture's renderer one page per image at the chosen image quality (never the screen's pixel density), CSV from
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
-import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine} from './dom.js';
+import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine,bidi} from './dom.js';
 import {ApiError} from './api.js';
 import {dateRange,dateValue} from './date_picker.js';
 import {segment} from './view_settings.js';
-import {render} from './feedback_capture.js';
+import {render,warmCapture} from './feedback_capture.js';
 import {zipStore} from './zip.js';
 import {savedViewItems,builtinViewItems,fetchViews,type SavedView} from './table_view.js';
 import {PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,type PrintSettings,type TableViewDefinition,type TableViewDefaults} from './generated.js';
 import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
+import {bidiParts,exportDirection,type ExportDirChoice} from './export_rtl.js';
+export {detectScriptDirection,exportDirection,hasArabicScript,isRtlLocale,type ExportDir,type ExportDirChoice} from './export_rtl.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -38,6 +40,8 @@ export interface ExportSource{
   group?:ExportGroups;away?:Map<string,Set<string>>;
   /** Structured Week/Month schedule data for the dedicated data-driven paper renderer (schedule_print.ts). */
   data?:PrintData;
+  /** Optional explicit page direction override ('rtl' | 'ltr' | 'auto'); defaults to document/locale/content RTL detection. */
+  dir?:ExportDirChoice;
 }
 /** What the Schedule offers the dialog: the view on screen, its saved views, and drawing another view or range. */
 export interface ExportHost{
@@ -117,6 +121,7 @@ function cleanCopy(view:HTMLElement,s:Print,prune=false):HTMLElement{
   copy.querySelectorAll<HTMLElement>(':is(.pchip,.team-box)[hidden]').forEach(n=>{n.parentElement?.querySelector(':scope>.pchip.more')?.remove();n.hidden=false;});
   copy.querySelectorAll('td:last-child:empty,th.dt-actions-col').forEach(n=>n.remove());
   copy.querySelectorAll('.lg-settings').forEach(n=>n.remove());
+  copy.querySelectorAll<HTMLElement>('.ag-time,.wk-fact-time,.sp-time,.wk-cov').forEach(n=>{if(!n.getAttribute('dir'))n.setAttribute('dir','ltr');});
   if(!s.include.includes('key'))copy.querySelectorAll('.view-legend').forEach(n=>n.remove());
   if(prune){
     // Paper has no controls (D-127 E2), in every view: fields, icon and text buttons, an empty state's icon go; what is
@@ -290,9 +295,9 @@ function cutOf(u:Unit,room:number):Cut|null{
   // A row tall only by its own head has nothing to move: it stays whole.
   return cut.cells.some(ps=>ps.length)?cut:null;
 }
-function measure(copy:HTMLElement,width:number,host:HTMLElement,zoom=1,room=0):Measured{
+function measure(copy:HTMLElement,width:number,host:HTMLElement,zoom=1,room=0,pageDir?:string):Measured{
   const body=el('div',{class:'export-body'},copy);body.style.setProperty('width',width+'px');body.style.setProperty('zoom',String(zoom));
-  host.replaceChildren(el('section',{class:'export-page export-sheet'},body));
+  host.replaceChildren(el('section',{class:'export-page export-sheet',dir:pageDir},body));
   const container=[...copy.querySelectorAll<HTMLElement>(PAGED)].filter(n=>!n.parentElement?.closest(PAGED)).sort((a,b)=>b.offsetHeight-a.offsetHeight)[0]||null;
   const top=copy.getBoundingClientRect().top,bottom=copy.getBoundingClientRect().bottom;
   if(!container)return {copy,container,units:[],heads:0,pre:bottom-top,post:0,after:false,heights:[],cuts:{}};
@@ -391,13 +396,13 @@ export function dayRanges(days:readonly string[],capacity:number,weekStart=0):st
   return out;
 }
 /** The zoom a page's content is drawn at, enforcing the readability floor in Fit on one page mode. */
-function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,room:number,floor:number):{zoom:number;hitFloor:boolean}{
+function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,room:number,floor:number,pageDir?:string):{zoom:number;hitFloor:boolean}{
   if(s.scale==='custom')return {zoom:s.scale_percent!/100,hitFloor:false};
   const t=TEXT[s.text_size];
   if(s.scale==='actual')return {zoom:t,hitFloor:false};
   // Each layout is of a fresh copy: measuring fixes a copy's columns at that width.
   // Zoomed text and borders round differently from zoom=1, so Fit width settles at the actual drawn zoom.
-  const at=(width:number,zoom=1)=>measure(copy.cloneNode(true) as HTMLElement,width,host,zoom).copy;
+  const at=(width:number,zoom=1)=>measure(copy.cloneNode(true) as HTMLElement,width,host,zoom,0,pageDir).copy;
   const fitW=(from:number)=>fitZoom(from,box.width,k=>at(box.width/k,k).scrollWidth*k,6);
   const start=s.scale==='fit_page'?Math.max(t,floor):t;
   const z=fitW(start);
@@ -443,6 +448,7 @@ interface PreparedSlice{
   dropDutyTypes:boolean;
   period:string;
   subtitle:string|null;
+  pageDir?:string;
 }
 /** Slice a cleaned People × Days or legacy Week DOM grid down to the day columns at `keep` indices (preserving caller snapshots). */
 function sliceDayGrid(base:HTMLElement,kind:'people'|'week-dom',keep:ReadonlySet<number>):HTMLElement{
@@ -480,7 +486,9 @@ function prepareSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<type
     legends=[...copy.querySelectorAll<HTMLElement>('.view-legend')];
     legends.forEach(n=>n.remove());
   }
-  const single:PreparedSlice={src,owner,copy,legends,dropDutyTypes,period:src.period,subtitle:null};
+  const dir=exportDirection({dir:src.dir,title:src.title,department:src.department,view:src.view,copy,data:src.data});
+  const pageDir=dir==='rtl'?'rtl':src.dir==='ltr'?'ltr':undefined;
+  const single:PreparedSlice={src,owner,copy,legends,dropDutyTypes,period:src.period,subtitle:null,pageDir};
   if(s.scale!=='fit_page'&&s.scale!=='custom')return [single];
   const zTest=s.scale==='fit_page'?floor:s.scale_percent!/100;
   let kind:'data'|'people'|'week-dom'|null=null,days:string[]=[];
@@ -503,7 +511,7 @@ function prepareSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<type
     }
   }
   if(!kind||days.length<2)return [single];
-  const probe=measure(copy.cloneNode(true) as HTMLElement,box.width/zTest,host,zTest).copy;
+  const probe=measure(copy.cloneNode(true) as HTMLElement,box.width/zTest,host,zTest,0,pageDir).copy;
   if(probe.scrollWidth*zTest<=box.width+1)return [single];
   let fixedW=0,maxColW=0;
   if(kind==='people'){
@@ -532,40 +540,41 @@ function prepareSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<type
     const subtitle=`${period} · Part ${idx+1} of ${ranges.length}`;
     if(kind==='data'){
       const built=renderSchedulePrint({...src.data!,days:subDays});
-      return {src,owner,copy:built.root,legends:incKey?[built.legend]:[],dropDutyTypes:built.dropDutyTypes,period,subtitle};
+      return {src,owner,copy:built.root,legends:incKey?[built.legend]:[],dropDutyTypes:built.dropDutyTypes,period,subtitle,pageDir};
     }
     const keep=new Set(subDays.map(d=>indexByDay.get(d)!).filter(i=>i!==undefined));
-    return {src,owner,copy:sliceDayGrid(copy,kind,keep),legends,dropDutyTypes,period,subtitle};
+    return {src,owner,copy:sliceDayGrid(copy,kind,keep),legends,dropDutyTypes,period,subtitle,pageDir};
   });
 }
 
 function layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,printed:string,floor:number,doc:HTMLElement,
   sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[],owners:number[]):{clipped:boolean;tall:number;floorLimited:boolean}{
-  const {src,copy,legends,dropDutyTypes,period,subtitle}=slice;
+  const {src,copy,legends,dropDutyTypes,period,subtitle,pageDir}=slice;
   const inc=(k:Print['include'][number])=>s.include.includes(k);
-  const makeFooter=(keyEl:HTMLElement|null,meta:string,pageNum=''):{foot:HTMLElement;right:HTMLElement}=>{
-    const right=el('div',{class:'export-foot-right'},meta?el('span',{class:'export-foot-meta'},meta):'',pageNum?el('span',{class:'export-page-num'},pageNum):'');
+  const makeFooter=(keyEl:HTMLElement|null,metaParts:readonly (string|null|undefined)[],pageNum=''):{foot:HTMLElement;right:HTMLElement}=>{
+    const metaNodes=bidiParts(metaParts);
+    const right=el('div',{class:'export-foot-right'},metaNodes.length?el('span',{class:'export-foot-meta'},...metaNodes):'',pageNum?el('span',{class:'export-page-num',dir:'ltr'},pageNum):'');
     return {foot:el('footer',{class:'export-foot'},keyEl||'',right),right};
   };
   const isSplit=!!subtitle;
   const head=isSplit||inc('title')||inc('period')||inc('status')||inc('filters')?el('header',{class:'export-head'},
-    el('div',{class:'export-head-main'},inc('title')?el('strong',{class:'export-title'},src.title):'',
-      el('span',{},[inc('title')?src.department:'',!isSplit&&inc('period')?period:''].filter(Boolean).join(' · ')),el('span',{class:'grow'}),
-      inc('status')?el('span',{class:'export-status'+(src.draft?' draft':'')},src.draft?'Draft, not published':src.status):''),
-    isSplit?el('div',{class:'export-subtitle'},subtitle):'',
-    inc('filters')&&src.filters.length?el('div',{class:'export-filters'},'Filtered: '+src.filters.join(' · ')):''):null;
+    el('div',{class:'export-head-main'},inc('title')?el('strong',{class:'export-title'},bidi(src.title)):'',
+      el('span',{},...bidiParts([inc('title')?src.department:'',!isSplit&&inc('period')?period:''])),el('span',{class:'grow'}),
+      inc('status')?el('span',{class:'export-status'+(src.draft?' draft':'')},src.draft?'Draft, not published':bidi(src.status)):''),
+    isSplit?el('div',{class:'export-subtitle'},bidi(subtitle)):'',
+    inc('filters')&&src.filters.length?el('div',{class:'export-filters'},'Filtered: ',...bidiParts(src.filters)):''):null;
   const sign=inc('signature')?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null;
   const shown=legends.filter(n=>!n.hidden&&n.querySelector('li[data-lg-entry]'));
   const sampleKey=inc('key')&&shown.length?pageKey(shown,copy,dropDutyTypes):null;
-  const sampleMeta=[inc('title')?`${src.title} · ${period}`:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ');
+  const sampleMeta=[inc('title')?src.title:'',inc('title')?period:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''];
   const sampleFoot=makeFooter(sampleKey,sampleMeta,inc('page_numbers')?'Page 99 of 99':'').foot;
-  host.replaceChildren(el('section',{class:'export-page export-sheet'},head||'',sign||'',sampleFoot));
+  host.replaceChildren(el('section',{class:'export-page export-sheet',dir:pageDir},head||'',sign||'',sampleFoot));
   const page0=host.firstElementChild as HTMLElement,footH=page0.querySelector('footer')!.getBoundingClientRect().height+6;
   const headH=head?head.getBoundingClientRect().height+10:0,signH=sign?sign.getBoundingClientRect().height+16:0;
   const rows=box.height-footH-signH-4;  // a little slack for rounding between screen and print
-  const {zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor);
+  const {zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor,pageDir);
   // Heights in paper px (measured zoomed); scrollWidth is unzoomed (CSS Viewport: only client rects are scaled).
-  const m=measure(copy,box.width/z,host,z,rows);
+  const m=measure(copy,box.width/z,host,z,rows,pageDir);
   const clipped=m.copy.scrollWidth*z>box.width+1;
   const tall=m.heights.filter(h=>h>rows).length;  // a row taller than a page continues on the next sheet
   const plans=m.container?plan(m,{first:rows-headH,next:rows},s.repeat_headers,
@@ -575,9 +584,9 @@ function layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTyp
     const last=i===plans.length-1,body=el('div',{class:'export-body'},m.container?pageCopy(m,p,last,s.repeat_headers):m.copy.cloneNode(true));
     body.style.setProperty('width',box.width/z+'px');body.style.setProperty('zoom',String(z));
     const keyEl=inc('key')&&shown.length?pageKey(shown,body,dropDutyTypes):null;
-    const meta=[i>0&&inc('title')?`${src.title} · ${period}`:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ');
+    const meta=[i>0&&inc('title')?src.title:'',i>0&&inc('title')?period:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''];
     const {foot:footer,right}=makeFooter(keyEl,meta);
-    const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':'')},i===0&&head?head.cloneNode(true):'',body,last&&sign?sign.cloneNode(true):'',footer);
+    const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':''),dir:pageDir},i===0&&head?head.cloneNode(true):'',body,last&&sign?sign.cloneNode(true):'',footer);
     sheets.push({page,foot:footer,right});owners.push(slice.owner);doc.append(page);
   });
   const floorLimited=s.scale==='fit_page'&&(sliceCount>1||(plans.length>1&&(hitFloor||s.page_break==='none')));
@@ -604,7 +613,7 @@ export function pagesOf(sources:ExportSource[],s:Print,opts?:PagesOptions):Pages
       }
     });
   }finally{host.remove();}
-  sheets.forEach(({right},i)=>{if(inc('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${sheets.length}`));});
+  sheets.forEach(({right},i)=>{if(inc('page_numbers'))right.append(el('span',{class:'export-page-num',dir:'ltr'},`Page ${i+1} of ${sheets.length}`));});
   return {doc,count:sheets.length,clipped,tall,floorLimited,owners};
 }
 
@@ -634,7 +643,7 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
     }
   }finally{host.remove();}
   if(stop())return null;
-  sheets.forEach(({right},i)=>{if(inc('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${sheets.length}`));});
+  sheets.forEach(({right},i)=>{if(inc('page_numbers'))right.append(el('span',{class:'export-page-num',dir:'ltr'},`Page ${i+1} of ${sheets.length}`));});
   return {doc,count:sheets.length,clipped,tall,floorLimited,owners};
 }
 
@@ -1328,6 +1337,7 @@ export function exportDialog(host:ExportHost){
     body.append(el('div',{class:'export-split'},el('div',{class:'export-left'},setBox,groupSlot,stage),form),el('div',{class:'actions export-actions'},
       host.publishedSheet?button('Published sheet…',()=>{close();host.publishedSheet!();},'ghost'):'',summary,el('span',{class:'grow'}),button('Cancel',close,'secondary'),go));
     build();
+    void warmCapture();
     requestAnimationFrame(()=>void draw());
     // Saved presets and defaults: a default applies only when this session has not chosen settings yet.
     if(!paged)void reload(true).catch(()=>{/* built-ins still work */});

@@ -11,5 +11,8 @@
     "test": "python -m pytest tests -m 'not browser and not postgres'",
     "check": "npm run typecheck && python scripts/generate_contracts.py --check"
   },
-  "devDependencies": {"typescript": "5.9.3"}
+  "devDependencies": {
+    "@fontsource-variable/noto-sans-arabic": "5.3.1",
+    "typescript": "5.9.3"
+  }
 }

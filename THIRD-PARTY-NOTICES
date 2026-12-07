@@ -9,8 +9,8 @@ psycopg and psycopg-binary (3.3.6): GNU Lesser General Public License v3.0 only.
 
 certifi (2026.10.19): Mozilla Public License 2.0. Used unmodified; source at https://github.com/certifi/python-certifi.
 
-Geist and Geist Mono fonts: SIL Open Font License 1.1. The licence travels with the fonts in
-  apps/web/public/assets/fonts/OFL-Geist.txt.
+Geist, Geist Mono and Noto Sans Arabic fonts: SIL Open Font License 1.1. The licences travel with the fonts in
+  apps/web/public/assets/fonts/OFL-Geist.txt and apps/web/public/assets/fonts/OFL-NotoSansArabic.txt.
 
 Icons: some icons in apps/web/src/dom.ts are derived from Lucide (ISC) / Feather (MIT). Their licence texts are in
   apps/web/src/LICENSE-lucide.
@@ -107,9 +107,9 @@ certifi 2026.10.19: MPL-2.0. Retain notices, provide the MPL text, and inform re
 how to obtain the source of the covered files, including any modifications, under MPL.
 Source: https://github.com/certifi/python-certifi
 
-Geist and Geist Mono: OFL-1.1; retain the font copyright notice and full OFL text in
-apps/web/public/assets/fonts/OFL-Geist.txt with every distributed font copy. Do not
-sell fonts by themselves; modified fonts must satisfy the reserved-name/OFL conditions.
+Geist, Geist Mono and Noto Sans Arabic: OFL-1.1; retain the font copyright notices and full OFL texts in
+apps/web/public/assets/fonts/OFL-Geist.txt and apps/web/public/assets/fonts/OFL-NotoSansArabic.txt with every
+distributed font copy. Do not sell fonts by themselves; modified fonts must satisfy the reserved-name/OFL conditions.
 Lucide icons: ISC; Feather-derived portions: MIT. Retain both applicable copyright,
 permission and disclaimer texts from apps/web/src/LICENSE-lucide in web distributions.
 
