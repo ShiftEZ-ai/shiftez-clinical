@@ -37,7 +37,8 @@ from apps.api.serialization import (GENERATION_RECOVERY_MARKER, clear_generation
 from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
 from apps.api.errors import Problem
-from apps.api.services.generation_resume import (clear_generation_resume, prune_generation_resume, resume_current,
+from apps.api.services.generation_resume import (clear_clash_candidate_evidence, clear_generation_resume,
+                                                 prune_generation_resume, resume_current,
                                                  resume_expired, has_generation_checkpoint, generation_resume_available, may_run,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  generation_search_receipt, search_seconds)
@@ -999,6 +1000,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             old.progress = job_progress_record(old.progress)
             clear_generation_resume(db, job_id=old.id)
             retain_terminal_generation_manifest(old)
+            clear_clash_candidate_evidence(db, old)
             old.revision += 1
             queue_generation_outcome(db, old)
             continue
@@ -1063,6 +1065,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 old.result = {**(old.result or {}), 'resume_available': True}
         if old.kind == 'generation' and old.status == 'failed':
             retain_terminal_generation_manifest(old)
+            clear_clash_candidate_evidence(db, old)
         old.revision += 1
         queue_generation_outcome(db, old)
     queued = select(m.Job).where(wanted, m.Job.status == "queued", generation_sequence.ready_to_lease())
@@ -1092,6 +1095,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
         retain_terminal_generation_manifest(job)
+        clear_clash_candidate_evidence(db, job)
         job.revision += 1
         queue_generation_outcome(db, job)
         return None
@@ -1108,6 +1112,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             clear_generation_resume(db, job_id=job.id)
         if job.kind == 'generation':
             retain_terminal_generation_manifest(job)
+            clear_clash_candidate_evidence(db, job)
         if job.kind == "swap_audience":
             from apps.api.services.swaps import store_audience
             store_audience(db, job.input_snapshot, None, job.error_code)
@@ -1396,6 +1401,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             job.revision += 1
             if values['error_code'] is None:
                 persist_completed_candidate_evidence(db, job, evidence)
+            else:
+                clear_clash_candidate_evidence(db, job)
             queue_generation_outcome(db, job)
             if prepared is not None:
                 for key, value in encoded.items():
