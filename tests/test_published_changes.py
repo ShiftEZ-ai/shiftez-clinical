@@ -756,7 +756,6 @@ def test_scoped_checks_retain_unaffected_people_quota_evidence(h):
 
 
 def test_scoped_amendment_keeps_a_global_quota_scope_error(h, monkeypatch):
-    from apps.api.services.planning import revalidate
     from packages.domain import quotas
 
     h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
@@ -769,18 +768,21 @@ def test_scoped_amendment_keeps_a_global_quota_scope_error(h, monkeypatch):
     w = result['workspace']
 
     monkeypatch.setattr(quotas, 'MAX_ROWS', 2)
+    # A new checker version expires the saved result from before the limit changed.
+    check_version = published_changes.PUBLISHED_CHECK_VERSION + 1
+    monkeypatch.setattr(published_changes, 'PUBLISHED_CHECK_VERSION', check_version)
     source = h.snapshot(w)
     assert source['quota_context']['limit_exceeded']
     prefix = quotas.applicable_policies(source)
     assert prefix and all(row['definition']['rule']['starts_on'] > '2026-10-04' for row in prefix)
-    with transaction(h.app.state.engine, write=True) as db:
-        checked = revalidate(db, db.get(m.Workspace, w['id']))
+    pending = h.get('coordinator', f'/api/publications/{pub}/pending-changes')
+    checked = pending['workspace']['validation']
     assert checked['scope'] == 'published_changes'
+    assert checked['published_check_version'] == check_version
     assert not checked['quota_report']['context_complete']
     assert not checked['valid'] and checked['error_count'] == 1
     assert [(f['code'], f['severity'], f['person_id'], f['shift_id']) for f in checked['change_findings']] == [
         ('QUOTA_SCOPE_LIMIT', 'error', None, None)]
-    pending = h.get('coordinator', f'/api/publications/{pub}/pending-changes')
     [amendment] = pending['changes']
     assert [f['code'] for f in amendment['must_fix']] == ['QUOTA_SCOPE_LIMIT']
     failed = h.command('coordinator', 'publication.changes.submit', {'reason': 'Check incomplete quota evidence'},

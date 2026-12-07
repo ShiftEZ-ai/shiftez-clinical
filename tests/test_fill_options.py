@@ -119,6 +119,7 @@ def test_ordinary_replacement_checks_the_outgoing_persons_remaining_duties(h, bl
     from apps.api.services.issues import best_replacements
     from tests.test_assignment_override_reason import payload
     from tests.test_fill_options_async import completed_options
+    from tests.test_replace_ranking import reference_replacements
 
     outgoing, incoming = h.seed['people'][:2]
     origin, destination = h.seed['locations']
@@ -156,8 +157,10 @@ def test_ordinary_replacement_checks_the_outgoing_persons_remaining_duties(h, bl
             ('blocked', False, False) if blocked else ('ok', True, True))
         assert travel_evidence(row) == expected
 
-    [pick] = best_replacements(source, {(target, outgoing): ['replace']}, {incoming})
+    targets = {(target, outgoing): ['replace']}
+    [pick] = best_replacements(source, targets, {incoming})
     assert pick['replacement_id'] == (None if blocked else incoming)
+    assert reference_replacements(source, targets, {incoming}) == [pick]
     assert shift['participants'] == [seat] and seat['person_id'] == outgoing
     edit = payload(h, w, shift, start=shift['start'], end=shift['end'], people=[incoming],
                    location_id=middle_location, override_reason='Synthetic travel buffer check')
