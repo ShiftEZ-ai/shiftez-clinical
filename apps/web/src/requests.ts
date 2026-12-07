@@ -316,6 +316,17 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
         ...ORDER.filter(s=>n[s]||s==='waiting'||(tableFilters(key).status||[]).includes(stageWord(s))).map(s=>({label:stageWord(s),filters:{status:[stageWord(s)]},count:n[s]||0,
           warn:s==='waiting'&&decide&&!decides?`${decide} waiting for you`:undefined}))];
       return decides?[{label:FOR_ME_LABEL,filters:forMe,count:page.counts.to_decide,warn:decide&&!mine?`${decide} waiting for you`:undefined,empty:['Nothing waiting for you','']},...stages]:stages;},
+    presets:[
+      {label:'Pending approval (oldest first)',definition:{filters:{status:[stageWord('waiting')]},sort:['proposed_at','asc'] as [string,'asc']}},
+      ...(team||canCreateRequest(ctx)?[
+        {label:'Affects published duties',definition:{filters:{},sort:['when','asc'] as [string,'asc']},where:(r:Row)=>Number(r.impact_count)>0},
+        {label:'Upcoming approved leave',definition:{filters:{type:[typeWord('leave')],status:[stageWord('approved')]},
+          conditions:{match:'all' as const,conditions:[{field:'start' as const,op:'on_or_after' as const,values:[],value:{kind:'relative' as const,token:'today' as const}}]},sort:['when','asc'] as [string,'asc']}},
+      ]:[]),
+      ...(team||me.staff_swap_access?[
+        {label:'Pending swaps',definition:{filters:{type:[typeWord('swap')],status:[stageWord('reply'),stageWord('accepted')]},sort:['when','asc'] as [string,'asc']}},
+      ]:[]),
+    ],
     onOpen:(r,position)=>showPanel(ctx,r,hooks,setQuery,r.id,position,()=>table.refresh(false)),
     columns:[
       {key:'type',label:'Type',server:{field:'type',value:l=>keyOf(REQUEST_TYPES,l)||l},sort:r=>typeWord(r.type),text:r=>`${title(r)} ${typeWord(r.type)} ${calendarOnly(r)}`,facet:r=>typeWord(r.type),options:Object.values(REQUEST_TYPES),
