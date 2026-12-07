@@ -4,7 +4,7 @@ import {ruleReview} from './rule_review.js';
 import {draftImpact} from './draft_impact.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
-import {isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
+import {alive,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type Overlaps} from './schedule.js';
@@ -1360,28 +1360,66 @@ async function allRequests(person:string):Promise<Row[]>{
   for(;;){const page=await get<Row>('/api/requests/all?'+new URLSearchParams({person_id:person,type:'leave,other',status:'waiting,approved',limit:'200',offset:String(out.length)}));
     const items=(page.items||[]) as Row[];out.push(...items);if(items.length<200||out.length>=(page.total??0))return out;}
 }
+/** Exclusive calendar day windows (at most `maxDays` each) covering a request interval for /api/calendar reads; null if
+ *  the span exceeds the read cap so callers never report an unchecked tail as free of duties. */
+export function calendarWindows(from:string,until:string,endsAtMidnight:boolean,maxDays=31):{start:string;end:string}[]|null{
+  const startDay=from.slice(0,10),rawEnd=until.slice(0,10);
+  const endDay=endsAtMidnight?rawEnd:addDays(rawEnd,1);
+  if(!startDay||!endDay||endDay<=startDay)return [];
+  const out:{start:string;end:string}[]=[];
+  for(let cur=startDay;cur<endDay;){
+    if(out.length>=20)return null;
+    const step=addDays(cur,maxDays);
+    const next=step<endDay?step:endDay;
+    out.push({start:cur,end:next});
+    cur=next;
+  }
+  return out;
+}
+/** Published duties of `personId` overlapping [start, end), deduplicated across calendar windows and ordered by start. */
+export function overlappingPublishedDuties(events:readonly Row[],personId:string,start:string,end:string):Row[]{
+  const lo=Date.parse(start),hi=Date.parse(end);
+  if(!(lo<hi))return [];
+  const seen=new Set<string>(),out:Row[]=[];
+  for(const e of events){
+    if(e.kind!=='duty'||e.person_id!==personId||e.cancelled)continue;
+    const a=Date.parse(String(e.start)),b=Date.parse(String(e.end));
+    if(!(a<hi&&b>lo))continue;
+    const key=JSON.stringify([e.source_id||'',e.id]);
+    if(seen.has(key))continue;
+    seen.add(key);out.push(e);
+  }
+  return out.sort((a,b)=>Date.parse(String(a.start))-Date.parse(String(b.start)));
+}
 /** Before a request is sent (R-05): the person's own duties and open requests its dates overlap, read again a moment
  *  after the dates change, and whether it is an exact copy of one already waiting or approved (Send then refuses it). */
 function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person:string;kind:string;leaveType:string|null},excluded?:string){
   const wrap=el('div',{class:'span-2 request-clash','aria-live':'polite'}),zone=ctx.me.organisation.timezone;
   let asked=0,timer=0,seen='';
   const look=async(x=read(),resolved?:Awaited<ReturnType<typeof resolveRequestInterval>>)=>{
+    if(!resolved&&!alive(wrap))return false;
     const fingerprint=JSON.stringify(x);
     if(!resolved&&fingerprint===seen)return false;
     seen=fingerprint;const turn=++asked;
     const range=x.person&&x.from&&x.until?(resolved??await resolveRequestInterval(x).catch(()=>null)):null;
-    if(!range||range.end<=range.start){if(turn===asked)wrap.replaceChildren();return false;}
-    const endDay=x.until.slice(0,10);
+    const lo=range?Date.parse(range.start):NaN,hi=range?Date.parse(range.end):NaN;
+    if(!range||!(lo<hi)){if(turn===asked&&alive(wrap))wrap.replaceChildren();return false;}
     const endsAtMidnight=atLocalMidnight(x.until,range.end);
-    const days={start:x.from.slice(0,10),end:endsAtMidnight?endDay:addDays(endDay,1)};
-    const [cal,reqs]=await Promise.all([get<Row>('/api/calendar?'+new URLSearchParams({...days,person_id:x.person})).catch(()=>null),
-      allRequests(x.person).catch(()=>null)]);
+    const windows=calendarWindows(x.from,x.until,endsAtMidnight);
+    const readCalendar=async():Promise<Row[]|null>=>{
+      if(!windows)return null;
+      if(!windows.length)return [];
+      const pages=await Promise.all(windows.map(days=>get<Row>('/api/calendar?'+new URLSearchParams({...days,person_id:x.person}))));
+      return pages.flatMap(p=>(p?.events||[]) as Row[]);
+    };
+    const [events,reqs]=await Promise.all([readCalendar().catch(()=>null),allRequests(x.person).catch(()=>null)]);
     // Request records and resolved times use the same UTC ISO format, including fractional seconds.
     const mine=(reqs||[]).filter(r=>r.id!==excluded&&(r.source==='request'||r.source==='availability'));
     const copy=mine.some(r=>r.source==='request'&&r.kind===x.kind&&(r.leave_type_id??null)===(x.leaveType||null)&&r.start===range.start&&r.end===range.end);
-    if(turn!==asked||!wrap.isConnected)return copy;
-    const over=(r:Row)=>r.start<range.end&&r.end>range.start;
-    const duties=((cal?.events||[]) as Row[]).filter(e=>e.kind==='duty'&&e.person_id===x.person&&!e.cancelled&&over(e));
+    if(turn!==asked||!alive(wrap))return copy;
+    if(!events)seen='';
+    const over=(r:Row)=>Date.parse(String(r.start))<hi&&Date.parse(String(r.end))>lo;
+    const duties=events?overlappingPublishedDuties(events,x.person,range.start,range.end):[];
     const others=mine.filter(over);
     const when=(r:Row)=>spanLabel(r.start,r.end,zone);
     // Filing for someone else (a coordinator): the notes name them, never "you".
@@ -1390,7 +1428,7 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
     wrap.replaceChildren(...(copy?[note(own?'You already asked for exactly this, so it cannot be sent again.':`${name} already has exactly this request, so it cannot be sent again.`,'warning')]:[]),
       duties.length?note(own?`On these dates you have ${plural(duties.length,'duty','duties')}: ${list}. If it is approved, your coordinator arranges cover.`
           :`On these dates ${name} has ${plural(duties.length,'duty','duties')}: ${list}. If it is approved, arrange cover.`,'warning')
-        :note(cal?(own?'No duty of yours on these dates.':`${name} has no duty on these dates.`):own?'Your duties on these dates could not be checked.':`${name}’s duties on these dates could not be checked.`,'info'),
+        :note(events?(own?'No duty of yours on these dates.':`${name} has no duty on these dates.`):own?'Your duties on these dates could not be checked.':`${name}’s duties on these dates could not be checked.`,'info'),
       ...(others.length&&!copy?[note(`${own?'You already have':name+' already has'} ${plural(others.length,'request')} on these dates: ${others.slice(0,3).map(r=>`${leaveTypeName(r)||'Request'} ${when(r)}`).join('; ')}.`,'info')]:[]));
     return copy;
   };
