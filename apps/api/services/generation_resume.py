@@ -67,8 +67,11 @@ def may_run(db, identity, job):
 
 
 def generation_resume_available(db, job, *, days, error=None, expired=None, completed_before_cancel=False):
-    """Whether this job still owns private preparation that its requester may continue."""
+    """Whether private preparation can survive worker recovery or an explicit Continue."""
     if job.kind != 'generation' or not (job.resume_state and job.resume_checkpoint):
+        return False
+    from .generation_sequence import BINDING
+    if job.status not in {'queued', 'running'} and job.input_snapshot.get(BINDING):
         return False
     identity = db.get(m.Identity, job.requested_by)
     if not identity or identity.disabled or not may_run(db, identity, job):

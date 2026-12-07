@@ -35,7 +35,7 @@
     {"key": "past", "role": "coordinator", "kind": "workspace.create",
      "payload": {"name": "A-ARCHIVED-HISTORY-01 past rota", "starts_on": "2027-01-31", "ends_on": "2027-02-01"}},
     {"key": "late", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-31T19:00:00+03:00", "end": "2027-01-31T23:00:00+03:00", "participants": [{"start": "2027-01-31T19:00:00+03:00", "end": "2027-01-31T23:00:00+03:00", "person_id": "$p0"}]}},
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-31T19:00:00+02:00", "end": "2027-01-31T23:00:00+02:00", "participants": [{"start": "2027-01-31T19:00:00+02:00", "end": "2027-01-31T23:00:00+02:00", "person_id": "$p0"}]}},
     {"key": "submit", "role": "coordinator", "kind": "workspace.submit", "target": "$workspace", "revision": "$workspace.revision",
      "payload": {"reason": "Submit synthetic rota"}},
     {"key": "approve", "role": "approver", "kind": "workspace.approve", "target": "$workspace", "revision": "$workspace.revision",
@@ -62,7 +62,7 @@
     {"key": "share_active", "role": "approver", "kind": "policy.activate", "target": "$share", "revision": "$share.revision",
      "payload": {"reason": "Independent synthetic approval"}},
     {"key": "early", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-02-01T08:00:00+03:00", "end": "2027-02-01T12:00:00+03:00", "participants": [{"start": "2027-02-01T08:00:00+03:00", "end": "2027-02-01T12:00:00+03:00", "person_id": "$p0"}]}}
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-02-01T08:00:00+02:00", "end": "2027-02-01T12:00:00+02:00", "participants": [{"start": "2027-02-01T08:00:00+02:00", "end": "2027-02-01T12:00:00+02:00", "person_id": "$p0"}]}}
   ],
   "expect": {
     "binding_rules": ["rest", "share"],

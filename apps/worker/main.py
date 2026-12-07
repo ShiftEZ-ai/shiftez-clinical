@@ -24,6 +24,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import defer, load_only
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles
+from apps.api.services import generation_sequence
 from apps.api.services.common import may_name_swap
 from apps.api import live
 from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle, is_transient_database_error,
@@ -912,7 +913,7 @@ def enabled_jobs():
 
 def oldest_queued_job(engine):
     with transaction(engine) as db:
-        job = db.execute(select(m.Job.id, m.Job.created_at).where(enabled_jobs(), m.Job.status == 'queued')
+        job = db.execute(select(m.Job.id, m.Job.created_at).where(enabled_jobs(), generation_sequence.ready_to_lease(), m.Job.status == 'queued')
                          .order_by(m.Job.created_at, m.Job.id).limit(1)).first()
         return ({'job_id': job.id, 'queued_seconds': max(0, (m.now() - aware(job.created_at)).total_seconds())}
                 if job else {'job_id': None, 'queued_seconds': 0})
@@ -922,11 +923,12 @@ def job_available(db, *, recovering_worker=None, kinds=None):
     enabled = enabled_jobs() if kinds is None else enabled_jobs() & m.Job.kind.in_(kinds)
     settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
     now = m.now()
-    lost = expired_lease(now)
+    lost = expired_lease(now, seconds=JOB_LEASE_SECONDS)
     if recovering_worker is not None:
         lost = or_(lost, m.Job.worker_id == recovering_worker)
-    return db.scalar(select(m.Job.id).where(enabled, or_(queued_job_admission(now, settings),
-        (m.Job.status == 'running') & lost)).limit(1)) is not None
+    queued = queued_job_admission(now, settings) & generation_sequence.ready_to_lease()
+    return db.scalar(select(m.Job.id).where(enabled, or_(queued, (m.Job.status == 'running') & lost))
+                     .limit(1)) is not None
 
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
@@ -952,6 +954,14 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         .limit(settings.worker_batch_size)
         .with_for_update(skip_locked=True).execution_options(populate_existing=True)))
     for old in expired:
+        if old.kind == generation_sequence.KIND:
+            if old.attempts - old.result['attempt_base'] < 3:
+                old.status = 'queued'
+                generation_sequence.signal(db, old)
+            else:
+                generation_sequence.stop(db, old, 'failed', 'WORKER_LEASE_EXPIRED',
+                                         'The worker lost its lease before applying the step')
+            continue
         if old.kind == 'planner_preview':
             from apps.api.services import planner_tools
             identity = db.get(m.Identity, old.requested_by)
@@ -1043,7 +1053,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         old.revision += 1
         queue_generation_outcome(db, old)
     # Recheck deployment-wide capacity under the writer lock after recovering lost jobs.
-    queued = select(m.Job).where(wanted, queued_job_admission(now, settings))
+    queued = select(m.Job).where(wanted, queued_job_admission(now, settings), generation_sequence.ready_to_lease())
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
     job = db.scalar(queued.order_by(m.Job.created_at, m.Job.id).limit(1)
@@ -1061,6 +1071,9 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         return None
     identity = db.get(m.Identity, job.requested_by)
     if identity.disabled or not may_run(db, identity, job):
+        if job.kind == generation_sequence.KIND:
+            generation_sequence.stop(db, job, 'failed', 'ACCESS_REVOKED', 'The requester no longer has access')
+            return None
         job.status, job.error_code = "failed", "ACCESS_REVOKED"
         job.progress = job_progress_record(job.progress)
         job.completed_at = m.now()
@@ -1307,6 +1320,12 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                      options=[defer(m.Job.input_snapshot), defer(m.Job.result)])
     if not owns_running_attempt(job, claim):
         return False
+    if job.kind == generation_sequence.KIND:
+        outcome = result or generation_sequence.StepOutcome(
+            'stale' if error and error.startswith('STALE_') else 'failed',
+            error or 'ACCESS_REVOKED', 'The active scheduling step did not finish')
+        generation_sequence.finish(db, job, outcome)
+        return True
     if job.kind == 'generation':
         from .generation_evidence import persist_completed_candidate_evidence
 
@@ -1830,6 +1849,11 @@ def prepare_deferred_generation(engine, claim, settings):
                       identity.display_name, current_roles(db, identity.id, workspace.department_id),
                       identity.person_id, 'worker')
         require(actor.permits('coordinator'), 'FORBIDDEN', 'The requester no longer has coordinator access', 403)
+        sequence_binding = prior.get(generation_sequence.BINDING)
+        if sequence_binding is not None:
+            from apps.api.services.planning import draft
+            draft(db, actor, workspace.id, expected_revision)
+            generation_sequence.check_previous(db, workspace, sequence_binding)
         requested = generation_request_from_snapshot(workspace, prior)
         value = s.JobInput.model_validate({**requested, 'diagnostic_proposal': prior.get('diagnostic_proposal', False)})
         retained_population = prior.get('planning_population')
@@ -1915,6 +1939,8 @@ def prepare_deferred_generation(engine, claim, settings):
             snapshot['fix_list_before'] = rota_summary(workspace.validation,
                 accepted_issues=workspace.accepted_issues or [])['fix_list']
         snapshot['_generation_request'] = requested
+        if sequence_binding is not None:
+            snapshot[generation_sequence.BINDING] = sequence_binding
         if 'continuation' in prior:
             snapshot['continuation'] = prior['continuation']
         if not deferred:
@@ -2014,7 +2040,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         except Exception as exc:
             error = getattr(exc, 'code', type(exc).__name__)
             if deferred_generation:
-                from apps.api.errors import PROBLEM_DETAIL_LIMIT, Problem, problem_payload
+                from apps.api.errors import PROBLEM_DETAIL_LIMIT, problem_payload
                 if isinstance(exc, Problem) and exc.details is not None:
                     error_detail = problem_payload(exc, cap=PROBLEM_DETAIL_LIMIT)
             log.warning("generation_preparation_failed", extra={"job_id": claim["id"],
@@ -2285,6 +2311,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                                'function': origin.tb_frame.f_code.co_name,
                                                'line': origin.tb_lineno} if origin is not None else None})
                         result.update(generation_fix_lists_fallback(claim['input'], result))
+            elif claim['kind'] == generation_sequence.KIND:
+                if interactive:
+                    raise InteractiveWriteRefused()
+                try:
+                    result = generation_sequence.run_step(engine, claim, settings, WORKER_ID, stopped.is_set)
+                except Problem as refused:
+                    result = generation_sequence.StepOutcome.refused(refused)
             elif claim['kind'] == 'feasibility':
                 if read_only_lane:
                     # The proof row is written outside the guarded finish transaction.

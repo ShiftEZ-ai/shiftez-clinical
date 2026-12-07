@@ -8,16 +8,16 @@ from tests.outbox_support import process_one_after_undo as process_one
 
 def test_author_changes_waiting_request_and_undo_restores_it(h):
     person = h.seed['people'][0]
-    original = {'person_id': person, 'kind': 'administrative', 'start': '2026-10-04T09:00:00+03:00',
-                'end': '2026-10-04T10:00:00+03:00', 'private_reason': 'Synthetic original request note'}
+    original = {'person_id': person, 'kind': 'administrative', 'start': '2026-10-04T09:00:00+02:00',
+                'end': '2026-10-04T10:00:00+02:00', 'private_reason': 'Synthetic original request note'}
     row = h.command('staff', 'request.create', original)['record']
     detail_url = '/api/requests/all?id=' + row['id']
     before = h.get('staff', detail_url)['item']
-    draft = h.shift(h.workspace(), start='2026-10-05T09:00:00+03:00', end='2026-10-05T11:00:00+03:00',
+    draft = h.shift(h.workspace(), start='2026-10-05T09:00:00+02:00', end='2026-10-05T11:00:00+02:00',
                     people=[person])['workspace']
     h.publish(draft)
-    edited = {**original, 'kind': 'leave', 'start': '2026-10-05T09:00:00+03:00',
-              'end': '2026-10-05T10:00:00+03:00', 'private_reason': 'Synthetic updated request note'}
+    edited = {**original, 'kind': 'leave', 'start': '2026-10-05T09:00:00+02:00',
+              'end': '2026-10-05T10:00:00+02:00', 'private_reason': 'Synthetic updated request note'}
 
     assert h.command('coordinator', 'request.edit', edited, row['id'], row['revision'],
                      status=403)['error']['code'] == 'FORBIDDEN'
@@ -70,10 +70,10 @@ def test_author_changes_waiting_request_and_undo_restores_it(h):
 def test_request_edit_receipts_require_current_subject_access(h):
     role = 'request_editor'
     author = identity(h, role, ['staff', 'coordinator'], h.seed['people'][0])
-    payload = {'person_id': h.seed['people'][1], 'kind': 'meeting', 'start': '2026-10-04T09:00:00+03:00',
-               'end': '2026-10-04T10:00:00+03:00', 'private_reason': 'Synthetic original request note'}
+    payload = {'person_id': h.seed['people'][1], 'kind': 'meeting', 'start': '2026-10-04T09:00:00+02:00',
+               'end': '2026-10-04T10:00:00+02:00', 'private_reason': 'Synthetic original request note'}
     row = h.command(role, 'request.create', payload)['record']
-    edited = {**payload, 'end': '2026-10-04T11:00:00+03:00'}
+    edited = {**payload, 'end': '2026-10-04T11:00:00+02:00'}
     edit_key, undo_key = m.uid(), m.uid()
     result = h.command(role, 'request.edit', edited, row['id'], row['revision'], key=edit_key)
     undo = result['undo']
@@ -99,8 +99,8 @@ def test_undo_waiting_leave_restores_previous_type_and_availability(h, legacy):
     original_type = {'name': 'Synthetic leave type', 'short_code': 'TSTA', 'counts_as_unavailable': False}
     original = h.configure('leave_types', original_type)['record']
     active = h.configure('leave_types', {'name': 'Synthetic other type', 'short_code': 'TSTB'})['record']
-    payload = {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-04T09:00:00+03:00',
-               'end': '2026-10-04T10:00:00+03:00', 'private_reason': 'Synthetic leave request',
+    payload = {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-04T09:00:00+02:00',
+               'end': '2026-10-04T10:00:00+02:00', 'private_reason': 'Synthetic leave request',
                'leave_type_id': original['id']}
     row = h.command('staff', 'request.create', payload)['record']
     if legacy:
@@ -125,8 +125,8 @@ def test_undo_waiting_leave_restores_previous_type_and_availability(h, legacy):
 def test_exact_request_duplicate_is_checked_on_write_and_replay_stays_idempotent(request, database, kind, state):
     import uuid
     h = request.getfixturevalue(database)
-    payload = {'person_id': h.seed['people'][0], 'kind': kind, 'start': '2026-10-04T09:00:00+03:00',
-        'end': '2026-10-04T10:00:00+03:00', 'private_reason': 'Private synthetic original explanation'}
+    payload = {'person_id': h.seed['people'][0], 'kind': kind, 'start': '2026-10-04T09:00:00+02:00',
+        'end': '2026-10-04T10:00:00+02:00', 'private_reason': 'Private synthetic original explanation'}
     key = str(uuid.uuid4())
     result = h.command('staff', 'request.create', payload, key=key)
     assert h.command('staff', 'request.create', payload, key=key) == result
@@ -146,7 +146,7 @@ def test_exact_request_duplicate_is_checked_on_write_and_replay_stays_idempotent
     else:
         assert h.command('staff', 'request.create', duplicate_payload)['record']['id'] != row['id']
     # A genuine partial overlap is a separate request; only leave carries the existing overlap warning.
-    different = h.command('staff', 'request.create', {**payload, 'end': '2026-10-04T11:00:00+03:00'})
+    different = h.command('staff', 'request.create', {**payload, 'end': '2026-10-04T11:00:00+02:00'})
     assert different['record']['id'] != row['id']
     assert bool(different['warnings']) == (kind == 'leave')  # declined/withdrawn cases now have the new submitted row
 
@@ -159,7 +159,7 @@ def test_concurrent_distinct_keys_cannot_create_two_semantically_equal_requests(
     h = request.getfixturevalue(database)
     clients = [h.client('staff'), h.client('coordinator')]
     payload = {'person_id': h.seed['people'][0], 'kind': 'meeting',
-        'start': '2026-10-05T09:00:00+03:00', 'end': '2026-10-05T10:00:00+03:00',
+        'start': '2026-10-05T09:00:00+02:00', 'end': '2026-10-05T10:00:00+02:00',
         'private_reason': 'Synthetic concurrent submission'}
     assert not h.get('staff', '/api/requests')['requests']
     gate = Barrier(2)
@@ -186,7 +186,7 @@ def test_request_duplicate_identity_keeps_person_kind_and_resolved_leave_type_di
     types = [h.configure('leave_types', {'name': 'Synthetic leave ' + code, 'short_code': code})['record']['id']
         for code in ['TST1', 'TST2']]
     payload = {'person_id': h.seed['people'][0], 'kind': 'leave', 'leave_type_id': types[0],
-        'start': '2026-10-06T09:00:00+03:00', 'end': '2026-10-06T10:00:00+03:00', 'private_reason': 'Synthetic discriminator'}
+        'start': '2026-10-06T09:00:00+02:00', 'end': '2026-10-06T10:00:00+02:00', 'private_reason': 'Synthetic discriminator'}
     original = h.command('coordinator', 'request.create', payload)['record']
     replies = [h.command('coordinator', 'request.create', {**payload, 'leave_type_id': types[1]}),
         h.command('coordinator', 'request.create', {**payload, 'person_id': h.seed['people'][1]}),
@@ -197,7 +197,7 @@ def test_request_duplicate_identity_keeps_person_kind_and_resolved_leave_type_di
 @pytest.mark.parametrize('kind', ['clinic_change', 'administrative'])
 def test_nonleave_approval_does_not_invent_absence_or_publish(h, kind):
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': kind,
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
         'private_reason': 'Fictional operational request'})['record']
     decision = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Reviewed operational request'},
                          request['id'], request['revision'])['record']
@@ -209,7 +209,7 @@ def test_nonleave_approval_does_not_invent_absence_or_publish(h, kind):
 
 def meeting_request(h, hour=9):
     return h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'meeting',
-        'start': f'2026-10-04T{hour:02}:00:00+03:00', 'end': f'2026-10-04T{hour + 1:02}:00:00+03:00',
+        'start': f'2026-10-04T{hour:02}:00:00+02:00', 'end': f'2026-10-04T{hour + 1:02}:00:00+02:00',
         'private_reason': 'Synthetic meeting'})['record']
 
 
@@ -287,7 +287,7 @@ def test_approved_meeting_flags_published_duty_and_preserves_issued_evidence(pg)
 
 def test_request_rota_link_is_scoped_reviewed_traceability(h):
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'meeting',
-        'start': '2026-10-05T09:00:00+03:00', 'end': '2026-10-05T10:00:00+03:00',
+        'start': '2026-10-05T09:00:00+02:00', 'end': '2026-10-05T10:00:00+02:00',
         'private_reason': 'Fictional team meeting'})['record']
     workspace = h.shift(h.workspace())['workspace']
     payload = {'workspace_id': workspace['id'], 'reason': 'Meeting scheduled in reviewed rota'}
@@ -312,7 +312,7 @@ def test_request_rota_link_is_scoped_reviewed_traceability(h):
 
 def test_request_withdrawal_cannot_be_decided_or_withdrawn_by_someone_else(h):
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'clinic_change',
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
         'private_reason': 'Fictional clinic change'})['record']
     h.command('coordinator', 'request.decide', {'decision': 'withdraw', 'reason': 'Not the submitter'},
               request['id'], request['revision'], status=403)
@@ -326,7 +326,7 @@ def test_request_withdrawal_cannot_be_decided_or_withdrawn_by_someone_else(h):
 def test_status_filter_lists_only_waiting_requests(h):
     def ask(day):
         return h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'clinic_change',
-            'start': f'2026-10-{day}T09:00:00+03:00', 'end': f'2026-10-{day}T10:00:00+03:00', 'private_reason': 'Fictional'})['record']
+            'start': f'2026-10-{day}T09:00:00+02:00', 'end': f'2026-10-{day}T10:00:00+02:00', 'private_reason': 'Fictional'})['record']
     waiting, done = ask('04'), ask('05')
     h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'No longer needed'}, done['id'], done['revision'])
     for role in ('staff', 'approver'):
@@ -339,8 +339,8 @@ def test_status_filter_lists_only_waiting_requests(h):
 @pytest.mark.postgres
 def test_overlapping_leave_warns_without_changing_existing_records(pg, state):
     h = pg
-    payload = {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-04T00:00:00+03:00',
-               'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Synthetic leave'}
+    payload = {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-04T00:00:00+02:00',
+               'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Synthetic leave'}
     old = h.command('staff', 'request.create', payload)['record']
     if state != 'submitted':
         old = h.command('staff' if state == 'withdrawn' else 'approver', 'request.decide',
@@ -348,8 +348,8 @@ def test_overlapping_leave_warns_without_changing_existing_records(pg, state):
              'reason': 'Synthetic leave decision'}, old['id'], old['revision'])['record']
     before = h.get('coordinator', '/api/requests')['requests']
     absences = h.get('coordinator', '/api/availability')['availability']
-    result = h.command('staff', 'request.create', {**payload, 'start': '2026-10-05T12:00:00+03:00',
-                                                'end': '2026-10-07T00:00:00+03:00'})
+    result = h.command('staff', 'request.create', {**payload, 'start': '2026-10-05T12:00:00+02:00',
+                                                'end': '2026-10-07T00:00:00+02:00'})
     assert bool(result['warnings']) == (state in ('submitted', 'approved'))
     assert ('Warning:' in result['message']) == bool(result['warnings'])
     assert result['record']['status'] == 'submitted'
@@ -360,11 +360,11 @@ def test_overlapping_leave_warns_without_changing_existing_records(pg, state):
 @pytest.mark.postgres
 def test_leave_overlap_checks_half_open_dates_person_and_recorded_absence(pg):
     h = pg
-    payload = {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-04T00:00:00+03:00',
-               'end': '2026-10-05T00:00:00+03:00', 'private_reason': 'Synthetic leave'}
+    payload = {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-04T00:00:00+02:00',
+               'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic leave'}
     h.command('coordinator', 'availability.record', {**payload, 'kind': 'recorded_leave'})
     assert not h.command('staff', 'request.create', {**payload, 'start': payload['end'],
-        'end': '2026-10-06T00:00:00+03:00'})['warnings']  # adjacent days do not overlap
+        'end': '2026-10-06T00:00:00+02:00'})['warnings']  # adjacent days do not overlap
     assert not h.command('coordinator', 'request.create', {**payload, 'person_id': h.seed['people'][1]})['warnings']
     assert not h.command('staff', 'request.create', {**payload, 'kind': 'meeting'})['warnings']
     assert h.command('staff', 'request.create', payload)['warnings']
@@ -374,7 +374,7 @@ def test_leave_overlap_checks_half_open_dates_person_and_recorded_absence(pg):
 def test_leave_notifications_have_one_category_including_historical_events(pg):
     h = pg
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': 'Synthetic leave'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Synthetic approval'},
               request['id'], request['revision'])

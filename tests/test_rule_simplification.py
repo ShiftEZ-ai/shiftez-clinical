@@ -194,9 +194,9 @@ def test_a_grouped_limit_keeps_overtime_offered():
                 severity='advisory')
     [group] = [g for g in plan(caps, LABELS, WEEK_START) if 'payload' in g]
     grouped = {**group['payload'], 'id': next(ids), 'status': 'active', 'active': True, 'kind': 'block_quota'}
-    shift = {'id': 's', 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'service_ids': [], 'location_id': None,
+    shift = {'id': 's', 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'service_ids': [], 'location_id': None,
              'assignment_type_id': TYPE['Day shift'], 'participants': []}
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'people': {PERSON['Kopofiku']: {}}, 'memberships': [], 'grants': [], 'policies': [],
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'people': {PERSON['Kopofiku']: {}}, 'memberships': [], 'grants': [], 'policies': [],
             'types': {TYPE['Day shift']: {'department_id': 'd'}}}
     before = {**data, 'policies': active_rules(caps + [slot])}
     after = {**data, 'policies': active_rules([{**c, 'status': 'retired', 'active': False} for c in caps] + [grouped, slot])}
@@ -265,7 +265,7 @@ def test_grouping_through_governance_checks_the_same_and_undoes(h):
         made.append(activate(h, propose(h, {'kind': 'restriction'}, {'person_id': who, 'weekdays': [weekday]}, name=f'{names[who]} · No clinic day')))
     w = h.workspace(start='2026-10-04', end='2026-10-11')
     for day in ('04', '05', '06', '07'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=[a, b, c],
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00', people=[a, b, c],
                     seed_restricted=day != '04')['workspace']
     before = h.snapshot(w)
     checked = evaluate(before)

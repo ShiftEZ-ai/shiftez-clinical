@@ -26,8 +26,8 @@ def test_date_markers_preserve_versioned_presence_in_static_and_subscribed_calen
     snapshot['metric_version'] = version
     participant, = snapshot['shifts'][0]['participants']
     participant['segments'] = [
-        {'start': participant['start'], 'end': '2026-10-04T10:00:00+03:00'},
-        {'start': '2026-10-04T10:30:00+03:00', 'end': participant['end']}]
+        {'start': participant['start'], 'end': '2026-10-04T10:00:00+02:00'},
+        {'start': '2026-10-04T10:30:00+02:00', 'end': participant['end']}]
     before = copy.deepcopy(snapshot)
     for exported in (calendar(snapshot, publication['publication_id'], 1, participant['person_id']),
                      calendar_feed([(snapshot, 1, '2026-10-03T06:00:00Z')], participant['person_id'], 'My duties')):
@@ -37,6 +37,6 @@ def test_date_markers_preserve_versioned_presence_in_static_and_subscribed_calen
         assert text.count('DTSTART;VALUE=DATE:20261004') == 1
         assert text.count('X-FMUC-DATE-SETS:Public holidays: Synthetic holiday') == expected_duties
         if expected_duties == 2:
-            assert 'DTEND:20261004T070000Z' in text and 'DTSTART:20261004T073000Z' in text
+            assert 'DTEND:20261004T080000Z' in text and 'DTSTART:20261004T083000Z' in text
         else:
-            assert 'DTSTART:20261004T050000Z' in text and 'DTEND:20261004T090000Z' in text
+            assert 'DTSTART:20261004T060000Z' in text and 'DTEND:20261004T100000Z' in text

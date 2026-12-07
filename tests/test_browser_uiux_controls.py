@@ -393,7 +393,7 @@ def test_collection_sort_works_in_cards_board_headers_and_saved_clear(browser, l
     and saved views keep one sort, and a saved "no sorting" stays unsorted after reload."""
     for on, kind in (('2026-11-04', 'leave'), ('2026-11-06', 'meeting'), ('2026-11-08', 'administrative')):
         h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': kind, 'private_reason': 'Fictional',
-                                              'start': f'{on}T00:00:00+03:00', 'end': f'{on}T23:59:00+03:00'})
+                                              'start': f'{on}T00:00:00+02:00', 'end': f'{on}T23:59:00+02:00'})
     ascending = ['Other', 'Meeting', 'Administrative']  # untyped leave is titled Other (maintenance)
     descending = ascending[::-1]
     context, page = sign_in(browser, live_server, 'staff')

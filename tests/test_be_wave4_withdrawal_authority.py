@@ -15,7 +15,7 @@ def authority_store(request):
 
 def request(h, *, creator="coordinator"):
     return h.command(creator, "request.create", {"person_id": h.seed["people"][0], "kind": "meeting",
-        "start": "2026-10-04T09:00:00+03:00", "end": "2026-10-04T10:00:00+03:00",
+        "start": "2026-10-04T09:00:00+02:00", "end": "2026-10-04T10:00:00+02:00",
         "private_reason": "Synthetic request ownership explanation"})["record"]
 
 

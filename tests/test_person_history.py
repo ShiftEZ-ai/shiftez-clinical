@@ -18,7 +18,7 @@ def history(h, person, query='', role='auditor'):
 
 def request(h, person, day, role='coordinator'):
     return h.command(role, 'request.create', {'person_id': person, 'kind': 'meeting',
-        'start': f'2026-10-{day:02d}T09:00:00+03:00', 'end': f'2026-10-{day:02d}T10:00:00+03:00',
+        'start': f'2026-10-{day:02d}T09:00:00+02:00', 'end': f'2026-10-{day:02d}T10:00:00+02:00',
         'private_reason': 'PRIVATE request detail'})
 
 
@@ -71,7 +71,7 @@ def test_person_filter_does_not_widen_audit_permission(h, role):
 
 def test_foreign_or_unknown_subject_is_not_read(h):
     with transaction(h.app.state.engine, write=True) as db:
-        org = m.Organisation(name='Foreign organisation')
+        org = m.Organisation(timezone='Etc/GMT-2', name='Foreign organisation')
         db.add(org); db.flush()
         person = m.Person(organisation_id=org.id, display_name='Foreign person')
         db.add(person); db.flush()

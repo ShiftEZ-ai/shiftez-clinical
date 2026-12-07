@@ -12,8 +12,8 @@ def test_kept_overlap_does_not_erase_unfillable_mandatory_quota(h, diagnostic):
     quota = h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
         'metric': 'duties', 'comparison': 'minimum', 'amount': 1,
         'assignment_type_ids': [absent_type]}, {'person_id': person})
-    booked = {'person_id': person, 'start': '2026-10-04T08:00:00+03:00',
-              'end': '2026-10-04T12:00:00+03:00', 'fixed': True}
+    booked = {'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
+              'end': '2026-10-04T12:00:00+02:00', 'fixed': True}
     workspace = h.shift(h.workspace(), people=[booked])['workspace']
     workspace = h.shift(workspace, location=1, people=[booked])['workspace']
     data = h.snapshot(workspace)

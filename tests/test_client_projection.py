@@ -20,13 +20,13 @@ def js(client_modules, expression, payload):
 @pytest.mark.parametrize('day,expected',[
     ('2026-10-03',False),('2026-10-04',True),('2026-10-05',True),('2026-10-06',False)])
 def test_overnight_sessions_appear_on_each_actual_local_date(client_modules,day,expected):
-    shift={'start':'2026-10-04T22:00:00+03:00','end':'2026-10-05T02:00:00+03:00'}
-    assert js(client_modules,'m.touchesDay(input.shift,input.day,"Asia/Riyadh")',{'shift':shift,'day':day}) is expected
+    shift={'start':'2026-10-04T22:00:00+02:00','end':'2026-10-05T02:00:00+02:00'}
+    assert js(client_modules,'m.touchesDay(input.shift,input.day,"Etc/GMT-2")',{'shift':shift,'day':day}) is expected
 
 
 def test_midnight_exclusive_end_does_not_invent_a_second_calendar_day(client_modules):
-    shift={'start':'2026-10-04T20:00:00+03:00','end':'2026-10-05T00:00:00+03:00'}
-    assert not js(client_modules,'m.touchesDay(input,"2026-10-05","Asia/Riyadh")',shift)
+    shift={'start':'2026-10-04T20:00:00+02:00','end':'2026-10-05T00:00:00+02:00'}
+    assert not js(client_modules,'m.touchesDay(input,"2026-10-05","Etc/GMT-2")',shift)
 
 
 def test_month_is_the_same_day_columns_trimmed_to_the_rota(client_modules):

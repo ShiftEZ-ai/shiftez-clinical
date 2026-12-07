@@ -190,10 +190,10 @@ def test_department_scale_proposal_and_panel(browser, live_server, h):
 
 
 FINDINGS = """async () => {const {findingsDiff}=await window.importBundle('rule_review.js');
-  const short=(bound,name='Evening cover')=>({requirement_name:name,service_ids:[],start:'2026-10-05T16:00:00+03:00',end:'2026-10-05T20:00:00+03:00',required:1,available_upper_bound:bound});
+  const short=(bound,name='Evening cover')=>({requirement_name:name,service_ids:[],start:'2026-10-05T16:00:00+02:00',end:'2026-10-05T20:00:00+02:00',required:1,available_upper_bound:bound});
   const result=(proposed)=>({checks:{baseline:{diagnostics:[short(1)],validation:{findings:[{severity:'error',message:'Clinic A is short'}]}},
                               proposed:{diagnostics:proposed,validation:{findings:[{severity:'error',message:'Clinic A is short'}]}}}});
-  const n=(r)=>{const d=findingsDiff(r,()=>'','Asia/Riyadh');return [d.added.length,d.existing.length,d.added.map(f=>f.worse)];};
+  const n=(r)=>{const d=findingsDiff(r,()=>'','Etc/GMT-2');return [d.added.length,d.existing.length,d.added.map(f=>f.worse)];};
   return {same:n(result([short(1)])),worse:n(result([short(0)])),added:n(result([short(1),short(1,'Night cover')]))};}"""
 
 
@@ -221,9 +221,9 @@ def test_rule_review_answers_per_rota_with_existing_problems_on_demand(browser, 
     proposal = h.command('coordinator', 'policy.create', {'name': title, 'owner': 'Synthetic department',
         'source': 'Existing problems review', 'starts_on': '2026-10-01',
         'definition': {'rule': {'kind': 'min_rest', 'hours': 12}, 'workspace_id': w['id']}})['record']
-    short = {'requirement_name': 'Evening cover', 'service_ids': [s['services'][0]], 'start': '2026-10-05T16:00:00+03:00', 'end': '2026-10-05T20:00:00+03:00',
+    short = {'requirement_name': 'Evening cover', 'service_ids': [s['services'][0]], 'start': '2026-10-05T16:00:00+02:00', 'end': '2026-10-05T20:00:00+02:00',
              'required': 1, 'available_upper_bound': 0}
-    other = {**short, 'start': '2026-10-06T16:00:00+03:00', 'end': '2026-10-06T20:00:00+03:00'}
+    other = {**short, 'start': '2026-10-06T16:00:00+02:00', 'end': '2026-10-06T20:00:00+02:00'}
     job = {'id': 'job-1', 'kind': 'feasibility', 'status': 'succeeded', 'checked_rules': [{'policy_id': proposal['id']}], 'created_at': '2026-10-03T08:00:00Z',
            'result': {'status': 'requirements_conflict', 'pre_existing_conflict': True, 'full_feasibility_established': False, 'newly_introduced_contradiction': False,
                       'checks': {'baseline': {'status': 'requirements_conflict', 'diagnostics': [short, other]},
