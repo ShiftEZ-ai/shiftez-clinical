@@ -78,6 +78,7 @@ class SolverControl:
         self._score_pending = False
         self.last_solve_deterministic_time = None
         self.last_search_budget = None  # Live total whose allowance the last search could use.
+        self.extend_search_slice = True
         self.target_gap_percent = None
         self.target_score = None
         self.stop_by = None
@@ -290,13 +291,14 @@ class SolverControl:
         initial_budget = self.search_budget
         self.last_search_budget = initial_budget if managed else None
         started = clock()
-        status = self._solve_once(solver, model, tier)
+        extend_slice = self.extend_search_slice
+        status = self._solve_once(solver, model, tier, extend_slice=extend_slice)
         if status != cp_model.INFEASIBLE or not parameters.cp_model_presolve:
             return status
         # OR-Tools 9.15 may falsely reject even an assumption model with default probing.
         # Confirmation shares the original solve slice, including extensions observed during the first solve.
         available = self.remaining(self.reserve_seconds) if managed or self.search_budget is None else float('inf')
-        extension = max(0, self.search_budget - initial_budget) if managed else 0
+        extension = max(0, self.search_budget - initial_budget) if managed and extend_slice else 0
         deterministic = self.search_budget is None and isfinite(deterministic_limit)
         remaining = float('inf') if deterministic else wall_limit + extension - (clock() - started)
         if tier == 'diagnostics' and self.diagnostic_deadline is not None:
@@ -358,9 +360,9 @@ class SolverControl:
                 return cp_model.UNKNOWN
             if extend_slice:
                 self.last_search_budget = self.search_budget
-            # Regular slices can be extended live; the repair keeps its native cap.
-            if not repairing:
-                solver.parameters.max_time_in_seconds = float('inf')
+                # Only an extendable regular slice relies on the watcher instead of a fixed native limit.
+                if not repairing:
+                    solver.parameters.max_time_in_seconds = float('inf')
         elif self.deadline is not None:
             remaining = self.remaining(self.reserve_seconds)
             if remaining <= 0:

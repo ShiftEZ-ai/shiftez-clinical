@@ -1,5 +1,5 @@
 import {working,skeleton} from './loading.js';
-import {sidePanel} from './side_panel.js';
+import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
@@ -563,7 +563,7 @@ function drawPanel(focus=false){
   const aside=keep||el('aside',{class:'rk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'rk-title'});
   aside.setAttribute('aria-busy','true');
   aside.replaceChildren(
-    el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',x),body);
+    el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',el('div',{class:'side-head-actions'},panelResizeButton(),x)),body);
   sidePanel(aside,{key:'rules-in-context',width:380,dismiss:close});
   panelGuard=guard(aside,close,true);
   x.addEventListener('click',()=>panelGuard!.tryClose());

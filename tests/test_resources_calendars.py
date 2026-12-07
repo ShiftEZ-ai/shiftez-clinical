@@ -551,6 +551,8 @@ def test_proposed_location_restriction_checked_and_activated_on_the_same_ancestr
     payload.update(workspace_id=draft["id"], shift_id=shift["id"],
                    participants=[{"person_id": alternate, "start": shift["start"], "end": shift["end"]}])
     corrected = h.command("coordinator", "shift.update", payload, revision=draft["revision"])["workspace"]
+    assert h.lifecycle(corrected, "submit", status=409)["error"]["code"] == "CHECK_NOT_CURRENT"
+    assert process_one(h.app.state.engine)
     assert h.publish(corrected)["publication_id"]
 
 

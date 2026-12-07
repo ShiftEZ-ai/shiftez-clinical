@@ -281,6 +281,10 @@ def load_department(size='department', timezone='UTC'):
     line('duty_spacing', 'rest', {'min': number(10)}, who=person('p010', 'p013'))
     line('duty_spacing', 'next-day', {'apply': number()}, who=person('p010'),
          kind='forbidden_transition', settings={'from_type_ids': ['$night'], 'to_type_ids': ['$early']})
+    line('consecutive_duty_days', 'night-cap', {'max': number(2)}, who=person('p015'),
+         kind='max_consecutive_duty_days', settings={'assignment_type_ids': ['$night']})
+    line('rest_after_duty_run', 'night-rest', {'min': number(12)}, who=person('p010'),
+         kind='rest_after_duty_run', settings={'assignment_type_ids': ['$night'], 'run_days': 2})
     line('rest_after_series', 'night-block', {'apply': number(level='medium')}, who=person('p010'),
          kind='shift_succession', settings={'from_type_ids': ['$night'], 'series_length': 2, 'rest_days': 2})
     line('travel_between_places', 'sites', {'min': number(60)}, who=person('p014'),

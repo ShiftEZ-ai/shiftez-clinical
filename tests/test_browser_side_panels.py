@@ -266,3 +266,85 @@ def test_task_forms_dock_like_item_panels(browser, live_server, h, viewport, sch
         expect(page.locator('.dock-panel')).to_have_count(0)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_docked_panel_single_pointer_resize_persists_respects_bounds_and_hides_on_phone(browser, live_server, h, scheme):
+    """WCAG 2.2 SC 2.5.7: docked side panels offer single-pointer Widen, Narrow and Reset width controls on desktop,
+    persisting width identically to dragging, disabling at bounds without overflow, and staying hidden on phones."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    page.emulate_media(color_scheme=scheme)
+    try:
+        navigate(page, 'people')
+        people_row(page, 0).locator('strong').first.click()
+        panel = page.locator('.dock-panel')
+        expect(panel).to_be_visible()
+        grip = panel.get_by_role('separator', name='Resize panel')
+        trigger = panel.get_by_role('button', name='Panel width', exact=True)
+        expect(trigger).to_be_visible()
+        base = int(grip.get_attribute('aria-valuenow'))
+        top = int(grip.get_attribute('aria-valuemax'))
+
+        trigger.click()
+        menu = page.get_by_role('menu', name='Panel width')
+        expect(menu).to_be_visible()
+        expect(menu.get_by_role('menuitem', name='Widen', exact=True)).to_be_enabled()
+        expect(menu.get_by_role('menuitem', name='Narrow', exact=True)).to_be_enabled()
+        expect(menu.get_by_role('menuitem', name='Reset width', exact=True)).to_be_disabled()
+
+        # Single-pointer Widen grows the panel, keeps menu open, enables Reset width, and persists.
+        menu.get_by_role('menuitem', name='Widen', exact=True).click()
+        expect(menu).to_be_visible()
+        expect(grip).to_have_attribute('aria-valuenow', str(base + 64))
+        expect(menu.get_by_role('menuitem', name='Reset width', exact=True)).to_be_enabled()
+        assert page.evaluate("localStorage.getItem('rota.panel.person')") == str(base + 64)
+        assert page.evaluate('() => document.documentElement.scrollWidth <= innerWidth + 1')
+
+        # Width persists across close, reload, and reopen.
+        page.keyboard.press('Escape')
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        page.reload()
+        navigate(page, 'people')
+        people_row(page, 0).locator('strong').first.click()
+        expect(panel).to_be_visible()
+        expect(grip).to_have_attribute('aria-valuenow', str(base + 64))
+
+        # Widen to maximum disables Widen, moves focus to Narrow, and preserves page room.
+        trigger.click()
+        expect(menu).to_be_visible()
+        for _ in range(8):
+            widen = menu.get_by_role('menuitem', name='Widen', exact=True)
+            if widen.is_disabled():
+                break
+            widen.click()
+        expect(grip).to_have_attribute('aria-valuenow', str(top))
+        expect(menu.get_by_role('menuitem', name='Widen', exact=True)).to_be_disabled()
+        expect(menu.get_by_role('menuitem', name='Narrow', exact=True)).to_be_focused()
+        assert page.locator('#main').bounding_box()['width'] >= 360 - 1
+
+        # Narrow to minimum (360px) disables Narrow, moves focus to Widen, and avoids header overflow.
+        for _ in range(12):
+            narrow = menu.get_by_role('menuitem', name='Narrow', exact=True)
+            if narrow.is_disabled():
+                break
+            narrow.click()
+        expect(grip).to_have_attribute('aria-valuenow', '360')
+        expect(menu.get_by_role('menuitem', name='Narrow', exact=True)).to_be_disabled()
+        expect(menu.get_by_role('menuitem', name='Widen', exact=True)).to_be_focused()
+        assert panel.locator('.side-head').evaluate('h => h.scrollWidth <= h.clientWidth + 1')
+        assert page.evaluate('() => document.documentElement.scrollWidth <= innerWidth + 1')
+
+        # Reset width restores default width, clears storage, and closes menu back to trigger.
+        menu.get_by_role('menuitem', name='Reset width', exact=True).click()
+        expect(menu).to_have_count(0)
+        expect(trigger).to_be_focused()
+        expect(grip).to_have_attribute('aria-valuenow', str(base))
+        assert page.evaluate("localStorage.getItem('rota.panel.person')") is None
+
+        # Phone viewport: docked resize controls stay hidden on full-screen overlay sheets.
+        page.set_viewport_size(PHONE)
+        expect(grip).to_be_hidden()
+        expect(trigger).to_be_hidden()
+    finally:
+        context.close()

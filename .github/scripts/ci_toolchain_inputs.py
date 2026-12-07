@@ -32,7 +32,25 @@ def locked_sha256(value, label):
     return value
 
 
-def install_system(lock):
+def locked_packages(lock, key):
+    packages = lock.get(key)
+    if (not isinstance(packages, list) or not packages
+            or any(not isinstance(pkg, str) or not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", pkg) for pkg in packages)
+            or len(packages) != len(set(packages))):
+        raise ValueError(f"Invalid locked APT {key}")
+    return packages
+
+
+def install_system(lock, target=None):
+    if target not in (None, "core", "browser"):
+        raise ValueError("Unknown APT toolchain target")
+    packages = locked_packages(lock, "packages")
+    if target is not None:
+        core = locked_packages(lock, "core_packages")
+        if not set(core) < set(packages):
+            raise ValueError("Locked APT core_packages must be a strict subset of packages")
+        packages = core if target == "core" else sorted(set(packages) - set(core))
+
     sources = []
     release_digests = []
     for row in lock["sources"]:
@@ -44,8 +62,7 @@ def install_system(lock):
                        f"{https_url(row['snapshot'])} {suite} main\n")
         release_digests.append(locked_sha256(row["inrelease_sha256"], f"APT suite {suite}"))
 
-    packages = lock["packages"]
-    if not sources or not packages or any(not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", pkg) for pkg in packages):
+    if not sources:
         raise ValueError("Invalid locked APT inputs")
 
     with TemporaryDirectory(prefix="ci-apt-") as folder:
@@ -93,4 +110,8 @@ def install_browsers(lock):
 if __name__ == "__main__":
     command = sys.argv[1]
     lock = json.loads(Path("requirements/ci-toolchain.lock.json").read_text(encoding="utf-8"))
-    {"apt": install_system, "browser": install_browsers}[command](lock[command])
+    if command == "browser":
+        install_browsers(lock["browser"])
+    else:
+        target = {"apt": None, "apt-core": "core", "apt-browser": "browser"}[command]
+        install_system(lock["apt"], target)
