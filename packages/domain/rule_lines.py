@@ -1101,21 +1101,23 @@ def _kinds(rule, line):
     return sorted({_slot(entry, k, rule, line, keys)['kind'] for k in keys})
 
 
-def preserve_quota_maximum(rule, source, fragment):
-    """Keep a quota maximum on the same measure after a rota adjustment splits its source line."""
+def preserve_maximum_kind(rule, source, fragment):
+    """Keep the source maximum's kind when a split removes a number that selected it."""
     if 'max' not in fragment['numbers']:
         return
     entry = _entry(rule)
     slots = entry['numbers']['max']
-    if (len(slots) < 2 or _slot(entry, 'max', rule, source, source['numbers'])['kind'] != 'block_quota'
-            or _slot(entry, 'max', rule, fragment, fragment['numbers'])['kind'] == 'block_quota'):
+    if len(slots) < 2:
         return
-    # Without the sibling number, local settings must select the same quota slot through schema validation.
+    kind = _slot(entry, 'max', rule, source, source['numbers'])['kind']
+    if _slot(entry, 'max', rule, fragment, fragment['numbers'])['kind'] == kind:
+        return
+    # Local settings select the source slot during validation and expansion.
     settings = fragment.setdefault('settings', {})
     for slot in slots:
-        if slot['kind'] != 'block_quota':
+        if slot['kind'] != kind:
             settings.pop(slot['kind'], None)
-    settings.setdefault('block_quota', {})
+    settings.setdefault(kind, {})
 
 
 def _measure_settings(entry, kind, settings, *, block=False, maximum=False):
@@ -1619,7 +1621,7 @@ def _expand(policy, outrank=True, stored_goal=True):
     plans = []  # per line: {(kind, fixed, level, winners): [first key, [(slot, value, key)]]}
     for n, line in enumerate(lines):
         settings, groups, keys = _settings(rule, line), {}, list(line.get('numbers') or {})
-        lead_bounds = policy.get('_lead_count_sources', {}).get(line['id'], {})
+        lead_bounds = policy.get('_lead_count_sources', {}).get(line.get('_source_identity', line['id']), {})
         for key in NUMBER_ORDER:
             if not has_value(line, key):  # blank inherits; an explicit None writes nothing (and outranks the number)
                 continue

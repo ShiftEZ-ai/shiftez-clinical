@@ -852,6 +852,23 @@ def check_weekly_limit(data, ids, spec):
 
 
 @register_check
+def check_run_length_adjustment(data, ids, spec):
+    expected = spec['expect']
+    result = evaluate(data)
+    assert result['valid'], result['findings']
+    [finding] = [f for f in result['findings'] if f['rule_id'] == ids['pattern']]
+    warning = expected['validator']
+    assert (finding['code'], finding['severity'], finding['person_id']) == (
+        warning['code'], warning['severity'], ids[warning['person']])
+
+    for seed in expected['seed_robustness']['seeds']:
+        candidate = solve(data, seed)
+        assert candidate['solver_status'] == expected['seed_robustness']['status'], candidate
+        assert not candidate['additions'] and not candidate['removals']
+    return {'assertions': {'validator', 'seed_robustness'}, 'bindings': {'pattern': 1}}
+
+
+@register_check
 def check_overtime_cap(data, ids, spec):
     expected = spec['expect']
     [cap] = [p for p in data['policies'] if p.get('_overtime_cap_fact_id') == ids['offer']]
