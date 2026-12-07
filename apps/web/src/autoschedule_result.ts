@@ -328,11 +328,14 @@ export function stillToFix(f:RunFacts,h:FixHooks,more?:()=>void,issue?:Issue):HT
 }
 /** The changes grouped by the cause each works on (maintenance changes_by_cause: {cause_id, changes}). SW-04: each row is named
  *  by its cause from the before Fix list (sentence and meta, one source); changes on sessions no cause named are "Other
- *  changes", last. The count is the number of changes, said in words. */
+ *  changes", last. The count is the number of changes, said in words. If a legacy stored breakdown contradicts `total`,
+ *  omit it so the caller falls back to the deduplicated change list instead of showing mismatched numbers. */
 export function changesByCause(f:RunFacts,total:number):HTMLElement|string{
   if(!f.changesByCause.length)return '';
   const causes=new Map(f.beforeCauses.map(c=>[c.id,c])),known=(x:Row)=>x.sentence||x.label||causes.get(String(x.cause_id))?.sentence;
   const rows=[...f.changesByCause].sort((a,b)=>Number(!known(a))-Number(!known(b)));
+  const sum=rows.reduce((n,x)=>n+Number(x.changes??0),0);
+  if(!sum||sum!==total)return '';
   return el('section',{class:'auto-still','aria-label':'Changes'},el('h3',{},plural(total,'change')),el('ul',{class:'fix-list'},...rows.map(x=>{
     const c=causes.get(String(x.cause_id)),n=Number(x.changes??0),meta=x.meta||c?.meta;
     return el('li',{},needRow(needCount(n),needText(String(known(x)||'Other changes'),[plural(n,'change'),meta].filter(Boolean).join(' · '))));})));

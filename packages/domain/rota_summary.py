@@ -567,6 +567,38 @@ def remember_fix_list(previous, current, *, submitted=False, accepted_issues=(),
     return current
 
 
+def _proposal_changes(result, source=None):
+    """Deduplicated proposal edits matching the review list: removing and re-adding the same person on a session is one change."""
+    additions = list(result.get('additions') or [])
+    removals = list(result.get('removals') or [])
+    replaced = {
+        (row['shift_id'], participant['person_id'])
+        for row in additions
+        for participant in (row.get('participant'),)
+        if isinstance(row, dict) and isinstance(participant, dict)
+        and row.get('shift_id') is not None and participant.get('person_id') is not None
+    }
+    by_assignment = {}
+    if isinstance(source, dict) and any(isinstance(row, dict) and row.get('person_id') is None for row in removals):
+        by_assignment = {
+            (shift.get('id'), participant.get('id')): participant.get('person_id')
+            for shift in source.get('shifts') or [] if isinstance(shift, dict)
+            for participant in shift.get('participants') or [] if isinstance(participant, dict)
+            if shift.get('id') is not None and participant.get('id') is not None and participant.get('person_id') is not None
+        }
+    kept_removals = []
+    for row in removals:
+        if isinstance(row, dict):
+            sid = row.get('shift_id')
+            pid = row.get('person_id')
+            if pid is None and by_assignment:
+                pid = by_assignment.get((sid, row.get('assignment_id')))
+            if sid is not None and pid is not None and (sid, pid) in replaced:
+                continue
+        kept_removals.append(row)
+    return [*additions, *kept_removals]
+
+
 def generation_fix_lists_fallback(source, result):
     """Return a conservative projection when display-only Fix list wording cannot be built."""
     from copy import deepcopy
@@ -592,7 +624,7 @@ def generation_fix_lists_fallback(source, result):
                       'could_score_gain': None}, 'causes': [], 'review_items': [], 'planning_context': None}
     after = deepcopy(before)
     after['fingerprint'] = result.get('input_fingerprint') or after.get('fingerprint')
-    changes = len(result.get('additions') or []) + len(result.get('removals') or [])
+    changes = len(_proposal_changes(result, source))
     return {'fix_list_before': before, 'fix_list_after': after,
             'open_places_before': None, 'open_places_after': (result.get('summary') or {}).get('open_places_count'),
             'score_delta': None,
@@ -630,7 +662,7 @@ def _generation_fix_lists(source, result):
         for sid in cause['action']['scope']['shift_ids']:
             causes_by_shift.setdefault(sid, cause['id'])
     changes = {}
-    for row in [*result.get('additions', []), *result.get('removals', [])]:
+    for row in _proposal_changes(result, before):
         cid = causes_by_shift.get(row['shift_id'])
         changes[cid] = changes.get(cid, 0) + 1
     causes = {cause['id']: cause for cause in lists[0].get('causes', [])}

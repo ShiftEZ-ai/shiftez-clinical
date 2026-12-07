@@ -999,3 +999,74 @@ def test_discarded_proposal_stays_discarded_after_reload(browser, cp_server, h):
         assert h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]['status'] == 'dismissed'
     finally:
         context.close()
+
+
+def test_change_count_and_cause_breakdown_match_for_same_session_replacement(browser, cp_server, h):
+    """A person removed and re-added on the same session counts as 1 change in the heading, breakdown rows and Apply."""
+    from packages.domain.rota_summary import generation_fix_lists
+
+    p1, p2, p3 = h.seed['people'][:3]
+    w = h.workspace('FM replacement count')
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[p1])['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[p2])['workspace']
+    w = h.shift(w, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00', people=[])['workspace']
+    source = h.snapshot(w)
+    s1, s2, s3 = sorted(source['shifts'], key=lambda sh: sh['start'])
+    a1, a2 = s1['participants'][0], s2['participants'][0]
+
+    # Seed a completed job, then intercept its GET to inject a real generation_fix_lists projection with:
+    # 1 same-session replacement (p1 on s1), 1 pure removal (p2 on s2), 1 pure addition (p3 on s3) -> 3 changes.
+    context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
+    try:
+        _run(page, h, panel)
+        latest = _job(h, w)
+        additions = [
+            {'shift_id': s1['id'], 'session_label': 'Clinic', 'service_names': ['Clinic'],
+             'participant': {**a1, 'id': 'new-a1', 'team_lead': True}},
+            {'shift_id': s3['id'], 'session_label': 'Clinic', 'service_names': ['Clinic'],
+             'participant': {**a1, 'id': 'new-a3', 'person_id': p3, 'start': s3['start'], 'end': s3['end']}},
+        ]
+        removals = [
+            {'shift_id': s1['id'], 'assignment_id': a1['id'], 'person_id': p1,
+             'start': s1['start'], 'end': s1['end'], 'session_label': 'Clinic', 'service_names': ['Clinic'],
+             'reason': 'Named team lead'},
+            {'shift_id': s2['id'], 'assignment_id': a2['id'], 'person_id': p2,
+             'start': s2['start'], 'end': s2['end'], 'session_label': 'Clinic', 'service_names': ['Clinic'],
+             'reason': 'Rebalanced automatic proposal'},
+        ]
+        projected = generation_fix_lists(source, {**latest['result'], 'additions': additions, 'removals': removals})
+        legacy_mismatch = [False]
+
+        def serve(route):
+            response = route_fetch(route)
+            body = response.json()
+            r = body['job']['result']
+            r['additions'] = additions
+            r['removals'] = removals
+            r.update(projected)
+            if legacy_mismatch[0]:
+                r['changes_by_cause'] = [{'cause_id': None, 'sentence': 'Legacy un-deduplicated', 'level': 'must', 'changes': 4}]
+            route.fulfill(response=response, json=body)
+
+        page.route('**/api/jobs/' + latest['id'], serve)
+        page.reload()
+        open_rota(page, w['id'])
+        open_scheduling(page)
+        auto_result(panel)
+        changes = panel.get_by_role('region', name='Changes')
+        expect(changes.get_by_role('heading')).to_have_text('3 changes', timeout=15000)
+        assert sum(int(x) for x in changes.locator('li .home-count').all_inner_texts()) == 3
+        expect(panel.get_by_role('button', name='Apply 3 changes', exact=True)).to_be_visible()
+
+        # Legacy stored job whose changes_by_cause summed to 4 falls back cleanly to "What changes · 3" (no contradiction).
+        legacy_mismatch[0] = True
+        page.reload()
+        open_rota(page, w['id'])
+        open_scheduling(page)
+        auto_result(panel)
+        expect(panel.get_by_role('region', name='Changes', exact=True)).to_have_count(0)
+        what = panel.get_by_role('region', name='What changes', exact=True)
+        expect(what.get_by_role('heading')).to_have_text('What changes · 3', timeout=15000)
+        expect(panel.get_by_role('button', name='Apply 3 changes', exact=True)).to_be_visible()
+    finally:
+        context.close()
