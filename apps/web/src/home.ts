@@ -902,7 +902,7 @@ function myRequests(ctx:Context,waiting:Row[],shown:number){
   const zone=ctx.me.organisation.timezone;
   return el('section',{class:'panel home-card home-requests','aria-labelledby':'home-requests-title'},
     el('div',{class:'home-head'},el('h2',{id:'home-requests-title'},'My requests'),
-      el('span',{class:'home-aside home-links'},waiting.length===shown&&shown>=5?'5+ waiting':`${waiting.length} waiting`,link('All',()=>ctx.navigate('requests'),{'aria-label':'All my requests'}))),
+      el('span',{class:'home-aside home-links'},el('span',{class:'home-waiting'},waiting.length===shown&&shown>=5?'5+ waiting':`${waiting.length} waiting`),link('All',()=>ctx.navigate('requests'),{'aria-label':'All my requests'}))),
     el('ul',{class:'home-request-list'},...waiting.slice(0,3).map(r=>el('li',{},needText(requestTitle(r),requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)),
       // A "Can't make it" waiting for cover is withdrawn here too (B6).
       isAbsenceReport(r)?withdrawReport(r,()=>void ctx.refresh()):null))));

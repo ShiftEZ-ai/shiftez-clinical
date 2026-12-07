@@ -671,6 +671,34 @@ export type NoticeTone='info'|'warning'|'error'|'success';
 /** Contextual help: a plain explanation behind an ⓘ beside what it explains, read on hover,
  *  focus or press (the shared tooltip, `data-help`). Never for what changes what happens: that stays on screen. */
 export const helpButton = (label: string, text: string, cls = '') => el('button', {type: 'button', class: `icon-button bare ${cls}`.trim(), 'aria-label': label, 'data-help': '', 'data-tip': text}, icon('help'));
+/** Pairs a contextual help button inline with its label or legend so it never drops onto a separate line below it. */
+export function attachHelp(label: Element | null, help: HTMLButtonElement): HTMLButtonElement {
+  if (!label) return help;
+  // A <legend> must remain the direct first child of its <fieldset>: glue the icon to the legend's final word and keep
+  // the fieldset's accessible name equal to the legend text without the help button's own aria-label.
+  if (label.tagName === 'LEGEND') {
+    const text = (label.textContent || '').trimEnd();
+    if (text && label.parentElement?.tagName === 'FIELDSET' && !label.parentElement.hasAttribute('aria-label')) {
+      label.parentElement.setAttribute('aria-label', text.trim());
+    }
+    const cut = text.search(/\S+$/);
+    if (cut >= 0) {
+      label.replaceChildren(text.slice(0, cut), el('span', {class: 'help-tail'}, text.slice(cut), help));
+      return help;
+    }
+    label.append(help);
+    return help;
+  }
+  const parent = label.parentElement;
+  if (parent && parent.matches('.field,.pick-field')) {
+    const row = el('div', {class: 'field-head'});
+    label.replaceWith(row);
+    row.append(label, help);
+    return help;
+  }
+  label.after(help);
+  return help;
+}
 /** Report this problem for an unexpected error, sending `message` (the words the report leads with); '' when none can be sent. */
 export const reportButton=(message:string,error?:unknown)=>{const r=reporter(error);if(!r)return '';
   const b=el('button',{type:'button',class:'link-button notice-report'},REPORT_PROBLEM);b.addEventListener('click',()=>r.report(message));return b;};
@@ -2269,7 +2297,7 @@ function showProblem(c: Control) {
 /** A field's name as its label says it, without a qualifier ("Private reason · no patient information" → "Private reason")
  *  or the form's (optional)/(required) cue. */
 function fieldName(c: Control): string {
-  const label = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || problemHost(c)?.querySelector(':scope>label,:scope>legend,:scope>.pick-label,:scope>.field-label');
+  const label = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || problemHost(c)?.querySelector(':scope>label,:scope>legend,:scope>.pick-label,:scope>.field-label,:scope>.field-head>:is(label,.pick-label,.field-label)');
   return (c.getAttribute('aria-label') || label?.textContent || '').split(' · ')[0].replace(/\s*\((optional|required)\)\s*$/i, '').trim();
 }
 /** A problem said aloud: the field's name, then what is wrong ("Email: Enter an email address, like name@example.org"). */
@@ -2776,7 +2804,7 @@ export function refusalWords(e:unknown,form?:ParentNode):string{
 export function fieldCue(required:number,optional:number):'optional'|'required'|null{
   return !required||!optional?null:required>optional?'optional':'required';
 }
-const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-field>.pick-label';
+const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-field>.pick-label,.field-head>.field-label,.field-head>.pick-label';
 /** Marks a form's fields as fieldCue decides; the labels that already say so by hand count and are left as they are.
  *  Run it again when a field's required state changes (a duty type that needs a clinic): the earlier cues go first. */
 export function markFields(root:HTMLElement){

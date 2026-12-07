@@ -1176,6 +1176,36 @@ def test_a_rota_months_ahead_is_offered_for_review_on_home(browser, live_server,
         context.close()
 
 
+@pytest.mark.parametrize('viewport', [DESKTOP, PHONE], ids=['desktop', 'phone'])
+def test_my_requests_waiting_count_aligns_with_card_heading_and_all_link(browser, live_server, h, viewport):
+    """S-15: the 'N waiting' count on My requests aligns vertically with the heading and All link on desktop and phone."""
+    person = h.seed['people'][0]
+    day = local_today() + timedelta(days=5)
+    for offset in (0, 2):
+        d = (day + timedelta(days=offset)).isoformat()
+        h.command('staff', 'request.create', {
+            'person_id': person, 'start': f'{d}T09:00:00+02:00', 'end': f'{d}T12:00:00+02:00',
+            'private_reason': f'Synthetic leave request {offset}',
+        })
+    context, page = sign_in(browser, live_server, 'staff', viewport)
+    try:
+        navigate(page, 'home')
+        card = page.locator('.home-requests')
+        expect(card.locator('.home-waiting')).to_have_text('2 waiting')
+        metrics = card.evaluate("""c => {
+            const h = c.querySelector('#home-requests-title').getBoundingClientRect();
+            const w = c.querySelector('.home-waiting').getBoundingClientRect();
+            const a = c.querySelector('.home-links .link-button').getBoundingClientRect();
+            const mid = r => r.top + r.height / 2;
+            return {headMid: mid(h), waitMid: mid(w), linkMid: mid(a), waitH: w.height, linkH: a.height};
+        }""")
+        assert abs(metrics['waitMid'] - metrics['linkMid']) <= 2, metrics
+        assert abs(metrics['waitMid'] - metrics['headMid']) <= 2, metrics
+        no_horizontal_scroll(page)
+    finally:
+        context.close()
+
+
 def test_recipient_home_swap_item_says_waiting_for_your_reply(browser, live_server, h):
     """On the recipient colleague's Home, a swap offer waiting for them says 'Waiting for your reply'
     rather than 'Waiting for <their own name>'."""
