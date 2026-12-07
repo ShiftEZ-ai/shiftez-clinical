@@ -660,6 +660,8 @@ def test_work_and_history_loading_failure_retry_and_empty(browser, live_server, 
     try:
         panel = open_person(page, stranger)
         expect(section(panel, 'Rank')).to_contain_text('None')
+        expect(section(panel, 'Clinics')).to_have_count(0)  # S-11: empty sections without an add action are omitted
+        expect(section(panel, 'Skills')).to_have_count(0)
         expect(section(panel, 'Programmes')).to_have_count(0)  # nothing to say: no empty section
         expect(section(panel, 'Details').locator('dt')).to_have_text(['Short code'])  # only what is recorded
         held = []
@@ -680,6 +682,15 @@ def test_work_and_history_loading_failure_retry_and_empty(browser, live_server, 
         profile_dates(tab, '2020-01-01', '2020-01-02')
         expect(tab.get_by_role('heading', name='Nothing matches', exact=True)).to_be_visible()
         no_page_overflow(page)
+    finally:
+        context.close()
+    # S-11: a read-only viewer sees no empty Clinics, Skills, Rank or Programmes sections reading "None".
+    context, page = sign_in(browser, live_server, 'auditor')
+    try:
+        panel = open_person(page, stranger)
+        for heading in ('Rank', 'Programmes', 'Clinics', 'Skills'):
+            expect(section(panel, heading)).to_have_count(0)
+        expect(panel.locator('.ph-section')).not_to_contain_text('None')
     finally:
         context.close()
 

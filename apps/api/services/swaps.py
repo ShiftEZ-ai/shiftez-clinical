@@ -491,7 +491,7 @@ class Eligibility:
         from .staffing import people_index
         self.index = people_index(self.data)
         self.audience = audience
-        self.data = {**self.index['fast'], '_person_dates_cache': self.index['dates'], '_participation_cache': {}}
+        self.data = {**self.index['fast'], '_person_dates_cache': self.index['dates'], '_assignment_presence_cache': {}}
         self.supervision_qualification = {**self.data, '_supervision_commitments': {}}
         from packages.domain.quotas import applicable_policies
         self.data['_quota_policies'] = applicable_policies(self.data)
@@ -567,6 +567,8 @@ class Eligibility:
             self.row_contexts[present] = {name: [r for pid in sorted(present) for r in by_person.get(pid, ())]
                 for name, by_person in self.index["rows_of"].items() if name in self.data}
         trial = {**self.data, "shifts": shifts, "focus_ids": sorted(focus),
+            '_staffing_selection_source': self.index['fast'], '_participation_cache': {}, '_series_candidate_cache': {},
+            '_categories_cache': {}, '_capabilities_cache': {},
             "_partial": {"shifts": touched, "people": people, "include_resources": True,
                          **({'coverage_focus': touched} if self.audience else {})}, "quota_subjects": people,
             **self.row_contexts[present],

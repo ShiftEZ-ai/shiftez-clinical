@@ -422,13 +422,15 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
   // ---- One trainee: programmes, rotations, leave, notes ----
   function traineePanel(p:Row){
     dockPanel({key:'trainee',title:fullNameOf(p),sub:membershipsOf(p.id).map(m=>named('programmes',m.programme_id)).join(', '),width:560,mark:`[data-row="${CSS.escape(p.id)}"]`,build:({body})=>{
-      body.append(el('h3',{},'Programmes'),el('ul',{class:'rb-list'},...membershipsOf(p.id).map(m=>el('li',{},el('strong',{},named('programmes',m.programme_id)),' · ',span(m.starts_on,m.ends_on),
+      const memberships=membershipsOf(p.id);
+      if(memberships.length)body.append(el('h3',{},'Programmes'),el('ul',{class:'rb-list'},...memberships.map(m=>el('li',{},el('strong',{},named('programmes',m.programme_id)),' · ',span(m.starts_on,m.ends_on),
         m.external?badge('External rotator'+(m.home_programme?' · from '+m.home_programme:''),'warn'):null))));
       const list=rotationsOf(p.id);
-      body.append(el('h3',{},'Rotations in these months'),list.length?el('ul',{class:'rb-list'},...list.map(r=>{const b=el('button',{type:'button',class:'link-button'},rotationName(r));b.addEventListener('click',()=>rotationPanel(r));
-        return el('li',{},el('span',{class:`rb-swatch duty-${colour(r)}`,'aria-hidden':'true'}),b,' · ',span(r.starts_on,r.ends_on),changeOf(r.id)?badge('Change requested','warn'):null);})):emptyLine('None.'));
+      if(list.length)body.append(el('h3',{},'Rotations in these months'),el('ul',{class:'rb-list'},...list.map(r=>{const b=el('button',{type:'button',class:'link-button'},rotationName(r));b.addEventListener('click',()=>rotationPanel(r));
+        return el('li',{},el('span',{class:`rb-swatch duty-${colour(r)}`,'aria-hidden':'true'}),b,' · ',span(r.starts_on,r.ends_on),changeOf(r.id)?badge('Change requested','warn'):null);})));
       const leave=leaveOf(p.id);
-      body.append(el('h3',{},'Leave and protected time'),leave.length?el('ul',{class:'rb-list'},...leave.map(x=>el('li',{},x.label,' · ',span(x.starts_on,x.ends_on),x.stage==='waiting'?badge('Waiting','warn'):null))):emptyLine('None in these months.'));
+      if(leave.length)body.append(el('h3',{},'Leave and protected time'),el('ul',{class:'rb-list'},...leave.map(x=>el('li',{},x.label,' · ',span(x.starts_on,x.ends_on),x.stage==='waiting'?badge('Waiting','warn'):null))));
+      if(!memberships.length&&!list.length&&!leave.length)body.append(emptyLine('Nothing in these months.'));
       if(board.can_plan)body.append(el('div',{class:'actions'},button('Plan rotations',()=>planDialog([p.id]),'secondary'),button('Record protected time',()=>protectedDialog(p),'secondary')));
       if(board.can_note){const notes=el('section',{class:'rb-notes-list','data-private':''});  // never in a feedback screenshot
         body.append(notes);drawNotes(p,notes);}

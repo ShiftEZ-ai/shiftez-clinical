@@ -6,7 +6,7 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from uuid import uuid4
-from apps.api import models as m
+from apps.api import live, models as m
 from apps.api.auth import digest, require_role
 from apps.api.errors import require, unique_violation
 from apps.api.serialization import record, job_record, job_progress_record, json_value, generation_defaults_record
@@ -461,7 +461,7 @@ def queue_fill_options(db, actor, value):
     """Queue bounded candidate validation; the HTTP request never evaluates candidate rows."""
     from . import staffing
     value = s.FillOptionsInput.model_validate(value)
-    workspace, source = staffing.fill_options_job_scope(db, actor, value)
+    workspace, source = staffing.fill_options_job_scope(db, actor, value, reuse_projection=True)
     request, key = _fill_options_request_key(workspace, source, value)
     pending = db.scalars(select(m.Job).where(
         m.Job.department_id == actor.department_id, m.Job.workspace_id == workspace.id,
@@ -477,6 +477,7 @@ def queue_fill_options(db, actor, value):
                 input_fingerprint=source, input_snapshot=snapshot)
     db.add(job)
     db.flush()
+    live.signal(db, job.department_id, scope='jobs', id=job.id)
     return _attach_fill_options_consumer(db, actor, job, source, key, joined=False)
 
 
@@ -506,7 +507,7 @@ def attach_fill_options(db, actor, command):
     require_role(actor, 'coordinator')
     payload = command.payload.get('request') or command.payload.get('fill_options') or command.payload
     value = s.FillOptionsInput.model_validate(payload)
-    workspace, source = staffing.fill_options_job_scope(db, actor, value)
+    workspace, source = staffing.fill_options_job_scope(db, actor, value, reuse_projection=True)
     _, key = _fill_options_request_key(workspace, source, value)
     job_id = command.target_id or command.payload.get('job_id')
     if job_id:
