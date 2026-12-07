@@ -335,8 +335,15 @@ def assert_add_time_exhaustion_order(budget_h, monkeypatch, extension_first, exi
             m.AuditEvent.action == 'job.add_time', m.AuditEvent.target_id == job_id)))) == int(extension_first)
 
 
-@pytest.mark.parametrize('extend', [False, True])
-def test_search_close_write_timeout_keeps_the_job_result(h, monkeypatch, caplog, extend):
+def test_search_close_write_timeout_keeps_the_job_result(h, monkeypatch, caplog):
+    _assert_search_close_write_timeout_keeps_job_result(h, monkeypatch, caplog, extend=False)
+
+
+def test_search_close_write_timeout_keeps_the_job_result_after_extension(h, monkeypatch, caplog):
+    _assert_search_close_write_timeout_keeps_job_result(h, monkeypatch, caplog, extend=True)
+
+
+def _assert_search_close_write_timeout_keeps_job_result(h, monkeypatch, caplog, *, extend):
     job_id = unscoped_generation_job(h)
     write = worker.retry_write
     close = worker.close_generation_search
