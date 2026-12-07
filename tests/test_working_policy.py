@@ -394,6 +394,24 @@ def pytest_runtest_makereport(item, call):
             files[workflow] = b'jobs: {check: {steps: [{run: python "$CUSTOM_HELPER"}]}}'
             with self.assertRaises(ValueError): policy.control_inventory("a" * 40)
 
+    def test_repository_workflows_name_only_literal_helpers(self):
+        root = Path(__file__).resolve().parents[1]
+        skip = {".git", "node_modules", ".venv", ".run", "__pycache__", "dist"}
+        files = {}
+        for directory, names, filenames in os.walk(root):
+            names[:] = [name for name in names if name not in skip]
+            for filename in filenames:
+                path = Path(directory, filename)
+                if path.is_file() and not path.is_symlink():
+                    files[path.relative_to(root).as_posix()] = path
+        def read(_revision, name):
+            return files[name].read_bytes() if name in files else None
+        with patch.object(policy, "git", return_value=b"\0".join(k.encode() for k in files) + b"\0"), \
+             patch.object(policy, "read_file", side_effect=read):
+            inventory = policy.control_inventory("a" * 40)
+        self.assertLessEqual({".github/scripts/review_verdict.py", "scripts/check_agent_context_budget.py"},
+                             inventory["direct_helpers"])
+
     def test_inventory_only_accepts_allowlisted_python_modules(self):
         workflow = ".github/workflows/ci.yml"
         with patch.object(policy, "git", return_value=workflow.encode() + b"\0"), \

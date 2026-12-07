@@ -925,17 +925,17 @@ jobs:
       run: |
         test "${TRUSTED_BOOTSTRAP:-}" != true || { echo 'Protected agent context budget controls are required'; exit 1; }
         test -n "$DEFAULT_BRANCH" || { echo 'The default branch is required for the agent context budget'; exit 1; }
-        checker="$GITHUB_WORKSPACE/.trusted-controls/scripts/check_agent_context_budget.py"
         target=$TARGET_REF
         if [ "$EVENT_NAME" = pull_request ]; then
           target=refs/heads/$BASE_REF
         fi
         # Release branches predate the tracked budget file; their PRs still compare context growth below.
         if [ "$target" = "refs/heads/$DEFAULT_BRANCH" ]; then
-          python -I "$checker" --check
+          python -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/check_agent_context_budget.py" --check
         fi
         if [ "$EVENT_NAME" = pull_request ]; then
-          python -I "$checker" --base "$PR_BASE" --head HEAD --event "$GITHUB_EVENT_PATH"
+          python -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/check_agent_context_budget.py" \
+            --base "$PR_BASE" --head HEAD --event "$GITHUB_EVENT_PATH"
         fi
     - name: Link preinstalled Node modules
       run: ln -sfnT /opt/ci/node_modules node_modules
