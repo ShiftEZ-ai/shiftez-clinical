@@ -1,6 +1,7 @@
 """Commands, exports and private calendar links have per-identity/per-link ceilings shared through the database."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import re
 from threading import Event
 from unittest.mock import Mock
 import uuid
@@ -13,7 +14,7 @@ from apps.api.auth import digest, login_digest
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.rate_limit import counter_key, enforce
-from apps.api.services import audit_log, auth_configuration
+from apps.api.services import auth_configuration
 from packages.contracts.schemas import AuthSettings
 from .clock_support import freeze_clock
 
@@ -228,24 +229,39 @@ def test_audit_csv_shares_export_limit_and_refuses_before_querying_history(h, mo
     limit(h, rate_exports_per_minute=2)
     auditor, operator = h.client("auditor"), h.client("operator")
     freeze_clock(monkeypatch, datetime(2026, 10, 3, 9, 44, 50, tzinfo=timezone.utc))
-    audit_query = Mock(wraps=audit_log.displayed_reason)
-    monkeypatch.setattr(audit_log, "displayed_reason", audit_query)
     path = "/api/audit.csv?action=auth"
 
-    for _ in range(2):
-        response = auditor.get(path)
-        assert response.status_code == 200 and response.headers["content-type"].startswith("text/csv")
-    queries = audit_query.call_count
-    assert queries > 0
-    blocked = auditor.get(path)
-    assert blocked.status_code == 429
-    assert blocked.headers["retry-after"] == "10"
-    assert blocked.json()["error"]["code"] == "RATE_LIMITED"
-    assert audit_query.call_count == queries
+    audit_query = re.compile(r'\s*(?:SELECT|WITH)\b.*\b(?:FROM|JOIN)\s+"?audit_events\b', re.IGNORECASE | re.DOTALL)
+    audit_reads = 0
 
-    assert auditor.get("/api/reports/missing-publication?format=csv").status_code == 429
-    assert auditor.get("/api/audit?people=false").status_code == 200
-    assert operator.get(path).status_code == 200
+    def count_audit_reads(connection, cursor, statement, parameters, context, many):
+        nonlocal audit_reads
+        if audit_query.match(statement):
+            audit_reads += 1
+
+    engine = h.app.state.engine
+    event.listen(engine, "before_cursor_execute", count_audit_reads)
+    try:
+        for _ in range(2):
+            previous_reads = audit_reads
+            response = auditor.get(path)
+            assert response.status_code == 200 and response.headers["content-type"].startswith("text/csv")
+            assert audit_reads > previous_reads
+
+        previous_reads = audit_reads
+        blocked = auditor.get(path)
+        assert blocked.status_code == 429
+        assert blocked.headers["retry-after"] == "10"
+        assert blocked.json()["error"]["code"] == "RATE_LIMITED"
+        assert audit_reads == previous_reads
+
+        assert auditor.get("/api/reports/missing-publication?format=csv").status_code == 429
+        assert auditor.get("/api/audit?people=false").status_code == 200
+        previous_reads = audit_reads
+        assert operator.get(path).status_code == 200
+        assert audit_reads > previous_reads
+    finally:
+        event.remove(engine, "before_cursor_execute", count_audit_reads)
 
 
 def test_calendar_link_is_limited_per_link_and_per_address(h, monkeypatch):

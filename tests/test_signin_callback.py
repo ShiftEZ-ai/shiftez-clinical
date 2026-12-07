@@ -233,7 +233,7 @@ def test_denied_callback_does_not_cancel_other_flows_or_destroy_an_existing_sess
 
 def test_rate_limited_callback_can_resume_the_same_flow_in_the_next_window(h, callback, monkeypatch):
     client, state = callback
-    moment = freeze_clock(monkeypatch)
+    moment = freeze_clock(monkeypatch, m.now().replace(second=50, microsecond=0))
     object.__setattr__(h.settings, "password_login_address_limit", 1)
     object.__setattr__(h.settings, "password_login_window_seconds", 60)
     monkeypatch.setattr(oidc, "exchange", lambda *args: ({"sub": "hospital-subject"}, None))
@@ -244,10 +244,11 @@ def test_rate_limited_callback_can_resume_the_same_flow_in_the_next_window(h, ca
     params = {"state": state, "code": "synthetic-code"}
     blocked = client.get("/auth/callback", params=params, follow_redirects=False)
     assert blocked.status_code == 429
+    assert blocked.headers["retry-after"] == "10"
     assert "location" not in blocked.headers and "set-cookie" not in blocked.headers
     assert not client.cookies.get("rota_session")
 
-    freeze_clock(monkeypatch, moment + timedelta(seconds=60))
+    freeze_clock(monkeypatch, moment + timedelta(seconds=10))
     completed = client.get("/auth/callback", params=params, follow_redirects=False)
     assert completed.status_code == 303 and completed.headers["location"] == "/#planner"
     assert client.cookies["rota_session"] and client.cookies["rota_csrf"]
