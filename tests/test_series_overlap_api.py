@@ -2,7 +2,7 @@
 import copy
 import json
 import uuid
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import func, select
@@ -10,9 +10,11 @@ from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from packages.domain.time import aware
+from tests.test_audit_availability_dst import ZONE
 from tests.governance_support import identity, second_department
 from tests.test_alpha_calendar import programme
-from tests.test_series_reconciliation import materialise
+from tests.test_series_reconciliation import materialise, reconcile
 
 
 REASON = 'Review every synthetic recurring conflict'
@@ -216,6 +218,7 @@ def test_external_rotation_is_returned_as_structured_time_away(h):
     assert conflict['availability_id'] == rotation['id'] and conflict['other_shift_id'] is None
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_virtual_cancel_is_one_date_with_audited_undo_and_both_resolution_choices(h):
     first = reviewed(h, candidate(h, 'Synthetic first clinic'))
     second = reviewed(h, candidate(h, 'Synthetic second clinic', service=1))
@@ -311,3 +314,372 @@ def test_other_department_person_cannot_be_a_usual_assignee(h):
     value['definition']['default_person_ids'] = [outside]
     assert preview(h, value, status=404)['error']['code'] == 'NOT_FOUND'
     assert save(h, value, status=404)['error']['code'] == 'NOT_FOUND'
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_recurring_preview_keeps_valid_days_and_saves_clock_change_decisions(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = ZONE
+    typ = h.configure('assignment_types', {'name': 'Synthetic fixed clock duty', 'starts_on': '2020-01-01',
+        'definition': {'maximum_duration_minutes': 60, 'default_timing': {'start_time': '01:30', 'end_time': '02:30'}}})['record']
+    value = candidate(h, weekday=6)
+    value.update(starts_on='2027-03-07', ends_on='2027-11-22', assignment_type_id=typ['id'])
+    value['definition'].update(anchor=value['starts_on'], timezone=ZONE, default_person_ids=[], usual_assignees_fixed=False,
+        days=[{'weekday': 6, 'start_time': '01:30', 'end_time': '02:30'}])
+    first, last = date.fromisoformat(value['starts_on']), date.fromisoformat(value['ends_on'])
+    dates = {(first + timedelta(days=offset)).isoformat() for offset in range(0, (last - first).days, 7)}
+    spring, autumn = '2027-03-14', '2027-11-07'
+
+    checked = preview(h, value)
+    issues = checked.get('unresolved_times', [])
+    assert [(row['occurrence_on'], row['field'], row['time']['kind']) for row in issues] == [
+        (spring, 'end', 'nonexistent'), (autumn, 'start', 'ambiguous')]
+    assert issues[0]['time']['replacement']['time'] == '03:00'
+    assert [option['utc_offset'] for option in issues[1]['time']['choices']] == ['-04:00', '-05:00']
+    assert {row['occurrence_on'] for row in checked['occurrences']} == dates - {spring, autumn}
+    batch = h.client('admin').post('/api/series/preview', json={'items': [{'value': value}]})
+    assert batch.status_code == 200, batch.text
+    assert batch.json()['items'][0].get('unresolved_times', []) == issues
+    refused = save(h, value, token=checked['conflict_token'], status=422)['error']
+    assert refused['code'] == 'SERIES_TIME_UNRESOLVED'
+    assert refused['details'].get('unresolved_times', []) == issues
+
+    value['definition']['time_overrides'] = {autumn: {'start': '2027-11-07T01:30:00-06:00'}}
+    wrong = h.client('admin').post('/api/series/preview', json={'value': value})
+    assert wrong.status_code == 422
+    assert wrong.json()['error']['message'] == (
+        'The chosen time does not belong to this local time. Choose one of the times offered.')
+
+    assert save(h, value, status=422)['error']['message'] == wrong.json()['error']['message']
+    value['definition']['excluded_dates'] = [autumn]
+    value['definition']['time_overrides'] = {spring: {'end': issues[0]['time']['replacement']['instant']}}
+    end_only = preview(h, value)
+    assert end_only.get('unresolved_times', []) == issues[:1]
+    assert {row['occurrence_on'] for row in end_only['occurrences']} == dates - {spring, autumn}
+    refused = save(h, value, token=end_only['conflict_token'], status=422)['error']
+    assert refused['code'] == 'SERIES_TIME_UNRESOLVED'
+    assert refused['details'].get('unresolved_times', []) == issues[:1]
+
+    first_fold, second_fold = [option['instant'] for option in issues[1]['time']['choices']]
+    value['definition']['excluded_dates'] = [spring]
+    value['definition']['time_overrides'] = {autumn: {'start': first_fold}}
+    too_long = preview(h, value)
+    assert too_long.get('unresolved_times', []) == issues[1:]
+    assert {row['occurrence_on'] for row in too_long['occurrences']} == dates - {spring, autumn}
+    refused = save(h, value, token=too_long['conflict_token'], status=422)['error']
+    assert refused['code'] == 'SERIES_TIME_UNRESOLVED'
+    assert refused['details'].get('unresolved_times', []) == issues[1:]
+
+    # Move both endpoints so the corrected occurrence still meets the configured one-hour duty.
+    start, end = '2027-03-14T07:00:00Z', '2027-03-14T08:00:00Z'
+    value['definition']['time_overrides'] = {spring: {'start': start, 'end': end}, autumn: {'start': second_fold}}
+    value['definition']['excluded_dates'] = []
+    reviewed = preview(h, value)
+    assert reviewed.get('unresolved_times', []) == []
+    assert {row['occurrence_on'] for row in reviewed['occurrences']} == dates
+    row = save(h, value, token=reviewed['conflict_token'])['record']
+    persisted = row['definition']['time_overrides'][spring]
+    assert (aware(persisted['start']), aware(persisted['end'])) == (aware(start), aware(end))
+
+    # A client that only edits the description cannot silently clear the correction.
+    older_value = value_of(row)
+    del older_value['definition']['time_overrides']
+    older_value['description'] = 'Synthetic note'
+    row = save(h, older_value, row=row)['record']
+    assert row['definition']['time_overrides'][spring] == persisted
+    spring_rota = h.workspace(start='2027-03-07', end='2027-03-18')
+    spring_rota = materialise(h, row, spring_rota)
+    autumn_rota = h.command('coordinator', 'workspace.create', {'name': 'Synthetic recurring test',
+        'starts_on': '2027-11-07', 'ends_on': '2027-11-15', 'series_ids': [row['id']]})['workspace']
+    days = {shift['occurrence_on']: shift for rota in (spring_rota, autumn_rota) for shift in h.detail(rota)['shifts']}
+    assert set(days) == {'2027-03-07', spring, autumn, '2027-11-14'}
+    assert (aware(days[spring]['start']), aware(days[spring]['end'])) == (aware(start), aware(end))
+    assert aware(days[autumn]['start']) == aware(second_fold)
+    assert aware(days[autumn]['end']) - aware(second_fold) == timedelta(hours=1)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_series_keeps_other_dates_when_offered_replacement_equals_end(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = ZONE
+    value = candidate(h, weekday=6)
+    spring = '2027-03-14'
+    value.update(starts_on='2027-03-07', ends_on='2027-03-22')
+    value['definition'].update(anchor=value['starts_on'], timezone=ZONE, default_person_ids=[], usual_assignees_fixed=False,
+        days=[{'weekday': 6, 'start_time': '02:30', 'end_time': '03:00'}])
+    unresolved = preview(h, value).get('unresolved_times', [])
+    assert [(row['occurrence_on'], row['field']) for row in unresolved] == [(spring, 'start')]
+    replacement = unresolved[0]['time']['replacement']['instant']
+    value['definition']['time_overrides'] = {spring: {'start': replacement}}
+    checked = preview(h, value)
+    assert checked.get('unresolved_times', []) == unresolved
+    expected = {'2027-03-07', '2027-03-21'}
+    assert {row['occurrence_on'] for row in checked['occurrences']} == expected
+    refused = save(h, value, token=checked['conflict_token'], status=422)['error']
+    assert refused['code'] == 'SERIES_TIME_UNRESOLVED'
+    value['definition']['excluded_dates'] = [spring]
+    checked = preview(h, value)
+    assert checked.get('unresolved_times', []) == []
+    row = save(h, value, token=checked['conflict_token'])['record']
+    rota = h.command('coordinator', 'workspace.create', {'name': 'Synthetic recurring exclusion',
+        'starts_on': value['starts_on'], 'ends_on': value['ends_on'], 'series_ids': [row['id']]})['workspace']
+    assert {shift['occurrence_on'] for shift in h.detail(rota)['shifts']} == expected
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_series_reports_duration_crossing_a_fold_between_ordinary_endpoints(h):
+    autumn = '2027-11-07'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = ZONE
+    typ = h.configure('assignment_types', {'name': 'Synthetic two-hour duty', 'starts_on': '2020-01-01',
+        'definition': {'maximum_duration_minutes': 180, 'default_timing': {'start_time': '00:30', 'end_time': '02:30'}}})['record']
+    value = candidate(h, weekday=6)
+    value.update(starts_on='2027-10-31', ends_on='2027-11-16', assignment_type_id=typ['id'])
+    value['definition'].update(anchor=value['starts_on'], timezone=ZONE, default_person_ids=[], usual_assignees_fixed=False,
+        days=[{'weekday': 6, 'start_time': '00:30', 'end_time': '02:30'}])
+    saved = reviewed(h, value)
+    rota = materialise(h, saved, h.workspace(start=value['starts_on'], end=value['ends_on']))
+    before = h.detail(rota)['shifts']
+    assert autumn in {shift['occurrence_on'] for shift in before}
+    with transaction(h.app.state.engine, write=True) as db:
+        duty_type = db.get(m.AssignmentType, typ['id'])
+        duty_type.definition = {**duty_type.definition, 'maximum_duration_minutes': 120}
+
+    expected = {'2027-10-31', '2027-11-14'}
+    for overrides in ({}, {autumn: {'start': '2027-11-07T04:30:00Z'}}):
+        value['definition']['time_overrides'] = overrides
+        checked = preview(h, value, saved)
+        assert checked.get('unresolved_times', []) == []
+        assert checked.get('invalid_duration_dates', []) == [autumn]
+        assert {row['occurrence_on'] for row in checked['occurrences']} == expected
+        error = save(h, value, row=saved, token=checked['conflict_token'], status=422)['error']
+        assert error['code'] == 'SERIES_DURATION_INVALID'
+        assert error['details'].get('invalid_duration_dates', []) == [autumn]
+    refusal = reconcile(h, rota, saved, status=422, from_on=autumn)['error']
+    assert refusal['details'].get('invalid_duration_dates', []) == [autumn]
+    assert h.detail(rota)['shifts'] == before
+
+    value['definition']['excluded_dates'] = [autumn]
+    row = save(h, value, row=saved)['record']
+    new_rota = h.command('coordinator', 'workspace.create', {'name': 'Synthetic recurring exclusion',
+        'starts_on': value['starts_on'], 'ends_on': value['ends_on'], 'series_ids': [row['id']]})['workspace']
+    assert {shift['occurrence_on'] for shift in h.detail(new_rota)['shifts']} == expected
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_ongoing_peer_with_unresolved_fold_preserves_proposed_dates_and_blocks_save(h):
+    autumn = '2027-11-07'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = ZONE
+    typ = h.configure('assignment_types', {'name': 'Synthetic peer duty', 'starts_on': '2020-01-01',
+        'definition': {'maximum_duration_minutes': 180, 'default_timing': {'start_time': '01:30', 'end_time': '03:30'}}})['record']
+    peer = candidate(h, 'Synthetic ongoing peer', weekday=6, service=1)
+    peer.update(starts_on='2026-11-02', ends_on=None, assignment_type_id=typ['id'])
+    peer['definition'].update(anchor=peer['starts_on'], timezone=ZONE,
+        days=[{'weekday': 6, 'start_time': '01:30', 'end_time': '03:30'}])
+    saved = reviewed(h, peer)
+    value = copy.deepcopy(peer)
+    value.update(name='Synthetic proposal', starts_on=autumn, ends_on='2027-11-16')
+    value['definition']['days'] = [{'weekday': 6, 'start_time': '00:30', 'end_time': '02:30'}]
+    checked = preview(h, value)
+    assert checked.get('unresolved_times', []) == checked.get('invalid_duration_dates', []) == []
+    assert checked.get('conflict_check_incomplete', False) is True
+    assert {item['occurrence_on'] for item in checked['occurrences']} == {autumn, '2027-11-14'}
+    assert [(row['date'], row['other_series_id']) for row in checked['conflicts']] == [('2027-11-14', saved['id'])]
+    batch = h.client('admin').post('/api/series/preview', json={'items': [{'value': value}]})
+    assert batch.status_code == 200, batch.text
+    assert batch.json()['items'][0].get('conflict_check_incomplete', False) is True
+    before = state(h)
+    assert save(h, value, token=checked['conflict_token'], status=409)['error']['code'] == 'SERIES_OVERLAP_INCOMPLETE'
+    assert state(h) == before
+
+    monday = copy.deepcopy(value)
+    monday.update(name='Synthetic next-day duty', starts_on='2027-11-08', ends_on='2027-11-09')
+    monday['definition']['days'] = [{'weekday': 0, 'start_time': '11:00', 'end_time': '13:00'}]
+    checked = preview(h, monday)
+    assert [row['occurrence_on'] for row in checked['occurrences']] == ['2027-11-08']
+    assert checked.get('conflict_check_incomplete', False) is False
+    assert save(h, monday)['record']['name'] == monday['name']
+
+    value['definition']['default_person_ids'] = [h.seed['people'][1]]
+    assert preview(h, value).get('conflict_check_incomplete', False) is False
+    assert save(h, value)['record']['name'] == value['name']
+
+
+def overnight_peer_proposal(h):
+    autumn = '2027-11-07'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = ZONE
+    typ = h.configure('assignment_types', {'name': 'Synthetic overnight duty', 'starts_on': '2020-01-01',
+        'definition': {'maximum_duration_minutes': 180, 'default_timing': {'start_time': '23:30', 'end_time': '01:30'}}})['record']
+    peer = candidate(h, 'Synthetic overnight peer', weekday=5)
+    peer.update(starts_on='2026-11-02', ends_on=None, assignment_type_id=typ['id'])
+    peer['definition'].update(anchor=peer['starts_on'], timezone=ZONE,
+        days=[{'weekday': 5, 'start_time': '23:30', 'end_time': '01:30'}])
+    reviewed(h, peer)
+    proposal = copy.deepcopy(peer)
+    proposal.update(name='Synthetic Sunday duty', starts_on=autumn, ends_on='2027-11-08')
+    proposal['definition']['days'] = [{'weekday': 6, 'start_time': '00:30', 'end_time': '02:30'}]
+    return proposal
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_unresolved_overnight_peer_checks_real_reach_into_following_day(h):
+    proposal = overnight_peer_proposal(h)
+    autumn = proposal['starts_on']
+    checked = preview(h, proposal)
+    assert checked.get('unresolved_times', []) == checked.get('invalid_duration_dates', []) == checked['conflicts'] == []
+    assert [row['occurrence_on'] for row in checked['occurrences']] == [autumn]
+    assert checked.get('conflict_check_incomplete', False)
+    before = state(h)
+    assert save(h, proposal, token=checked['conflict_token'], status=409)['error']['code'] == 'SERIES_OVERLAP_INCOMPLETE'
+    assert state(h) == before
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('retained_bad_choice', [False, True])
+def test_future_corrections_and_logical_cancellation_use_the_named_occurrence(h, retained_bad_choice):
+    autumn = '2027-11-07'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = ZONE
+    typ = h.configure('assignment_types', {'name': 'Synthetic two-hour duty', 'starts_on': '2020-01-01',
+        'definition': {'maximum_duration_minutes': 180, 'default_timing': {'start_time': '01:30', 'end_time': '03:30'}}})['record']
+    value = candidate(h, 'Synthetic ongoing peer', weekday=6, service=1)
+    value.update(starts_on='2026-11-02', ends_on=None, assignment_type_id=typ['id'])
+    value['definition'].update(anchor=value['starts_on'], timezone=ZONE,
+        days=[{'weekday': 6, 'start_time': '01:30', 'end_time': '03:30'}],
+        time_overrides={autumn: {'start': '2027-11-07T06:30:00Z'}})
+    saved = reviewed(h, value)
+    assert aware(saved['definition']['time_overrides'][autumn]['start']) == aware('2027-11-07T06:30:00Z')
+
+    bad = {autumn: {'start': '2027-11-07T06:31:00Z'}}
+    value['definition']['time_overrides'] = bad
+    expected = 'The chosen time does not belong to this local time. Choose one of the times offered.'
+    before = state(h)
+    for error in (preview(h, value, saved, status=422)['error'], save(h, value, saved, status=422)['error']):
+        assert error['code'] == 'SERIES_TIME_UNRESOLVED' and error['message'] == expected
+    assert state(h) == before
+
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.RecurringSeries, saved['id'])
+        row.definition = {**row.definition, 'time_overrides': bad if retained_bad_choice else {}}
+    if retained_bad_choice:
+        saved_preview = h.get('admin', f"/api/series/{saved['id']}/preview")
+        omitted = copy.deepcopy(value)
+        omitted['definition'].pop('time_overrides')
+        inherited = preview(h, omitted, saved)
+        assert inherited == saved_preview
+        assert inherited['occurrences'] and all(row['occurrence_on'] < autumn for row in inherited['occurrences'])
+        [issue] = inherited.get('unresolved_times', [])
+        assert (issue['occurrence_on'], issue['field'], issue['time']['kind']) == (autumn, 'start', 'ambiguous')
+        response = h.client('admin').post('/api/series/preview', json={'items': [{
+            'series_id': saved['id'], 'expected_revision': saved['revision'], 'value': omitted}]})
+        assert response.status_code == 200, response.text
+        assert response.json()['items'][0].get('unresolved_times', []) == [issue]
+        assert save(h, omitted, saved, status=422)['error']['message'] == expected
+    proposal = copy.deepcopy(value)
+    proposal.update(name='Synthetic autumn proposal', starts_on=autumn, ends_on='2027-11-16')
+    proposal['definition'].update(time_overrides={}, days=[{'weekday': 6, 'start_time': '00:30', 'end_time': '02:30'}])
+    checked = preview(h, proposal)
+    assert checked.get('conflict_check_incomplete', False)
+    assert checked.get('unresolved_times', []) == checked.get('invalid_duration_dates', []) == []
+    assert {row['occurrence_on'] for row in checked['occurrences']} == {autumn, '2027-11-14'}
+    assert [(row['date'], row['other_series_id']) for row in checked['conflicts']] == [('2027-11-14', saved['id'])]
+    proposal['definition']['default_person_ids'] = [h.seed['people'][1]]
+    assert not preview(h, proposal).get('conflict_check_incomplete', False)
+
+    action = {'kind': 'series.occurrence.cancel', 'target_id': saved['id'], 'expected_revision': saved['revision'],
+        'payload': {'occurrence_on': '2027-11-08', 'reason': REASON}}
+    assert apply_action(h, action, status=409)['error']['code'] == 'NO_OCCURRENCE'
+    action['payload']['occurrence_on'] = autumn
+    cancelled = apply_action(h, action)
+    assert cancelled['cancelled_occurrence_on'] == autumn
+    assert cancelled['record']['definition']['excluded_dates'] == [autumn]
+    assert 'undo_command' not in cancelled
+    rota = h.command('coordinator', 'workspace.create', {'name': 'Synthetic after cancellation',
+        'starts_on': autumn, 'ends_on': '2027-11-16', 'series_ids': [saved['id']]})['workspace']
+    assert [row['occurrence_on'] for row in h.detail(rota)['shifts']] == ['2027-11-14']
+
+
+def future_series(h, start, end, *, corrected=False):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = ZONE
+    typ = h.configure('assignment_types', {'name': 'Synthetic dated two-hour duty', 'starts_on': '2020-01-01',
+        'definition': {'maximum_duration_minutes': 180, 'default_timing': {'start_time': start, 'end_time': end}}})['record']
+    value = candidate(h, 'Synthetic ongoing future duty', weekday=6)
+    value.update(starts_on='2026-11-02', ends_on=None, assignment_type_id=typ['id'])
+    value['definition'].update(anchor=value['starts_on'], timezone=ZONE,
+        days=[{'weekday': 6, 'start_time': start, 'end_time': end}])
+    if corrected:
+        value['definition']['time_overrides'] = {'2027-11-07': {'start': '2027-11-07T06:30:00Z'}}
+    return value
+
+
+def future_peer(h, typ, overlapping):
+    clock = (('2027-11-07T00:30:00-04:00', '2027-11-07T02:30:00-05:00') if overlapping else
+             ('2027-11-07T11:00:00-05:00', '2027-11-07T13:00:00-05:00'))
+    draft = h.workspace('Synthetic dated booking', '2027-11-07', '2027-11-08')
+    return h.shift(draft, *clock, typ=typ, people=[h.seed['people'][0]])['shift_id']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('overlapping', [True, False])
+def test_future_explicit_correction_requires_exact_overlap_acknowledgement(h, overlapping):
+    autumn = '2027-11-07'
+    # The chosen second fold overlaps the other duty by one hour.
+    value = future_series(h, '01:30', '03:30', corrected=True)
+    shift_id = future_peer(h, value['assignment_type_id'], overlapping)
+    checked = preview(h, value)
+    assert checked['occurrences'] and all(row['occurrence_on'] < autumn for row in checked['occurrences'])
+    assert not checked.get('unresolved_times', []) and not checked.get('conflict_check_incomplete', False)
+    if overlapping:
+        [conflict] = checked['conflicts']
+        assert (conflict['occurrence_on'], conflict['other_shift_id']) == (autumn, shift_id)
+        before = state(h)
+        refused = save(h, value, status=409)['error']
+        assert refused['code'] == 'SERIES_OVERLAP_ACKNOWLEDGEMENT'
+        assert refused['details']['conflict_token'] == checked['conflict_token']
+        assert state(h) == before
+    else:
+        assert not checked['conflicts']
+    saved = save(h, value, token=checked['conflict_token'] if overlapping else None)['record']
+    assert aware(saved['definition']['time_overrides'][autumn]['start']) == aware('2027-11-07T06:30:00Z')
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('peer_kind', ['overlapping', 'disjoint', 'unresolved'])
+def test_future_occurrence_undo_rechecks_new_peer_without_an_explicit_time_choice(h, peer_kind):
+    autumn = '2027-11-07'
+    value = future_series(h, '00:30', '02:30')
+    # The spring endpoint needs its own correction, so exclude that one unrelated day.
+    value['definition']['excluded_dates'] = ['2027-03-14']
+    saved = reviewed(h, value)
+    cancelled = apply_action(h, {'kind': 'series.occurrence.cancel', 'target_id': saved['id'],
+        'expected_revision': saved['revision'], 'payload': {'occurrence_on': autumn, 'reason': REASON}})
+    undo = cancelled['undo_command']
+    assert not undo['payload']['value']['definition'].get('time_overrides')
+    if peer_kind == 'unresolved':
+        peer = copy.deepcopy(value)
+        peer['name'] = 'Synthetic ongoing peer with future fold'
+        peer['definition']['days'] = [{'weekday': 6, 'start_time': '01:30', 'end_time': '03:30'}]
+        reviewed(h, peer)
+    else:
+        shift_id = future_peer(h, value['assignment_type_id'], peer_kind == 'overlapping')
+    reopened = preview(h, undo['payload']['value'], row=cancelled['record'])
+    assert all(row['occurrence_on'] < autumn for row in reopened['occurrences'])
+    if peer_kind == 'unresolved':
+        assert reopened.get('conflict_check_incomplete', False)
+        undo['payload']['overlap_acknowledgement'] = reopened['conflict_token']
+        assert apply_action(h, undo, status=409)['error']['code'] == 'SERIES_OVERLAP_INCOMPLETE'
+        return
+    if peer_kind == 'overlapping':
+        [conflict] = reopened['conflicts']
+        assert (conflict['occurrence_on'], conflict['other_shift_id']) == (autumn, shift_id)
+        assert reopened['conflict_token'] != undo['payload']['overlap_acknowledgement']
+        assert apply_action(h, undo, status=409)['error']['code'] == 'SERIES_OVERLAP_ACKNOWLEDGEMENT'
+        undo['payload']['overlap_acknowledgement'] = reopened['conflict_token']
+    else:
+        assert reopened['conflicts'] == []
+        assert reopened['conflict_token'] == undo['payload']['overlap_acknowledgement']
+    restored = apply_action(h, undo)['record']
+    assert restored['definition']['excluded_dates'] == ['2027-03-14']

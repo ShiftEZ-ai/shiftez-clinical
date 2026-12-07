@@ -3,14 +3,17 @@ recurring-session form warns live before saving, saving needs the acknowledgemen
 words, the rota check names both, and cancelling one occurrence clears the clash, with Undo bringing it back."""
 import os
 import re
+from datetime import datetime, timedelta
 
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import form_submit, browser, live_server, sign_in, open_config, open_rota, navigate, view_settings, choose_layout, close_popover, wait_held  # noqa: F401
-from .test_series_overlap_api import candidate, preview, reviewed, save
+from .test_browser import form_submit, route_fetch, browser, live_server, sign_in, open_config, open_rota, navigate, view_settings, choose_layout, close_popover, wait_held  # noqa: F401
+from .test_series_overlap_api import candidate, overnight_peer_proposal, preview, reviewed, save, value_of
 from .test_series_reconciliation import materialise
 from .test_browser_recurring_sessions import layout
+from .test_browser_clock_changes import clock_type
+from .test_audit_availability_dst import ZONE
 
 pytestmark = pytest.mark.browser
 SHOTS = os.getenv('RECURRING_SHOTS')
@@ -27,7 +30,10 @@ def overlaps(h, workspace):
 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_double_booking_journey_warns_live_saves_with_acknowledgement_marks_both_and_cancels_one_with_undo(browser, live_server, h, scheme):
+    duty_type = h.configure('assignment_types', {'name': 'Flexible clinic', 'starts_on': '2020-01-01',
+                            'definition': {'maximum_duration_minutes': 480}})['record']
     peer_value = candidate(h, 'Autism clinic', service=1)
+    peer_value['assignment_type_id'] = duty_type['id']
     peer = save(h, peer_value, token=preview(h, peer_value)['conflict_token'])['record']
     person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == h.seed['people'][0])['display_name']
     context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900})
@@ -36,21 +42,21 @@ def test_double_booking_journey_warns_live_saves_with_acknowledgement_marks_both
         open_config(page, 'Recurring sessions')
         page.get_by_role('button', name='New recurring session', exact=True).click()
         form = page.get_by_role('dialog', name='New recurring session')
-        form.get_by_label('Duty type', exact=True).select_option(h.seed['type'])
+        form.get_by_label('Duty type', exact=True).select_option(duty_type['id'])
         form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])
         form.get_by_role('group', name='Clinics and services').get_by_role('checkbox').first.check()
         form.get_by_label('Effective from', exact=True).fill('2026-10-01')
         form.get_by_label('Effective until (included)', exact=True).fill('2026-10-31')
         form.get_by_role('checkbox', name='Monday', exact=True).check()
         form.get_by_label('Monday start', exact=True).fill('08:00')
-        form.get_by_label('Monday end', exact=True).fill('12:00')
+        form.get_by_label('Monday end', exact=True).fill('10:00')
         check = form.locator('.clash-check')
         expect(check).to_contain_text('No one is double-booked', timeout=10000)
         # Choosing the person who already works Autism on Mondays: warned while filling in, before any save.
         form.get_by_role('group', name='Usual assignees').get_by_role('checkbox', name=person, exact=True).check()
         form.get_by_role('checkbox', name='Keep the usual assignees on every session').check()
         expect(check).to_contain_text('Double-booked 4 times: someone is on two sessions at the same time.', timeout=10000)
-        expect(check).to_contain_text(f'{person} is already in Autism clinic, Mon 5 Oct 08:00–12:00')
+        expect(check).to_contain_text(f'{person} is already in Autism clinic, Mon 5 Oct 08:00–10:00')
         expect(check.get_by_role('button', name=re.compile('^Close this session: '))).to_have_count(4)
         check.scroll_into_view_if_needed()
         shot(page, f'series-overlap-form-{scheme}')
@@ -63,7 +69,18 @@ def test_double_booking_journey_warns_live_saves_with_acknowledgement_marks_both
         expect(form.get_by_text(re.compile(r'Configuration checked\.'))).to_be_visible(timeout=20000)
         form_submit(form).click()
         expect(form.get_by_text(re.compile('Tick “Save with these double bookings”'))).to_be_visible()
-        form.get_by_role('checkbox', name='Save with these double bookings').check()
+        acknowledge = form.get_by_role('checkbox', name='Save with these double bookings')
+        acknowledge.check()
+        history_path = f"/api/catalogues/recurring_series/{peer['id']}/history"
+        previous = h.get('admin', history_path)['versions']
+        form.get_by_label('Monday end', exact=True).fill('12:00')
+        expect(check).to_contain_text(f'{person} is already in Autism clinic, Mon 5 Oct 08:00–12:00')
+        expect(acknowledge).not_to_be_checked()
+        form_submit(form).click()
+        expect(form.get_by_text(re.compile('Tick “Save with these double bookings”'))).to_be_visible()
+        assert [s['id'] for s in h.get('admin', '/api/catalogues')['recurring_series']] == [peer['id']]
+        assert h.get('admin', history_path)['versions'] == previous
+        acknowledge.check()
         expect(form.get_by_text(re.compile(r'Configuration checked\.'))).to_be_visible(timeout=20000)
         form_submit(form).click()
         expect(form).to_have_count(0, timeout=15000)
@@ -71,6 +88,9 @@ def test_double_booking_journey_warns_live_saves_with_acknowledgement_marks_both
         assert made['definition']['excluded_dates'] == ['2026-10-26']
         [version] = h.get('admin', f"/api/catalogues/recurring_series/{made['id']}/history")['versions']
         assert version['snapshot']['overlap_acknowledged'] and len(version['snapshot']['overlap_conflicts']) == 3
+
+        for conflict in version['snapshot']['overlap_conflicts']:
+            assert datetime.fromisoformat(conflict['end']) - datetime.fromisoformat(conflict['start']) == timedelta(hours=4)
 
         # The schedule: both sessions of 5 Oct are marked in words; the panel explains and offers the fix.
         workspace = materialise(h, peer)
@@ -365,18 +385,29 @@ def test_cancel_the_other_saved_session_in_a_combined_change(browser, live_serve
         context.close()
 
 
-def test_full_form_cancels_a_saved_occurrence_with_the_server(browser, live_server, h):
-    """In the full recurring form, an occurrence already a draft session is cancelled by the server's command (the
-    session itself), never by excluding its date locally, which would clear the clash on screen while the session stays."""
+def materialised_form_clash(h, name, corrected):
+    day, stop = ('2027-11-07', '2027-11-08') if corrected else ('2026-10-05', '2026-10-06')
+    duty_type = clock_type(h)['id'] if corrected else h.seed['type']
     values = []
     for i in range(2):
-        value = candidate(h, f'Synthetic saved clash {i}', service=i)
-        value.update(starts_on='2026-10-05', ends_on='2026-10-06', location_id=h.seed['locations'][i])
+        value = candidate(h, f'{name} {i}', service=i)
+        value.update(starts_on=day, ends_on=stop, location_id=h.seed['locations'][i], assignment_type_id=duty_type)
+        if corrected:
+            value['definition'].update(timezone=ZONE, anchor=day, days=[{'weekday': 6, 'start_time': '01:30', 'end_time': '03:30'}],
+                                       time_overrides={day: {'start': day+'T06:30:00Z'}})
         values.append(value)
-    rows = [reviewed(h, v) for v in values]
-    w = h.workspace('Synthetic saved clash', start='2026-10-05', end='2026-10-06')
+    rows = [reviewed(h, value) for value in values]
+    w = h.workspace(name, start=day, end=stop)
     for row in rows:
         w = materialise(h, row, w)
+    return w
+
+
+@pytest.mark.parametrize('corrected', [False, True], ids=['ordinary', 'corrected-fold'])
+def test_full_form_cancels_a_saved_occurrence_with_the_server(browser, live_server, h, corrected):
+    """In the full recurring form, an occurrence already a draft session is cancelled by the server's command (the
+    session itself), never by excluding its date locally, which would clear the clash on screen while the session stays."""
+    w = materialised_form_clash(h, 'Synthetic saved clash', corrected)
     assert len(h.detail(w)['shifts']) == 2
     context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 1000})
     try:
@@ -386,6 +417,11 @@ def test_full_form_cancels_a_saved_occurrence_with_the_server(browser, live_serv
         check = form.locator('.clash-check')
         own = check.get_by_role('button', name=re.compile('^Close this session: '))
         expect(own).to_have_count(1, timeout=10000)
+        if corrected:
+            occurrence = form.get_by_role('region', name='Occurrence times').get_by_role('listitem').filter(has_text='Sun 7 Nov')
+            expect(occurrence).to_contain_text('Saved session: close it on its rota.')
+            expect(occurrence.get_by_role('button', name=re.compile('^Exclude date'))).to_have_count(0)
+            assert len([s for s in h.detail(w)['shifts'] if not s['cancelled']]) == 2
         expect(form.get_by_text(re.compile(r'Configuration checked\.'))).to_be_visible(timeout=20000)
         own.click()  # the server's command, at once (D42: its message carries Undo)
         expect(page.locator('.toast').filter(has_text='closed.')).to_be_visible(timeout=15000)
@@ -396,19 +432,12 @@ def test_full_form_cancels_a_saved_occurrence_with_the_server(browser, live_serv
         context.close()
 
 
-def test_full_form_never_cancels_a_locked_saved_occurrence_locally(browser, live_server, h):
+@pytest.mark.parametrize('corrected', [False, True], ids=['ordinary', 'corrected-fold'])
+def test_full_form_never_cancels_a_locked_saved_occurrence_locally(browser, live_server, h, corrected):
     """Both occurrences are saved, locked sessions: the server offers no cancel for them, and the form must not
     exclude the date instead (that would clear the preview while the locked session stays). The cancel shows as
     unavailable, with the reason."""
-    values = []
-    for i in range(2):
-        value = candidate(h, f'Synthetic locked clash {i}', service=i)
-        value.update(starts_on='2026-10-05', ends_on='2026-10-06', location_id=h.seed['locations'][i])
-        values.append(value)
-    rows = [reviewed(h, v) for v in values]
-    w = h.workspace('Synthetic locked clash', start='2026-10-05', end='2026-10-06')
-    for row in rows:
-        w = materialise(h, row, w)
+    w = materialised_form_clash(h, 'Synthetic locked clash', corrected)
     shifts = h.detail(w)['shifts']
     assert len(shifts) == 2
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [s['id'] for s in shifts], 'action': 'lock',
@@ -421,6 +450,11 @@ def test_full_form_never_cancels_a_locked_saved_occurrence_locally(browser, live
         check = form.locator('.clash-check')
         own = check.get_by_role('button', name=re.compile('^Close this session: '))
         expect(own).to_have_count(1, timeout=10000)
+        if corrected:
+            occurrence = form.get_by_role('region', name='Occurrence times').get_by_role('listitem').filter(has_text='Sun 7 Nov')
+            expect(occurrence).to_contain_text('Saved session: close it on its rota.')
+            expect(occurrence.get_by_role('button', name=re.compile('^Exclude date'))).to_have_count(0)
+            assert len([s for s in h.detail(w)['shifts'] if not s['cancelled']]) == 2
         expect(own).to_be_disabled()
         expect(check).to_contain_text('Saved session: close it on its rota')
         expect(form.get_by_role('group', name='Excluded dates').locator('.date-chip')).to_have_count(0)
@@ -507,5 +541,384 @@ def test_double_booking_popover_reattaches_across_schedule_redraw_and_closes_whe
         page.wait_for_function('m => !m.isConnected', arg=fourth_mark)
         expect(marks).to_have_count(0, timeout=15000)
         expect(pop).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('inline', [False, True], ids=['single-form', 'inline-batch'])
+def test_recurring_edit_requires_complete_double_booking_check(browser, live_server, h, inline):
+    value = overnight_peer_proposal(h)
+    day = value['definition']['days'][0]
+    day.update(start_time='10:00', end_time='12:00')
+    first = reviewed(h, value)
+    context, page = sign_in(browser, live_server, 'admin')
+    writes = []
+    page.on('request', lambda request: writes.append(request.post_data_json['kind'])
+            if request.url.endswith('/api/commands') and request.method == 'POST' else None)
+    try:
+        open_config(page, 'Recurring sessions')
+        layout(page, 'Table')
+        row = page.locator('tr[data-row]').filter(has_text='10:00–12:00')
+        if not inline:
+            row.locator('td[data-col=name]').click()
+            form = page.get_by_role('dialog', name='Edit recurring session')
+            check = form.locator('.clash-check')
+            expect(check).to_contain_text('No one is double-booked')
+
+        def hours(start, end):
+            if inline:
+                row.locator('td[data-col=times]').click()
+                cell = page.locator('.dt-cell-pop')
+                cell.get_by_label('Start', exact=True).fill(start)
+                cell.get_by_label('End', exact=True).fill(end)
+                cell.get_by_role('button', name='Save', exact=True).click()
+            else:
+                form.get_by_label('Sunday start', exact=True).fill(start)
+                form.get_by_label('Sunday end', exact=True).fill(end)
+
+        for start, warning in [('00:30', 'Some sessions could not be checked'),
+                               ('01:30', '01:30 happens twice')]:
+            hours(start, '02:30')
+            if inline:
+                expect(page.get_by_text(re.compile(warning)).last).to_be_visible()
+            else:
+                expect(check).to_contain_text(warning)
+                expect(check).not_to_contain_text('No one is double-booked')
+                expect(check.get_by_role('checkbox')).to_have_count(0)
+                if start == '00:30':
+                    form_submit(form).click()
+                    expect(form).to_be_visible()
+            assert not {'catalogue.update', 'bulk.apply'}.intersection(writes)
+            stored = next(s for s in h.get('admin', '/api/catalogues')['recurring_series'] if s['id'] == first['id'])
+            assert stored['revision'] == first['revision'] and stored['definition']['days'] == [day]
+
+        hours('11:00', '13:00')
+        if not inline:
+            expect(check).to_contain_text('No one is double-booked')
+            expect(form.get_by_text(re.compile(r'Configuration checked\.'))).to_be_visible()
+            form_submit(form).click()
+            expect(form).to_have_count(0)
+        expect(page.locator('tr[data-row]').filter(has_text='11:00–13:00')).to_be_visible()
+        assert ('bulk.apply' if inline else 'catalogue.update') in writes
+        stored = next(s for s in h.get('admin', '/api/catalogues')['recurring_series'] if s['id'] == first['id'])
+        assert stored['revision'] == first['revision'] + 1
+        assert stored['definition']['days'] == [dict(day, start_time='11:00', end_time='13:00')]
+    finally:
+        context.close()
+
+
+def test_unchanged_sunday_proposal_can_recover_after_peer_is_switched_off(browser, live_server, h):
+    value = overnight_peer_proposal(h)
+    day = value['definition']['days'][0]
+    day.update(start_time='10:00', end_time='12:00')
+    first = reviewed(h, value)
+    peer = next(s for s in h.get('admin', '/api/catalogues')['recurring_series'] if s['name'] == 'Synthetic overnight peer')
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, 'Recurring sessions')
+        layout(page, 'Table')
+        page.locator('tr[data-row]').filter(has_text='10:00–12:00').locator('td[data-col=name]').click()
+        form = page.get_by_role('dialog', name='Edit recurring session')
+        check = form.locator('.clash-check')
+        expect(check).to_contain_text('No one is double-booked')
+        held, writes = [], []
+        page.on('request', lambda req: writes.append(req.post_data_json) if req.url.endswith('/api/commands') else None)
+
+        holding = True
+        def hold(route):
+            days = route.request.post_data_json['value']['definition']['days']
+            if not holding or [(d['start_time'], d['end_time']) for d in days] != [('00:30', '02:30')]:
+                return route.continue_()
+            held.append(route)
+            page.evaluate('window.incompleteHeld = true')
+
+        page.route('**/api/series/preview?clock_editor=true', hold)
+        form.get_by_label('Sunday start', exact=True).fill('00:30')
+        form.get_by_label('Sunday end', exact=True).fill('02:30')
+        page.wait_for_function('() => window.incompleteHeld')
+        expect(check).to_contain_text('Checking double bookings')
+        expect(check).not_to_contain_text('No one is double-booked')
+        holding = False
+        for route in held:
+            response = route_fetch(route)
+            assert response.ok and response.json()['conflict_check_incomplete']
+            route.fulfill(response=response)
+        expect(check).to_contain_text('Some sessions could not be checked')
+        with page.expect_response(lambda r: r.url.endswith('/api/series/preview?clock_editor=true') and r.ok):
+            form_submit(form).click()
+        expect(check).to_contain_text('Some sessions could not be checked')
+        assert not writes
+        h.command('admin', 'catalogue.bulk_update', {'catalogue': 'recurring_series', 'active': False,
+                  'items': [{'id': peer['id'], 'revision': peer['revision']}], 'reason': 'Retire synthetic peer'})
+        with page.expect_response(lambda r: r.url.endswith('/api/series/preview?clock_editor=true') and r.ok) as fresh:
+            check.get_by_role('button', name='Check double bookings again').click()
+        assert not fresh.value.json().get('conflict_check_incomplete', False)
+        expect(check).to_contain_text('No one is double-booked')
+        form_submit(form).click()
+        expect(form).to_have_count(0)
+        assert [w['kind'] for w in writes] == ['catalogue.update']
+        current = next(s for s in h.get('admin', '/api/catalogues')['recurring_series'] if s['id'] == first['id'])
+        assert current['revision'] == first['revision'] + 1
+        assert current['definition']['days'] == [dict(day, start_time='00:30', end_time='02:30')]
+    finally:
+        context.close()
+
+
+def test_successful_recalculation_refreshes_equal_token_leave_and_close_action(browser, live_server, h):
+    from .test_leave_disclosure import setting
+    from .test_series_overlap_api import PRIVATE, absence
+
+    peer = reviewed(h, candidate(h, 'Synthetic close target', service=1))
+    value = candidate(h, 'Synthetic recurring proposal')
+    value['definition'].update(default_person_ids=[], usual_assignees_fixed=False)
+    focal = reviewed(h, value)
+    absence(h)
+    setting(h, 'details')
+    person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == h.seed['people'][0])
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, 'Recurring sessions')
+        layout(page, 'Table')
+        page.locator('tr[data-row]').filter(has_text=focal['name']).locator('td[data-col=name]').click()
+        form = page.get_by_role('dialog', name='Edit recurring session')
+        check = form.locator('.clash-check')
+        calculated = form.get_by_text(re.compile(r'Configuration checked\.'))
+        expect(calculated).to_be_visible()
+
+        held = []
+        def hold_old_dated_read(route):
+            body = route.request.post_data_json
+            if held or body['value']['definition']['default_person_ids'] != [person['id']]:
+                return route.continue_()
+            reply = route_fetch(route)
+            assert reply.ok and any(PRIVATE in c['label'] for c in reply.json()['conflicts'])
+            held.append((route, reply))
+            page.evaluate('window.oldProjectedOverlapHeld = true')
+
+        page.route('**/api/series/preview*', hold_old_dated_read)
+        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and r.ok
+                                  and r.request.post_data_json['payload']['value']['definition']['default_person_ids']
+                                  == [person['id']]) as first:
+            form.get_by_role('group', name='Usual assignees').get_by_role('checkbox', name=person['display_name'], exact=True).check()
+        page.wait_for_function('() => window.oldProjectedOverlapHeld')
+        expect(calculated).to_be_visible()
+        expect(check).to_contain_text(PRIVATE)
+        ack = check.get_by_role('checkbox', name='Save with these double bookings')
+        ack.check()
+        old_token = first.value.json()['conflict_token']
+
+        setting(h, 'none')
+        revised_value = {**value_of(peer), 'description': 'Updated synthetic close target'}
+        revised = save(h, revised_value, peer, preview(h, revised_value, peer)['conflict_token'])['record']
+        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and r.ok) as changed:
+            form.get_by_role('button', name='Calculate again').click()
+        current = changed.value.json()
+        assert current['conflict_token'] == old_token
+        assert [c['label'] for c in current['conflicts'] if c['code'] == 'UNAVAILABLE'] == ['Unavailable']
+        expect(calculated).to_be_visible()
+        expect(check).to_contain_text('Unavailable')
+        expect(check).not_to_contain_text(PRIVATE)
+        expect(ack).to_be_checked()
+        route, reply = held[0]
+        with page.expect_request_finished(lambda req: req == route.request):
+            route.fulfill(response=reply)
+        expect(check).to_contain_text('Unavailable')
+        expect(check).not_to_contain_text(PRIVATE)
+
+        close = check.get_by_role('button', name=re.compile(r'^Close the other session: .*Mon 5 Oct'))
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok
+                                  and r.request.post_data_json['kind'] == 'series.occurrence.cancel') as cancelled:
+            close.click()
+        command = cancelled.value.request.post_data_json
+        assert command['target_id'] == peer['id'] and command['expected_revision'] == revised['revision']
+        assert command['payload']['occurrence_on'] == '2026-10-05'
+        rows = {row['id']: row for row in h.get('admin', '/api/catalogues')['recurring_series']}
+        assert rows[peer['id']]['definition']['excluded_dates'] == ['2026-10-05']
+        assert rows[focal['id']]['revision'] == focal['revision']
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('reactivate', [False, True], ids=['clash-clears', 'clash-appears'])
+def test_successful_impact_recalculation_updates_ordinary_clashes(browser, live_server, h, reactivate):
+    typ = h.configure('assignment_types', {'name': 'Synthetic flexible hours', 'starts_on': '2020-01-01',
+                      'definition': {'maximum_duration_minutes': 480}})['record']
+    peer_value = candidate(h, 'Synthetic peer', service=1)
+    peer_value.update(assignment_type_id=typ['id'], active=not reactivate)
+    peer = reviewed(h, peer_value)
+    value = candidate(h, 'Synthetic proposal')
+    value['assignment_type_id'] = typ['id']
+    value['definition'].update(default_person_ids=[], usual_assignees_fixed=False,
+                               days=[{'weekday': 0, 'start_time': '09:00', 'end_time': '11:00'}])
+    focal = reviewed(h, value)
+    person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == h.seed['people'][0])
+    history = f"/api/catalogues/recurring_series/{focal['id']}/history"
+    previous = h.get('admin', history)['versions']
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, 'Recurring sessions')
+        layout(page, 'Table')
+        page.locator('tr[data-row]').filter(has_text='09:00–11:00').locator('td[data-col=name]').click()
+        form = page.get_by_role('dialog', name='Edit recurring session')
+        check = form.locator('.clash-check')
+        calculated = form.get_by_text(re.compile(r'Configuration checked\.'))
+        expect(calculated).to_be_visible()
+        held, writes = {}, []
+        def hold_first(route):
+            impact = route.request.url.endswith('/api/catalogue/preview')
+            body = route.request.post_data_json
+            values = body['payload']['value'] if impact else body['value']
+            if impact in held or values['definition']['default_person_ids'] != [person['id']]:
+                return route.continue_()
+            reply = route_fetch(route)
+            assert reply.ok and bool(reply.json()['conflicts']) == (not reactivate)
+            held[impact] = (route, reply)
+            page.evaluate('n => window.ordinaryHeld = n', len(held))
+
+        page.route('**/api/catalogue/preview', hold_first)
+        page.route('**/api/series/preview*', hold_first)
+        page.on('request', lambda r: writes.append(r.post_data_json) if r.url.endswith('/api/commands') else None)
+        form.get_by_role('group', name='Usual assignees').get_by_role('checkbox', name=person['display_name'], exact=True).check()
+        page.wait_for_function('() => window.ordinaryHeld === 2')
+        route, reply = held[True]
+        route.fulfill(response=reply)
+        expect(calculated).to_be_visible()
+        old_token = reply.json()['conflict_token']
+        clash, clear = 'Double-booked 4 times', 'No one is double-booked'
+        expect(check).to_contain_text(clear if reactivate else clash)
+        ack = check.get_by_role('checkbox', name='Save with these double bookings')
+        if not reactivate:
+            expect(ack).not_to_be_checked()
+
+        h.command('admin', 'catalogue.bulk_update', {'catalogue': 'recurring_series', 'active': reactivate,
+                  'items': [{'id': peer['id'], 'revision': peer['revision']}], 'reason': 'Change synthetic peer'})
+        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and r.ok) as changed:
+            form.get_by_role('button', name='Calculate again').click()
+        evidence = changed.value.json()
+        assert bool(evidence['conflicts']) == reactivate and evidence['conflict_token'] != old_token
+        expect(calculated).to_be_visible()
+        expect(check).to_contain_text(clash if reactivate else clear)
+        route, reply = held[False]
+        with page.expect_request_finished(lambda req: req == route.request):
+            route.fulfill(response=reply)
+        expect(check).not_to_contain_text(clear if reactivate else clash)
+        assert not writes and h.get('admin', history)['versions'] == previous
+        if reactivate:
+            expect(ack).not_to_be_checked()
+            form_submit(form).click()
+            expect(form.get_by_text(re.compile('Tick “Save with these double bookings”'))).to_be_visible()
+            assert not writes and h.get('admin', history)['versions'] == previous
+            ack.check()
+        else:
+            expect(ack).to_have_count(0)
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok) as accepted:
+            form_submit(form).click()
+        expect(form).to_have_count(0)
+        assert len(writes) == 1 and writes[0]['target_id'] == focal['id']
+        assert writes[0]['payload'].get('overlap_acknowledgement') == (evidence['conflict_token'] if reactivate else None)
+        assert accepted.value.json()['record']['revision'] == focal['revision'] + 1
+        versions = h.get('admin', history)['versions']
+        assert len(versions) == len(previous) + 1
+        snapshot = next(v['snapshot'] for v in versions if v not in previous)
+        assert snapshot['overlap_acknowledged'] == reactivate
+        assert len(snapshot['overlap_conflicts']) == len(evidence['conflicts'])
+        assert snapshot['overlap_conflict_token'] == evidence['conflict_token']
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('action', ['calculate', 'save'])
+def test_unchanged_clearance_is_revoked_when_a_peer_is_reactivated(browser, live_server, h, action):
+    value = overnight_peer_proposal(h)
+    value['definition']['days'][0].update(start_time='10:00', end_time='12:00')
+    first = reviewed(h, value)
+    def rows():
+        return h.get('admin', '/api/catalogues')['recurring_series']
+
+    def toggle(active):
+        peer = next(r for r in rows() if r['name'] == 'Synthetic overnight peer')
+        h.command('admin', 'catalogue.bulk_update', {'catalogue': 'recurring_series', 'active': active,
+                  'items': [{'id': peer['id'], 'revision': peer['revision']}], 'reason': 'Change synthetic peer availability'})
+
+    def history():
+        return h.get('admin', f"/api/catalogues/recurring_series/{first['id']}/history")['versions']
+
+    toggle(False)
+    before = history()
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, 'Recurring sessions')
+        layout(page, 'Table')
+        page.locator('tr[data-row]').filter(has_text='10:00–12:00').locator('td[data-col=name]').click()
+        form = page.get_by_role('dialog', name='Edit recurring session')
+        check = form.locator('.clash-check')
+        form.get_by_label('Sunday start', exact=True).fill('00:30')
+        form.get_by_label('Sunday end', exact=True).fill('02:30')
+        expect(check).to_contain_text('No one is double-booked')
+        expect(form.get_by_text(re.compile(r'Configuration checked\.'))).to_be_visible()
+        toggle(True)
+        held = []
+        def hold(route):
+            reply = route_fetch(route)
+            assert reply.ok and reply.json()['conflict_check_incomplete']
+            held.append((route, reply))
+            page.evaluate('window.peerRecheckHeld = true')
+
+        page.route('**/api/series/preview?clock_editor=true', hold)
+        endpoint = '/api/catalogue/preview' if action == 'calculate' else '/api/commands'
+        with page.expect_response(lambda r: r.url.endswith(endpoint) and not r.ok) as refusal:
+            (form.get_by_role('button', name='Calculate again') if action == 'calculate' else form_submit(form)).click()
+        assert refusal.value.json()['error']['code'] in {'SERIES_OVERLAP_INCOMPLETE', 'STALE_PREVIEW'}
+        page.wait_for_function('() => window.peerRecheckHeld')
+        expect(check).to_contain_text('Checking double bookings')
+        expect(check).not_to_contain_text('No one is double-booked')
+        route, response = held[0]
+        route.fulfill(response=response)
+        page.unroute('**/api/series/preview?clock_editor=true', hold)
+        expect(check).to_contain_text('Some sessions could not be checked')
+        expect(check.get_by_role('checkbox')).to_have_count(0)
+        assert history() == before
+        assert next(r for r in rows() if r['id'] == first['id'])['revision'] == first['revision']
+        toggle(False)
+        check.get_by_role('button', name='Check double bookings again').click()
+        expect(check).to_contain_text('No one is double-booked')
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok):
+            form_submit(form).click()
+        expect(form).to_have_count(0)
+        stored = next(r for r in rows() if r['id'] == first['id'])
+        assert len(history()) == len(before) + 1 and stored['revision'] == first['revision'] + 1
+        assert stored['definition']['days'] == [dict(value['definition']['days'][0], start_time='00:30', end_time='02:30')]
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('inline', [False, True], ids=['full-form', 'inline-batch'])
+def test_overnight_end_warning_names_occurrence_and_endpoint_days(browser, live_server, h, inline):
+    value = overnight_peer_proposal(h)
+    value.update(starts_on='2027-11-06', ends_on='2027-11-07')
+    value['definition'].update(default_person_ids=[], usual_assignees_fixed=False,
+                               days=[{'weekday': 5, 'start_time': '19:00', 'end_time': '21:00'}])
+    first = reviewed(h, value)
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, 'Recurring sessions')
+        layout(page, 'Table')
+        row = page.locator('tr[data-row]').filter(has_text='19:00–21:00')
+        if inline:
+            row.locator('td[data-col=times]').click()
+            cell = page.locator('.dt-cell-pop')
+            cell.get_by_label('Start', exact=True).fill('23:30')
+            cell.get_by_label('End', exact=True).fill('01:30')
+            cell.get_by_role('button', name='Save', exact=True).click()
+            output = page
+        else:
+            row.locator('td[data-col=name]').click()
+            form = page.get_by_role('dialog', name='Edit recurring session')
+            form.get_by_label('Saturday start', exact=True).fill('23:30')
+            form.get_by_label('Saturday end', exact=True).fill('01:30')
+            output = form.locator('.clash-check')
+        expect(output.get_by_text(re.compile('Sat 6 Nov · end time Sun 7 Nov 01:30 happens twice')).first).to_be_visible()
+        current = next(s for s in h.get('admin', '/api/catalogues')['recurring_series'] if s['id'] == first['id'])
+        assert current['revision'] == first['revision'] and current['definition']['days'] == value['definition']['days']
     finally:
         context.close()

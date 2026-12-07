@@ -8,7 +8,8 @@ SOURCE = (Path(__file__).resolve().parents[1] / "apps" / "web" / "src" / "double
 
 
 def test_the_live_check_reuses_its_list_only_for_identical_clashes():
-    run = SOURCE[SOURCE.index("async function run()"):SOURCE.index("const go=()=>")]
+    start = SOURCE.index("async function run()")
+    run = SOURCE[start:SOURCE.index("\n  }\n", start)]  # the body of run(), up to its closing brace
     same = re.search(r"const same=([^;]+);", run)
     assert same, "liveClashCheck no longer decides when to keep its drawn list"
     assert "JSON.stringify(r.conflicts)===JSON.stringify(conflicts)" in same.group(1), same.group(1)

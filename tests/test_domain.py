@@ -5,11 +5,12 @@ import uuid
 import pytest
 from pydantic import ValidationError
 from tests.historical_staffing import retained_staffing
-from packages.contracts.schemas import TypeDefinition, CustomField, SeriesDefinition, InstantInterval, RequirementSegment, validate_attributes
-from packages.domain.time import aware, overlaps, union_hours, local_stamp
+from packages.contracts.schemas import DutySeriesDefinition, TypeDefinition, CustomField, SeriesDefinition, InstantInterval, RequirementSegment, validate_attributes
+from packages.domain.time import LocalTimeChoiceMismatch, LocalTimeUnresolved, aware, overlaps, union_hours, local_stamp
 from packages.domain.validation import evaluate, matching_size
-from packages.domain.recurrence import expand
+from packages.domain.recurrence import expand, expand_dated
 from packages.domain.reports import safe_cell, fold_ics
+from tests.test_audit_availability_dst import ZONE
 
 @pytest.mark.parametrize("a,b,c,d,expected",[(0,4,4,8,False),(0,4,3,8,True),(0,4,0,4,True),(0,4,-3,0,False),(23,28,25,30,True),(0,1,0.5,0.75,True)])
 def test_end_exclusive_overlap_oracles(a,b,c,d,expected):
@@ -24,6 +25,35 @@ def test_elapsed_union_does_not_double_count(intervals,expected):
 @pytest.mark.parametrize("day,clock,zone",[(date(2026,3,8),"02:30","America/New_York"),(date(2026,11,1),"01:30","America/New_York")])
 def test_ambiguous_or_nonexistent_dst_rejected(day,clock,zone):
     with pytest.raises(ValueError):local_stamp(day,clock,zone)
+
+
+def test_clock_change_choices_round_trip_only_the_requested_repeated_minute():
+    day = date(2027, 11, 7)
+    with pytest.raises(LocalTimeUnresolved) as issue:
+        local_stamp(day, '01:30', ZONE)
+    first, second = issue.value.details()['choices']
+    assert (first['utc_offset'], second['utc_offset']) == ('-04:00', '-05:00')
+    assert local_stamp(day, '01:30', ZONE, aware(first['instant'])) == aware('2027-11-07T05:30:00Z')
+    assert local_stamp(day, '01:30', ZONE, aware(second['instant'])) == aware('2027-11-07T06:30:00Z')
+    with pytest.raises(LocalTimeChoiceMismatch, match='The chosen time does not belong'):
+        local_stamp(day, '01:30', ZONE, aware('2027-11-07T06:31:00Z'))
+
+
+def test_overnight_recurrence_names_the_logical_date_and_the_missing_end_date():
+    first, stop = date(2027, 3, 6), date(2027, 3, 21)
+    value = {'timezone': ZONE, 'anchor': first,
+             'days': [{'weekday': 5, 'start_time': '23:00', 'end_time': '02:30'}]}
+    issues = []
+    unaffected = expand_dated(DutySeriesDefinition(**value), first, stop, issues)
+    assert [row['occurrence_on'] for row in unaffected] == [first, date(2027, 3, 20)]
+    assert issues == [{'occurrence_on': '2027-03-13', 'field': 'end', 'time': {
+        'date': '2027-03-14', 'time': '02:30', 'kind': 'nonexistent', 'replacement': {
+            'date': '2027-03-14', 'time': '03:00', 'instant': '2027-03-14T07:00:00+00:00',
+            'utc_offset': '-04:00'}}}]
+    definition = DutySeriesDefinition(**value, time_overrides={'2027-03-13': {'end': '2027-03-14T07:00:00Z'}})
+    assert expand_dated(definition, first, stop) == [unaffected[0], {
+        'occurrence_on': date(2027, 3, 13), 'start': aware('2027-03-14T04:00:00Z'),
+        'end': aware('2027-03-14T07:00:00Z')}, unaffected[1]]
 
 
 def test_midnight_2400_normalizes_and_riyadh_overnight_has_correct_date():

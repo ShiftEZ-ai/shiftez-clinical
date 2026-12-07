@@ -1,4 +1,5 @@
 """Team lead in the browser: who may lead through the shared conditions, one lead by radio or several by checkbox, badge."""
+from datetime import datetime
 from packages.domain.time import now as clock_now
 import re
 import pytest
@@ -27,7 +28,14 @@ def test_duty_type_lead_settings_radio_choice_and_badge(browser, live_server, h)
     try:
         navigate(page, 'planner')
         open_session(page)
-        page.get_by_role('button', name='Edit session', exact=True).click()
+        with page.expect_response(lambda r: r.url.endswith('/lead-context') and r.ok
+                                  and set(r.request.post_data_json.get('person_ids', [])) == {a, b}) as eligible:
+            page.get_by_role('button', name='Edit session', exact=True).click()
+        duty = eligible.value.request.post_data_json['shift']
+        stored = h.detail(w)['shifts'][0]
+        assert (duty['start'], duty['end']) == (stored['start'], stored['end'])
+        assert {p['person_id'] for p in duty['participants']} == {a, b}
+        assert all((p['start'], p['end']) == (duty['start'], duty['end']) for p in duty['participants'])
         form = page.locator('.dock-panel')
         expect(form.get_by_role('radio', name='No team lead')).to_be_checked()
         leads = form.get_by_role('radio', name=re.compile('^Team lead'))
@@ -70,11 +78,104 @@ def test_session_form_allows_several_leads_up_to_the_maximum(browser, live_serve
         leads.nth(1).uncheck()
         expect(leads.nth(2)).to_be_enabled()
         leads.nth(2).check()
+        selected = {row.locator('select').first.input_value() for row in form.locator('.nested-card').all()
+                    if row.get_by_role('checkbox', name=re.compile('^Team lead')).is_checked()}
+        held = []
+
+        def hold_overtime_check(route):
+            participants = route.request.post_data_json['shift'].get('participants', [])
+            if len(participants) != 3 or not any(p.get('overtime') for p in participants):
+                return route.continue_()
+            held.append((route, route_fetch(route)))
+
+        page.route('**/lead-context', hold_overtime_check)
+        form.get_by_role('checkbox', name=re.compile('^Overtime')).first.check()
+        wait_held(page, held)
+        expect(form.get_by_text('Checking who may lead…')).to_have_count(3)
+        expect(leads.nth(0)).to_be_checked()
+        expect(leads.nth(2)).to_be_checked()
+        route, reply = held[0]
+        with page.expect_request_finished(lambda req: req == route.request):
+            route.fulfill(response=reply)
+        expect(form.get_by_text('Checking who may lead…')).to_have_count(0)
+        expect(leads.nth(0)).to_be_checked()
+        expect(leads.nth(2)).to_be_checked()
         save_dialog(form, 'Save draft session')
         detail = h.detail(w)
-        assert sorted(p['team_lead'] for p in detail['shifts'][0]['participants']) == [False, True, True]
-        assert detail['workspace']['validation']['valid']
+        participants = detail['shifts'][0]['participants']
+        assert len(selected) == 2 and {p['person_id'] for p in participants if p['team_lead']} == selected
+        assert sum(p['overtime'] for p in participants) == 1 and detail['workspace']['validation']['valid']
+
+        open_session(page)
+        page.get_by_role('button', name='Edit session', exact=True).click()
+        wait_held(page, held, count=2)
+        expect(form.locator('input[type=checkbox]:checked').and_(leads)).to_have_count(2)
+        route, reply = held[1]
+        with page.expect_request_finished(lambda req: req == route.request):
+            route.fulfill(response=reply)
+        expect(form.get_by_text('Checking who may lead…')).to_have_count(0)
+        expect(leads.and_(form.locator('input[type=checkbox]:not(:checked)'))).to_be_disabled()
         assert not errors
+    finally:
+        context.close()
+
+
+def test_default_timing_refreshes_lead_eligibility_and_discards_old_response(browser, live_server, h):
+    a, b, _ = h.seed['people']
+    typ = h.configure('assignment_types', {'name': 'Synthetic lead by interval', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 2, 'maximum': 2}],
+                       'default_timing': {'start_time': '10:00', 'end_time': '12:00'}}})['record']['id']
+    activate(h, proposal(h, [line(typ, [a], start_time='08:00', end_time='10:00'),
+                             line(typ, [b], start_time='10:00', end_time='12:00')]))
+    morning = ('2026-10-04T08:00:00+02:00', '2026-10-04T10:00:00+02:00')
+    default = (morning[1], '2026-10-04T12:00:00+02:00')
+    w = h.shift(h.workspace('Synthetic default-time lead'), *morning, typ=typ, people=[a, b])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'planner')
+        open_session(page)
+        held = []
+
+        def interval(shift):
+            return tuple(datetime.fromisoformat(shift[k]) for k in ('start', 'end'))
+
+        def hold_morning(route):
+            body = route.request.post_data_json
+            if interval(body['shift']) != tuple(map(datetime.fromisoformat, morning)):
+                return route.continue_()
+            held.append((route, route_fetch(route)))
+
+        def eligible(reply):
+            return {row['person_id'] for row in reply.json()['people'] if row['can_lead']}
+
+        page.route('**/lead-context', hold_morning)
+        page.get_by_role('button', name='Edit session', exact=True).click()
+        form = page.locator('.dock-panel')
+        wait_held(page, held)
+        old_route, old = held[0]
+        assert old.ok and eligible(old) == {a}
+        bounds = tuple(map(datetime.fromisoformat, default))
+        with page.expect_response(lambda r: r.url.endswith('/lead-context') and r.ok
+                                  and interval(r.request.post_data_json['shift']) == bounds) as refreshed:
+            form.get_by_role('button', name='Use default timing', exact=True).click()
+        current = refreshed.value
+        assert eligible(current) == {b}
+        assert all(interval(p) == bounds for p in current.request.post_data_json['shift']['participants'])
+        morning_lead = form.locator('.nested-card').filter(
+            has=page.locator(f'option:checked[value="{a}"]')).get_by_role('radio', name=re.compile('^Team lead'))
+        default_lead = form.locator('.nested-card').filter(
+            has=page.locator(f'option:checked[value="{b}"]')).get_by_role('radio', name=re.compile('^Team lead'))
+        expect(morning_lead).to_be_disabled()
+        expect(default_lead).to_be_enabled()
+        with page.expect_request_finished(lambda req: req == old_route.request):
+            old_route.fulfill(response=old)
+        expect(morning_lead).to_be_disabled()
+        default_lead.check()
+        save_dialog(form, 'Save draft session')
+        [stored] = h.detail(w)['shifts']
+        assert interval(stored) == bounds
+        assert {p['person_id'] for p in stored['participants'] if p['team_lead']} == {b}
+        assert all(interval(p) == bounds for p in stored['participants'])
     finally:
         context.close()
 

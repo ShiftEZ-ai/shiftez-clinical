@@ -113,10 +113,10 @@ def test_peer_preview_keeps_stored_fixed_choice(h, monkeypatch, fixed):
         db.get(m.RecurringSeries, source['id']).definition = raw
     observed, expand = [], planning.series_occurrences
 
-    def expanded(snapshot, series, parsed, *args):
+    def expanded(snapshot, series, parsed, *args, **options):
         if series.id == source['id']:
             observed.append(parsed.usual_assignees_fixed)
-        return expand(snapshot, series, parsed, *args)
+        return expand(snapshot, series, parsed, *args, **options)
 
     monkeypatch.setattr(planning, 'series_occurrences', expanded)
     checked = preview(h, candidate(h, service=1))

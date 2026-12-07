@@ -6,7 +6,7 @@ import re
 from typing import Annotated, Any, ClassVar, Literal, Union, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from uuid import uuid4
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, field_validator, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
@@ -420,16 +420,63 @@ class DraftEditDelta(Schema):
     current_availability_revision: int | None = Field(default=None, ge=0)
 
 
+class TimeResolveOption(Schema):
+    instant: str
+    utc_offset: str
+
+
+class TimeResolveReplacement(TimeResolveOption):
+    date: date
+    time: Clock
+
+
+class TimeResolveAmbiguous(Schema):
+    kind: Literal['ambiguous']
+    date: date
+    time: Clock
+    choices: list[TimeResolveOption] = Field(min_length=2, max_length=2)
+
+
+class TimeResolveNonexistent(Schema):
+    kind: Literal['nonexistent']
+    date: date
+    time: Clock
+    replacement: TimeResolveReplacement
+
+
+TimeResolveIssue = TimeResolveAmbiguous | TimeResolveNonexistent
+
+
+class TimeResolveResult(Schema):
+    timezone: str
+    instant: str | None = None
+    unresolved: TimeResolveIssue | None = None
+
+
 TIME_RESOLVE_BATCH_MAX = 1000
 
 
 class TimeResolveBatchInput(Schema):
     locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=TIME_RESOLVE_BATCH_MAX)
+    choices: list[AwareDatetime | None] | None = Field(default=None, max_length=TIME_RESOLVE_BATCH_MAX)
+    include_unresolved: bool = False
+
+    @model_validator(mode='after')
+    def aligned_choices(self):
+        if self.choices is not None and len(self.choices) != len(self.locals):
+            raise ValueError('Each local time needs one choice or none.')
+        return self
+
+
+class TimeResolveBatchIssue(Schema):
+    index: int = Field(ge=0)
+    time: TimeResolveIssue
 
 
 class TimeResolveBatchResult(Schema):
-    instants: list[str]
+    instants: list[str | None]
     timezone: str
+    unresolved: list[TimeResolveBatchIssue] | None = None
 
 
 class FairnessExposurePerson(Schema):
@@ -6566,6 +6613,34 @@ class SeriesDefinition(Schema):
         return self
 
 
+class SeriesTimeOverride(Schema):
+    start: AwareDatetime | None = None
+    end: AwareDatetime | None = None
+
+    @field_validator('start', 'end')
+    @classmethod
+    def utc_choice(cls, value):
+        return _utc_instant(value) if value is not None else None
+
+    @model_validator(mode='after')
+    def has_choice(self):
+        if self.start is None and self.end is None:
+            raise ValueError('Use an explicit dated instant')
+        return self
+
+
+class DutySeriesDefinition(SeriesDefinition):
+    time_overrides: dict[Annotated[str, StringConstraints(pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')],
+                         SeriesTimeOverride] = Field(default_factory=dict, max_length=366, exclude_if=lambda value: not value)
+
+    @field_validator('time_overrides')
+    @classmethod
+    def valid_occurrence_dates(cls, value):
+        for day in value:
+            date.fromisoformat(day)
+        return value
+
+
 class EventInput(Schema):
     event_type_id: ID
     heading: Name
@@ -6697,7 +6772,7 @@ class ScheduleEventRow(Schema):
 class SeriesInput(NamedInput):
     assignment_type_id: ID = Field(json_schema_extra={"bulk": True})
     location_id: ID = Field(json_schema_extra={"bulk": True})
-    definition: SeriesDefinition = Field(json_schema_extra={"bulk": True})
+    definition: DutySeriesDefinition = Field(json_schema_extra={"bulk": True})
 
 
 class SeriesOverlapAcknowledgement(Schema):
@@ -6774,11 +6849,25 @@ class SeriesOverlapConflict(Schema):
     cancel_actions: list[OverlapCancelAction] = Field(default_factory=list)
 
 
+class SeriesTimeIssue(Schema):
+    occurrence_on: date
+    field: Literal['start', 'end']
+    time: TimeResolveIssue
+
+
+class SeriesPreviewOccurrence(InstantInterval):
+    occurrence_on: date
+
+
 class SeriesOverlapPreview(Schema):
-    occurrences: list[InstantInterval]
+    occurrences: list[SeriesPreviewOccurrence]
     timezone: str
     conflicts: list[SeriesOverlapConflict]
     conflict_token: str
+    # Clock-change fields appear only when set, so older clients keep the original preview contract.
+    unresolved_times: list[SeriesTimeIssue] = Field(default_factory=list, exclude_if=lambda value: not value)
+    invalid_duration_dates: list[date] = Field(default_factory=list, exclude_if=lambda value: not value)
+    conflict_check_incomplete: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 PublishedAbsenceReportStatus = Literal['submitted', 'approved']
@@ -6795,9 +6884,13 @@ class PublishedAbsenceReport(Schema):
 class SeriesOverlapPreviewItem(Schema):
     index: int = Field(ge=0)
     series_id: ID | None = None
-    occurrences: list[InstantInterval]
+    occurrences: list[SeriesPreviewOccurrence]
     timezone: str
     conflicts: list[SeriesOverlapConflict]
+    # Clock-change fields appear only when set, so older clients keep the original preview contract.
+    unresolved_times: list[SeriesTimeIssue] = Field(default_factory=list, exclude_if=lambda value: not value)
+    invalid_duration_dates: list[date] = Field(default_factory=list, exclude_if=lambda value: not value)
+    conflict_check_incomplete: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class SeriesOverlapBatchPreview(Schema):

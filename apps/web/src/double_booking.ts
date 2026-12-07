@@ -8,14 +8,14 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
  *  the commands that cancel one side; this module only words them and runs those commands, the same on every screen:
  *  the recurring-session form (live, before saving), the schedule's sessions and side panels, and rota-check findings. */
 export type {Clash};
-const when=(c:Clash)=>{const z=departmentTimeZone();return `${formatDay(c.date,z)} ${formatTime(c.start,z)}–${formatTime(c.end,z)}`;};
+const when=(c:Clash,year:boolean)=>{const z=departmentTimeZone();return `${formatDay(c.date,z,year)} ${formatTime(c.start,z)}–${formatTime(c.end,z)}`;};
 /** "Dr Jules Evans is already in Autism, Tue 29 Sep 08:30–12:00" (`both`: names both sessions, for a finding). */
-export function clashText(c:Clash,both=false):string{
+export function clashText(c:Clash,both=false,year=false):string{
   const what=c.code==='EXTERNAL_ROTATION'?'is away on another rotation'
     :both?`is booked in both ${c.session_name} and ${c.other_session_name}`:`is already in ${c.other_session_name}`;
   // Leave reads as the server words it for this reader (the department's leave display setting; "Unavailable" when
   // hidden): nothing is added here.
-  return c.code==='UNAVAILABLE'?`${c.person_name}: ${c.label}, ${when(c)}`:`${c.person_name} ${what}, ${when(c)}`;
+  return c.code==='UNAVAILABLE'?`${c.person_name}: ${c.label}, ${when(c,year)}`:`${c.person_name} ${what}, ${when(c,year)}`;
 }
 const isOther=(a:OverlapCancelAction)=>a.side==='other';
 /** Positively an occurrence not saved as a session yet: the server offers its template's cancel, or its series is not
@@ -30,14 +30,14 @@ export const setClashRecheck=(run:()=>Promise<void>)=>{recheck=run;};
 /** The server's cancel commands for one clash: each acts at once and Undo comes with the success message
  *  (api.ts UNDO). `own`/`other`: a change still being edited cancels that side locally (an excluded date in its pending
  *  value, saved with the change), used instead of the server's command, which would save that series on its own. */
-export function cancelButtons(c:Clash,after:()=>unknown,own?:()=>void,other?:()=>void,ownAsked=false):HTMLElement[]{
+export function cancelButtons(c:Clash,after:()=>unknown,own?:()=>void,other?:()=>void,ownAsked=false,year=false):HTMLElement[]{
   const actions=((c.cancel_actions||[]) as OverlapCancelAction[]).filter(a=>isOther(a)?!other:!own);
-  const named=(label:string,other:boolean)=>`${label}: ${other?c.other_session_name:c.session_name}, ${when(c)}`;
+  const named=(label:string,other:boolean)=>`${label}: ${other?c.other_session_name:c.session_name}, ${when(c,year)}`;
   const out:HTMLElement[]=actions.map(a=>button(CLOSE[a.side],async()=>{
     // A draft session's cancel comes without a revision (the stable session detail): the rota's newest one is sent.
     const revision=a.expected_revision??(a.kind==='shift.action'?knownRevision(a.payload.workspace_id):undefined);
     await command(a.kind,{...a.payload,reason:`Double booking: ${clashText(c,true)}`.slice(0,500)},a.target_id??undefined,revision);
-    notify(`${isOther(a)?c.other_session_name:c.session_name} on ${formatDay(c.date,departmentTimeZone())} closed.`);
+    notify(`${isOther(a)?c.other_session_name:c.session_name} on ${formatDay(c.date,departmentTimeZone(),year)} closed.`);
     await recheck();await after();},'secondary small',{'aria-label':named(CLOSE[a.side],isOther(a))}));
   if(other)out.unshift(button(CLOSE.other,other,'secondary small',{'aria-label':named(CLOSE.other,true)}));
   if(own)out.unshift(button(CLOSE.this,own,'secondary small',{'aria-label':named(CLOSE.this,false)}));
@@ -50,9 +50,10 @@ export function cancelButtons(c:Clash,after:()=>unknown,own?:()=>void,other?:()=
 
 /** One line per clash with its close buttons; `remove`: the person off this session instead (SW3-A-15), first. */
 export function clashList(list:Clash[],after:()=>unknown,o:{both?:boolean;own?:(c:Clash)=>(()=>void)|undefined;other?:(c:Clash)=>(()=>void)|undefined;remove?:(c:Clash)=>(()=>void)|undefined}={}):HTMLElement{
+  const year=list.some(c=>c.date.slice(0,4)!==list[0].date.slice(0,4));
   return el('ul',{class:'clash-list'},...list.map(c=>{const off=c.code==='TIME_OVERLAP'?o.remove?.(c):undefined;
-    return el('li',{},el('span',{},clashText(c,o.both)),
-      el('span',{class:'actions'},off?button(`Remove ${c.person_name} from this session`,off,'secondary small'):'',...cancelButtons(c,after,o.own?.(c),o.other?.(c),!!o.own)));}));
+    return el('li',{},el('span',{},clashText(c,o.both,year)),
+      el('span',{class:'actions'},off?button(`Remove ${c.person_name} from this session`,off,'secondary small'):'',...cancelButtons(c,after,o.own?.(c),o.other?.(c),!!o.own,year)));}));
 }
 /** A session's flags (`all`: leave and rotations too, else the double bookings only, which the mark is about). */
 const clashesOf=(s:Row,person?:string,all=false)=>((s.double_booking_conflicts||[]) as Clash[]).filter(c=>(all||c.code==='TIME_OVERLAP')&&(!person||c.person_id===person));
@@ -114,49 +115,70 @@ export function clashDialog(list:Clash[],own:(c:Clash)=>(()=>void)|undefined,oth
     });});
 }
 
+export function timingProblems(p:Pick<SeriesOverlapPreview,'unresolved_times'|'invalid_duration_dates'|'conflict_check_incomplete'>):string[]{
+  return [...(p.unresolved_times||[]).map(i=>`${formatDay(i.occurrence_on,'UTC')} · ${i.field} time ${i.occurrence_on===i.time.date?'':formatDay(i.time.date)+' '}${i.time.time} ${i.time.kind==='ambiguous'?'happens twice':'doesn’t exist'}.`),
+    ...(p.invalid_duration_dates||[]).map(d=>`${formatDay(d,'UTC')} · the session duration is invalid.`),
+    ...(p.conflict_check_incomplete?['Some sessions could not be checked for double bookings.']:[])];
+}
+
 /** The recurring-session form's live check: as people, days, times, dates or the place change, the server previews the
  *  draft pattern (side-effect free) and every clash is listed with its fix. Saving with clashes left needs the tick;
  *  `ack()` is then the payload field the server checks. `exclude` adds a date to the form's excluded dates. */
-export function liveClashCheck(form:HTMLFormElement,read:()=>Record<string,unknown>,exclude:(day:string)=>void){
+export function liveClashCheck(form:HTMLFormElement,read:()=>Record<string,unknown>,exclude:(day:string)=>void,occurrences:(p?:SeriesOverlapPreview)=>void){
   const out=el('div',{'aria-live':'polite'});
   const tick=check('Save with these double bookings',false,'Each stays a must fix on the rota until one of its sessions is closed.');
   const box=el('section',{class:'span-2 form-section clash-check'},el('h3',{},'Double bookings'),out,tick.wrap);
   tick.wrap.hidden=true;
-  let captured='',token='',conflicts:Clash[]=[],timer=0,turn=0,running:Promise<void>|null=null,drawn=false;
-  const ids=(list:Clash[])=>list.map(c=>[c.person_id,c.shift_id,c.other_shift_id,c.availability_id,c.start].join('|')).join(',');
+  let captured='',token='',conflicts:Clash[]=[],timer=0,turn=0,problems:string[]=[],incomplete=false,drawn=false;
   const draw=()=>{drawn=true;
-    tick.wrap.hidden=!conflicts.length;
-    out.replaceChildren(conflicts.length?el('div',{class:'notice warning clash-note'},el('strong',{},icon('alert'),' ',headline(conflicts.length)),
-      clashList(conflicts,()=>refresh(),{own:c=>unsaved(c,'this')?()=>exclude(c.occurrence_on||c.date):undefined})):el('p',{class:'muted'},icon('check'),' No one is double-booked by this pattern.'));
+    tick.wrap.hidden=!conflicts.length||!!problems.length;
+    out.replaceChildren(...(incomplete?[note('Some sessions could not be checked for double bookings.','warning')]:[]),
+      ...(problems.length?[button('Check double bookings again',refresh,'secondary small')]:[]),
+      ...(conflicts.length?[el('div',{class:'notice warning clash-note'},el('strong',{},icon('alert'),' ',headline(conflicts.length)),
+      clashList(conflicts,()=>refresh(),{own:c=>unsaved(c,'this')?()=>exclude(c.occurrence_on||c.date):undefined}))]:problems.length?[]:[el('p',{class:'muted'},icon('check'),' No one is double-booked by this pattern.')]));
   };
   async function run(){
     window.clearTimeout(timer);timer=0;
     // An incomplete form: a check still on its way must not show the clashes of the values before.
-    if(!probeValidity(form)){turn++;captured='';conflicts=[];token='';drawn=false;tick.wrap.hidden=true;out.replaceChildren(el('p',{class:'muted'},'Checked for double bookings once the form is complete.'));return;}
-    const body=JSON.stringify(read());if(body===captured)return;
-    const mine=++turn;
-    try{const r=await request<SeriesOverlapPreview>('/api/series/preview',{method:'POST',body});
-      if(mine!==turn)return;
+    if(!probeValidity(form)){occurrences();turn++;captured='';conflicts=[];token='';drawn=false;tick.wrap.hidden=true;out.replaceChildren(el('p',{class:'muted'},'Checked for double bookings once the form is complete.'));return;}
+    const body=JSON.stringify(read()),mine=++turn;if(body===captured)return;
+    try{const r=await request<SeriesOverlapPreview>('/api/series/preview?clock_editor=true',{method:'POST',body});
+      if(mine!==turn||body!==JSON.stringify(read()))return;
       // Exactly the same clashes again (a field filled in late, a recheck): the list stays as drawn, so a fix button under
       // the pointer or focus is not swapped for a fresh one. Compared whole: a changed
       // fact or cancel action (another admin's edit moves its revision) redraws, so no button keeps a stale revision.
-      const same=drawn&&JSON.stringify(r.conflicts)===JSON.stringify(conflicts);
-      if(ids(r.conflicts)!==ids(conflicts))tick.input.checked=false;  // a different set of clashes is acknowledged anew
-      captured=body;token=r.conflict_token;conflicts=r.conflicts;if(!same)draw();}
-    catch(e){if(mine===turn){captured='';drawn=false;out.replaceChildren(note(`Double bookings could not be checked: ${(e as Error).message}`,'warning'));}}
+      occurrences(r);const next=timingProblems(r);incomplete=!!r.conflict_check_incomplete;
+      const same=drawn&&JSON.stringify(next)===JSON.stringify(problems)&&JSON.stringify(r.conflicts)===JSON.stringify(conflicts);
+      if(next.length||r.conflict_token!==token)tick.input.checked=false;
+      if(problems.length&&!next.length)form.dispatchEvent(new Event('configuration-inputs-changed'));
+      problems=next;captured=body;token=r.conflict_token;conflicts=r.conflicts;if(!same)draw();}
+    catch(e){if(mine===turn){occurrences();captured='';drawn=false;tick.wrap.hidden=true;out.replaceChildren(note(`Double bookings could not be checked: ${(e as Error).message}`,'warning'),button('Check again',refresh,'secondary small'));}}
   }
-  const go=()=>{running=run().finally(()=>{running=null;});return running;};
-  const soon=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>void go(),300);};
+  const pending=()=>{occurrences();turn++;captured='';drawn=false;tick.wrap.hidden=true;out.replaceChildren(el('p',{class:'muted'},'Checking double bookings…'));};
+  const soon=()=>{if(captured&&captured!==JSON.stringify(read()))pending();
+    window.clearTimeout(timer);timer=window.setTimeout(()=>void run(),300);};
   // A clash fixed on the other side (no field changed here): check again.
-  const refresh=()=>{captured='';return go();};
+  const refresh=()=>{pending();return run();};
   form.addEventListener('input',e=>{if(e.target!==tick.input)soon();});form.addEventListener('change',e=>{if(e.target!==tick.input)soon();});
   soon();
+  function acknowledgement():Record<string,string>{
+    if(!captured||captured!==JSON.stringify(read()))throw new Error('Double bookings could not be confirmed. Check the pattern again.');
+    if(problems.length)throw new Error(problems.join(' '));
+    if(conflicts.length&&!tick.input.checked){tick.input.focus();throw new Error('Tick “Save with these double bookings”, or close one session of each clash first.');}
+    return conflicts.length?{overlap_acknowledgement:token}:{};
+  }
   return {box,
-    /** Before saving: the check for exactly these values, then the acknowledgement if clashes remain. */
-    async ready(){if(running)await running;if(timer||captured!==JSON.stringify(read()))await go();
-      if(conflicts.length&&!tick.input.checked){tick.input.focus();throw new Error(`Tick “Save with these double bookings”, or close one session of each clash first.`);}},
-    ack:():Record<string,string>=>conflicts.length&&tick.input.checked?{overlap_acknowledgement:token}:{},
-    /** The server saw other clashes than the ones acknowledged (someone changed a session meanwhile). */
-    stale(e:unknown){if(!(e instanceof ApiError&&e.code==='SERIES_OVERLAP_ACKNOWLEDGEMENT'))return false;
-      tick.input.checked=false;void refresh();return true;}};
+    async ready(){if(problems.length)await refresh();else await run();acknowledgement();},
+    ack:acknowledgement,
+    async confirmed(impactToken:string){
+      // The booking token excludes reader-visible labels and close actions. Fetch their current projection after the trial.
+      if(token!==impactToken)tick.input.checked=false;
+      await refresh();
+      return !!impactToken&&captured===JSON.stringify(read())&&!problems.length&&token===impactToken;
+    },
+    refused(e:unknown){
+      if(!(e instanceof ApiError&&['STALE_PREVIEW','STALE_REVISION','SERIES_OVERLAP_ACKNOWLEDGEMENT','SERIES_OVERLAP_INCOMPLETE',
+        'SERIES_TIME_UNRESOLVED','SERIES_DURATION_INVALID'].includes(e.code)))return false;
+      tick.input.checked=false;void refresh();return true;
+    }};
 }

@@ -87,7 +87,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
   const saveWithout=(error:unknown)=>{const ids=without&&error instanceof ApiError&&error.code==='PERSON_UNAVAILABLE'?((error.details as {people?:string[]}|undefined)?.people||[]):[];
     return ids.length?[button(`Save without ${namesWords(ids.map(id=>fullNameOf(ctx.catalogues.people.find(p=>p.id===id))))}`,()=>without!(ids),'secondary small')]:[];};
   const invalidate=()=>{epoch++;refused='';if(captured){captured='';fingerprint='';output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}else if(output.querySelector('.notice.error'))output.replaceChildren();};
-  form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
+  form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);form.addEventListener('participants-changed',invalidate);
   // Live mode: recalculate a moment after each change while the form is valid. Still nothing is saved.
   if(live){let timer=0;const again=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(!saving&&form.isConnected&&!calculate.disabled&&(!ready||ready())&&probeValidity(form))calculate.click();},900);};
     form.addEventListener('input',again);form.addEventListener('change',again);form.addEventListener('participants-changed',again);window.setTimeout(again,50);}

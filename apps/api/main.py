@@ -983,21 +983,26 @@ def create_app(settings: Settings | None = None, engine=None):
                             "score": score.VERSION, "fairness": fairness.VERSION},
                 "worker": {"release": worker.release, "last_seen_at": worker.last_seen_at.isoformat()} if worker else None}
 
-    @app.get("/api/time/resolve")
-    def resolve_time(request: Request, local: str):
+    @app.get("/api/time/resolve", response_model=s.TimeResolveResult, response_model_exclude_none=True)
+    def resolve_time(request: Request, local: str, choice: s.AwareDatetime | None = None, include_unresolved: bool = False,
+                     series_id: str | None = None):
         from .services.time_resolution import resolve
         with transaction(engine) as db:
             actor = actor_for(request, db)
             zone = db.get(m.Organisation, actor.organisation_id).timezone
-            return {"instant": resolve(local, zone), "timezone": zone}
+            if series_id is not None:
+                require_role(actor, 'admin', 'coordinator', 'approver')
+                series = scoped(db, m.RecurringSeries, series_id, actor)
+                zone = stored_series_definition(series.definition).timezone
+            return {**resolve(local, zone, choice, include_unresolved=include_unresolved), "timezone": zone}
 
-    @app.post("/api/time/resolve", response_model=s.TimeResolveBatchResult)
+    @app.post("/api/time/resolve", response_model=s.TimeResolveBatchResult, response_model_exclude_none=True)
     def resolve_times(value: s.TimeResolveBatchInput, request: Request):
-        from .services.time_resolution import resolve
+        from .services.time_resolution import resolve_batch
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
             zone = db.get(m.Organisation, actor.organisation_id).timezone
-            return {"instants": [resolve(local, zone) for local in value.locals], "timezone": zone}
+            return resolve_batch(value, zone)
 
     def authorize_live_scope(db, actor, workspace_id, job_ids):
         if workspace_id:
@@ -3687,17 +3692,20 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"impact": policy_impact(db, actor, policy)}
 
     @app.post('/api/series/preview', response_model=s.SeriesOverlapPreview | s.SeriesOverlapBatchPreview)
-    def recurrence_proposal_preview(value: s.SeriesPreviewInput, request: Request):
+    def recurrence_proposal_preview(value: s.SeriesPreviewInput, request: Request, clock_editor: bool = False):
         from .services.series_conflicts import preview, preview_many, validate_pending
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, 'admin', 'coordinator', 'approver')
+            inherited = set()
             items = validate_pending(db, actor, value.items if value.items is not None else [s.SeriesPreviewItem(
-                value=value.value, series_id=value.series_id, expected_revision=value.expected_revision)])
+                value=value.value, series_id=value.series_id, expected_revision=value.expected_revision)],
+                inherited_overrides=inherited)
             if value.items is not None:
-                return preview_many(db, actor, items)
+                return preview_many(db, actor, items, retained_ids=inherited)
             item, = items
-            return preview(db, actor, item.value, item.series_id)
+            return preview(db, actor, item.value, item.series_id, retained=item.series_id in inherited or clock_editor,
+                           include_checked_dates=clock_editor)
 
     @app.get("/api/series/{series_id}/preview", response_model=s.SeriesOverlapPreview)
     def recurrence_preview(series_id: str, request: Request):
@@ -3709,7 +3717,7 @@ def create_app(settings: Settings | None = None, engine=None):
             # Stored definitions predate the fixed-assignee default: read them as stored (maintenance).
             value = s.SeriesInput.model_validate({**{key: record(series)[key] for key in s.SeriesInput.model_fields},
                                                  "definition": stored_series_definition(series.definition)})
-            return preview(db, actor, value, series.id)
+            return preview(db, actor, value, series.id, retained=True)
 
     @app.get("/api/wishes")
     def wish_list(request: Request, start: date | None = None, end: date | None = None,

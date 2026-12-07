@@ -5,12 +5,13 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, delete, exists, func, insert, or_, select, tuple_, update
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
-from packages.domain.recurrence import expand, inactive, series_state, stored_series_definition, with_series_state
+from packages.domain.recurrence import expand_dated, inactive, series_state, stored_series_definition, with_series_state
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS, assignment_fixed
-from packages.domain.time import aware, local_midnight, local_stamp, configured_duration_matches, overlaps
+from packages.domain.time import aware, local_midnight, local_stamp, configured_duration_matches, LocalTimeChoiceMismatch, overlaps
 from packages.domain.participation import shifted_segments
 from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, ancestor_ids, attached_to, qualified_supervisor, trainee_intervals,
-                                        rule_coverage_people, supervision_commitments, policy_applies)
+                                        rule_coverage_people, supervision_commitments, policy_applies,
+                                        maximum_duration_minutes)
 from packages.domain.resources import date_set_closes, resource_intervals
 from packages.domain.date_sets import DateSetRangeError, prepare_date_sets
 from packages.domain.rule_map import NUMBERS, adjustable, rule_number, weakens_safety
@@ -1092,6 +1093,10 @@ def zero_limit_trial_results(db, trials):
                            options=[[trial['focus_ids'][0], sorted(trial['quota_subjects'])] for trial in trials])
 
 
+def _within_duty_duration_limit(start, end, maximum_minutes):
+    return (aware(end) - aware(start)) <= timedelta(minutes=maximum_minutes)
+
+
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
                 source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None):
     if existing:
@@ -1131,7 +1136,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
             'Update this duty type to count session units per complete assignment')
     s.validate_attributes(definition, value.attributes)
-    require((value.end - value.start).total_seconds() / 60 <= definition.maximum_duration_minutes,
+    require(_within_duty_duration_limit(value.start, value.end, definition.maximum_duration_minutes),
             "DURATION_LIMIT", "Duration exceeds the assignment type's maximum")
     require(len(value.service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
     require(definition.purpose != "staffed" or bool(value.service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
@@ -1491,7 +1496,7 @@ def create_workspace(db, actor, command, settings):
         for occurrence in series_occurrences(template_data, series, definition, start, end):
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
             row.series_revision = series.revision
-            row.occurrence_on = occurrence['start'].astimezone(ZoneInfo(definition.timezone)).date()
+            row.occurrence_on = occurrence['occurrence_on']
             skipped_people.extend({'shift_id': row.id, **r} for r in row.template_skipped)
             setup['created'] += 1
     flush_shift_batch(db, batch)
@@ -2605,8 +2610,9 @@ def fixed_series_participants(definition, occurrence, snapshot, existing_person_
     return participants, skipped
 
 
-def series_occurrences(snapshot, series, definition, start, end):
+def series_occurrences(snapshot, series, definition, start, end, *, time_issues=None, invalid_choice_dates=None):
     """Date-set openings filter templates through the same calendar evaluator as validation."""
+    from .time_resolution import require_series_times
     if start >= end:
         return []
     owners = [snapshot['services'][sid] for sid in definition.service_ids]
@@ -2629,11 +2635,44 @@ def series_occurrences(snapshot, series, definition, start, end):
         return any(date_set_closes(calendar, a, b, snapshot.get('date_sets'), data=snapshot)
                    for calendar, a, b in intervals)
 
+    timing = {'unresolved_times': [], 'invalid_duration_dates': []} if time_issues is None else time_issues
+    issues = timing['unresolved_times']
+    invalid_dates = timing['invalid_duration_dates']
     try:
+        occurrences = expand_dated(definition, start, end, issues, invalid_choice_dates=invalid_choice_dates)
+        zone = snapshot['organisation']['timezone'] if type_definition.get('default_timing') else definition.timezone
+        maximum = maximum_duration_minutes(type_definition)
+        series_zone = ZoneInfo(definition.timezone)
         snapshot = {**snapshot, '_date_set_cache': prepare_date_sets(snapshot)}
-        return [occurrence for occurrence in expand(definition, start, end) if not closed(occurrence)]
+        usable = []
+        for occurrence in occurrences:
+            if closed(occurrence):
+                continue
+            a, b = occurrence['start'], occurrence['end']
+            day = occurrence['occurrence_on']
+            corrected = isinstance(definition, s.DutySeriesDefinition) and day.isoformat() in definition.time_overrides
+            clock_change = a.astimezone(series_zone).utcoffset() != b.astimezone(series_zone).utcoffset()
+            fits = configured_duration_matches(type_definition, a, b, zone) and _within_duty_duration_limit(a, b, maximum)
+            # Only a clock change or a dated correction makes a date invalid here. An ordinary occurrence keeps
+            # the duty-type checks it always had when the duty is written (DURATION_LIMIT and validation findings).
+            if fits or not (corrected or clock_change):
+                usable.append(occurrence)
+                continue
+            prior_issues = len(issues)
+            if corrected:
+                # Keep endpoint choices available when a correction does not fit the duty.
+                original = definition.model_copy(update={'time_overrides': {}})
+                expand_dated(original, day, day + timedelta(days=1), issues)
+            if len(issues) == prior_issues:
+                invalid_dates.append(day.isoformat())
+        issues.sort(key=lambda issue: (issue['occurrence_on'], issue['field'] == 'end'))
+        if time_issues is None:
+            require_series_times(issues, invalid_dates)
+        return usable
     except DateSetRangeError as error:
         require(False, 'DATE_SET_RANGE', f'Cannot expand recurring template: {error}')
+    except LocalTimeChoiceMismatch as error:
+        require(False, 'SERIES_TIME_UNRESOLVED', str(error))
     except ValueError as error:
         require(False, 'SERIES_TIME_UNRESOLVED', f'Cannot expand recurring template: {error}')
 
@@ -2685,7 +2724,7 @@ def materialise_occurrence(db, actor, workspace, series, definition, occurrence,
                         'start': a.isoformat(), 'end': b.isoformat()})
     row = write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=series.assignment_type_id,
         location_id=series.location_id, service_ids=definition.service_ids, attributes=definition.attributes,
-        participants=participants, **occurrence), series_id=series.id, batch=batch, source='recurring')
+        participants=participants, start=a, end=b), series_id=series.id, batch=batch, source='recurring')
     row.template_skipped = skipped
     series_snapshots = batch.setdefault('series_snapshots', {}) if batch is not None else {}
     key = series.id, series.revision
@@ -2734,7 +2773,7 @@ def expand_series(db, actor, command):
         existing = {r.occurrence_on for r in previous}
         occurrences = series_occurrences(template_data, series, definition, start, end)
         for occurrence in occurrences:
-            day = occurrence["start"].astimezone(ZoneInfo(definition.timezone)).date()
+            day = occurrence['occurrence_on']
             if day in existing:
                 continue
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
@@ -2780,7 +2819,7 @@ def reconcile_series(db, actor, command):
     start, end = max(value.from_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
     template_data = domain_snapshot(db, workspace)
     occurrences = series_occurrences(template_data, series, definition, start, end) if series.active else []
-    planned = {r["start"].astimezone(ZoneInfo(definition.timezone)).date(): r for r in occurrences}
+    planned = {row['occurrence_on']: row for row in occurrences}
     # Refuse ambiguity even if a future recurrence definition permits >1 per day.
     require(len(planned) == len(occurrences), "SERIES_AMBIGUOUS", "An occurrence date must have one unambiguous session", 409)
     created = updated = removed = 0
@@ -2819,7 +2858,8 @@ def reconcile_series(db, actor, command):
             forced, skipped = fixed_series_participants(definition, occurrence, template_data, present)
             participants.extend(forced)
         data = s.ShiftInput(assignment_type_id=series.assignment_type_id, location_id=series.location_id,
-            service_ids=definition.service_ids, attributes=definition.attributes, participants=participants, **occurrence)
+            service_ids=definition.service_ids, attributes=definition.attributes, participants=participants,
+            start=occurrence['start'], end=occurrence['end'])
         row = write_shift(db, actor, workspace, data, existing=row, series_id=series.id, preserve_source=True)
         row.series_revision, row.occurrence_on = series.revision, day
         row.series_snapshot = record(series)

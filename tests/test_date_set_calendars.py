@@ -210,7 +210,8 @@ def test_legacy_template_snapshot_without_operating_calendars_keeps_occurrences(
     series = SimpleNamespace(location_id='site', assignment_type_id='duty')
     dates = date(2026, 10, 4), date(2026, 10, 5)
     assert series_occurrences(snapshot, series, definition, *dates) == [
-        {'start': aware('2026-10-04T08:00:00+02:00'), 'end': aware('2026-10-04T12:00:00+02:00')}]
+        {'occurrence_on': date(2026, 10, 4),
+         'start': aware('2026-10-04T08:00:00+02:00'), 'end': aware('2026-10-04T12:00:00+02:00')}]
     assert snapshot == before
     with pytest.raises(Problem) as error:
         series_occurrences({**snapshot, 'resource_pools': {}}, series, definition, *dates)

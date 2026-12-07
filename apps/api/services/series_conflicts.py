@@ -1,4 +1,6 @@
 """Batched recurrence conflict inputs and existing audited cancellation commands."""
+from bisect import bisect_right
+from collections import defaultdict
 from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -9,9 +11,12 @@ from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import snapshot_hash, shift_records, frozen_series_states
 from packages.contracts import schemas as s
-from packages.domain.overlap import evaluate_overlaps, merged_windows, overlap_dates, overlap_envelope, per_session_overlaps
-from packages.domain.recurrence import expand, MAX_PREVIEW_DAYS, stored_series_definition
-from packages.domain.time import aware, local_midnight
+from packages.domain.overlap import evaluate_overlaps, merged_windows, overlap_envelope, per_session_overlaps
+from packages.domain.recurrence import (MAX_PREVIEW_DAYS, expand_dated, occurrence_endpoints, occurrence_timing,
+                                       series_edit_defaults, stored_series_definition)
+from packages.domain.validation import maximum_duration_minutes
+from packages.domain.time import (LocalTimeUnresolved, aware, configured_wall_duration,
+                                  local_midnight, local_minute_instants, local_stamp)
 from .common import scoped, expected
 from .leave_disclosure import overlap_labels
 from .schedule import LIVE, current_publications, in_force_clause
@@ -122,13 +127,56 @@ def session_actions(db, actor, shifts, *, disclose=True, own_only=False):
             if shift.get('double_booking_conflicts') else shift for shift in shifts]
 
 
-def preview(db, actor, value, series_id=None, *, disclose=True):
-    checked = preview_many(db, actor, [s.SeriesPreviewItem(value=value, series_id=series_id)], disclose=disclose)
+def preview(db, actor, value, series_id=None, *, disclose=True, check_on=None, retained=False, include_checked_dates=False):
+    checked = preview_many(db, actor, [s.SeriesPreviewItem(value=value, series_id=series_id)],
+                           disclose=disclose, check_on=check_on, retained_ids={series_id} if retained else (),
+                           include_checked_dates=include_checked_dates)
     return {key: part for key, part in checked['items'][0].items() if key not in {'index', 'series_id'}} | {
         'conflict_token': checked['conflict_token']}
 
 
-def preview_many(db, actor, items, *, disclose=True):
+def possible_peer_intervals(definition, day, type_definition, organisation_zone):
+    timing = occurrence_timing(definition, day)
+    endpoints = []
+    for _, local_day, clock in occurrence_endpoints(day, timing):
+        try:
+            endpoints.append(local_stamp(local_day, clock, definition.timezone))
+        except LocalTimeUnresolved as error:
+            endpoints.append(error)
+    if not any(isinstance(endpoint, LocalTimeUnresolved) for endpoint in endpoints):
+        # Even a retained duration error leaves the ordinary clocks known.
+        yield tuple(endpoints)
+        return
+
+    zone = ZoneInfo(definition.timezone)
+
+    def choices(endpoint):
+        if isinstance(endpoint, LocalTimeUnresolved):
+            if endpoint.candidates:
+                return endpoint.candidates
+            days = {endpoint.wall.date(), endpoint.replacement.astimezone(zone).date()}
+        else:
+            # The ordinary endpoint may move within its local date to preserve the duty duration.
+            days = {endpoint.astimezone(zone).date()}
+        return (instant for day in days for instant in local_minute_instants(day, zone))
+
+    wall = configured_wall_duration(type_definition)
+    wall_zone = ZoneInfo(organisation_zone)
+    limit = timedelta(minutes=maximum_duration_minutes(type_definition))
+    ends = defaultdict(list)
+    for end in sorted(choices(endpoints[1])):
+        key = end.astimezone(wall_zone).replace(tzinfo=None) if wall is not None else None
+        ends[key].append(end)
+    for start in choices(endpoints[0]):
+        key = start.astimezone(wall_zone).replace(tzinfo=None) + wall if wall is not None else None
+        candidates = ends.get(key, ())
+        offset = bisect_right(candidates, start + limit)
+        if offset and candidates[offset - 1] > start:
+            # For this start, all shorter permitted intervals are contained in this one.
+            yield start, candidates[offset - 1]
+
+
+def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids=(), include_checked_dates=False):
     """All occurrences in the existing bounded preview; saved instances override templates."""
     from .planning import series_occurrences
     org = db.get(m.Organisation, actor.organisation_id)
@@ -144,23 +192,59 @@ def preview_many(db, actor, items, *, disclose=True):
     from .date_sets import data as date_set_data
     data['date_sets'] = date_set_data(db, department_ids)
     series_ids = {item.series_id for item in items if item.series_id is not None}
+    previous_definitions = dict(db.execute(select(m.RecurringSeries.id, m.RecurringSeries.definition).where(
+        m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.id.in_(series_ids))).all()) if series_ids else {}
     ends = [item.value.ends_on or item.value.starts_on + timedelta(days=MAX_PREVIEW_DAYS) for item in items]
     proposed = [SimpleNamespace(id=item.series_id, **item.value.model_dump()) for item in items]
 
-    def timing(template, definition, ranges):
+    def timing(template, definition, ranges, **options):
         for start, stop in merged_windows((start, stop) for start, stop in ranges if start < stop):
             while start < stop:
                 boundary = min(stop, start + timedelta(days=MAX_PREVIEW_DAYS))
                 try:
-                    yield from series_occurrences(data, template, definition, start, boundary)
+                    yield from series_occurrences(data, template, definition, start, boundary, **options)
                 except Problem as error:
                     if error.code != 'DATE_SET_RANGE':
                         raise
                     # Template saves defer unresolved calendar ranges to rota materialisation.
                 start = boundary
 
-    proposed_timing = [list(timing(template, item.value.definition, [(item.value.starts_on, stop)]))
-                       if template.active else [] for template, item, stop in zip(proposed, items, ends)]
+    time_issues = [{'unresolved_times': [], 'invalid_duration_dates': []} for _ in items]
+    proposed_timing, extra_evidence, checked_dates = [], [], []
+    for template, item, stop, issues in zip(proposed, items, ends, time_issues):
+        definition = item.value.definition
+        if not template.active:
+            proposed_timing.append([])
+            extra_evidence.append([])
+            checked_dates.append(set())
+            continue
+        invalid = set() if template.id in retained_ids else None
+        previous = previous_definitions.get(template.id, {})
+        # A removed choice can make an active occurrence unresolved again.
+        edited_dates = (definition.time_overrides.keys() | (previous.get('time_overrides') or {}).keys()
+                        | set(previous.get('excluded_dates', ())))
+        dates = {date.fromisoformat(day) for day in edited_dates}
+        if check_on is not None:
+            dates.add(check_on)
+        extra = [(day, day + timedelta(days=1)) for day in sorted(dates)
+                 if day >= stop and (template.ends_on is None or day < template.ends_on)
+                 and occurrence_timing(definition, day) is not None]
+        checked_dates.append({day for day, _ in extra})
+        options = {'time_issues': issues, 'invalid_choice_dates': invalid}
+        ordinary = list(timing(template, definition, [(template.starts_on, stop)], **options))
+        additional = list(timing(template, definition, extra, **options))
+        proposed_timing.append([*ordinary, *additional])
+        extra_evidence.append(additional)
+        if invalid:
+            original = definition.model_copy(update={'time_overrides': {}})
+            for named in sorted(invalid):
+                day = date.fromisoformat(named)
+                prior = len(issues['unresolved_times'])
+                expand_dated(original, day, day + timedelta(days=1), issues['unresolved_times'])
+                if len(issues['unresolved_times']) == prior:
+                    issues['invalid_duration_dates'].append(named)
+            issues['unresolved_times'].sort(key=lambda row: (row['occurrence_on'], row['field'] == 'end'))
+            issues['invalid_duration_dates'].sort()
     windows = merged_windows((aware(row['start']), aware(row['end'])) for rows in proposed_timing for row in rows)
     envelopes = merged_windows(overlap_envelope(start, stop) for start, stop in windows)
 
@@ -235,6 +319,9 @@ def preview_many(db, actor, items, *, disclose=True):
     proposed_indexes = {id(template): index for index, template in enumerate(proposed)}
     virtual = []
     focuses, occurrences = [[] for _ in items], [[] for _ in items]
+    incomplete = [False for _ in items]
+    proposed_people = [set(item.value.definition.default_person_ids) for item in items]
+    proposed_windows = [merged_windows((row['start'], row['end']) for row in rows) for rows in proposed_timing]
     for template in [*templates, *proposed]:
         index = proposed_indexes.get(id(template))
         value = items[index].value if index is not None else None
@@ -246,12 +333,32 @@ def preview_many(db, actor, items, *, disclose=True):
                    min(stop.astimezone(zone).date() + timedelta(days=1),
                        template.ends_on or stop.astimezone(zone).date() + timedelta(days=1)))
                   for start, stop in envelopes]
-        for occurrence in timing(template, definition, ranges) if value is None else proposed_timing[index]:
-            if value is None and not any(aware(occurrence['start']) < stop and aware(occurrence['end']) > start
+        peer_issues = {'unresolved_times': [], 'invalid_duration_dates': []}
+        invalid_choices = set()
+        primary = set()
+        if index is not None:
+            primary = {row['occurrence_on'] for row in proposed_timing[index]}
+            # The pending definition replaces its saved template for every shared conflict window.
+            # Outside its own preview, it is a peer only.
+            shadow = []
+            if len(items) > 1:
+                for start, stop in merged_windows(ranges):
+                    start = max(start, ends[index])
+                    for offset in range((stop - start).days):
+                        day = start + timedelta(days=offset)
+                        if day not in checked_dates[index]:
+                            shadow.append((day, day + timedelta(days=1)))
+            ranges = shadow
+        peers = timing(template, definition, ranges, time_issues=peer_issues, invalid_choice_dates=invalid_choices)
+        rows = peers if index is None else [*proposed_timing[index], *peers]
+        for occurrence in rows:
+            focal = occurrence['occurrence_on'] in primary
+            if not focal and not any(aware(occurrence['start']) < stop and aware(occurrence['end']) > start
                                          for start, stop in windows):
                 continue
-            day = occurrence['start'].astimezone(ZoneInfo(definition.timezone)).date().isoformat()
-            if value is None and (template.id, day) in materialised:
+            day = occurrence['occurrence_on'].isoformat()
+            interval = {key: occurrence[key].isoformat() for key in ('start', 'end')}
+            if not focal and (template.id, day) in materialised:
                 continue
             saved = own_occurrences.get((template.id, day), []) if value is not None else []
             if saved and all(row.get('cancelled') for row in saved):
@@ -262,12 +369,31 @@ def preview_many(db, actor, items, *, disclose=True):
                 'service_ids': definition.service_ids, 'attributes': definition.attributes,
                 'type_snapshot': data['types'][template.assignment_type_id],
                 'series_snapshot': {'name': template.name, 'definition': definition.model_dump(mode='json')},
-                **json_value(occurrence), 'participants': [
-                    {'person_id': pid, **json_value(occurrence)} for pid in definition.default_person_ids]}
+                **interval, 'participants': [
+                    {'person_id': pid, **interval} for pid in definition.default_person_ids]}
             virtual.append(row)
-            if value is not None:
+            if focal:
                 focuses[index].append(sid)
-                occurrences[index].append(occurrence)
+                if include_checked_dates or occurrence['occurrence_on'] < ends[index]:
+                    occurrences[index].append(occurrence)
+        peer_dates = invalid_choices | set(peer_issues['invalid_duration_dates']) | {
+            issue['occurrence_on'] for issue in peer_issues['unresolved_times']}
+        if index is not None:
+            peer_dates.update(time_issues[index]['invalid_duration_dates'])
+            peer_dates.update(issue['occurrence_on'] for issue in time_issues[index]['unresolved_times'])
+        for day in peer_dates:
+            if (template.id, day) in materialised:
+                continue
+            affected = [i for i, people in enumerate(proposed_people)
+                        if i != index and not incomplete[i] and not people.isdisjoint(definition.default_person_ids)]
+            if not affected:
+                continue
+            # The 36-hour search envelope finds candidates. Occupancy uses the endpoint choices.
+            intervals = list(possible_peer_intervals(definition, date.fromisoformat(day),
+                data['types'][template.assignment_type_id]['definition'], org.timezone))
+            for i in affected:
+                incomplete[i] = any(start < hi and lo < end
+                                    for start, end in proposed_windows[i] for lo, hi in intervals)
     # Closure needs every evaluated duty's full envelope, including peers starting before a DST change.
     availability_windows = merged_windows((aware(row['start']), aware(row['end'])) for row in [*stored, *virtual])
     availability = {row.id: record(row, exclude=('private_reason',)) for query in bounded_queries(
@@ -292,17 +418,19 @@ def preview_many(db, actor, items, *, disclose=True):
         grouped.append([conflict for sid in ids for conflict in by_session.get(sid, [])])
     conflicts.sort(key=lambda row: (row['date'], row['person_id'], row['shift_id'], row['other_shift_id'] or '', row['availability_id'] or ''))
     token = snapshot_hash({'department_id': actor.department_id,
-        'items': [item.model_dump(mode='json') for item in items], 'conflicts': conflicts})
+        'items': [item.model_dump(mode='json') for item in items], 'conflicts': conflicts,
+        **({'extra_occurrences': json_value(extra_evidence)} if any(extra_evidence) else {})})
     for rows in grouped:
         rows.sort(key=lambda row: (row['date'], row['person_id'], row['shift_id'], row['other_shift_id'] or '', row['availability_id'] or ''))
     decorated = iter(overlap_labels(db, actor, cancel_actions(db, actor,
         [row for rows in grouped for row in rows]), disclose=disclose))
     return {'items': [{'index': index, 'series_id': item.series_id, 'occurrences': occurrences[index],
-        'timezone': item.value.definition.timezone, 'conflicts': [next(decorated) for _ in grouped[index]]}
+        'timezone': item.value.definition.timezone, 'conflicts': [next(decorated) for _ in grouped[index]],
+        **time_issues[index], 'conflict_check_incomplete': incomplete[index]}
         for index, item in enumerate(items)], 'conflict_token': token}
 
 
-def validate_pending(db, actor, items, *, ignore_invalid=False):
+def validate_pending(db, actor, items, *, ignore_invalid=False, inherited_overrides=None):
     from .catalogue import validate_references
     ids = [item.series_id for item in items if item.series_id is not None]
     require(len(ids) == len(set(ids)), 'SERIES_PENDING_DUPLICATE', 'Send each pending series once')
@@ -321,9 +449,13 @@ def validate_pending(db, actor, items, *, ignore_invalid=False):
             if item.series_id:
                 saved = scoped(db, m.RecurringSeries, item.series_id, actor)
                 expected(saved, item.expected_revision)
-                if 'usual_assignees_fixed' not in item.value.definition.model_fields_set:
-                    definition = item.value.definition.model_copy(update={
-                        'usual_assignees_fixed': saved.definition.get('usual_assignees_fixed', False)})
+                definition = item.value.definition
+                missing = series_edit_defaults(saved.definition).keys() - definition.model_fields_set
+                if missing:
+                    if inherited_overrides is not None and 'time_overrides' in missing:
+                        inherited_overrides.add(item.series_id)
+                    stored = stored_series_definition(saved.definition)
+                    definition = definition.model_copy(update={key: getattr(stored, key) for key in missing})
                     item = item.model_copy(update={'value': item.value.model_copy(update={'definition': definition})})
             validate_references(db, actor, 'recurring_series', item.value, item.series_id, series_context=context)
         except (Problem, ValueError):
@@ -336,10 +468,9 @@ def validate_pending(db, actor, items, *, ignore_invalid=False):
 
 def write_item(db, actor, command):
     value = command.payload['value']
-    if command.target_id and isinstance(value.get('definition'), dict) and 'usual_assignees_fixed' not in value['definition']:
+    if command.target_id and isinstance(value.get('definition'), dict):
         row = scoped(db, m.RecurringSeries, command.target_id, actor)
-        value = {**value, 'definition': {'usual_assignees_fixed':
-            row.definition.get('usual_assignees_fixed', False), **value['definition']}}
+        value = {**value, 'definition': {**series_edit_defaults(row.definition), **value['definition']}}
     return s.SeriesPreviewItem(value=value, series_id=command.target_id, expected_revision=command.expected_revision)
 
 
@@ -380,34 +511,41 @@ def pending_write(context, value, series_id, revision):
 
 
 def cancel_occurrence(db, actor, command):
-    """An unmaterialised cancellation is the existing excluded-date edit, with its normal Undo."""
+    """Exclude a logical occurrence before its timing has to materialise."""
     from .catalogue import write_catalogue
     require_role(actor, 'admin')
     value = s.SeriesOccurrenceCancel.model_validate(command.payload)
     row = scoped(db, m.RecurringSeries, command.target_id, actor)
     expected(row, command.expected_revision)
     definition = stored_series_definition(row.definition)
-    occurrences = (expand(definition, value.occurrence_on, value.occurrence_on + timedelta(days=1))
-        if row.active and value.occurrence_on >= row.starts_on
-        and (row.ends_on is None or value.occurrence_on < row.ends_on) else [])
-    require(occurrences,
+    day = value.occurrence_on
+    require(row.active and day >= row.starts_on and (row.ends_on is None or day < row.ends_on)
+            and occurrence_timing(definition, day) is not None,
             'NO_OCCURRENCE', 'This date is not an active occurrence of this series', 409)
     org = db.get(m.Organisation, actor.organisation_id)
-    pubs = current_publications(db, [actor.department_id],
-        *overlap_dates(occurrences[0]['start'], occurrences[-1]['end'], org.timezone), light=True)
+    lineage = (m.Shift.series_id == row.id, m.Shift.occurrence_on == day)
+    workspaces = select(m.Shift.workspace_id).where(*lineage)
+    pubs = current_publications(db, [actor.department_id], workspace_ids=workspaces, light=True)
     published = or_(*(in_force_clause(pub, org.timezone) for pub in pubs)) if pubs else m.Workspace.id == ''
-    saved = db.scalar(select(m.Shift.id).join(m.Workspace).where(m.Shift.series_id == row.id,
-        m.Shift.occurrence_on == value.occurrence_on,
+    saved = db.scalar(select(m.Shift.id).join(m.Workspace).where(*lineage, m.Workspace.department_id == actor.department_id,
         or_(and_(m.Workspace.status.in_(LIVE), m.Workspace.archived_at.is_(None)), published)).limit(1))
     require(saved is None, 'OCCURRENCE_MATERIALISED', 'Cancel the saved occurrence on its draft rota; published sessions require an amendment', 409)
     updated = s.SeriesInput.model_validate({**{key: record(row)[key] for key in s.SeriesInput.model_fields},
                                           'definition': definition})
-    original = preview(db, actor, updated, row.id)
-    updated.definition.excluded_dates.append(value.occurrence_on)
+    try:
+        original = preview(db, actor, updated, row.id, check_on=day)
+    except Problem as error:
+        if error.code != 'SERIES_TIME_UNRESOLVED':
+            raise
+        original = None
+    updated.definition.excluded_dates.append(day)
     payload = {'catalogue': 'recurring_series', 'value': updated.model_dump(mode='json'), 'reason': value.reason}
     result = write_catalogue(db, actor, command.model_copy(update={'payload': payload}), update=True,
-                             resolved_occurrence=value.occurrence_on)
-    return {**result, 'cancelled_occurrence_on': value.occurrence_on.isoformat(),
-        'undo_command': {'kind': 'catalogue.update', 'target_id': row.id, 'expected_revision': row.revision,
+                             resolved_occurrence=day)
+    result['cancelled_occurrence_on'] = day.isoformat()
+    if original and not any(original[key] for key in (
+            'unresolved_times', 'invalid_duration_dates', 'conflict_check_incomplete')):
+        result['undo_command'] = {'kind': 'catalogue.update', 'target_id': row.id, 'expected_revision': row.revision,
             'payload': {'catalogue': 'recurring_series', 'value': result['previous_value'],
-                        'reason': 'Undo occurrence cancellation', 'overlap_acknowledgement': original['conflict_token']}}}
+                        'reason': 'Undo occurrence cancellation', 'overlap_acknowledgement': original['conflict_token']}}
+    return result
