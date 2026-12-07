@@ -4366,7 +4366,7 @@ async function readRotaReview(data:WorkspaceData){
 function submittedFacts(data:WorkspaceData,note=true):HTMLElement[]{
   const sent=note?(data.review_progress as {submission?:{note?:string|null}|null}|undefined)?.submission?.note:null;
   const diff=changedSessions((data as {change_diff?:ChangeDiff|null}).change_diff,{zone:zone(),name:id=>name('people',id),place:x=>name('locations',x.location_id)});
-  return [...(sent?[el('section',{class:'span-2','aria-label':'Submitted with this note'},el('h3',{},'Submitted with this note'),el('blockquote',{class:'fix-quote'},`“${sent}”`))]:[]),...(diff?[diff]:[])];
+  return [...(sent?[el('section',{class:'span-2 submitted-note','aria-label':'Submitted with this note'},el('h3',{},'Submitted with this note'),el('blockquote',{class:'fix-quote'},`“${sent}”`))]:[]),...(diff?[diff]:[])];
 }
 /** Recorded closes in the whole effective period, including an overnight session starting on its last day. */
 function closedSessionReview(data:WorkspaceData,start:string,end:string):HTMLElement[]{
@@ -8868,7 +8868,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
         {key:'time',label:'Time',sort:x=>String(x.start),cell:x=>hours(x.start,x.end)},
         {key:'reason',label:'Why',text:x=>removalWhy(x,draftFindings),cell:x=>removalWhy(x,draftFindings)},
       ]}).root);
-    if(additions.length)body.append(dataTable<Row>({id:'schedule-additions',noun:['new placement','new placements'],rows:additions.map((a:Row,i:number)=>({...a,_key:String(i)})),rowId:a=>a._key,pageSize:25,defaults:{sort:['time','asc']},  // day and time
+    if(additions.length)body.append(dataTable<Row>({id:'schedule-additions',noun:['new placement','new placements'],rows:additions.map((a:Row,i:number)=>({...a,_key:String(i)})),rowId:a=>a._key,pageSize:25,defaults:{sort:['time','asc'],wrap:['duty','clinic','location']},  // day and time; wrap long text columns so Role and Overtime stay readable
       searchLabel:'Search changes',searchPlaceholder:'Person, duty or clinic',
       ...(editable?{selection:{set:pickAdd,changed:syncChosen}}:{}),
       columns:[
@@ -8881,7 +8881,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
         {key:'participation',label:'Role',facet:a=>PARTICIPATION[a.participant.participation]||String(a.participant.participation),cell:a=>PARTICIPATION[a.participant.participation]||a.participant.participation},
         {key:'overtime',label:'Overtime',facet:a=>a.participant.overtime?'Yes':'No',cell:a=>a.participant.overtime?'Yes':'No'},
       ]}).root);
-    if(editable){syncChosen();actions.append(button(rechecked(result)?'Check again and apply':total===1?'Apply the change':`Apply all ${total} changes`,()=>applyJob(),'primary'),applyChosen,el('span',{class:'hint'},'You can undo'));
+    if(editable){syncChosen();actions.append(button(rechecked(result)?'Check again and apply':total===1?'Apply the change':`Apply all ${total} changes`,()=>applyJob(),'primary'),...(total>1?[applyChosen]:[]),el('span',{class:'hint'},'You can undo'));
       laterCheck=laterDraftCheck(result,rota!,chosen,close,details,onClose);body.append(selectionHint,actions,applyStatus,laterCheck.root);}
   }
   if(r.optimality_boundary)details.append(el('p',{},r.optimality_boundary),

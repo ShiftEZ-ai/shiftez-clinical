@@ -304,7 +304,7 @@ export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;s
     :!o.changes&&!a.must?keptBlocked
       ?['neutral','Nothing to change',`${open?`${plural(open,'open place')} left. `:''}Existing assignments were kept, so no change could improve this rota. Turn off Keep existing assignments to let auto-schedule move existing duties.`]
       :['ok','Nothing to change',open?`${plural(open,'open place')} left; nothing must be fixed.`:'Every place is filled and every mandatory rule is met.']
-    :!a.must?[o.optimality?'ok':'neutral',b?.must?`Better: all ${plural(b.must,'must-fix cause')} cleared`:'Nothing must be fixed',o.optimality?'Ready to submit once applied.':'']
+    :!a.must?[o.optimality?'ok':'neutral',b?.must?`Better: ${b.must===1?'':'all '}${plural(b.must,'must-fix cause')} cleared`:'Nothing must be fixed',o.optimality?'Ready to submit once applied.':'']
     :cleared?['ok',`Better: ${cleared} of ${plural(b!.must,'must-fix cause')} cleared`,a.must===1&&first?`Still to fix: ${first.replace(/\.$/,'')}.`:`${a.must} still need${a.must===1?'s':''} you.`]
     :['neutral','No must-fix cause cleared',`${plural(a.must,'cause')} still need${a.must===1?'s':''} you.${!o.changes&&o.kept?' Existing assignments were kept — turn off Keep existing assignments to let auto-schedule move existing duties.':''}`];
   // The rota changed since the run (driftNote says so above): the outcome is the run's, never "ready once applied".

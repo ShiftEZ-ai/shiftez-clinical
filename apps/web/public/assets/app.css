@@ -2698,6 +2698,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
      layout switcher where present; then Search alone, full width. */
   .dt-toolbar{column-gap:2px}
   .dt-toolbar>.dt-saved{order:-2;min-width:0;flex:1 1 0;padding:0 6px;gap:4px;justify-content:flex-start}  /* a zero basis: the icons decide the row, the name takes what is left */
+  /* Toolbars with many icon tools (e.g. Requests) give the active view selector its own full row so its title stays legible at 390px. */
+  .dt-toolbar:not(.planner-toolbar):has(>.dt-saved):is(:has(>.request-wishes),:has(>.dt-tool:nth-of-type(5)))>.dt-saved{flex:1 1 100%;max-width:100%}
   .dt-toolbar>.dt-saved>.icon{flex:none}
   .dt-toolbar>.dt-saved>.dt-tool-label{min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .dt-toolbar>.dt-tool:not(.dt-saved){order:-1;flex:none}
@@ -3220,6 +3222,8 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .auto-stale .icon{color:var(--warn-text);flex:none}
 .auto-run-options>.segmented{margin-bottom:8px;flex-wrap:wrap}
 .auto-run-options>.segmented>button{flex:1 0 auto}
+.auto-run-options>.segmented.auto-presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px}
+.auto-run-options>.segmented.auto-presets>button{min-width:0;white-space:normal;height:auto;min-height:28px;padding:4px 8px;line-height:1.25;text-align:center}
 .automatic-scheduling .scheduling-result :is(.issue-actions,.actions) .button{margin:0}
 .auto-run-options>p{margin:0 0 8px}
 .auto-run-options{display:flex;flex-direction:column;gap:6px}.auto-run-options>.segmented{margin:0}.auto-run-options>.auto-weights{margin:0 0 6px}
@@ -3808,13 +3812,16 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-need-items{flex-basis:100%;list-style:none;margin:0 0 0 52px;padding:0}
 .home-needs-list .home-need-items li{padding:4px 0;border-top:0;gap:8px}
 .home-need-items small{flex:1;min-width:0;font-size:12.5px;color:var(--muted)}
-.home-months{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
-.home-month{min-width:0}
-.home-month-head{display:flex;align-items:baseline;gap:6px;margin-bottom:6px;min-width:0}
-.home-month-head .muted{font-size:12px;flex:0 1 auto;min-width:0}
-.home-month-state>span{display:inline-block;max-width:100%} /* D-102: each value ("1–31 Dec 2026") wraps whole, never cut */
+.home-months{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:start}
+.home-month{display:flex;flex-direction:column;gap:6px;min-width:0}
+.home-month-head{display:flex;align-items:center;gap:6px;min-height:var(--target-min);min-width:0}
 .home-month-head .link-button{margin-left:auto;flex:none}
-.home-month>.badge{display:table;margin-bottom:6px} /* a month's run state on its own line: the head stays one line inside its column */
+.home-month-state{display:block;font-size:12px;line-height:1.35;min-width:0;overflow:hidden}
+.home-month-items{display:flex;flex-wrap:wrap;align-items:baseline;row-gap:2px;margin-left:-14px}
+.home-month-part{position:relative;padding-left:14px;min-width:0;max-width:100%;overflow-wrap:break-word}
+.home-month-sep{position:absolute;left:4px;top:0;width:6px;text-align:center;color:var(--muted);user-select:none}
+.home-month>.badge{align-self:flex-start}
+@media (max-width:720px){.home-month-head{min-height:var(--target)}}
 .home-bar{position:relative;display:block;height:8px;border-radius:var(--r-full);background:var(--line-soft)}
 .home-bar>.fill{position:absolute;top:0;bottom:0;left:var(--from,0);width:var(--fill,0%);border-radius:inherit;background:var(--teal-c)}
 .home-bar>.fill.draft{background:var(--amber)}
@@ -4199,11 +4206,11 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Times of day (times_of_day.ts): the code in its colour (settings rows, the key); on a chip, the code before its words. */
 .tod-code{display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 2px;box-sizing:border-box;border:1px solid var(--duty,currentColor);border-radius:4px;background:var(--duty-bg,transparent);color:var(--duty-ink,inherit);font-family:var(--mono);font-size:10px;font-weight:700;line-height:1;flex:none}
 .pg-chip>.tod-code{min-width:13px;height:13px;margin-right:2px;border-color:currentColor;background:transparent;color:inherit;font-size:9px}
-.tod-list{display:grid;gap:10px}
-.tod-row{display:grid;grid-template-columns:auto minmax(8rem,2fr) 4.5rem 6.5rem minmax(7rem,1fr) auto auto;gap:8px;align-items:end}
+.tod-list{display:grid;grid-template-columns:auto minmax(8rem,2fr) 4.5rem 6.5rem minmax(7rem,1fr) auto auto;gap:10px 8px}
+.tod-row{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:end}
 .tod-row>.tod-code{min-width:30px;height:30px;margin-bottom:4px;font-size:13px}
 .tod-until{padding-bottom:10px;color:var(--muted);font-size:12px;white-space:nowrap}
-@media (max-width:720px){.tod-row{grid-template-columns:4.5rem 1fr 1fr}.tod-row>.field:nth-of-type(1){grid-column:2/-1}.tod-row>.tod-until{grid-column:1/3}}
+@media (max-width:720px){.tod-list{grid-template-columns:minmax(0,1fr)}.tod-row{grid-column:auto;grid-template-columns:4.5rem 1fr 1fr;gap:8px}.tod-row>.field:nth-of-type(1){grid-column:2/-1}.tod-row>.tod-until{grid-column:1/3}}
 .vs-preview{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
 .vs-preview small{color:var(--muted);font-size:11.5px}
 .vs-preview .pchip{cursor:default;max-width:220px}
@@ -5050,6 +5057,7 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .auto-advice .link-button{display:inline;min-height:0}
 .scheduling-result .auto-review{gap:14px}
 .auto-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
+.dialog:has(.auto-result){max-width:1160px}
 .auto-result{display:flex;flex-direction:column;gap:16px}
 .auto-result>*{margin:0}
 .auto-result .actions{margin:0;align-items:center}
@@ -6145,7 +6153,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pchip.pc-changed{outline:2px dashed var(--accent);outline-offset:1px}
 .review-strip>section{margin-top:4px}
 .review-strip>section>h3{margin:10px 0 4px;font-size:13.5px;font-weight:600}
-.review-strip .fix-quote{margin-left:0}
+.review-strip .fix-quote,.submitted-note .fix-quote{margin-left:0}
 .pc-changes{margin:0}
 .pc-changes li{flex-wrap:wrap}
 .pc-changes .home-kind{flex:none}
