@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -539,19 +539,73 @@ let panelGuard:ReturnType<typeof guard>|null=null;
 /** The open panel's list drawn again in place, set while it shows its rules (drawPanel). */
 let refill:(()=>void)|null=null;
 const panelOf=new WeakMap<HTMLElement,object>();  // which pinned panel an element shows
-function drawPanel(focus=false){
+type FocusHint={tag:string;name:string;back:{search?:boolean;at?:number|null;row?:string|null}|null};
+function focusInside(aside:HTMLElement,had:FocusHint|null,loading:boolean){
+  if(!loading){
+    if(had?.back?.search){const q=aside.querySelector<HTMLInputElement>('input[type=search]');if(q){q.focus({preventScroll:true});if(aside.contains(document.activeElement)){q.setSelectionRange(had.back.at??q.value.length,had.back.at??q.value.length);return true;}}}
+    if(had?.back?.row){const r=aside.querySelector<HTMLElement>(`[data-rk-row="${CSS.escape(had.back.row)}"] .rk-row-head`);if(r){r.focus({preventScroll:true});if(aside.contains(document.activeElement))return true;}}
+  }
+  const said=(n:Element)=>n.getAttribute('aria-label')||n.textContent||'';
+  const again=had?[...aside.querySelectorAll<HTMLElement>('button,[role=tab],input,select,[role=separator]')].find(n=>n.tagName===had.tag&&said(n)===had.name):null;
+  if(again){again.focus({preventScroll:true});if(aside.contains(document.activeElement))return true;}
+  if(loading){
+    const h=aside.querySelector<HTMLElement>('h2');
+    if(h){h.tabIndex=-1;h.focus({preventScroll:true});return true;}
+    return false;
+  }
+  const target=aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]')||aside.querySelector<HTMLElement>('h2');
+  if(!target)return false;
+  if(target.tagName==='H2')target.tabIndex=-1;
+  target.focus({preventScroll:true});
+  return true;
+}
+function placePanelFocus(aside:HTMLElement,focus:boolean,had:FocusHint|null,fromPanel?:HTMLElement|null){
+  // A planner redraw that does not keep the old panel builds the new view off screen: restore focus once the new
+  // panel mounts, unless the person moved focus outside the rules panel before the swap.
+  if(fromPanel){
+    let left=false;
+    const onFocus=(e:FocusEvent)=>{if(e.target instanceof Node&&!aside.contains(e.target)&&!fromPanel.contains(e.target))left=true;};
+    document.addEventListener('focusin',onFocus,true);
+    const stop=()=>document.removeEventListener('focusin',onFocus,true);
+    whenPageMounts(aside,()=>{
+      stop();
+      const active=document.activeElement;
+      if(left||!alive(aside)||aside.contains(active)||(active&&active!==document.body&&!fromPanel.contains(active)))return;
+      focusInside(aside,had,!ready());
+    },stop);
+    return;
+  }
+  if(!ready()){
+    if(!aside.contains(document.activeElement))focusInside(aside,had,true);
+    return;
+  }
+  if(had?.back?.search||had?.back?.row){if(focusInside(aside,had,false))return;}
+  const said=(n:Element)=>n.getAttribute('aria-label')||n.textContent||'';
+  const again=had?[...aside.querySelectorAll<HTMLElement>('button,[role=tab],input,select,[role=separator]')].find(n=>n.tagName===had.tag&&said(n)===had.name):null;
+  if(again){again.focus({preventScroll:true});return;}
+  // Focus now. If the panel is still being mounted, finish the move only while focus stays at its starting point.
+  const from=document.activeElement;
+  const into=()=>{const active=document.activeElement;if(alive(aside)&&!aside.contains(active)&&(active===from||active===document.body))focusInside(aside,null,false);};
+  into();
+  if(focus&&!aside.contains(document.activeElement))requestAnimationFrame(into);
+}
+function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   // Live refreshes redraw the panel: whoever was typing in its search, or on a rule, stays there.
-  const old=host?.querySelector<HTMLElement>(':scope>.rk-panel'),had=old&&document.activeElement instanceof HTMLElement&&old.contains(document.activeElement)?document.activeElement:null;
+  // When mountRules draws a replacement off screen (`fromPanel`), read focus and scroll from the live panel without
+  // detaching it before the new view swaps in.
+  const current=host?.querySelector<HTMLElement>(':scope>.rk-panel'),old=current||fromPanel||null;
+  const had=old&&document.activeElement instanceof HTMLElement&&old.contains(document.activeElement)?document.activeElement:null;
   const back=had?.matches('input[type=search]')?{search:true,at:(had as HTMLInputElement).selectionStart}:had?.closest('[data-rk-row]')?{row:had.closest('[data-rk-row]')!.getAttribute('data-rk-row')}:null;
+  const hadMeta:FocusHint|null=had?{tag:had.tagName,name:had.getAttribute('aria-label')||had.textContent||'',back}:null;
   const scroll=old?.querySelector('.rk-body')?.scrollTop||0;
   panelGuard?.dispose();panelGuard=null;refill=null;
   // The same panel drawn again (its rules arrived, a live refresh) keeps its element: only its content changes, so
   // nothing holding the panel (focus, a screen reader, a test) loses it.
-  const keep=old&&pinned&&panelOf.get(old)===pinned?old:null;
-  if(!keep)old?.remove();
+  const keep=current&&pinned&&panelOf.get(current)===pinned?current:null;
+  if(!keep)current?.remove();
   endStalePreview();
   document.querySelector('.rules-pill')?.setAttribute('aria-expanded',String(!!pinned&&pinned.target.kind==='rota'));
-  if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){old?.remove();return;}
+  if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){current?.remove();return;}
   const t=pinned.target,state=pinned;
   // Focus goes back to what opened the panel (or the rules pill when that is gone after a refresh).
   const close=()=>{pinned=null;selecting=false;drawPanel();markSelection();const back=opener;opener=null;returnFocus(back,document.querySelector<HTMLElement>('.rules-pill'));};
@@ -582,8 +636,7 @@ function drawPanel(focus=false){
       drawWhenReady(state);
     }
     // Its title holds the keyboard while the rules load, so Esc closes the panel rather than reaching the page behind.
-    const h=aside.querySelector<HTMLElement>('h2');
-    if((focus||had)&&h&&!aside.contains(document.activeElement)){h.tabIndex=-1;h.focus({preventScroll:true});}
+    if(focus||hadMeta)placePanelFocus(aside,focus,hadMeta,fromPanel);
     return;
   }
   loadSentences();
@@ -685,22 +738,7 @@ function drawPanel(focus=false){
   if(said!==null)aside.removeAttribute('aria-busy');
   markSelection();
   body.scrollTop=scroll;
-  if(back?.search){const q=aside.querySelector<HTMLInputElement>('input[type=search]');q?.focus({preventScroll:true});q?.setSelectionRange(back.at??q.value.length,back.at??q.value.length);}
-  else if(back?.row)aside.querySelector<HTMLElement>(`[data-rk-row="${CSS.escape(back.row)}"] .rk-row-head`)?.focus({preventScroll:true});
-  else{
-    // Any other control of the panel that held focus (a tool, a tab, Close) is drawn again: its new self keeps it, so a
-    // redraw (the rules' sentences arriving, a live refresh) never drops the keyboard to the page behind the panel.
-    const said=(n:Element)=>n.getAttribute('aria-label')||n.textContent,again=had?[...aside.querySelectorAll<HTMLElement>('button,[role=tab],input,select')].find(n=>n.tagName===had.tagName&&said(n)===said(had)):null;
-    if(again)again.focus({preventScroll:true});
-    // Focus now. If the panel is still being mounted, finish the move only while focus stays at its starting point.
-    else if(focus||had){
-      const from=document.activeElement;
-      const into=()=>{const active=document.activeElement;if(aside.isConnected&&!aside.contains(active)&&(active===from||active===document.body))
-        (aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true});};
-      into();
-      if(focus&&!aside.contains(document.activeElement))requestAnimationFrame(into);
-    }
-  }
+  if(focus||hadMeta)placePanelFocus(aside,focus,hadMeta,fromPanel);
   // The rules' sentences arriving draw the list again in place: the panel, its tabs and its key stay the same elements,
   // so nothing holding them (focus, a screen reader, a reader of the key) is left with a detached one.
   refill=()=>{const f=document.activeElement instanceof HTMLElement&&list.contains(document.activeElement)?document.activeElement:null;
@@ -1066,11 +1104,13 @@ function exceptionAct(r:MapRule,t:Target,policy:Row|undefined):HTMLElement{
 export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,mainCol:HTMLElement,hooks:RuleHooks){
   // A cached Schedule redraw (including a breakpoint change) changes the host, not the rules. Move the panel with
   // its form controls and dirty guard intact; a fresh data object or another pinned target still redraws normally.
-  const old=host?.querySelector<HTMLElement>(':scope>.rk-panel');
+  const hostPanel=host?.querySelector<HTMLElement>(':scope>.rk-panel');
+  const old=hostPanel&&alive(hostPanel)?hostPanel:document.querySelector<HTMLElement>('#main .planner-body>.rk-panel');
   // A change being typed (a dirty form, e.g. while the automatic rota check lands) keeps its panel as it is: the
   // panel redraws on the next refresh after it is saved, discarded or closed.
   const typing=!!panelGuard?.dirty()&&pinned?.workspace===data.workspace.id;
-  const keep=!pending&&(ready()&&dataNow===data||typing)&&pinned&&old&&panelOf.get(old)===pinned?old:null;
+  const same=!!pinned&&!!old&&panelOf.get(old)===pinned&&pinned.workspace===data.workspace.id;
+  const keep=!pending&&(ready()&&dataNow===data||typing)&&same?old:null;
   const focused=keep&&document.activeElement instanceof HTMLElement&&keep.contains(document.activeElement)?document.activeElement:null;
   ctxNow=ctx;dataNow=data;hooksNow=hooks;host=bodyWrap;main=mainCol;
   if(pinned?.ticked)applyTicked();
@@ -1086,10 +1126,10 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   const adopt=!keep&&pinned&&!ready()?awaitAdoption(RULE_MORE):()=>{};
   // This runs while the new page is built off screen: the moved rows are out of the document here, so every preview
   // from them ends (a moved row would also lose the pointer's hover, and no mouseleave would come). Moving the panel
-  // drops its focus: it comes back now (an Esc before the next frame closes the panel, not the selection behind it)
+  // drops its focus: it comes back on mount (an Esc before the next frame closes the panel, not the selection behind it)
   // and again on that frame, after the rest of the render; a focus preview comes back with that refocus.
-  if(keep){host.append(keep);endStalePreview();if(focused){const back=()=>{if(keep.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});};back();requestAnimationFrame(back);}}
-  else drawPanel();
+  if(keep){host.append(keep);endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
+  else drawPanel(false,same?old:null);
   // The map is read when it is first needed (a highlight to show, a pinned panel, or the first hover or focus on the
   // schedule), not on every open: opening a view does not wait for it.
   // Closures here share one scope with load(), whose callback waits on the network: naming mainCol in any of them would
