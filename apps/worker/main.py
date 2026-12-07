@@ -43,7 +43,8 @@ from apps.api.services.generation_resume import (clear_clash_candidate_evidence,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  generation_search_receipt, search_seconds)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
-from apps.api.services.job_slots import CHECK_KINDS, INTERACTIVE_KINDS, expired_lease, queued_job_admission
+from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expired_lease,
+                                         queued_job_admission)
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
 from packages.domain.validation import evaluate
@@ -2903,13 +2904,18 @@ def main():
     job_wake = wakes = threading.Event()
     short_lanes = []
     if not args.once and not args.push_only:
-        lane_wake, check_wake = threading.Event(), threading.Event()
-        wakes = SimpleNamespace(set=lambda: (job_wake.set(), lane_wake.set(), check_wake.set()))
+        # One check lane per check slot, so with three or more interactive slots checks such as two drafts' proofs
+        # run side by side while a long solve holds the main loop. The claim's admission still bounds all short lanes.
+        lane_wake = threading.Event()
+        check_wakes = [threading.Event() for _ in range(check_slot_limit(settings))]
+        lane_wakes = (job_wake, lane_wake, *check_wakes)
+        wakes = SimpleNamespace(set=lambda: [wake.set() for wake in lane_wakes])
         short_lanes = [
             threading.Thread(target=interactive_loop, args=(engine, settings, stopped, lane_wake),
                              name='interactive-lane', daemon=True),
-            threading.Thread(target=interactive_loop, args=(engine, settings, stopped, check_wake, CHECK_KINDS),
-                             name='check-lane', daemon=True),
+            *(threading.Thread(target=interactive_loop, args=(engine, settings, stopped, check_wake, CHECK_KINDS),
+                               name=f'check-lane-{index}', daemon=True)
+              for index, check_wake in enumerate(check_wakes, 1)),
         ]
     notification_thread = None
     if (not args.once and getattr(getattr(engine, 'dialect', None), 'name', None) == 'postgresql'):
@@ -2988,6 +2994,7 @@ def main():
         if notification_thread is not None:
             notification_thread.join(timeout=2)
         stopped.set()
+        wakes.set()  # idle lanes leave their poll wait now rather than one poll later
         if extraction.ident is not None:
             extraction.join(timeout=1)
         for lane_thread in short_lanes:
