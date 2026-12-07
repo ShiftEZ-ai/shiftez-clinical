@@ -6,11 +6,11 @@
  * Motion is transform and opacity only, through the Web Animations API (the app's reduced-motion CSS does not reach
  * it, so reduced motion is checked here: every change settles at once, nothing moves). A viewer's Still choice (account
  * menu, theme.ts) shows the run as the department's Off does: the grid holds still and the result lands at Done. */
-import {el,icon,button,iconButton,phoneQuery,duration,legend,paintMore} from './dom.js';
+import {el,icon,button,iconButton,badge,phoneQuery,duration,legend,paintMore} from './dom.js';
 import {markOpen,CELL_MORE} from './planner_week.js';
 import {motionStill} from './theme.js';
 import {diff,dutiesChanged,styleOf,fallback,frameBatcher,arcFrames,key,liveModel,runOf,type Op,type Style} from './autoschedule_motion.js';
-import {liveProgress,liveSolution,LIVE_STEPS,type AnimationSettings,type LiveProgress} from './generation_options.js';
+import {liveProgress,liveSolution,generationLiveness,LIVE_STEPS,type AnimationSettings,type GenerationLiveness,type GenerationWorker,type LiveProgress} from './generation_options.js';
 import type {Row,WorkspaceData} from './types.js';
 import {isClosed,staffingTally,staffingWords} from './planner_logic.js';
 import {applyWrote} from './api.js';
@@ -316,19 +316,40 @@ export function play(view:View,ops:Op[],settings:AnimationSettings,f:Batch,insta
   }
 }
 
-/* ---- the footer run strip: "3/5 Improving", a 120×4 time bar, "2:14 used" — one line, nothing else ---- */
+/* ---- the footer run strip: "3/5 Improving", a 120×4 time bar, "2:14 used" — one line, plus liveness when stalled/restarted ---- */
 function runStrip(){
   const step=el('span',{class:'asl-step'},''),box=el('span',{class:'asl-stepbox','aria-hidden':'true'},step);
   const said=el('span',{class:'sr-only',role:'status','aria-live':'polite','aria-atomic':'true'});
   const fill=el('i',{}),bar=el('span',{class:'asl-bar',role:'progressbar','aria-label':'Search time used','aria-valuemin':'0','aria-valuemax':'100','aria-valuenow':'0'},fill);
   const left=el('span',{class:'asl-left','aria-hidden':'true'},'');
-  const node=el('span',{class:'asl-strip',role:'group','aria-label':'Auto-schedule run'},box,said,bar,left);
-  let shown=0,pct=-1;
-  return {node,set(n:number,time:string,frac:number,how:'roll'|'retype',m:Motion){
-    if(n!==shown){shown=n;const text=`${n}/5 ${LIVE_STEPS[n-1]}`;said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}`;
+  const statusSlot=el('span',{class:'asl-liveness',hidden:true});
+  const node=el('span',{class:'asl-strip',role:'group','aria-label':'Auto-schedule run'},box,said,bar,left,statusSlot);
+  let shown=0,pct=-1,shownState='';
+  return {node,set(n:number,time:string,frac:number,how:'roll'|'retype',m:Motion,liveness?:GenerationLiveness){
+    const stalled=!!liveness?.nonresponding&&n<5;
+    const noteLabel=n<5&&liveness?.label?liveness.label:'';
+    const stateKey=`${stalled?'s':'n'}|${noteLabel}`;
+    if(n!==shown){shown=n;const text=`${n}/5 ${LIVE_STEPS[n-1]}`;
+      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${noteLabel?'. '+noteLabel:''}`;
       if(!step.textContent||m.reduced)step.textContent=text;else if(how==='retype')retype(step,text,m);else roll(step,text,m);
       bar.classList.toggle('done',n===5);}
-    if(left.textContent!==time){left.textContent=time;bar.setAttribute('aria-valuetext',time);}
+    else if(stateKey!==shownState&&noteLabel){
+      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}. ${noteLabel}`;
+    }
+    if(stateKey!==shownState){
+      shownState=stateKey;
+      node.classList.toggle('is-stalled',stalled);
+      bar.classList.toggle('stalled',stalled);
+      if(noteLabel){
+        statusSlot.hidden=false;
+        statusSlot.replaceChildren(badge(noteLabel,liveness!.tone,'asl-liveness-badge',stalled?{icon:'alert'}:{}));
+      }else{
+        statusSlot.hidden=true;
+        statusSlot.replaceChildren();
+      }
+    }
+    const valuetext=noteLabel?`${time}, ${noteLabel}`:time;
+    if(left.textContent!==time||bar.getAttribute('aria-valuetext')!==valuetext){left.textContent=time;bar.setAttribute('aria-valuetext',valuetext);}
     const p=Math.round(Math.min(1,Math.max(0,frac))*100);if(p!==pct){pct=p;fill.style.setProperty('--f',String(p/100));bar.setAttribute('aria-valuenow',String(p));}
   }};
 }
@@ -353,7 +374,7 @@ export type LiveHooks={data:WorkspaceData;settings:()=>AnimationSettings;day:(sh
   /** Draw the schedule again (the grid shows the draft as saved). */redraw:()=>void;
   /** The job's detail: its progress carries the latest complete solution (catching up after missed events). */read:(id:string)=>Promise<Row>};
 export type FinishCard={gain:number|null;review:()=>void;apply:(()=>Promise<unknown>)|null};
-type Run={id:string;hooks:LiveHooks;update:(job:Row)=>void;finish:(job:Row,card:FinishCard|null)=>void;dispose:()=>void;ended:()=>boolean;tick:()=>void};
+type Run={id:string;hooks:LiveHooks;update:(job:Row,worker?:GenerationWorker|null)=>void;finish:(job:Row,card:FinishCard|null)=>void;dispose:()=>void;ended:()=>boolean;tick:()=>void};
 let current:Run|null=null;
 
 /** Keep the live view across redraws and reopen it when a finished clash resumes. */
@@ -375,7 +396,7 @@ function start(id:string,first:LiveHooks):Run{
   const ctx:Ctx={shift:s=>shifts.get(s),day,duty:s=>{const x=shifts.get(s);return x?run.hooks.duty(x):{code:'?',hue:'slate',name:'',time:''};},name:p=>run.hooks.name(p),label:p=>run.hooks.label(p)};
   let shown=new Set(base);
   const model=liveModel(base,s=>!!shifts.get(s)&&!shifts.get(s)!.context&&!isClosed(shifts.get(s)!)),{target,queue}=model;
-  let held=false,catching=false,progress:LiveProgress|null=null,readAt=0,lastUpdate=performance.now(),done=false,view:View|null=null,pendingGrid:HTMLElement|null=null;
+  let held=false,catching=false,progress:LiveProgress|null=null,lastJob:Row|null=null,lastWorker:GenerationWorker|null|undefined=null,livenessCheckedAt=0,readAt=0,lastUpdate=performance.now(),done=false,view:View|null=null,pendingGrid:HTMLElement|null=null;
   const f=frameBatcher(),strip=runStrip();
   // After Done the strip lingers once (lingerDone), then the footer shows the screen's status again.
   let stripOver=false,stopLinger:(()=>void)|null=null;
@@ -423,10 +444,15 @@ function start(id:string,first:LiveHooks):Run{
     if(stripOver)return;
     if(status.firstElementChild!==strip.node)status.prepend(strip.node);};
   const paint=()=>{if(!progress)return;
-    const s=settings(),m=motion(),searched=Math.min(progress.limit||Infinity,progress.searched+(progress.searching&&!done?(performance.now()-readAt)/1000:0));
-    // Time used, not a guessed time left (A4), until a measured estimate exists.
+    if(!done&&lastJob&&lastWorker&&performance.now()-livenessCheckedAt>=1000){
+      livenessCheckedAt=performance.now();
+      progress={...progress,liveness:generationLiveness(lastJob,lastWorker)};
+    }
+    const s=settings(),m=motion(),stalled=progress.liveness.nonresponding&&!done;
+    const searched=Math.min(progress.limit||Infinity,progress.searched+(progress.searching&&!done&&!stalled?(performance.now()-readAt)/1000:0));
+    // Time used, not a guessed time left (A4), until a measured estimate exists. Freeze clock while stalled.
     const time=`${duration(searched)} used`;
-    strip.set(done?5:progress.step,time,done?1:progress.limit?searched/progress.limit:0,s.step_change,m);};
+    strip.set(done?5:progress.step,time,done?1:progress.limit?searched/progress.limit:0,s.step_change,m,progress.liveness);};
   const tick=()=>{
     if(performance.now()-lastUpdate>60_000&&!done){dispose();return;}  // the page that polled it is gone
     mountStrip();bind();paint();
@@ -447,8 +473,9 @@ function start(id:string,first:LiveHooks):Run{
   // A held Apply (the proposal retained or refused) wrote nothing: the run stays.
   const applied=(e:Event)=>{const d=(e as CustomEvent).detail;if(done&&d?.kind==='generation.apply'&&applyWrote(d.result))dispose();};
   window.addEventListener('rota-saved',applied);
-  function update(job:Row){
-    lastUpdate=performance.now();progress=liveProgress(job);readAt=performance.now();
+  function update(job:Row,worker?:GenerationWorker|null){
+    lastUpdate=performance.now();lastJob=job;if(worker!==undefined)lastWorker=worker;livenessCheckedAt=lastUpdate;
+    progress=liveProgress(job,lastWorker);readAt=lastUpdate;
     // Changes we did not see (opened mid-run, events dropped from the buffer, or too many to send): the grid holds
     // still until a snapshot catches up.
     model.observe(progress.events);
