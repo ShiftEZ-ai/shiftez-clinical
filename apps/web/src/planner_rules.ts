@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,note,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -362,8 +362,8 @@ export const addsToSelection=(e:MouseEvent|KeyboardEvent)=>e.ctrlKey||e.metaKey|
 /** A session added to (or taken from) the selection: a modifier-click on anything of it in a cell, or a tap in Select
  *  mode. A plain click still opens the session panel, where it is staffed. */
 const sessionTarget=(shift:Row):Target=>{const z=zone(),place=labelOf((ctxNow?.catalogues.locations||[]).find((x:Row)=>x.id===shift.location_id));
-  return {kind:'session',shift:shift.id,shifts:[shift.id],label:`${shift.type_snapshot.name} · ${dayTitle(shiftDay(shift.id))}`,
-    sub:[`${formatTime(shift.start,z)}–${formatTime(shift.end,z)}`,place].filter(Boolean).join(' · ')};};
+  return {kind:'session',shift:shift.id,shifts:[shift.id],label:`${shift.type_snapshot.name} · ${formatDutyDays(shift.start,shift.end,z)}`,
+    sub:[formatDutySpan(shift.start,shift.end,z,{weekday:true,omitSameDayDate:true}),place].filter(Boolean).join(' · ')};};
 export function selectSession(shift:Row){
   if(!dataNow)return;
   pin(sessionTarget(shift),undefined,'',true);

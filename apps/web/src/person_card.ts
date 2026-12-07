@@ -2,7 +2,7 @@
  *  every visible contact as a row (tap to copy, Call / Message where configured), and More with what this reader may see. Everything comes from
  *  GET /api/people/{id}/card (sections and contacts the server permits) and the contact-type rows; nothing about a
  *  type, label or visibility is decided here. */
-import {el,button,icon,iconButton,note,notify,formatDate,formatTime,toLocal,field,select,formDialog,routineReason,grants,legend,type Child,type Legend} from './dom.js';
+import {el,button,icon,iconButton,note,notify,formatDate,formatTime,formatDutySpan,toLocal,field,select,formDialog,routineReason,grants,legend,type Child,type Legend} from './dom.js';
 import {readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,sessionChanged,sessionKey} from './api.js';
 import {skeleton} from './loading.js';
@@ -58,7 +58,7 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   const names=(key:string)=>((person[key]||[]) as Row[]).map(r=>String(r.name));
   const sub=[...names('categorys'),...names('programmes')].join(' · ');
   if(sub)hooks.sub?.(sub);
-  const time=(d:PersonCardDuty)=>`${formatTime(d.start,zone)}–${formatTime(d.end,zone)}`;
+  const time=(d:PersonCardDuty)=>formatDutySpan(d.start,d.end,zone,{weekday:true,omitSameDayDate:true});
   const what=(d:PersonCardDuty)=>[d.duty_type,d.location&&d.location!==d.duty_type?d.location:'',d.status!=='published'?'draft':''].filter(Boolean).join(' · ');
   // The card's own key (the shared legend, as the session panel's): today's team boxes, as drawn (every mark has one).
   const key=legend('Key'),today=card.today.map(d=>el('div',{class:'pc-duty'},el('p',{class:'pc-when'},el('span',{class:'mono'},time(d)),' · '+what(d)),team(ctx,p,d,key)));

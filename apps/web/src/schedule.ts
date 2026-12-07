@@ -1,7 +1,7 @@
 /** The Schedule page's own parts: views over one continuous timeline (period by anchor day), the published layer merged
  *  with the editable draft, Year/Month day dots, the Day timeline and the overlap choice. Week, People, Coverage and List
  *  reuse the planner renderers unchanged. */
-import {grants,type Capability,announce,el,icon,legend,legendMark,markTag,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
+import {grants,type Capability,announce,el,icon,legend,legendMark,markTag,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
@@ -198,13 +198,17 @@ export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
 let stepped=false;
 export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:string)=>void,anchor:string|(()=>string),days=7,zone=''){
   const unit=UNIT[view],go=(a:string)=>{stepped=true;move(a);};
-  if(stepped){stepped=false;announce(view==='week'?`Week of ${formatDate(p.days[0],'UTC')}`:periodLabel(view,p),true);}
+  const label=periodLabel(view,p);
+  if(stepped){stepped=false;announce(view==='week'?`Week of ${formatDate(p.days[0],'UTC')}`:label,true);}
   // Each step moves from the latest day asked for, not the one this navigator was drawn for: two quick presses while
   // the next week loads move two weeks (S-26).
-  const nav=periodNav(periodLabel(view,p),unit,p,page=>go(stepAnchor(view,typeof anchor==='function'?anchor():anchor,page,days)));
-  // The department's time zone, said only when it is not the viewer's own (S-33: not repeated in the footer).
-  const own=Intl.DateTimeFormat().resolvedOptions().timeZone;
-  if(zone&&zone!==own)nav.querySelector('strong')?.setAttribute('title',`Times in ${zone}`);
+  const nav=periodNav(label,unit,p,page=>go(stepAnchor(view,typeof anchor==='function'?anchor():anchor,page,days)));
+  // The department's time zone, shown as visible text and in the navigator's accessible name only when it differs from
+  // the viewer's own (never tooltip-only; S-33: not repeated in the footer).
+  const tz=timeZoneLabel(zone);
+  nav.setAttribute('role','group');
+  nav.setAttribute('aria-label',tz?`${label} · ${tz}`:label);
+  if(tz)nav.append(el('span',{class:'wk-tz'},tz));
   const back=button('Today',()=>go(today),'secondary small',{'aria-label':'Go to today'});
   back.disabled=p.days.includes(today);
   nav.children[0]?.after(back);
