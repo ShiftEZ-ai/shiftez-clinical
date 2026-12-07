@@ -973,18 +973,31 @@ def create_app(settings: Settings | None = None, engine=None):
             zone = db.get(m.Organisation, actor.organisation_id).timezone
             return {"instants": [resolve(local, zone) for local in value.locals], "timezone": zone}
 
+    def authorize_live_scope(db, actor, workspace_id, job_ids):
+        if workspace_id:
+            require_role(actor, 'coordinator')
+            scoped(db, m.Workspace, workspace_id, actor)
+        if not job_ids:
+            return
+        from .services.generation_sequence import KIND as SEQUENCE_KIND, require_read_access as require_sequence_read_access
+        watched = db.execute(select(m.Job.id, m.Job.kind).join(m.Workspace, m.Workspace.id == m.Job.workspace_id)
+            .where(m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids))).all()
+        require({row.id for row in watched} == set(job_ids), 'NOT_FOUND', 'Job not found', 404)
+        for row in watched:
+            if row.kind == SEQUENCE_KIND:
+                try:
+                    require_sequence_read_access(db, actor, row.id)
+                except Problem as exc:
+                    if exc.status != 404:
+                        raise
+                    raise Problem(404, 'NOT_FOUND', 'Job not found') from exc
+            else:
+                require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
+
     def pulse_state(request, workspace_id=None, changes=None, job_ids=()):
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            if workspace_id:
-                require_role(actor, 'coordinator')
-                scoped(db, m.Workspace, workspace_id, actor)
-            if job_ids:
-                watched = db.execute(select(m.Job.id, m.Job.kind).join(m.Workspace, m.Workspace.id == m.Job.workspace_id)
-                    .where(m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids))).all()
-                require({row.id for row in watched} == set(job_ids), 'NOT_FOUND', 'Job not found', 404)
-                for row in watched:
-                    require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
+            authorize_live_scope(db, actor, workspace_id, job_ids)
             org = db.get(m.Organisation, actor.organisation_id)
             # Changes when a new frontend is deployed, so open tabs can offer a reload.
             build = available_bundle_version(WEB)
@@ -1029,15 +1042,7 @@ def create_app(settings: Settings | None = None, engine=None):
         def authorize_stream():
             with transaction(engine) as db:
                 actor = actor_for(request, db)
-                if workspace_id:
-                    require_role(actor, 'coordinator')
-                    scoped(db, m.Workspace, workspace_id, actor)
-                if job_ids:
-                    watched = db.execute(select(m.Job.id, m.Job.kind).join(m.Workspace, m.Workspace.id == m.Job.workspace_id)
-                        .where(m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids))).all()
-                    require({row.id for row in watched} == set(job_ids), 'NOT_FOUND', 'Job not found', 404)
-                    for row in watched:
-                        require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
+                authorize_live_scope(db, actor, workspace_id, job_ids)
                 return {'department_id': actor.department_id, 'roles': sorted(actor.roles)}
         actor_state = await run_in_threadpool(authorize_stream)
         NL = chr(10)
@@ -3852,7 +3857,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             from .services.job_reads import (complete_validation_delta, current_source_digest,
-                                              generation_currency, result_stale, status_metadata)
+                                              generation_currency, metadata, result_stale, status_metadata)
+            from .serialization import effective_input_fingerprint
             status_options = (defer(m.Job.input_snapshot), defer(m.Job.result), defer(m.Job.read_metadata))
             from .services.jobs import superseded_flag
             found = db.execute(select(m.Job, superseded_flag(db, m.Job)).where(m.Job.id == job_id)
@@ -3863,7 +3869,13 @@ def create_app(settings: Settings | None = None, engine=None):
             require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
-            projection = status_metadata(db, job.id)
+            if job.kind == 'fill_options':
+                # Candidate read metadata is already small, and contains no generated rota evidence.
+                projection = metadata(job, load_legacy=False)
+                input_fingerprint = effective_input_fingerprint(job, projection=projection)
+            else:
+                projection = status_metadata(db, job.id)
+                input_fingerprint = projection.get('input_fingerprint')
             snapshot = projection['input_snapshot']
             include_events = events and job.kind == 'generation' and job.status == 'running'
             if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
@@ -3872,7 +3884,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     m.Job.id == job.id)) or []}
             value = job_record(job, include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
-                               input_fingerprint=projection.get('input_fingerprint'), include_error_detail=True)
+                               input_fingerprint=input_fingerprint, include_error_detail=True)
             if job.kind == 'generation':
                 from .services.jobs import application_recheckable, superseded_flag
                 deferred = (job.status in {'queued', 'running'}

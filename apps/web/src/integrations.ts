@@ -58,7 +58,7 @@ export async function integrationsPage(target:HTMLElement,zone:string,setLeave:(
       const replace=button('Replace token…',()=>{replacing=true;draw();panel.querySelector<HTMLInputElement>('input[name=github-token]')?.focus();},'secondary',{disabled:!s.key_configured,why:'No token saved yet.'});
       const disconnect=armed(button('Disconnect',one(async()=>{
         try{const r=await ownErrors(()=>command<GithubIntegrationStatus>('integration.github.disconnect',{revision:s.revision}));apply(r);
-          notify(`GitHub disconnected. ${brand().short_name} no longer holds the token; delete it on GitHub too if it is not used elsewhere.`,'success',{label:'Open GitHub tokens',run:()=>window.open(TOKENS,'_blank','noopener')});}
+          notify(`GitHub disconnected. ${brand().app_name} no longer holds the token; delete it on GitHub too if it is not used elsewhere.`,'success',{label:'Open GitHub tokens',run:()=>window.open(TOKENS,'_blank','noopener')});}
         catch(e){if(!stale.refused(e))throw e;}}),'ghost'),'Disconnect?');
       actions.append(test,replace,disconnect);
     }
@@ -80,7 +80,7 @@ export async function integrationsPage(target:HTMLElement,zone:string,setLeave:(
       el('ol',{'aria-labelledby':'integration-token-steps'},
         el('li',{},el('a',{href:NEW_TOKEN,target:'_blank',rel:'noopener noreferrer'},'Generate a fine-grained token'),' on GitHub for the repository’s owner, with access to ',el('strong',{},'only this repository'),'.'),
         el('li',{},'Permissions › Repositories: ',el('strong',{},'Issues'),' — ',el('strong',{},'Read and write'),'; everything else No access.'),
-        el('li',{},`Choose an expiry (at most a year); ${brand().short_name} warns two weeks before.`),
+        el('li',{},`Choose an expiry (at most a year); ${brand().app_name} warns two weeks before.`),
         el('li',{},'Paste it here. An organisation owner may need to approve it on GitHub.')));
     const form=el('form',{class:'form-grid integration-form','aria-label':app?'Replace GitHub token':'Connect GitHub'},repo.wrap,token.wrap,el('div',{class:'span-2'},help));
     const cancel=replacing?button('Cancel',()=>{replacing=false;draw();},'ghost'):null;

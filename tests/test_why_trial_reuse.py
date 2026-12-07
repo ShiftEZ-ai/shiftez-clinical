@@ -44,7 +44,8 @@ def test_department_why_reuses_exact_trials(pg, monkeypatch, record_property):
     def uncached(*args, **kwargs):
         kwargs.pop('trial_cache', None)
         source, *rest = args
-        source = {key: value for key, value in source.items() if key != '_participation_cache'}
+        source = {key: value for key, value in source.items()
+                  if key not in {'_participation_cache', '_assignment_presence_cache'}}
         return original(source, *rest, **kwargs)
     with monkeypatch.context() as reference:
         reference.setattr(staffing, '_WHY_RESULT_CACHE', {})

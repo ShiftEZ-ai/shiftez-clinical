@@ -43,6 +43,9 @@ def selected_tier(data, policy, shift, a, b):
     """
     from .validation import (person_rows, qualified, restriction_blocks, rotation_blocks, valid_dates,
                              effective_type_definition, is_trainee, participation_for)
+    # Assignment trials may narrow the checked duties and person rows. Tier selection still
+    # uses the entire structural population and all opportunities in the configured period.
+    data = data.get('_staffing_selection_source', data)
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     order = rule.get('selection_order') or []
     scope_data = safety_scope_inputs(data, rule)
