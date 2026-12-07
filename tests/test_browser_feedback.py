@@ -490,3 +490,31 @@ def test_department_scale_capture_cpu_budget(department_scale_capture):
     scale = 3 if os.getenv('CI') else 1
     assert took < 1500 * scale, f'capture took {took} ms ({copied} of {total} elements copied)'
     assert key_ms < 150 * scale, f'the shortcut held the key press for {key_ms:.0f} ms'
+
+
+def test_feedback_distinguishes_empty_from_filtered_empty_with_clear_filters(browser, live_server, h):
+    """With zero reports total, Feedback shows its plain empty state rather than 'No matching reports'; when filters
+    hide existing reports, 'No matching reports' offers Clear filters in place to show them all."""
+    context, page = sign_in(browser, live_server, developer(h), viewport=DESKTOP)
+    try:
+        page.goto(live_server + '/#system/feedback')
+        expect(page.locator('#main[data-loaded-tab=feedback]')).to_be_visible()
+        state = page.locator('#main .empty-state')
+        expect(state.get_by_role('heading', name='No feedback yet', exact=True)).to_be_visible()
+        expect(state).not_to_contain_text('No matching reports')
+        expect(state.get_by_role('button', name='Clear filters')).to_have_count(0)
+
+        # Add one report and mark it Fixed so the default Open view hides it.
+        report_id = send_as(h, 'staff', 'Synthetic fixed feedback report')
+        row = h.get('operator', f'/api/feedback/{report_id}')
+        h.command('operator', 'feedback.update', {'id': report_id, 'revision': row['revision'], 'status': 'fixed'})
+
+        page.reload()
+        expect(page.locator('#main[data-loaded-tab=feedback]')).to_be_visible()
+        expect(state.get_by_role('heading', name='No matching reports', exact=True)).to_be_visible()
+        clear = state.get_by_role('button', name='Clear filters', exact=True)
+        expect(clear).to_be_visible()
+        clear.click()
+        expect(page.locator('#main .dt [data-row]').filter(has_text='Synthetic fixed feedback report')).to_be_visible()
+    finally:
+        context.close()
