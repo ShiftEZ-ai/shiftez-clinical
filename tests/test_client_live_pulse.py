@@ -204,3 +204,56 @@ return {
         'nextC': ['c'],
         'stateAfterFailD': {'seen': 0, 'toasted': 0},
     }, got
+
+
+def test_has_list_change_marks_non_own_list_scopes_and_unspecified_moves(client_modules):
+    script = (
+        f"const m=await import({json.dumps((client_modules/'edit_delta.js').as_uri())});"
+        "const listScopes=['catalogue','people','rules','access'];"
+        "const own=c=>c.command==='mine';"
+        "console.log(JSON.stringify({"
+        "  offPageCatalogue:m.hasListChange([{scope:'catalogue',id:null}],own,listScopes,true),"
+        "  offPagePeople:m.hasListChange([{scope:'people',id:'p1'}],own,listScopes,true),"
+        "  workspaceOnly:m.hasListChange([{scope:'workspace',id:'w1'}],own,listScopes,true),"
+        "  ownRuleWrite:m.hasListChange([{scope:'rules',id:null,command:'mine'}],own,listScopes,false),"
+        "  mixedOwnAndOther:m.hasListChange([{scope:'rules',id:null,command:'mine'},{scope:'catalogue',id:null}],own,listScopes,true),"
+        "  nullMoved:m.hasListChange(null,own,listScopes,true),"
+        "  nullUnmoved:m.hasListChange(null,own,listScopes,false),"
+        "}));"
+    )
+    out = subprocess.run(['node', '--input-type=module', '-e', script],
+                         capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(out.stdout) == {
+        'offPageCatalogue': True,
+        'offPagePeople': True,
+        'workspaceOnly': False,
+        'ownRuleWrite': False,
+        'mixedOwnAndOther': True,
+        'nullMoved': True,
+        'nullUnmoved': False,
+    }
+
+
+def test_missing_catalogue_refs_finds_unseen_shift_ids_and_respects_checked_bound(client_modules):
+    script = (
+        f"const m=await import({json.dumps((client_modules/'edit_delta.js').as_uri())});"
+        "const catalogues={services:[{id:'s1'}],locations:[{id:'l1'}],assignment_types:[{id:'t1'}],people:[{id:'p1'}]};"
+        "const knownShift={service_ids:['s1'],location_id:'l1',assignment_type_id:'t1',participants:[{person_id:'p1',supervisor_person_id:null}]};"
+        "const staleShift={service_ids:['s1','s2','s2'],location_id:'l2',assignment_type_id:'t2',"
+        "  participants:[{person_id:'p2',supervisor_person_id:'p3'},{person_id:'p1',supervisor_person_id:null}]};"
+        "const checked=new Set(['services:s2','people:p3']);"
+        "console.log(JSON.stringify({"
+        "  empty:m.missingCatalogueRefs([],catalogues),"
+        "  allPresent:m.missingCatalogueRefs([knownShift],catalogues),"
+        "  stale:m.missingCatalogueRefs([staleShift],catalogues).sort(),"
+        "  bounded:m.missingCatalogueRefs([staleShift],catalogues,checked).sort(),"
+        "}));"
+    )
+    out = subprocess.run(['node', '--input-type=module', '-e', script],
+                         capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(out.stdout) == {
+        'empty': [],
+        'allPresent': [],
+        'stale': ['assignment_types:t2', 'locations:l2', 'people:p2', 'people:p3', 'services:s2'],
+        'bounded': ['assignment_types:t2', 'locations:l2', 'people:p2'],
+    }

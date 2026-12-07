@@ -72,7 +72,7 @@ import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession} from './types.js';
 import {fillOptions} from './candidates.js';
-import {applyEditDelta,applyDecision,applyCheckDelta,keepNewerDraft,withoutOwnCheck,remoteEdit} from './edit_delta.js';
+import {applyEditDelta,applyDecision,applyCheckDelta,keepNewerDraft,withoutOwnCheck,remoteEdit,hasListChange,missingCatalogueRefs} from './edit_delta.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
@@ -762,7 +762,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   auditFilter='';auditSearch='';auditFrom='';auditTo='';auditPerson='';auditOptions=undefined;auditViewId='';auditPreset='';auditConditions=null;auditOffset=0;
   plannerViewId='';plannerPreset='';
   retiredRules=null;retiredVisit++;ruleDetailView.clear();
-  renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;workspaceId='';publicationId='';searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;publishedLive=null;selected.clear();clearSessionState();
+  renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();workspaceId='';publicationId='';searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;publishedLive=null;selected.clear();clearSessionState();
   document.querySelectorAll('dialog,body>.asl-result').forEach(d=>d.remove());
   document.querySelectorAll('body>[aria-live]').forEach(n=>n.replaceChildren());}
 /** Signed out mid-work (maintenance): `resume` is the account that was signed in. The page stays as it is, hidden under a
@@ -1854,7 +1854,10 @@ function refresh(quiet=false,scopes?:Set<LiveScope>,changes?:LiveChange[],retry=
 const retryRefresh=()=>refresh(false,undefined,undefined,true);
 /** The lists the app keeps in memory (/api/catalogues). After the first load only the lists that changed since are
  *  sent (`known`: the versions held), so a save reloads what it changed, whatever its side effects. */
-let catalogueReads=0,catalogueApplied=0,hydrating:Promise<void>|null=null;
+let catalogueReads=0,catalogueApplied=0,catalogueDirty=0,catalogueClean=0,hydrating:Promise<void>|null=null;
+/** Shift catalogue references confirmed absent or inaccessible after a conditional reload, so deleted/restricted IDs
+ *  never trigger repeated /api/catalogues reads. Cleared on session reset, role change, or when lists update. */
+const missingCatalogueIds=new Set<string>();
 const LIST_ROLES=[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD];
 const leaveTypesRead=(account:Me|null=me):Promise<{leave_types:Row[]}>=>(account&&(account.staff_swap_access||account.roles.some(r=>!hasAccess([r],CAPABILITY.STAFF))))
   ?background<{leave_types:Row[]}>('/api/leave-types'):Promise.resolve({leave_types:[]});
@@ -1866,18 +1869,20 @@ async function loadCatalogues(full=false,leave=leaveTypesRead()){
  *  boot reads only the lean set (`boot=true`); `_versions` names exactly the lists held, so an absent one is not loaded,
  *  never empty. */
 const hydrated=()=>'policies' in ((catalogues._versions||{}) as object);
+const cataloguesCurrent=()=>hydrated()&&catalogueClean>=catalogueDirty;
 const needsDeferredCatalogues=()=>!['home','inbox','feedback'].includes(view)||routeParts.includes('related');
 /** The one loader for the deferred lists: anything that reads them awaits this first. One read at a time (callers share
  *  it); the existing catalogue read with `known` sends just what is missing or changed. Staff hold no lists. */
 function ensureCatalogues():Promise<void>{
-  if(!me||!permits(...LIST_ROLES)||hydrated())return Promise.resolve();
-  // A read overtaken by a newer one (a refresh, still lean) is dropped by loadLists: read again.
-  return hydrating||=loadLists(true).finally(()=>{hydrating=null;}).then(applied=>applied?undefined:ensureCatalogues());
+  if(!me||!permits(...LIST_ROLES)||cataloguesCurrent())return Promise.resolve();
+  // A read overtaken by a newer one (a refresh, still lean) is dropped by loadLists, or a newer pulse dirtied the
+  // lists while it was in flight: read again until current.
+  return hydrating||=loadLists(true).finally(()=>{hydrating=null;}).then(applied=>applied&&catalogueClean>=catalogueDirty?undefined:ensureCatalogues());
 }
 async function loadLists(full=false){
   // Every start, a staff one too, overtakes the reads begun before it; one begun for another account never applies.
-  const mine=++catalogueReads,session=sessionKey();
-  if(!permits(...LIST_ROLES)){catalogueApplied=mine;catalogues={people:[]};return true;}
+  const mine=++catalogueReads,session=sessionKey(),dirtyAtStart=catalogueDirty;
+  if(!permits(...LIST_ROLES)){catalogueApplied=mine;catalogueClean=Math.max(catalogueClean,dirtyAtStart);catalogues={people:[]};return true;}
   const held=catalogues._versions as unknown as Record<string,string>|undefined;
   // Until the deferred lists are held, a refresh stays lean too (only what changed in the lean set).
   const lean=!full&&!hydrated()?'boot=true':'';
@@ -1894,6 +1899,8 @@ async function loadLists(full=false){
   // Replies apply in the order the reads started: one that started earlier and lands later (a refresh overtaken by a
   // sign-in or role change) is dropped, never merged over fresher lists.
   if(mine<catalogueApplied||session!==sessionKey())return false;catalogueApplied=mine;
+  catalogueClean=Math.max(catalogueClean,dirtyAtStart);
+  if(Object.keys(reply).some(k=>k!=='_versions'))missingCatalogueIds.clear();
   catalogues=held&&catalogues._versions?{...catalogues,...reply}:reply;
   retiredRules=null;effectiveSources={};retiredVisit++;
   setTypeColours(catalogues.assignment_types||[]);setRankColours(catalogues.categories||[]);
@@ -3258,6 +3265,19 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // SX-04 (D38): the published grid counts the change list as staged (an absence's open place shows at once).
   const liveCheck=!draftData&&!staffBrowsing&&publishedLive?.key===liveKey(layer)?publishedLive:null;
   const shown=layered(draftData||null,layer,layerMode,period,zoneNow,liveCheck?stagedCoverage(liveCheck.evaluation as unknown as {coverage:Row[]}) as unknown as Evaluation:null);
+  // Bounded self-heal when SPA navigation races a server/client SSE pulse and renders a newly created clinic, place,
+  // duty type, or person before catalogues refresh. Only permitted catalogue readers refresh, and IDs still absent
+  // afterwards are remembered for the session so deleted/inaccessible records never loop.
+  if(me&&permits(...LIST_ROLES)&&missingCatalogueRefs(shown.shifts,sctx().catalogues,missingCatalogueIds).length){
+    let applied=false;
+    try{applied=await loadLists(true);}
+    catch(e){if(sessionChanged(e))throw e;}
+    if(mySerial!==renderSerial)return;
+    if(applied&&hydrated())for(const key of missingCatalogueRefs(shown.shifts,sctx().catalogues,missingCatalogueIds)){
+      if(missingCatalogueIds.size>=1000)missingCatalogueIds.clear();
+      missingCatalogueIds.add(key);
+    }
+  }
   const publishedChecks=source?may('publications.read_team'):team;
   if(!draftData&&!publishedChecks)shown.participantsFiltered=true;
   // Live coverage of the published days (open places from leave recorded since): planners, and staff for their own duties.
@@ -5856,7 +5876,7 @@ let keptAccess:Row|null=null,accessRead:Promise<Row>|null=null;
 // account never sees the last one's Access, leave, checks or counts.
 onSessionReset(()=>{keptAccess=null;accessRead=null;configNavScroll=null;baselineDriftCache.clear();rankCodeClashes=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();
   manualCheckRota='';rotaWorkers.clear();rotaWorkerReads.clear();for(const t of rotaWorkerTimers.values())window.clearTimeout(t);rotaWorkerTimers.clear();
-  pillCounts.clear();leaveRead=null;draftChoice=null;draftMaps.clear();});
+  pillCounts.clear();leaveRead=null;draftChoice=null;draftMaps.clear();catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();});
 async function settingsSaved(result:Row,access?:Row|null){
   if(result.organisation)me!.organisation=result.organisation;if(result.department)me!.department=result.department;
   applyDisplay();leaveCheck=null;keptAccess=access||null;await renderPage();}
@@ -10301,11 +10321,12 @@ function auditWords(action:string,n=1,e?:Row){
     return {noun,head,verb,what,chip,colour};
   }
   if(head==='account'&&n===1&&title&&/\bfor$/.test(verb))return {noun,head,verb,what:`“${title}”`,chip,colour};
-  const what=(said?(said[0]===said[1]?said[0]:n>1?`${n} ${said[1]}`:`${/^[aeiou]/i.test(said[0])?'an':'a'} ${said[0]}`):'a record')+(title?` “${title}”`:'');
+  const what=title&&cat?.noun==='rule'?title:
+    (said?(said[0]===said[1]?said[0]:n>1?`${n} ${said[1]}`:`${/^[aeiou]/i.test(said[0])?'an':'a'} ${said[0]}`):'a record')+(title?` “${title}”`:'');
   return {noun,head,verb,what,chip,colour};
 }
 const AUDIT_GROUPS:[string,string,string[]][]=[['','All',[]],['rotas','Rotas & sessions',['workspace','shift','publication','scheduling','job','generation','series']],['config','Configuration',['catalogue','department','membership','eligibility','grant','closure','tag']],
-  ['rules','Rules',['policy','exception']],['people','Requests & swaps',['availability','availability_pattern','request','swap']],['access','Access',['role','identity','self_approval']],['self','Self-approved',[]]];
+  ['rules','Rules',['policy','rule','exception']],['people','Requests & swaps',['availability','availability_pattern','request','swap']],['access','Access',['role','identity','self_approval']],['self','Self-approved',[]]];
 /** Read-only and sign-in audit actions derived from the contract catalogue, filtered out by the Changes only preset. */
 const AUDIT_NON_MUTATION_VERBS=new Set(['signed in on','signed out on','first signed in to','read','read all','previewed','tested']);
 const AUDIT_NON_MUTATION_ACTIONS=Object.entries(AUDIT_ACTION_CATALOGUE as Record<string,{verb:string}>)
@@ -10332,7 +10353,7 @@ function auditFeed(events:Row[]):DocumentFragment{
   const runs:{e:Row;n:number;last:Row}[]=[];
   for(const e of events){
     const r=runs.at(-1);
-    if(r&&r.e.action===e.action&&r.e.actor_id===e.actor_id&&r.e.reason===e.reason&&
+    if(r&&!(e.target_label&&(e.kind==='policy'||e.kind==='rule'))&&r.e.action===e.action&&r.e.actor_id===e.actor_id&&r.e.reason===e.reason&&
       (e.action!=='role.grant'||r.e.detail?.source===e.detail?.source)&&
       !e.detail?.leave_allowance_changes&&!r.e.detail?.leave_allowance_changes&&
       r.e.detail?.catalogue===e.detail?.catalogue&&(r.e.target_label||'')===(e.target_label||'')&&
@@ -10370,7 +10391,7 @@ function auditFeed(events:Row[]):DocumentFragment{
     const allowances=(e.detail?.leave_allowance_changes||[]) as {leave_type_name:string|null;effective_year_start:string|null;before_days:number|null;after_days:number|null}[];
     const days=(value:number|null)=>value===null?'No allowance':plural(value,'calendar day');
     out.append(el('div',{class:'audit-row'},el('span',{class:'audit-time mono'},time),el('span',{class:`role-chip duty-${colour}`,title:chip},el('span',{class:'chip-text'},chip)),
-      el('div',{class:'audit-text'},el('span',{},el('strong',{},who),` ${verb}${what?` ${what}`:''}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
+      el('div',{class:'audit-text'},el('span',{},el('strong',{},who),` ${verb}${what?` ${what===e.target_label?isolate(what):what}`:''}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
         allowances.map(line=>el('span',{},`${line.leave_type_name||'Leave'}${line.effective_year_start?' from '+formatDate(line.effective_year_start):''} · ${days(line.before_days)} → ${days(line.after_days)}`))),copyRef));
   }
   rovingList(refs);
@@ -10613,6 +10634,8 @@ function listen(){
     streamResumed=false;
     // The rule catalogue changed (its projection may be ready): a read waiting on it (api.ts projectionReady) reads again.
     if(pulse.changes===null||(pulse.changes as LiveChange[]).some(c=>c.scope==='catalogue'))window.dispatchEvent(new Event('catalogue-changed'));
+    // Mark held catalogues stale at once (before the 300 ms burst debounce) so in-app navigation refreshes them.
+    if(seenActivity!==null&&!savingNow()&&hasListChange(pulse.changes as LiveChange[]|null,ownChange,LIST_SCOPES,pulse.activity>seenActivity))catalogueDirty++;
     if(pulse.changes?.length)queuePulse(pulse);else void onPulse(pulse);});
   source.addEventListener('ping',()=>{if(stream===source){streamSeen=Date.now();streamFailures=0;}});
   // The server's `error` (a failure it recovers from) or a connection the browser gave up on never signs out: only
@@ -10750,6 +10773,9 @@ async function onPulse(given?:Row){
     // whatever the new roles no longer permit), then rebuilds and says why.
     const rolesChanged=Array.isArray(pulse.roles)&&JSON.stringify([...me.roles].sort())!==JSON.stringify([...pulse.roles].sort());
     const stale=!!changes?.length||key!==loadedKey||moved||!connected||redrawOwed||opsWatch;
+    // Any non-own list change (including off-page or deferred pulses) dirties held catalogues so ensureCatalogues()
+    // refreshes them on the next navigation instead of returning immediately on hydrated().
+    if(stale&&!rolesChanged&&!checkOnly&&hasListChange(changes,own,LIST_SCOPES,moved))catalogueDirty++;
     // Revision-keyed caches (schedule windows, academic time) see the new revisions without reading the account.
     const adopt=()=>{me!.organisation.input_revision=pulse.input_revision;me!.organisation.availability_revision=pulse.availability_revision;};
     // Nothing on this page changed: no read at all, only the counts in the navigation those changes can move. An update
@@ -10765,7 +10791,7 @@ async function onPulse(given?:Row){
     // and showDialog opens it again a task later, so a restart in that instant would drop it unsaid. Every app dialog
     // is removed when it closes (showDialog, palette, the sign-in shade on resuming), so none holds it for ever.
     if(rolesChanged&&(readerBusy()||document.querySelector('dialog')))hold(pulse);
-    else if(rolesChanged){deferredPulse=null;catalogues={people:[]};const was=me;await boot();if(me&&me!==was)notify('Your access changed.','info');}
+    else if(rolesChanged){deferredPulse=null;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();const was=me;await boot();if(me&&me!==was)notify('Your access changed.','info');}
     // Swaps and review routes redraw only when something moved (the activity counter covers swaps): an unconditional
     // redraw every 10 s took keyboard focus away. Operations follows the worker only while it has work (opsBusy);
     // imports run inside their command, so Imports redraws on a change like every other page.

@@ -151,6 +151,8 @@ def audit_summary(action, count=1, subject=None):
         words = action.replace('.', ' ').replace('_', ' ')
     elif action == 'command.refused':
         words = entry['verb'] if count == 1 else f"was refused {count} changes"
+    elif subject and entry['noun'] == 'rule':
+        return f"{entry['verb']} {subject}"
     elif count > 1:
         words = f"{entry['verb']} {count} {entry['plural']}"
     else:

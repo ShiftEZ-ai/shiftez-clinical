@@ -5,6 +5,8 @@ import json
 import re
 import subprocess
 
+from .test_client_bidi import DOM_GLOBALS
+
 
 def cut(source, pattern):
     found = re.findall(pattern, source, re.S)
@@ -16,6 +18,33 @@ def node(script):
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stdout + out.stderr
     return json.loads(out.stdout)
+
+
+def test_audit_feed_renders_rule_names_and_versions(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    words = cut(source, r'\n(const AUDIT_NOUN = .*?\nfunction auditWords\(.*?\n\})\n')
+    feed = cut(source, r'\n(function auditFeed\(.*?\n\})\n')
+    setup = f"""
+const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
+const {{el,isolate}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+document.createDocumentFragment=()=>new N('fragment');
+const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
+const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+"""
+    shown = node(DOM_GLOBALS + setup + words + feed + r"""
+const event={kind:'policy',action:'policy.activate',target_label:'Workload limit v3',actor_id:'a',
+  actor_display_name:'Approver',created_at:'2028-01-03T10:10:00Z',detail:{}};
+const history=auditFeed([event,event,{...event,kind:'rule',action:'rule.propose',actor_display_name:'Administrator'},
+  {...event,target_label:null}]);
+const changes=history.children.filter(child=>child.className==='audit-row').map(row=>row.children[2]);
+console.log(JSON.stringify(changes.map(change=>[change.textContent,change.querySelectorAll('bdi').map(n=>n.textContent)])));
+""")
+    assert shown == [
+        ['Approver activated Workload limit v3', ['Workload limit v3']],
+        ['Approver activated Workload limit v3', ['Workload limit v3']],
+        ['Administrator proposed Workload limit v3', ['Workload limit v3']],
+        ['Approver activated a rule', []],
+    ]
 
 
 def test_succeeded_sequence_step_has_no_standalone_review_controls(client_modules):
@@ -113,10 +142,11 @@ def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redr
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
     on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
-    got = node(f"const {{withoutOwnCheck}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
-  deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,plannerMemo=null;
+  deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
 const ownChange=()=>false;  // someone else's change
 const view='people',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
   autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
@@ -155,10 +185,11 @@ def test_your_own_writes_live_changes_redraw_nothing_in_any_order_or_merge(clien
     tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
     api = (client_modules / 'api.js').read_text(encoding='utf-8')
     own = cut(api, r'\n(const ownKeys = new Set\(\);)\n') + cut(api, r'\n(export const ownChange = .*?;)\n').replace('export ', '')
-    got = node(f"const {{withoutOwnCheck}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
-  deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+  deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
 const view='rules',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
   autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
   checkSettled=new Map(),BADGE_SOURCES={},paths={rules:{live:['rules']},home:{live:[]},schedule:{live:['workspace']}};
@@ -191,6 +222,55 @@ console.log(JSON.stringify({own,mixed,failed:{failedHeld,during,refreshes,left:d
     assert got['own'] == {'ackHeld': True, 'refreshes': [], 'left': None}, got
     assert got['mixed'] == [['rules']], got
     assert got['failed'] == {'failedHeld': True, 'during': 0, 'refreshes': [['rules']], 'left': None}, got
+
+
+def test_off_page_list_pulse_dirties_catalogues_for_next_ensure_catalogues(client_modules):
+    """Issue 3078: a catalogue/people pulse arriving on a view that does not subscribe to those scopes (Requests) reads
+    nothing immediately, consumes seenActivity, and marks held catalogues dirty so the next ensureCatalogues() reloads."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    hydrated_fn = cut(source, r'\n(const hydrated = .*?;)\n')
+    current_fn = cut(source, r'\n(const cataloguesCurrent = .*?;)\n')
+    ensure_fn = cut(source, r'\n(function ensureCatalogues\(\) \{.*?\n\})\n')
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+  deferredPulse=null,seenActivity=5,catalogues={_versions:{policies:'v1'}},catalogueDirty=0,catalogueClean=0,hydrating=null,
+  inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],LIST_ROLES=['coordinator'],missingCatalogueIds=new Set();
+const permits=()=>true,ownChange=()=>false;
+const view='requests',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
+  autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
+  checkSettled=new Map(),BADGE_SOURCES={},paths={requests:{live:['requests','swaps','availability','rules']},home:{live:[]},schedule:{live:['workspace','catalogue','people']}};
+const savingNow=()=>false,editingNow=()=>false;
+const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:()=>[]};
+const refreshes=[],listLoads=[];
+const refresh=async(_,scopes)=>{refreshes.push(scopes?[...scopes]:null);};
+const loadLists=async full=>{const d=catalogueDirty;listLoads.push(full);catalogueClean=Math.max(catalogueClean,d);return true;};
+const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
+const noticeNewVersion=nothing,inboxPulse=nothing,heldAlready=()=>false,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=(ok,e)=>{if(!ok&&e)throw e;},flushPulse=nothing,redraw=nothing,
+  renderPage=nothing,listen=nothing,applyDriftInputs=nothing;
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + merge + defer + busy + hydrated_fn + current_fn + ensure_fn + on_pulse + r"""
+await ensureCatalogues();
+const beforePulse=listLoads.length;
+await onPulse({activity:6,input_revision:2,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null},{scope:'people',id:null}]});
+const onRequests={refreshes:refreshes.slice(),loads:listLoads.length,seenActivity,dirty:catalogueDirty>catalogueClean};
+await ensureCatalogues();
+const afterFirstNav={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+await ensureCatalogues();
+const afterSecondNav={loads:listLoads.length};
+console.log(JSON.stringify({beforePulse,onRequests,afterFirstNav,afterSecondNav}));""")
+    assert got == {
+        'beforePulse': 0,
+        'onRequests': {'refreshes': [], 'loads': 0, 'seenActivity': 6, 'dirty': True},
+        'afterFirstNav': {'loads': 1, 'dirty': False},
+        'afterSecondNav': {'loads': 1},
+    }, got
 
 
 def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_modules):
