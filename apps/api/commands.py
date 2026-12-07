@@ -889,8 +889,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 if command.kind != 'workspace.validate':
                     state = {'workspace.submit': 'draft', 'workspace.approve': 'submitted', 'workspace.publish': 'approved'}[command.kind]
                     require(workspace.status == state, 'WORKFLOW_STATE', 'The rota is not ready for this action', 409)
-                    if command.kind in {'workspace.submit', 'workspace.publish'}:
-                        planning.require_official_context(db, workspace)
+                    planning.require_official_context(db, workspace)
                 # Pending drafts go directly to lifecycle so authority and state checks keep their usual order.
                 # Publish keeps the cheap preconditions; only its final writer acquires inputs.
                 if command.kind != 'workspace.publish' and (command.kind == 'workspace.validate'

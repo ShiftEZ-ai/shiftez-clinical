@@ -101,6 +101,8 @@ def allowed_actions(db, actor, workspace, *, historical=False, published=False, 
             return []
     if workspace.archived_at is not None:
         actions = ['workspace.restore']
+        if actor.permits('coordinator') and workspace.status == 'draft' and not published and workspace.context_draft_id:
+            actions.append('workspace.context')
         if workspace.status == 'draft' and not historical and not published and (workspace.archive_state or {}).get('status') == 'draft':
             refused = _delete_draft_refused(db, workspace) if delete_refused is None else delete_refused
             if not refused:
@@ -1530,7 +1532,23 @@ def require_context_draft(db, actor, context_id, starts_on):
 
 def set_context_draft(db, actor, command):
     value = s.WorkspaceContextInput.model_validate(command.payload)
-    workspace = draft(db, actor, command.target_id, command.expected_revision)
+    require_role(actor, 'coordinator')
+    workspace = scoped(db, m.Workspace, command.target_id, actor)
+    from .workspace_access import require_edit
+    access = require_edit(db, actor, workspace)
+    expected(workspace, command.expected_revision)
+    if (workspace.archived_at is not None and workspace.status == 'draft'
+            and workspace.context_draft_id and value.context_draft_id is None):
+        from .planning_groups import unrestricted
+        require(actor.permits('admin') or unrestricted(db, actor, access), 'GROUP_EDIT_AUTHORITY',
+                'Only the Rota Coordinator can change the integrated rota context', 403)
+        # Release the live reference while keeping the archived content and its review evidence.
+        workspace.context_draft_id = None
+        workspace.revision += 1
+        db.flush()
+        return {'workspace': {**record(workspace, exclude=('validation',)),
+                              'allowed_actions': allowed_actions(db, actor, workspace)}}
+    require_open_draft(workspace)
     if value.context_draft_id:
         require_context_draft(db, actor, value.context_draft_id, workspace.starts_on)
     before = workspace_content(db, workspace)
@@ -2397,10 +2415,16 @@ def put_back(db, actor, workspace, snapshot, current):
     workspace.accepted_issues = prior.get('accepted_issues', [])
     workspace.starts_on = date.fromisoformat(str(prior['starts_on']))  # a placement beside a published rota is undone too
     workspace.replaces_publication_id = prior.get('replaces_publication_id')
-    if (context_id := prior.get('context_draft_id')) != workspace.context_draft_id:
-        if context_id is not None:
+    context_id = prior.get('context_draft_id')
+    if context_id is not None and context_id != workspace.context_draft_id:
+        try:
             scoped(db, m.Workspace, context_id, actor)
-        workspace.context_draft_id = context_id
+        except Problem as error:
+            if error.code != 'NOT_FOUND' or workspace.context_draft_id is not None:
+                raise
+            # Retained edit history may still refer to an earlier draft deleted after unlinking.
+            context_id = None
+    workspace.context_draft_id = context_id
     restored = record(workspace)
     copy_snapshot_into(db, actor, workspace, {'shifts': [r for i, r in before_shifts.items() if i not in same]}, preserve_ids=True)
     return (len(same) != len(before_shifts) or len(same) != len(current['shifts']) or any(
@@ -2914,7 +2938,7 @@ def require_assignment_check_settled(workspace):
 
 def require_official_context(db, workspace):
     require(not snapshots.context_draft_hint(db, workspace), 'CONTEXT_DRAFT_UNPUBLISHED',
-            'Publish the earlier draft or remove it as context before this rota goes to review', 409)
+            'Publish the earlier draft or remove it as context before continuing with this rota', 409)
 
 
 def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
@@ -2962,7 +2986,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                                  "at": m.now().isoformat(), "reason": value.reason}
     else:
         require_role(actor, "coordinator")
-    if action in {'submit', 'publish'}:
+    if action in {'submit', 'approve', 'publish'}:
         require_official_context(db, workspace)
     if action == "reopen":
         require(workspace.status in {"submitted", "approved"}, "WORKFLOW_STATE", "Only a reviewed candidate can be reopened", 409)
