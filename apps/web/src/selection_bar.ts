@@ -1,4 +1,4 @@
-import {el,icon,menu,menuSource,opens,armed,reportError,type IconName,type MenuItem} from './dom.js';
+import {el,icon,menu,menuSource,opens,armed,disarmKey,reportError,type IconName,type MenuItem} from './dom.js';
 import {observeSize} from './loading.js';
 
 /** One action on the selected records. `primary` is solid accent (one per bar), `more` goes into the ⋯ menu, `danger`
@@ -35,6 +35,7 @@ export function selectionBar(o:{label?:string;id?:string}={}){
   // Its own mark: more than one bar can be on the page at once (a list's and the Bulk editor's), and a kept ⋯ More
   // (D-057) finds this bar's button across redraws by it, or by the bar's id and selection key when given.
   const mark=String(++bars);
+  const armPrefix=`sel\0${o.id?'#'+o.id:mark}\0`;
   const root=el('div',{class:'selection-bar',role:'toolbar','aria-label':o.label||'Bulk actions','data-bar':mark,...(o.id?{id:o.id}:{})});root.hidden=true;
   // ⋯ More's items: the bar's extra actions as drawn now; an open More follows a redraw to the new button (dom.ts keep).
   let extra:SelectionAction[]=[];
@@ -55,7 +56,7 @@ export function selectionBar(o:{label?:string;id?:string}={}){
   let unwatch=()=>{},watched:Element|null=null;
   function show(s:SelectionState|null){
     root.hidden=!s||!s.count;state=s&&s.count?s:null;folded=-1;
-    if(!s||!s.count){extra=[];drawnKey=undefined;root.replaceChildren();return;}
+    if(!s||!s.count){extra=[];drawnKey=undefined;disarmKey(armPrefix);root.replaceChildren();return;}
     entry.clear=s.clear;if(root.isConnected)live.add(entry);
     draw(s,0);
     const host=root.parentElement;if(host&&host!==watched){unwatch();unwatch=observeSize(host,()=>place());watched=host;}
@@ -63,10 +64,11 @@ export function selectionBar(o:{label?:string;id?:string}={}){
   }
   function draw(s:SelectionState,fold:number){
     folded=fold;
-    // An armed action drawn again for the same selection (a check answering between the two presses) stays armed: its
-    // second press acts, as in a redrawn menu (dom.ts menu keep). A press elsewhere or leaving it has disarmed it already.
-    // Read before the redraw: Chromium blurs a focused button as it is removed, and the blur disarms it.
-    const was=s.key!==undefined&&s.key===drawnKey?root.querySelector<HTMLElement>('.sel-act.armed'):null,focused=!!was&&was===document.activeElement,from=was?.dataset.armedFrom;
+    // An armed action drawn again for the same selection (a check answering between the two presses) stays armed
+    // through armed()'s key: detach the old buttons before building their replacements so armed() transfers the state.
+    // Read focus before detaching: Chromium blurs a focused button as it is removed.
+    if(s.key===undefined||(drawnKey!==undefined&&s.key!==drawnKey))disarmKey(armPrefix);
+    const focused=document.activeElement instanceof HTMLElement&&root.contains(document.activeElement)&&document.activeElement.classList.contains('armed');
     drawnKey=s.key;
     const keep=o.id&&s.key?`#${CSS.escape(o.id)}[data-selection-key="${CSS.escape(s.key)}"] .sel-more`:
       `.selection-bar[data-bar="${mark}"] .sel-more`;
@@ -74,7 +76,8 @@ export function selectionBar(o:{label?:string;id?:string}={}){
     const word=s.count===1?s.noun[0]:s.noun[1];
     const act=(a:SelectionAction)=>{
       const b=el('button',{type:'button',class:'sel-act'+(a.primary?' primary':'')+(a.danger?' danger':''),'aria-label':a.label,'data-tip':a.tip||a.label,...(a.disabled?{'aria-disabled':'true'}:{})},icon(a.icon),el('span',{class:'label'},a.label));
-      b.addEventListener('click',()=>run(a));return a.armed?armed(b):b;};
+      b.addEventListener('click',()=>run(a));
+      return a.armed?armed(b,'Confirm?',undefined,s.key!==undefined?`${armPrefix}${s.key}\0${a.label}`:undefined):b;};
     const shown=s.actions.filter(a=>!a.more&&!a.danger),secondary=shown.filter(a=>!a.primary),gone=new Set(secondary.slice(Math.max(0,secondary.length-fold)));
     const inline=shown.filter(a=>!gone.has(a)),danger=s.actions.filter(a=>a.danger);
     extra=[...shown.filter(a=>gone.has(a)),...s.actions.filter(a=>a.more&&!a.danger)];
@@ -83,15 +86,16 @@ export function selectionBar(o:{label?:string;id?:string}={}){
     more?.addEventListener('click',()=>menu(more,'More actions',moreItems(),{placement:'above-start',keep}));
     const clear=el('button',{type:'button',class:'sel-clear','aria-label':'Clear selection','data-tip':'Clear selection (Esc)'},el('kbd',{'aria-hidden':'true'},'Esc'),icon('close'));
     clear.addEventListener('click',()=>{s.clear();});
-    root.replaceChildren(
+    root.replaceChildren();
+    root.append(
       el('span',{class:'sel-head'},el('span',{class:'sel-badge','aria-hidden':'true'},String(s.count)),
         el('span',{class:'sel-words','aria-hidden':'true'},el('strong',{},'selected'),el('small',{class:'truncate'},s.detail||word)),
         el('span',{class:'sr-only'},`${s.count} ${word} selected${s.detail?', '+s.detail:''}`)),
       el('span',{class:'sel-sep','aria-hidden':'true'}),...inline.map(act),...(more?[more]:[]),
       ...(danger.length?[el('span',{class:'sel-sep','aria-hidden':'true'}),...danger.map(act)]:[]),
       el('span',{class:'sel-sep','aria-hidden':'true'}),clear);
-    const again=from&&[...root.querySelectorAll<HTMLElement>('.sel-act')].find(b=>b.getAttribute('aria-label')===from);
-    if(again){again.click();if(focused)again.focus();}
+    disarmKey(armPrefix,root);
+    if(focused)root.querySelector<HTMLElement>('.sel-act.armed')?.focus();
   }
   return {root,show,place};
 }
