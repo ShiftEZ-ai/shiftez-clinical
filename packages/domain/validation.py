@@ -2038,7 +2038,7 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
 
 def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
-             include_fairness_goals=True) -> dict:
+             include_fairness_goals=True, draft_assignment_save=False) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -2050,8 +2050,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     rule or session setup edit; participant edits and focus changes are checked by their complete signatures.
     `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison.
     Staffing can supply full quota and standalone goal inputs for a reduced trial, and collect their baseline together.
-    Pending draft moves can defer the fairness goal report while retaining staffing and mandatory checks."""
+    Pending draft moves can defer the fairness goal report while retaining staffing and mandatory checks.
+    Draft assignment save admission may defer explicitly allowed limits. Its scope has no authority to clear the rota."""
     from .generation import allocation_overtime_allowed
+    from .draft_assignment_rules import defer_draft_assignment_rule
     from .rule_lines import read_quality_for
     read_quality = read_quality_for(data)
     # Private to participant-only trials on one otherwise immutable snapshot. Keep only each person's latest state.
@@ -2126,6 +2128,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if partial and partial.get("complete") and partial["previous"].get("contracts") != check_contracts():
         partial = None
     complete_partial = partial is not None and partial.get('complete', False)
+    assert not draft_assignment_save or (partial is not None and not complete_partial and not quota_only)
     trial_people = partial['people'] if person_shifts is not None else None
     checked_sessions = shifts if partial is None else [s for s in shifts if s['id'] in partial['shifts']]
     setup_cache = partial.get('setup_cache') if partial is not None else None
@@ -2860,10 +2863,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         severity = "error" if policy["definition"]["severity"] == "mandatory" else "warning"
         if severity == 'warning' and person_shifts is not None:
             continue
+        defer_limit = draft_assignment_save and defer_draft_assignment_rule(policy['definition'])
         only = data.get("person_rule_subjects") if partial is None or complete_partial else partial["people"]
         named = named_people(policy["definition"]["scope"])  # a rule naming people never applies to anyone else
         hours_by_person = None
-        if kind == 'max_hours':
+        if kind == 'max_hours' and not defer_limit:
             # One evaluation has fixed duties and focus. Equal counting inputs share observations,
             # while each policy still applies its own threshold, exceptions and finding identity.
             counting = json.dumps({key: value for key, value in rule.items() if key != 'hours'}, sort_keys=True,
@@ -2928,6 +2932,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if near:
                     add("EXTERNAL_CLASSIFICATION_UNKNOWN", "A known external duty lacks classification needed by this scoped/OT-excluding rule; reconcile its details before claiming compliance",
                         focal[0][0]["id"], pid, a, b, severity, policy)
+            if defer_limit and kind != 'travel_buffer':
+                return
 
             def violation(code, message, a, b, chosen=None, detail=None):
                 exc = exception_for(data, policy, pid, a, b)
@@ -2945,7 +2951,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         if gap['actual_hours'] < gap['required_hours']:
                             violation("EXTERNAL_LOCATION_UNKNOWN", "External duty location is unknown; transition feasibility cannot be confirmed", gap['start'], gap['end'], t if t["id"] in focus else s, detail)
                         continue
-                    if gap['actual_hours'] < gap['required_hours']:
+                    if not defer_limit and gap['actual_hours'] < gap['required_hours']:
                         violation("MIN_REST" if kind == "min_rest" else "TRAVEL_BUFFER", policy["name"], gap['start'], gap['end'],
                                   t if t["id"] in focus else s, detail)
             elif kind == "max_hours":
@@ -3040,6 +3046,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         # Own-duty prechecks request no quotas; department reports cannot decide their overlap/rest/limit errors.
         quota_report = evaluate_quotas({**data, "quota_subjects": subjects}, add, ancestor_ids, exception_for,
                                        explain=causes.quota if causes else None, contribution_cache=contribution_cache,
+                                       draft_assignment_save=draft_assignment_save,
                                        **({'person_shifts': person_shifts} if person_shifts is not None else {})) if subjects else None
         # Which check each finding came from: the sessions' own checks, or the people's (overlaps, limits, quotas).
         return {"session_findings": grouped_rule_findings([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"], data['policies'], tiers=data.get('_policy_group_tiers')),

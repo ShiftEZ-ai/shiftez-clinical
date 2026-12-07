@@ -870,6 +870,7 @@ button.health-pill:hover{filter:brightness(.97)}
 .issue-text small{font-size:12px;color:var(--muted)}
 .issue-text .issue-since{align-self:flex-start}
 .popover .menu-list{max-height:min(420px,60vh);overflow:auto}
+.dt-saved-menu{scrollbar-gutter:stable;overflow-anchor:none}
 /* Schedule tools: the whole menu uses the room below its button (the popover scrolls only when that is too short) */
 .popover .menu-list.sched-tools{max-height:none;overflow:visible}
 /* The draft switcher: wide enough that every rota's dates and status show whole (DESIGN: dates are never cut) */
@@ -1207,18 +1208,20 @@ button.cov-cell:hover{filter:brightness(.97)}
 @container (max-width:1080px){
   .planner-toolbar .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .planner-toolbar .dt-tool:not(.dt-saved){padding:0 8px}
-  .planner-toolbar>.dt-search-wrap{flex:1 1 180px;max-width:none}
+  .dt-toolbar.planner-toolbar>.dt-search-wrap{flex:1 1 180px;max-width:none}
 }
 /* 960: a 1440 window with the rail and a docked panel (Fix list, 440px) leaves a 904px column, where Add session's words
    pushed it alone onto a third row (live check L7, 7 Nov 2026). */
 @container (max-width:960px){
-  .planner-toolbar>.dt-search-wrap{flex-basis:clamp(140px,calc(var(--ph,6) * 0.76ch + 48px),280px);min-width:min(100%,clamp(140px,calc(var(--ph,6) * 0.76ch + 48px),280px))}
+  .dt-toolbar.planner-toolbar>.dt-search-wrap{flex-basis:clamp(120px,calc(var(--ph,6) * 0.76ch + 48px),280px);min-width:min(100%,clamp(120px,calc(var(--ph,6) * 0.76ch + 48px),280px))}
   .planner-toolbar>.add-session{font-size:0;gap:0;width:auto;aspect-ratio:1;padding:0;justify-content:center}
   .planner-toolbar>.add-session svg{width:18px;height:18px}
   .planner-toolbar .dt-saved .dt-tool-label{max-width:96px}
 }
-/* Narrower still: the search takes its own full-width row under the controls (as on phones). */
-@container (max-width:800px){.planner-toolbar>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}}
+/* Narrower still: wrap search onto its own full-width row only once the row's controls no longer leave room for it
+   (planner toolbars carry Filter and Add session; compact Staff toolbars stay on one row down to 680px). */
+@container (max-width:760px){.dt-toolbar.planner-toolbar:has(>.add-session,>.dt-tool:nth-of-type(5))>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}}
+@container (max-width:680px){.dt-toolbar.planner-toolbar>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}}
 .planner-main{width:100%}
 @media(max-width:1180px){.planner-body{flex-direction:column;align-items:stretch}.auto-panel{width:auto;align-self:stretch;position:static;max-height:none}}
 @media(max-width:720px){.toolbar-search{flex-basis:100%}.planner-bar .health-pills{flex-wrap:wrap}}
@@ -1530,6 +1533,10 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .wk-person strong{font-size:13px}.wk-person small{font-size:11.5px;color:var(--muted)}
 /* The one session panel's Session mode and the published read-only panel (S-09, S-22) */
 .wk-session{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;overflow-wrap:anywhere}.wk-session>.wk-h3{margin:6px 0 0}
+.wk-session-key{margin-top:4px;padding-top:10px;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
+.wk-session-key:has(>.view-legend[hidden]){display:none}
+.wk-session-key>.wk-h3{margin:0}
+.wk-session .wk-session-key>.view-legend{position:static;border-top:0;padding:6px 0;background:transparent}
 .wk-people{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:6px}.wk-people .tag-row{margin-top:2px}
 .wk-fact{margin:0;font-size:13px}
 .wk-rules{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:9px;overflow:hidden}
@@ -5672,7 +5679,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .sheet-grid td.cell.is-changed::after{content:'';position:absolute;top:0;left:0;border-style:solid;border-width:8px 8px 0 0;border-color:var(--ok) transparent transparent transparent}
 .sheet-grid tr.row-staged>td{background:var(--warn-soft)}
 .sheet-grid .fill-handle{position:absolute;right:-4px;bottom:-4px;width:9px;height:9px;background:var(--accent);border:1px solid var(--surface);cursor:crosshair;z-index:1}
-.stage-bar{position:sticky;bottom:0;z-index:2;display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--warn-line);border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);font-size:13px}
+.stage-bar{position:sticky;bottom:var(--status-footer-height,0px);z-index:2;display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--warn-line);border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);font-size:13px}
 .stage-bar[hidden]{display:none}
 .sheet .dt-more-row{padding:6px 4px}
 .sheet-paste-lines td{vertical-align:middle}
@@ -5875,6 +5882,8 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .brand-logos figcaption{font-size:12px;color:var(--ink-2)}
 .brand-preview{display:flex;flex-wrap:wrap;gap:8px}
 .brand-preview-tile{display:grid;place-items:center;padding:10px;border:1px solid var(--line);border-radius:var(--r);background:var(--print-bg)}
+.brand-preview-emblem .brand-preview-tile{min-height:62px}
+.brand-preview-wordmark .brand-preview-tile{min-height:86px}
 .brand-preview-tile.dark{background:var(--preview-dark);border-color:var(--preview-dark)}
 .brand-preview img{display:block;width:auto;height:auto;max-width:220px;max-height:64px;object-fit:contain}
 .brand-preview-emblem img{max-height:40px}

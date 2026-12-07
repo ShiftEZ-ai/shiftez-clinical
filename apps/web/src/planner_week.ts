@@ -22,7 +22,7 @@ import type {LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
 import type {ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName} from './table_menu.js';
-import {namesHidden,personLink,fullNameOf} from './person_label.js';
+import {displayName,distinctNames,namesHidden,personLink,fullNameOf} from './person_label.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
 import {leaveText,issueKey,findingNumbers,FINDING_WORDS} from './findings.js';
@@ -278,7 +278,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
     const pill=key.mark(personPill({base:personLink(p.person_id,o.name(p.person_id),ctx.navigate),label:o.name(p.person_id),hue:dutyColour(shift),key}),
       'c:t:'+shift.assignment_type_id,'duty-'+dutyColour(shift),shift.type_snapshot.name,0);
     return [el('div',{},pill,o.code&&!spells(o.code(p.person_id),o.name(p.person_id))?el('span',{class:'code-chip wk-code'},o.code(p.person_id)):'',facts.length?el('span',{class:'tag-row'},...facts.map(f=>statusChip(f))):'',
-        partial?el('small',{class:'muted'},partial):''),...[o.person?.(p)].filter((n):n is Node=>!!n)];}):emptyLine('No people assigned'),key.root);
+        partial?el('small',{class:'muted'},partial):''),...[o.person?.(p)].filter((n):n is Node=>!!n)];}):emptyLine('No people assigned'));
   if(o.checks!==false){
     // Its checks inline (not behind a disclosure): the findings of the rota's last check on this session.
     const found=((o.validation?.findings||[]) as Row[]).filter(f=>f.shift_id===shift.id);
@@ -287,6 +287,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
         found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):''):o.fresh===false?el('p',{class:'muted'},'The rota changed since the last check.'):
       found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):el('p',{class:'muted'},'Passes every check'));
   }
+  box.append(el('div',{class:'wk-session-key'},el('h3',{class:'wk-h3'},'Key'),key.root));
   return box;
 }
 const statusChip=(text:string)=>el('span',{class:'tag'},text);
@@ -483,7 +484,32 @@ export function weekLayoutSwitch(redraw:()=>void){
  *  Properties through schedule_item.ts (time, code and duty, place, service, hours, people); team boxes, open places,
  *  issue marks and the double-booked tag beside them; each colour and mark entered in `key`. Selecting it opens the
  *  session (the one session panel where a planner view has one). `data`: the draft or published rota, with its check. */
-export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'open'>,o:{data?:WorkspaceData;days:readonly string[];key:Legend;onlyMine?:boolean}){
+/** View-wide name disambiguation for session lists (phone agenda, coverage popover): reuses distinctNames when using
+ *  the shared Schedule displayName renderer, expanding only people whose shown labels clash across the view. */
+export function agendaNames(
+  sessions:readonly Row[],
+  people:ReadonlyMap<string,Row>,
+  base:(person:Row|undefined)=>string,
+  you?:string|null,
+):(person:Row|undefined)=>string{
+  if(base!==displayName)return base;
+  return distinctNames(sessions.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
+    String(p.person_id)===you?undefined:people.get(String(p.person_id)),
+    p.supervisor_person_id&&String(p.supervisor_person_id)!==you?people.get(String(p.supervisor_person_id)):undefined,
+  ])));
+}
+/** My duties' chip label: omits the time prefix when the Week row header or group already displays it, while keeping
+ *  time in non-redundant views (Week with Time row detail hidden, Month desktop); phone Month uses the duty code. */
+export function personalChipWords(o:{
+  bands:boolean;phone:boolean;code:string;time:string;location:string;
+  groupBy:string;thenBy:string|null;rowTimeShown:boolean;
+}):string{
+  if(o.bands&&o.phone)return o.code;
+  const named=new Set<string>([o.groupBy,o.thenBy||'']);
+  const skipTime=named.has('time')||(!o.bands&&o.rowTimeShown);
+  return [skipTime?'':o.time,named.has('location')?'':o.location].filter(Boolean).join(' · ')||'On duty';
+}
+export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'open'>,o:{data?:WorkspaceData;days:readonly string[];key:Legend;onlyMine?:boolean;sessions?:readonly Row[]}){
   const zone=ctx.me.organisation.timezone,me=ctx.me.person_id,key=o.key,onlyMine=!!o.onlyMine;
   // Paper is read by people who did not print it: it names everyone on each duty, never "You", whatever the scope.
   const you=weekView.forPrint?null:me,dropOwn=onlyMine&&!weekView.forPrint;
@@ -496,13 +522,14 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
   const agIssue=(s:Row)=>{const xs=(ofShift.get(s.id)||[]).filter(f=>f.severity==='error').map(f=>findingIssue(f));
     return el('span',{class:'ag-issue'},key.mark(issueGlyph('error',xs.length),'issue:error',issueGlyph('error'),SEVERITY_WORDS.error),el('span',{class:'sr-only'},issueLabel(xs)));};
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
+  const namedFor=o.sessions?agendaNames(o.sessions,people,hooks.name,you):hooks.name;
   // Each item says what the view's properties say (the one item renderer): its time, its code and duty in bold, then
   // place, service, hours and people in the view's order; Colour by is the grids' rule.
   const props=propertiesOf(weekView.props,'agenda'),on=(k:PropKey)=>props.some(p=>p.key===k&&p.on),colours=colourRule(ctx,o.days,key);
   const words=new Set([...ITEM_DRAWS.agenda].filter(k=>!['label','supervisor','rule','lead','people'].includes(k))),HEAD=new Set<PropKey>(['code','duty']);
   return (s:Row,day:string):HTMLElement=>{
       const own=s.participants.some((p:Row)=>p.person_id===me);
-      const nameOf=(id:string)=>id===you?'You':hooks.name(people.get(id))||'named supervisor';
+      const nameOf=(id:string)=>id===you?'You':namedFor(people.get(id))||'named supervisor';
       // My duties on screen: your own name goes (the scope says it), but a trainee keeps who supervises them ("(with …)").
       // Each supervisor once with their trainees (planner_teams.ts) and the shared TL mark.
       const leadMark=legendMark('lead'),tl=(p:Row)=>on('lead')&&leadMark.on&&p.team_lead?' '+leadMark.short:'';
@@ -513,7 +540,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       // Said once: a box that states a supervision or capacity shortfall keeps it; the badge says only the rest.
       const open=isClosed(s)?0:openBeside(cover.get(s.id),teams.some(x=>statesShortfall(x.problem)));
       const rank=(id:string)=>rankOn(ctx.catalogues,id,day),fullName=(id:string)=>id===you?'You':people.has(id)?fullNameOf(people.get(id)):'Named supervisor';
-      const short=(id:string)=>id===you?'You':people.has(id)?hooks.name(people.get(id)):'Named supervisor';
+      const short=(id:string)=>id===you?'You':people.has(id)?namedFor(people.get(id)):'Named supervisor';
       // The session's rule problems all said by a team box: its "Needs a skill or supervisor" badge would repeat them.
       const sessionErrs=(ofShift.get(s.id)||[]).filter(f=>f.severity==='error');
       const told=teams.some(x=>x.problem)&&sessionErrs.length>0&&sessionErrs.every(f=>BOX_CODES.has(String(f.code)));
@@ -572,8 +599,9 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   // Staff's own schedule is only their duties: "Your duty" and "You" on every item would say nothing (S-21).
   const onlyMine=!!me&&('mine' in hooks?!!(hooks as WeekHooks).mine:(!planner||(hooks as WeekHooks).tallies===false));
   const personal=!!(hooks as WeekHooks).mine||!!(hooks as WeekHooks).personOnly;
-  const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine});
   const inDay=byDayOf(visible,dayOf),shiftDay=new Map(visible.map(s=>[s.id,dayOf(s)]));
+  const shown=period.days.flatMap(day=>inDay.get(day)||[]);
+  const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine,sessions:shown});
   // Each day's findings, in the findings' order: one pass, not every finding per day.
   const findingsOn=byDayOf(findings.filter(f=>shiftDay.has(f.shift_id)),f=>shiftDay.get(f.shift_id)!);
   const dayNodes=period.days.map(day=>{
@@ -1155,13 +1183,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     return ROW_FACTS.map(k=>({k,p:prop(k)})).filter(x=>x.p.on&&!headed.has(x.k)).sort((a,b)=>props.indexOf(a.p)-props.indexOf(b.p))
       .map(({k,p})=>el('span',{class:(p.form==='chip'?'wk-fact chip':'wk-fact')+' wk-fact-'+k},text[k]));
   }
-  /** My duties' chip (S-12) says when and where, except what its group or Then by head names; a phone Month says the
-   *  duty's code (its cells are narrow, SW3-C-17). */
+  /** My duties' chip (S-12) avoids repeating the Week row header's time prefix while keeping time where non-redundant. */
   function ownWords(s:Row){
-    if(bands&&phoneQuery.matches)return sessionCode(ctx,s);
-    // Row details add information beside the chip; they never remove its time/place label (S-12).
-    const named=new Set<string>([weekView.groupBy,thenBy||'']);
-    return [named.has('time')?'':time(s),named.has('location')?'':labelOf(locations.get(s.location_id))].filter(Boolean).join(' · ')||'On duty';
+    return personalChipWords({bands,phone:phoneQuery.matches,code:sessionCode(ctx,s),time:time(s),
+      location:labelOf(locations.get(s.location_id)),groupBy:weekView.groupBy,thenBy,rowTimeShown:!!prop('time').on});
   }
   /** Replace, Exchange and Remove on a person's chip (LIVE-36, SR-14): a coordinator's draft session that may change. */
   const chipEntries=(s:Row,p:Row,lw:Row):MenuEntry[]=>!hooks.editable||hooks.open||s.locked||isClosed(s)||heldFixed(hooks,p)?[]:[

@@ -1718,7 +1718,7 @@ export function enhanceTooltips(){
     }
     dismiss();
   }},true);
-  window.addEventListener('resize',dismiss);
+  window.addEventListener('resize',()=>{dismiss();restackToasts();});
   window.addEventListener('scroll',e=>{
     const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);
     if(e.target instanceof Node&&hoverNode?.contains(e.target))return;
@@ -1856,25 +1856,29 @@ function stackToasts(tray:Element){
   for(const t of items){if(shown<max||t.contains(document.activeElement)){t.hidden=false;shown++;}else if(t.classList.contains('with-action')){if(!t.hidden)t.hidden=true;}else t.remove();}
   // Only the bars of the tray's own host count: in a dialog its footer, on the page the page's bars (not a dialog's).
   const host=tray.parentElement||document.body,inDialog=host!==document.body;
-  let lift=0;
-  for(const bar of host.querySelectorAll<HTMLElement>('.selection-bar,.app-footer,.unsaved-bar,.form-footer,.auto-foot')){
-    if(!inDialog&&bar.closest('dialog'))continue;
-    const r=bar.getBoundingClientRect();
-    if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
-  }
   // Any side panel open beside the page (the shared docked one or a page's own, such as Auto-schedule): the messages sit
   // over the page column, never over the panel's controls. When a panel stacks below the page (narrow desktop), lift the
   // tray above it so toasts never cover the open panel.
-  let left=innerWidth;
+  let lift=0,left=innerWidth;
   if(!inDialog)for(const p of document.querySelectorAll<HTMLElement>('.side-panel:not([hidden],.slot-covered)')){
     if(p.closest('dialog')||!p.getClientRects().length)continue;
     const r=p.getBoundingClientRect();
     if(r.left>innerWidth/3)left=Math.min(left,r.left);
     else if(r.height&&r.top>80&&r.top<innerHeight)lift=Math.max(lift,Math.min(innerHeight-r.top,Math.max(0,innerHeight-120)));
   }
+  for(const bar of host.querySelectorAll<HTMLElement>('.selection-bar,.app-footer,.unsaved-bar,.form-footer,.auto-foot,.stage-bar,.bulk-foot')){
+    if(!inDialog&&bar.closest('dialog'))continue;
+    const r=bar.getBoundingClientRect();
+    // A bar inside a side panel we already moved left of sits beside the tray, not under it.
+    if(!inDialog&&left<innerWidth&&r.left>=left-1)continue;
+    if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
+  }
   (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   (tray as HTMLElement).style.setProperty('right',left<innerWidth?`${innerWidth-left+20}px`:'');
+  (tray as HTMLElement).style.setProperty('max-width',left<innerWidth?`${Math.max(200,left-40)}px`:'');
 }
+/** Recalculates toast tray placement after a layout change (panel resize, uncover, window resize). */
+export function restackToasts(){const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);}
 /** While messages show, a panel docking or opening or a bar appearing (a redraw) moves them out of the way, once per frame. */
 let layoutWatch:MutationObserver|null=null;
 let layoutResize:(()=>void)|null=null;

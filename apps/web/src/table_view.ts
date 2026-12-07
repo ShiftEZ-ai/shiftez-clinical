@@ -857,16 +857,104 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;sync:()=>v
     const statusSlot=el('div',{class:'dt-views-status'});
     const paintStatus=()=>{const u=o.unavailable?.()||null;statusSlot.hidden=!u;
       statusSlot.replaceChildren(...(u?[unavailableNote('saved views',u.error,{retry:u.retry,what:'saved views',compact:true,stale:true})]:[]));};
-    const build=()=>el('div',{class:'menu-list',role:'menu','aria-label':'Saved views'},...o.items(close));
+    const build=()=>el('div',{class:'menu-list dt-saved-menu',role:'menu','aria-label':'Saved views'},...o.items(close));
+    const builtinSelector='[role=group][aria-label="Built-in"]';
     let menu=build(),queued=false,pendingFocus:string|null=null;
-    // The catalogue may arrive after opening. Refresh the menu without rebuilding the collection or moving focus.
+    let press:{item:HTMLElement;end:()=>void}|null=null,refreshAfterPress=false;
+    panel.addEventListener('pointerdown',e=>{
+      const item=(e.target as Element).closest<HTMLElement>('[data-view-key]');
+      if(!e.isPrimary||e.button!==0||!item||!menu.contains(item))return;
+      press?.end();
+      const held=menu,events=new AbortController();
+      let timer=0;
+      const end=()=>{
+        window.clearTimeout(timer);events.abort();
+        if(press!==gesture)return;
+        press=null;held.style.removeProperty('height');held.style.removeProperty('padding-block-start');
+        if(refreshAfterPress){refreshAfterPress=false;if(held===menu&&held.isConnected)syncSaved?.();}
+      };
+      const gesture={item,end};
+      press=gesture;
+      const release=(event:Event)=>{
+        if(event instanceof PointerEvent&&event.pointerId!==e.pointerId)return;
+        events.abort();
+        // Count and catalogue replies may arrive in either order. Keep the native target through click dispatch.
+        timer=window.setTimeout(end,0);
+      };
+      for(const type of ['pointerup','pointercancel','blur'])window.addEventListener(type,release,{capture:type!=='blur',signal:events.signal});
+    });
+    const patchBuiltins=(next:HTMLElement):'patched'|'defer'|'rebuild'=>{
+      const group=menu.querySelector<HTMLElement>(builtinSelector),incoming=next.querySelector<HTMLElement>(builtinSelector);
+      if(!group||!incoming)return 'rebuild';
+      const pressed=press?.item,pressedTop=pressed?.getBoundingClientRect().top;
+      const choices=(g:HTMLElement)=>[...g.querySelectorAll<HTMLElement>('[data-view-key]')];
+      const existing=new Map(choices(group).map(n=>[n.dataset.viewKey,n]));
+      const nextChoices=choices(incoming);
+      const sameShape=(a:HTMLElement,b:HTMLElement)=>
+        a.getAttribute('aria-checked')===b.getAttribute('aria-checked')&&
+        a.className===b.className&&
+        (a.querySelector('.view-default')?.textContent||'')===(b.querySelector('.view-default')?.textContent||'');
+      // A status can disappear when its count drops to zero. Use the normal focus fallback if it was focused.
+      const nextKeys=new Set(nextChoices.map(n=>n.dataset.viewKey));
+      for(const [k,n] of existing)if(!nextKeys.has(k)&&n.contains(document.activeElement))return 'rebuild';
+      if(!pressed&&nextChoices.some(c=>{const k=existing.get(c.dataset.viewKey);return !!k&&!sameShape(k,c);}))return 'rebuild';
+      // A bottom sheet grows upwards. Keep its open menu at the same height through this press.
+      if(pressed&&!menu.style.getPropertyValue('height'))menu.style.setProperty('height',menu.getBoundingClientRect().height+'px');
+      let previous=group.firstElementChild!,deferred=false;  // the group heading
+      for(const choice of nextChoices){
+        const key=choice.dataset.viewKey,kept=existing.get(key);
+        if(kept){
+          if(sameShape(kept,choice)){
+            // Keep the pointer target and keyboard focus attached while the count changes.
+            const hint=kept.querySelector('.hint'),nextHint=choice.querySelector('.hint');
+            if(hint&&nextHint){if(hint.textContent!==nextHint.textContent)hint.textContent=nextHint.textContent;}
+            else if(nextHint)kept.children[1]?.after(nextHint);
+            else if(hint&&!pressed?.contains(hint))hint.remove();
+            const label=choice.getAttribute('aria-label');
+            if(label!==null)kept.setAttribute('aria-label',label);else kept.removeAttribute('aria-label');
+          }else if(kept===pressed){
+            const hint=kept.querySelector('.hint'),nextHint=choice.querySelector('.hint');
+            if(hint&&nextHint&&hint.textContent!==nextHint.textContent)hint.textContent=nextHint.textContent;
+            deferred=true;
+          }else{choice.tabIndex=kept.tabIndex;kept.replaceWith(choice);}
+          existing.delete(key);
+        }else{choice.tabIndex=-1;previous.after(choice);}
+        previous=kept&&kept.isConnected?kept:choice;
+      }
+      for(const removed of existing.values())removed.remove();
+      if(pressed?.isConnected&&pressedTop!==undefined){
+        menu.scrollTop+=pressed.getBoundingClientRect().top-pressedTop;
+        // At the start of the scroll range, leave space for any row removed above the pressed choice.
+        const gap=pressedTop-pressed.getBoundingClientRect().top;
+        if(gap>0)menu.style.setProperty('padding-block-start',(parseFloat(getComputedStyle(menu).paddingBlockStart)+gap)+'px');
+      }
+      return deferred?'defer':'patched';
+    };
+    const restSig=(m:HTMLElement)=>[...m.children].filter(n=>!n.matches(builtinSelector)).map(n=>
+      n.matches('[role=group]')
+        ?`G:${n.getAttribute('aria-label')||''}:${[...n.querySelectorAll<HTMLElement>('[data-view-key]')].map(b=>`${b.dataset.viewKey}|${b.getAttribute('aria-checked')||''}|${b.textContent||''}|${b.className}`).join(',')}`
+        :`N:${n.tagName}:${(n as HTMLElement).dataset.viewKey||''}|${n.textContent||''}|${n.className}`
+    ).join('\n');
+    // The catalogue or view counts may arrive after opening. Update built-in choices in place and preserve any active press.
     syncSaved=()=>{if(queued||!menu.isConnected||!savedBtn.isConnected)return;queued=true;queueMicrotask(()=>{
       queued=false;if(!menu.isConnected||!savedBtn.isConnected){pendingFocus=null;return;}
       paintStatus();
+      const next=build();
+      if(restSig(menu)===restSig(next)){
+        const patched=patchBuiltins(next);
+        if(patched==='patched')return;
+        if(patched==='defer'){refreshAfterPress=true;return;}
+      }else{
+        const key=press?.item.dataset.viewKey;
+        if(key&&next.querySelector(`[data-view-key="${CSS.escape(key)}"]:not(:disabled,[aria-disabled=true])`)){
+          patchBuiltins(next);
+          refreshAfterPress=true;return;
+        }
+      }
       const focused=document.activeElement;
       if(menu.contains(focused))pendingFocus=(focused as HTMLElement).dataset.viewKey||'';
       else if(focused!==document.body)pendingFocus=null;
-      const next=build();menu.replaceWith(next);menu=next;
+      press=null;refreshAfterPress=false;menu.replaceWith(next);menu=next;
       // el() initializes the menu's roving tabindex first; adjacent syncs retain the key until the latest rebuild.
       queueMicrotask(()=>{if(menu!==next||!next.isConnected||!savedBtn.isConnected)return;
         const key=pendingFocus;pendingFocus=null;if(key===null||document.activeElement!==document.body)return;
