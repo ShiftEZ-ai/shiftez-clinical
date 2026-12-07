@@ -1,6 +1,5 @@
 """Measure the same protected Static checks on each toolchain proof runner."""
 
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -29,11 +28,6 @@ def main(setup):
     workflow = yaml.load(Path(".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     scripts = {step.get("name"): step["run"] for step in workflow["jobs"]["static"]["steps"] if "run" in step}
     typecheck = scripts["Typecheck"]
-    if setup == "verified":
-        if typecheck != "npm run typecheck":
-            raise ValueError("Static checks changed the entry point for TypeScript")
-        # The published image has Node without npm. Run the same locked package script through its shell.
-        typecheck = json.loads(Path("package.json").read_bytes())["scripts"]["typecheck"]
 
     check("Lint", scripts["Lint"], env)
     check("Typecheck", typecheck, env)

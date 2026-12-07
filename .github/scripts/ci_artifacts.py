@@ -3,12 +3,14 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import errno
 from http.client import HTTPException, IncompleteRead
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 from ssl import SSLError
 import sys
 from tempfile import TemporaryDirectory
@@ -317,7 +319,10 @@ def download(repo, run, destinations, reports, report_attempt, scratch, unpack, 
     for row in artifacts:
         target = targets[row["name"]]
         target.parent.mkdir(parents=True, exist_ok=True)
-        (scratch / str(row["id"])).rename(target)
+        if target.exists():
+            raise SystemExit("Empty run artifact or unsafe extraction destination")
+        # Container jobs mount RUNNER_TEMP and the workspace separately, so a plain rename fails with EXDEV.
+        shutil.move(scratch / str(row["id"]), target)
     return [row["name"] for row in artifacts]
 
 
@@ -349,7 +354,9 @@ def main():
             names = download(repo, run, destinations, args.reports, report_attempt, Path(folder), unpack,
                              report_suite=args.report_suite)
     except (BadZipFile, ZipDataError, KeyError, OSError, TypeError, ValueError) as error:
-        raise SystemExit(f"Run artifact transfer failed ({type(error).__name__})") from None
+        code = errno.errorcode.get(error.errno) if isinstance(error, OSError) and error.errno else None
+        detail = f"{type(error).__name__}, {code}" if code else type(error).__name__
+        raise SystemExit(f"Run artifact transfer failed ({detail})") from None
     if args.reports:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print("names=" + ",".join(names), file=output)
