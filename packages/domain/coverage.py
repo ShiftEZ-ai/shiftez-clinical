@@ -4,6 +4,7 @@ from .time import aware
 
 
 COVERAGE_CONTRACT = 'cover-places-v2'
+PENDING_ASSIGNMENT_COVERAGE = '_pending_assignment_coverage'
 
 COVERAGE_PLACE_CODES = frozenset({'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP',
                                 'DISTINCT_PERSON_GAP', 'SUPERVISION_GAP', 'SUPERVISION_LEVEL', 'OPEN_EXTRA_COVER'})
@@ -26,6 +27,14 @@ def coverage_places(row, requirements=()):
         needed = max(needed, detail['required'])
         missing = max(missing, detail['required'] - detail['available'])
     return dict(places_needed=needed, places_filled=needed - missing, places_open=missing)
+
+
+def replace_session_coverage(rows, refreshed):
+    """Replace all intervals of each refreshed session."""
+    if not refreshed:
+        return rows
+    shifts = {row['shift_id'] for row in refreshed}
+    return [row for row in rows if row['shift_id'] not in shifts] + refreshed
 
 
 def coverage_rows(check):

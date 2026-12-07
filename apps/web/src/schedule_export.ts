@@ -310,9 +310,20 @@ function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTM
   const t=TEXT[s.text_size];
   if(s.scale==='actual')return t;
   // Each layout is of a fresh copy: measuring fixes a copy's columns at that width.
+  // Zoomed text and borders round differently from zoom=1, so Fit width settles at the actual drawn zoom.
   const at=(width:number,zoom=1)=>measure(copy.cloneNode(true) as HTMLElement,width,host,zoom).copy;
-  const z=t*(box.width/t)/Math.max(box.width/t,at(box.width/t).scrollWidth);
-  return s.scale==='fit_page'?fitZoom(z,room,k=>at(box.width/k,k).getBoundingClientRect().height):z;
+  const fitW=(from:number)=>fitZoom(from,box.width,k=>at(box.width/k,k).scrollWidth*k,6);
+  const z=fitW(t);
+  if(s.scale!=='fit_page')return z;
+  const h=fitZoom(z,room,k=>at(box.width/k,k).getBoundingClientRect().height);
+  return h<z?fitW(h):h;
+}
+/** Summary notes for pages wider or taller than the paper: never advises Fit width when a fit mode is active. */
+export function exportNotes(s:Pick<Print,'scale'|'orientation'>,clipped:boolean,tall:number):string{
+  const wide=!clipped?'':s.scale==='fit_width'||s.scale==='fit_page'
+    ?(s.orientation==='portrait'?' · wider than the page: choose Landscape or wider paper':' · wider than the page: choose wider paper')
+    :' · wider than the page: choose Fit width';
+  return wide+(tall?` · ${tall} ${tall===1?'row is':'rows are'} taller than a page and continue on the next`:'');
 }
 /** The zoom, from `z` down, whose drawn height fits `room`: each try measures the height drawn at that zoom and shrinks by
  *  the overflow. A few tries settle it; anything still over goes on to a next page (the summary counts it). */
@@ -903,7 +914,7 @@ export function exportDialog(host:ExportHost){
         }
         const {doc,count:n,clipped,tall}=pagesOf(sources,s);
         show(doc);info[i]={...info[i],images:n,days:daysIn(sources)};paintSets();
-        notes=(clipped?' · wider than the page: choose Fit width':'')+(tall?` · ${tall} ${tall===1?'row is':'rows are'} taller than a page and continue on the next`:'');
+        notes=exportNotes(s,clipped,tall);
         if(n!==pages){pages=n;pickPage();}
         summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
         ready=true;able();
