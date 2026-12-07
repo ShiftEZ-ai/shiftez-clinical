@@ -2,7 +2,7 @@ import {TERMS} from './terms.js';
 import {openPicker,LONG_LIST} from './picker.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,get,sessionChanged,takeUndo,unexpectedError,savingWords,awaitingApproval,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,onSessionReset,type Undone} from './api.js';
+import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay} from './date_picker.js';
 import {busy,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
@@ -1890,16 +1890,47 @@ if(typeof window!=='undefined'&&typeof document!=='undefined'&&typeof document.a
  *  never writes into another page's footer. Keep the node to update it later. An empty one keeps the footer clear.
  *  Without one, a page with a single list shows that list's row count there. */
 export const footerStatus=(...children:Child[])=>el('div',{class:'footer-status'},...children);
+type MountWaiter={node:Node;run:()=>void;abandon?:()=>void};
 /** The page the shell is building, detached until it is shown (app.ts renderPage): its reads may answer before then. */
 let pageBuilding:HTMLElement|null=null;
+let mountWaiters:MountWaiter[]=[];
+let mountResetWired=false;
+const abandonBuildingPage=()=>{
+  const waiters=mountWaiters;
+  pageBuilding=null;mountWaiters=[];
+  for(const w of waiters)w.abandon?.();
+};
+const wireMountReset=()=>{if(mountResetWired)return;mountResetWired=true;onSessionReset(abandonBuildingPage);};
 export const buildingPage=(content:HTMLElement|null)=>{
-  // The legend can paint off-page. Fit it on mount before the first resize callback.
-  if(!content&&pageBuilding?.isConnected)fitLegends(pageBuilding);
-  pageBuilding=content;
+  wireMountReset();
+  if(content===pageBuilding)return;
+  const prev=pageBuilding,waiters=mountWaiters;
+  pageBuilding=content;mountWaiters=[];
+  if(!content&&prev?.isConnected){
+    // The legend can paint off-page. Fit it on mount before the first resize callback.
+    fitLegends(prev);
+    for(const w of waiters){if(w.node.isConnected)w.run();else w.abandon?.();}
+  }else for(const w of waiters)w.abandon?.();
 };
 /** Whether a late answer may still draw into `node`: it is on screen, or in the page being built. Never `isConnected`
  *  alone, which drops an answer that lands before the page is shown; a replaced page's detached nodes stay gone. */
 export const alive=(node:Node|null|undefined)=>!!node&&(node.isConnected||!!pageBuilding?.contains(node));
+/** Run `run` once `node` is mounted in the live document: immediately if already connected, or when the current building
+ *  page mounts if `node` belongs to it. If `node` is attached synchronously later in the same turn (such as a panel
+ *  built before its caller appends it), resolves in a microtask. Abandoned builds invalidate pending waiters immediately
+ *  (calling `abandon`, never `run`). */
+export function whenPageMounts(node:Node,run:()=>void,abandon?:()=>void){
+  wireMountReset();
+  if(node.isConnected){run();return;}
+  if(pageBuilding?.contains(node)){mountWaiters.push({node,run,abandon});return;}
+  const session=sessionKey(),building=pageBuilding;
+  queueMicrotask(()=>{
+    if(sessionKey()!==session){abandon?.();return;}
+    if(node.isConnected){run();return;}
+    if(pageBuilding&&pageBuilding===building&&pageBuilding.contains(node)){mountWaiters.push({node,run,abandon});return;}
+    abandon?.();
+  });
+}
 /* maintenance: footer controls (rota health, score, overlap, proposal, Needs a check) and the Schedule's Auto-schedule button
  * act through one delegated handler, never a listener of their own. The footer and the top bar redraw often (a check finishing, a live update, a save): a press that began on a
  * pill the redraw replaced still acts, on the same control (`key`) drawn again under the pointer, whether or not the
