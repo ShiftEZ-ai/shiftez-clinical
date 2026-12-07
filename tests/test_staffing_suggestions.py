@@ -143,8 +143,8 @@ def test_ordered_fill_options_share_duty_boundaries(monkeypatch):
     workspace = SimpleNamespace(**data['workspace'], status='draft', revision=1)
     actor = SimpleNamespace(department_id=workspace.department_id, permits=lambda *roles: True)
     db = SimpleNamespace(scalar=lambda *args: None)
-    monkeypatch.setattr(staffing, 'scoped', lambda *args: workspace)
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args: data)
+    monkeypatch.setattr(staffing, 'scoped', lambda *args, options=(): workspace)
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args, include_manifest_sources=True: data)
     monkeypatch.setattr(staffing, 'assignment_stamp', lambda *args: s.ASSIGNMENT_STAMP_PREFIX + 'a' * 64)
     monkeypatch.setattr(published_changes, 'validation_scope', lambda *args, **kwargs: None)
     calls = []
