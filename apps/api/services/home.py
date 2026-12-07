@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
 from sqlalchemy.orm import load_only
 from apps.api import models as m
-from apps.api.auth import department_person, require_role
+from apps.api.auth import require_role
 from apps.api.serialization import record
 from apps.api.snapshots import cheap_fingerprints, inactive_series_shift_ids
 from packages.contracts.schemas import PERMISSIONS
@@ -28,7 +28,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 15
+_HOME_PROJECTION_VERSION = 16
 
 
 def _home_stamp(db, actor, now):
@@ -365,14 +365,12 @@ def _home_uncached(db, actor, *, max_days, now=None):
 
     current = lambda cls: and_(cls.department_id == dept, cls.starts_on <= today, or_(cls.ends_on.is_(None), cls.ends_on > today))
     if can("admin", "credentialer"):
-        from .people import active_people_on, current_department_member
-        management = can(*PERMISSIONS["membership.create"])
-        visible_people = active_people_on(today) if management else current_department_member(dept, today)
-        people = select(func.count()).select_from(m.Person).where(
-            department_person(actor.organisation_id, dept), visible_people)
+        from .people import current_relationship, department_people_on
+        people = select(func.count()).select_from(m.Person).where(*department_people_on(actor, today))
         E = m.Eligibility
-        eligible = select(E.person_id).where(current(E), E.withdrawn.is_(False))
-        add(55, "no_eligibility", db.scalar(people.where(~m.Person.id.in_(eligible))) or 0)
+        eligible = select(E.id).where(E.person_id == m.Person.id, E.department_id == dept,
+                                      *current_relationship(E, today)).exists()
+        add(55, "no_eligibility", db.scalar(people.where(~eligible)) or 0)
     if can("admin", "coordinator"):
         from .people import current_people_counts
         add(56, "no_rank", current_people_counts(db, actor, today)['people_without_current_rank'])

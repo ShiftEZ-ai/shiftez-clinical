@@ -6,7 +6,7 @@ import uuid
 from datetime import date, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, select, update
+from sqlalchemy import event, func, select, update
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from apps.api import models as m
@@ -114,6 +114,63 @@ def race_link_acceptance(monkeypatch, *, acceptance_first, accept, write):
         return race_account_writes(monkeypatch, accept, write)
     earlier, later = race_account_writes(monkeypatch, write, accept)
     return later, earlier
+
+
+def test_invite_links_a_unique_shared_person_only_when_sharing_is_enabled(acc):
+    from .test_people_picker import other_department_people
+
+    with transaction(acc.app.state.engine, write=True) as db:
+        org_id = acc.seed['organisation_id']
+        _, shared, ambiguous, _ = other_department_people(
+            db, org_id, 'Synthetic Shared Profile', 'Synthetic Same Profile', 'Synthetic  Same Profile')
+        foreign = m.Organisation(name='Synthetic other organisation')
+        db.add(foreign)
+        db.flush()
+        _, unrelated = other_department_people(db, foreign.id, 'Synthetic Foreign Profile')
+
+    def invite_person(person_id, status, username='shared.profile'):
+        return acc.command('admin', 'account.invite', {
+            'display_name': 'Synthetic Invite', 'email': f'{username}@example.test', 'username': username,
+            'person_id': person_id, 'roles': ['staff'], 'reason': 'Synthetic invitation'}, status=status)
+
+    assert invite_person(shared, 404)['error']['code'] == 'NOT_FOUND'
+    with transaction(acc.app.state.engine, write=True) as db:
+        db.get(m.Organisation, org_id).share_people_between_departments = True
+    assert invite_person(ambiguous, 404)['error']['code'] == 'NOT_FOUND'
+    assert invite_person(unrelated, 404)['error']['code'] == 'NOT_FOUND'
+    assert invite_person(shared, 200)['record']['person_id'] == shared
+    assert acc.get('admin', f'/api/people/{shared}/card')['person']['id'] == shared
+    before = linked_account_state(acc)
+    assert invite_person(shared, 409, 'second.profile')['error']['code'] == 'PERSON_LINKED'
+    assert linked_account_state(acc) == before
+
+
+def linked_account_state(h):
+    with transaction(h.app.state.engine) as db:
+        counts = tuple(db.scalar(select(func.count()).select_from(model)) for model in
+                       (m.Identity, m.RoleBinding, m.Account, m.AccountLink))
+    return counts, users_file(h)
+
+
+def test_invite_cannot_duplicate_another_departments_working_sign_in(acc):
+    from .governance_support import identity
+    from .test_people_picker import other_department_people
+
+    with transaction(acc.app.state.engine, write=True) as db:
+        org_id = acc.seed['organisation_id']
+        other, shared = other_department_people(db, org_id, 'Synthetic Linked Profile')
+        db.get(m.Organisation, org_id).share_people_between_departments = True
+    identity(acc, 'existing.staff', ['staff'], person=shared, department=other)
+    assert acc.get('admin', '/api/people-picker?q=Linked')['people'] == [
+        {'id': shared, 'name': 'Synthetic Linked Profile', 'ambiguous': False}]
+    before = linked_account_state(acc)
+    refused = acc.command('admin', 'account.invite', {
+        'display_name': 'Synthetic Invite', 'email': 'duplicate@example.test', 'username': 'duplicate.profile',
+        'person_id': shared, 'roles': ['staff'], 'reason': 'Synthetic invitation'}, status=409)
+    assert refused['error']['code'] == 'PERSON_LINKED'
+    assert 'already linked to another sign-in' in refused['error']['message']
+    assert linked_account_state(acc) == before
+    acc.get('admin', f'/api/people/{shared}/card', status=404)
 
 
 def test_invite_accept_and_sign_in(acc, monkeypatch):

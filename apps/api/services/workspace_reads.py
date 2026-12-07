@@ -139,7 +139,7 @@ def summary_etag(db, actor, workspace, view, group_version_id):
     if workspace.base_publication_id:
         base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
         versions += (PUBLISHED_CHECK_VERSION, base_until)
-    return revision_etag("workspace-summary", workspace.id, actor.identity_id, actor.person_id,
+    return revision_etag("workspace-summary-v2", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), view, group_version_id, tuple(row), tuple(periods), day, *versions,
                          validation_job_stamp(db, workspace_id=workspace.id),
                          worker_state(db, now)['worker_liveness'],

@@ -1093,7 +1093,8 @@ def zero_limit_trial_results(db, trials):
 
 
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
-                source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None):
+                source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None,
+                source_people=()):
     if existing:
         require(existing.workspace_id == workspace.id, "NOT_FOUND", "Session not found", 404)
         require(not existing.locked, "ASSIGNMENT_LOCKED", "Explicitly unlock the session before editing", 409)
@@ -1111,12 +1112,28 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         checked(m.Location, value.location_id)
         for service_id in value.service_ids:
             checked(m.Service, service_id)
-        for participant in value.participants:
-            checked(m.Person, participant.person_id)
-            if participant.supervisor_person_id:
-                checked(m.Person, participant.supervisor_person_id)
         if 'organisation' not in known:
             known['organisation'] = db.get(m.Organisation, actor.organisation_id)
+        if source != 'import' and value.participants:
+            from .people import picker_person_access
+            organisation = known['organisation']
+            day = value.start.astimezone(ZoneInfo(organisation.timezone)).date()
+            references = {p.person_id: p.person_id in previous for p in value.participants}
+            for p in value.participants:
+                if sid := p.supervisor_person_id:
+                    prior = previous.get(p.person_id)
+                    references[sid] = references.get(sid, True) and bool(prior and prior.supervisor_person_id == sid)
+            # Only local authority is cached across sessions. A new shared reference is checked on its own day.
+            local_people = known.setdefault('department_people', {})
+            for person_id, saved in references.items():
+                if (m.Person, person_id) not in known:
+                    picker_person_access(db, actor, person_id, organisation, day,
+                                         saved=saved or person_id in source_people, local_people=local_people)
+        else:
+            for participant in value.participants:
+                checked(m.Person, participant.person_id)
+                if participant.supervisor_person_id:
+                    checked(m.Person, participant.supervisor_person_id)
     zone = known['organisation'].timezone
     require(local_midnight(workspace.starts_on, zone) <= value.start and value.end <= local_midnight(workspace.ends_on, zone),
             "OUTSIDE_WORKSPACE", "The full session, including its overnight end, must lie inside the workspace")
@@ -1280,15 +1297,19 @@ def remove_shifts(db, ids):
         db.execute(delete(m.Shift).where(m.Shift.id.in_(chunk)))
 
 
-def prime_shift_batch(db, actor, batch, references):
-    """Read each referenced catalogue/person group once; retain the existing access checks."""
+def prime_shift_batch(db, actor, batch, references, *, saved_people=False):
+    """Read each catalogue group once; saved IDs come from an authorised source record."""
     known = batch.setdefault('inputs', {})
     for cls, ids in references:
         for chunk in chunks(sorted(ids)):
             query = select(cls).where(cls.id.in_(chunk))
             if cls is m.Person:
-                people = {row.id: row for row in db.scalars(query.where(
-                    department_person(actor.organisation_id, actor.department_id)))}
+                if saved_people:
+                    from .people import organisation_people_by_id
+                    people = organisation_people_by_id(db, actor, chunk)
+                else:
+                    people = {row.id: row for row in db.scalars(query.where(
+                        department_person(actor.organisation_id, actor.department_id)))}
                 require(people.keys() == set(chunk), "NOT_FOUND", "Person not found", 404)
                 known.update({(cls, ident): row for ident, row in people.items()})
                 continue
@@ -1304,7 +1325,7 @@ def prime_series_batch(db, actor, batch, series_rows):
         (m.AssignmentType, {row.assignment_type_id for row in series_rows}),
         (m.Location, {row.location_id for row in series_rows}),
         (m.Service, {sid for definition in definitions for sid in definition.service_ids}),
-        (m.Person, {pid for definition in definitions for pid in definition.default_person_ids})))
+        (m.Person, {pid for definition in definitions for pid in definition.default_person_ids})), saved_people=True)
 
 
 def selected_series(db, actor, ids):
@@ -1320,8 +1341,9 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     lo, hi = local_midnight(workspace.starts_on, zone), local_midnight(workspace.ends_on, zone)
     prime_shift_batch(db, actor, batch, (
-        (m.Person, {p['person_id'] for old in source['shifts'] for p in old['participants']}),
-        (m.Service, {sid for old in source['shifts'] for sid in old['service_ids']})))
+        (m.Person, {pid for old in source['shifts'] for p in old['participants']
+                    for pid in (p['person_id'], p.get('supervisor_person_id')) if pid}),
+        (m.Service, {sid for old in source['shifts'] for sid in old['service_ids']})), saved_people=True)
     for old in source["shifts"]:
         lineage = old.get('lineage_id')
         if not preserve_ids:
@@ -1437,7 +1459,8 @@ def create_workspace(db, actor, command, settings):
             (m.Location, {r['location_id'] for r in source_shifts}),
             (m.Service, {sid for r in source_shifts for sid in r['service_ids']}),
             (m.Person, {pid for r in source_shifts for p in r['participants']
-                        for pid in (p['person_id'], p.get('supervisor_person_id')) if pid} if value.copy_people else set())))
+                        for pid in (p['person_id'], p.get('supervisor_person_id')) if pid} if value.copy_people else set())),
+            saved_people=True)
         for old in source_shifts:
             if old['cancelled']:
                 continue
@@ -2685,7 +2708,8 @@ def materialise_occurrence(db, actor, workspace, series, definition, occurrence,
                         'start': a.isoformat(), 'end': b.isoformat()})
     row = write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=series.assignment_type_id,
         location_id=series.location_id, service_ids=definition.service_ids, attributes=definition.attributes,
-        participants=participants, **occurrence), series_id=series.id, batch=batch, source='recurring')
+        participants=participants, **occurrence), series_id=series.id, batch=batch, source='recurring',
+        source_people=definition.default_person_ids)
     row.template_skipped = skipped
     series_snapshots = batch.setdefault('series_snapshots', {}) if batch is not None else {}
     key = series.id, series.revision
@@ -2820,7 +2844,8 @@ def reconcile_series(db, actor, command):
             participants.extend(forced)
         data = s.ShiftInput(assignment_type_id=series.assignment_type_id, location_id=series.location_id,
             service_ids=definition.service_ids, attributes=definition.attributes, participants=participants, **occurrence)
-        row = write_shift(db, actor, workspace, data, existing=row, series_id=series.id, preserve_source=True)
+        row = write_shift(db, actor, workspace, data, existing=row, series_id=series.id, preserve_source=True,
+                          source_people=definition.default_person_ids)
         row.series_revision, row.occurrence_on = series.revision, day
         row.series_snapshot = record(series)
         if definition.usual_assignees_fixed:

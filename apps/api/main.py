@@ -1530,7 +1530,8 @@ def create_app(settings: Settings | None = None, engine=None):
         if kind == "people":
             from .services.people import current_people, imported_aliases
             from packages.domain.people import person_aliases
-            current = current_people(db, actor, today, people={row['id']: row for row in out})['people']
+            projected = current_people(db, actor, today, people={row['id']: row for row in out})
+            current, members = projected['people'], projected['current_member_ids']
             aliases = imported_aliases(db, actor, current)
             employee_number_redacted = not actor.permits('admin', 'coordinator')
             for person in out:
@@ -1541,6 +1542,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 person['employee_number_redacted'] = employee_number_redacted
             from .services.people import visible_people
             out = visible_people(db, actor, out)
+            for person in out:
+                person['current_department_member'] = person['id'] in members
         if kind == "tags":
             from .services.tags import usage
             used = (usage(db, actor.department_id, rows) if can_read_rules(actor)
@@ -1634,7 +1637,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     m.AnnouncementReceipt.content_id.in_(select(m.DepartmentContent.id).where(
                         m.DepartmentContent.department_id == actor.department_id)))).one())
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues-v2", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v3", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
@@ -2391,6 +2394,37 @@ def create_app(settings: Settings | None = None, engine=None):
                                     "coverage_gaps": [g for g in gaps if r.id in (g['before_workspace_id'], g['after_workspace_id'])]}
                                    for r in rows], "total": total, "coverage_gaps": gaps, "previous_workspace_id": previous,
                     "limit": limit, "offset": offset, "has_more": offset + len(rows) < total}
+
+    @app.get("/api/people-picker", response_model=s.PeoplePickerPage, response_model_exclude_none=True)
+    def people_picker(request: Request, response: Response, workspace_id: s.ID | None = None,
+                      shift_id: s.ID | None = None, day: date | None = None, q: str = Query('', max_length=160),
+                      offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=200)):
+        from .services.common import scoped
+        from .services.people import picker_people, saved_session_people
+        from .services.planning import require_open_draft
+        from .services.workspace_access import require_edit
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            organisation = db.get(m.Organisation, actor.organisation_id)
+            if workspace_id is None:
+                require_role(actor, 'admin')
+                require(shift_id is None and day is None, 'PICKER_DAY', 'Invitations use the current day')
+                day = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
+            else:
+                require_role(actor, 'coordinator')
+                workspace = scoped(db, m.Workspace, workspace_id, actor)
+                require_edit(db, actor, workspace)
+                require_open_draft(workspace)
+                require(day is not None and workspace.starts_on <= day < workspace.ends_on,
+                        'PICKER_DAY', 'Choose a session day within the rota')
+            response.headers['Cache-Control'] = 'private, no-store'
+            saved = None
+            if shift_id is not None:
+                shift = db.get(m.Shift, shift_id)
+                require(shift is not None and shift.workspace_id == workspace_id, 'NOT_FOUND', 'Session not found', 404)
+                saved = saved_session_people(db, actor, shift.id)
+            return {**picker_people(db, actor, organisation, day, search=q, offset=offset, limit=limit),
+                    'saved_people': saved}
 
     @app.post("/api/workspaces/{workspace_id}/lead-context", response_model=s.LeadContext)
     def workspace_lead_context(workspace_id: s.ID, value: s.LeadContextInput, request: Request):
