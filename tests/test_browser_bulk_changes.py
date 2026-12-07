@@ -1401,7 +1401,7 @@ def test_add_to_programme_sends_the_registry_action_and_its_inputs(browser, live
         row.get_by_label('Programme', exact=True).select_option(label='Bulk form programme')
         row.get_by_label('From', exact=True).fill('01/01/2027')
         row.get_by_label('Last day', exact=True).fill('31/03/2027')
-        submit(page, direct=True)
+        panel(page).get_by_role('button', name='Apply 1 change', exact=True).click()
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         changes = sent[0]['payload']['changes']
         assert changes == [{'item_kind': 'catalogue.create', 'payload': {'programme_id': programme['id'], 'starts_on': '2027-01-01', 'ends_on': '2027-04-01'}}], changes
