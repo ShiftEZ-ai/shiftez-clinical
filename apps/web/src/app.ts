@@ -10419,10 +10419,11 @@ const outboxQuery=()=>{const f=tableFilters('outbox'),p=new URLSearchParams({off
 // Operations follows the worker only while it has work (a queued or running job, a notification waiting to go out);
 // an idle page waits for the pulse instead of re-reading every 10 seconds.
 let opsBusy=false;
-/** SW3-D-24: a failed or cancelled job count opens those jobs (newest first, the server's status filter), each with its
- *  run details; the count alone could not be inspected. */
+/** SW3-D-24: for a reader GET /api/jobs allows (coordinator, operator, approver), a failed or cancelled job count opens
+ *  those jobs (newest first, the server's status filter), each with Run details only where mayReadJob allows. Another
+ *  Operations reader (an auditor) gets the count as a plain status badge (a span) that opens nothing. */
 /** Who may open a run's details, as GET /api/jobs/{id} checks (main.py job_detail): a coordinator, and an approver
- *  for a feasibility or catalogue-proof run. Never offered to a reader the server refuses (operators, auditors). */
+ *  for a feasibility or catalogue-proof run. Never offered to an operator, whom the server refuses. */
 const mayReadJob=(j:Row)=>permits(CAPABILITY.COORDINATOR)||['feasibility','catalogue_proof'].includes(String(j.kind))&&permits(CAPABILITY.APPROVER);
 function jobsInState(state:string,count:number):HTMLElement{
   const b:HTMLButtonElement=el('button',{type:'button',class:'ops-state err ops-open',...popup('dialog')},el('b',{},String(count)),state.replaceAll('_',' ')) as HTMLButtonElement;
