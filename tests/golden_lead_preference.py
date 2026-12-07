@@ -59,6 +59,22 @@ def check_required_lead_order(data, ids, spec):
     assert not unordered_errors
     check_engines(ordered, first)
 
+    after_capture = copy.deepcopy(ordered)
+    rank = ids['rank']
+    live_rank = {**after_capture['categories'][rank], 'ends_on': shift(after_capture, sid)['start'][:10]}
+    after_capture['_current_safety_scope_inputs'] = {'categories': {**after_capture['categories'], rank: live_rank}}
+    live_policy = next(p for p in after_capture['policies'] if p['id'] == policy['id'])
+    live_policy['_current_safety_scope'] = True
+    [live_line] = live_policy['definition']['rule']['lines']
+    live_line['settings']['team_lead_requirement']['selection_order'] = [
+        {'conditions': [{'field': 'category_ids', 'values': [rank]}, {'field': 'person_ids', 'values': [first]}]},
+        {'conditions': [{'field': 'person_ids', 'values': [fallback]}]},
+    ]
+    live_lead = ids[spec['expect']['live_rank_lead']]
+    check_engines(after_capture, live_lead)
+    place(after_capture, sid, [{'person_id': first, 'team_lead': True}, fallback])
+    assert lead_errors(after_capture) == ordered_errors
+
     only_fallback = copy.deepcopy(ordered)
     duty = shift(only_fallback, sid)
     for definition in (duty['type_snapshot']['definition'], only_fallback['types'][ids['type']]['definition']):
@@ -218,8 +234,80 @@ def check_lead_preference(data, ids, spec):
     assert [(duty['id'], p['person_id']) for duty in candidate['shifts']
             for p in duty['participants'] if p.get('team_lead')] == [(sid, ordered_fallback)]
     return {'assertions': {'preferred_lead', 'seed_robustness', 'score_item', 'mixed_levels', 'concurrent_lead',
-                           'score_margin', 'required_lead_order'},
+                           'score_margin', 'required_lead_order', 'live_rank_lead'},
             'bindings': {'pref': bindings, 'lead': lead_bindings}}
+
+
+def check_ordered_lead_rotation(data, ids, expected, seed):
+    from packages.domain.validation import finding_observations
+
+    first, second = ids['first'], ids['second']
+    primary, used, fresh = [ids[key] for key in expected['ordered_rotation']]
+    ordered = copy.deepcopy(data)
+    ordered['policies'] = [p for p in ordered['policies'] if p['id'] != ids['pref']]
+    ordered['shifts'] = [shift(ordered, first)]
+    ordered['focus_ids'] = [first]
+    policy = next(p for p in ordered['policies'] if p['id'] == ids['lead'])
+    settings = {
+        'continuity': 'whole_duty', 'selection_order': [
+            {'conditions': [{'field': 'person_ids', 'values': values}]}
+            for values in ([primary], [used, fresh])]}
+    policy['definition']['rule']['lines'][0]['settings'] = {'team_lead_requirement': settings}
+
+    def losses(snapshot, duty):
+        before = copy.deepcopy(snapshot)
+        validation = evaluate(snapshot)
+        assert validation['valid'], validation['findings']
+        warned = [f['person_id'] for f in finding_observations(validation)
+                  if f['code'] == expected['saved_warning'] and f['shift_id'] == duty]
+        effective = active_rules(snapshot['policies'], context=snapshot)
+        items = allocation_score_items({**snapshot, 'policies': effective, 'focus_ids': [duty]})
+        assert snapshot == before
+        return warned, sum(item['loss'] for item in items if item['label'] == 'lead with fewer turns')
+
+    place(ordered, first, [{'person_id': primary, 'team_lead': True}, used, fresh])
+    warned, loss = losses(ordered, first)
+    assert not warned
+    assert loss == 0
+
+    fallback = copy.deepcopy(ordered)
+    for definition in (shift(fallback, first)['type_snapshot']['definition'], fallback['types'][ids['type']]['definition']):
+        definition['requirements'][0].update(minimum=2, maximum=2)
+    place(fallback, first, [{'person_id': used, 'team_lead': True}, fresh])
+    assert losses(fallback, first) == ([used], SCALE)
+
+    partial = copy.deepcopy(ordered)
+    place(partial, first, [{'person_id': primary, 'segments': partial_presence(shift(partial, first))}, used, fresh])
+
+    fill = copy.deepcopy(ordered)
+    fill_line = next(p for p in fill['policies'] if p['id'] == ids['lead'])['definition']['rule']['lines'][0]
+    fill_groups = fill_line['settings']['team_lead_requirement']['selection_order']
+    fill_groups[0]['conditions'][0]['values'].append(used)
+    fill_groups[1]['conditions'][0]['values'] = [fresh, ids['p1']]
+    for definition in (shift(fill, first)['type_snapshot']['definition'], fill['types'][ids['type']]['definition']):
+        definition['requirements'][0].update(minimum=3, maximum=3)
+    place(fill, first, [{'person_id': primary, 'fixed': True}, fresh])
+
+    place(ordered, first, [primary, used, fresh])
+    place(fallback, first, [used, fresh])
+    for snapshot, chosen in ((ordered, primary), (fallback, fresh), (partial, fresh), (fill, used)):
+        for run in (lambda rota: solve(rota, seed), lambda rota: _generate(rota, 5)):
+            proposal = run(snapshot)
+            candidate = feasible(snapshot, proposal)
+            assert [p['person_id'] for p in shift(candidate, first)['participants'] if p.get('team_lead')] == [chosen]
+            assert losses(candidate, first) == ([], 0)
+            assert all(row['value'] == 0 for row in proposal.get('objectives', ()) if row['name'] == 'least_used_leads')
+
+    # A shared count still applies each duty's order to its own attendees.
+    settings['count_scope'] = 'concurrent_duties'
+    settings['selection_order'][1]['conditions'][0]['values'].append(ids['p1'])
+    peer = copy.deepcopy(shift(data, second))
+    peer.update(start=shift(ordered, first)['start'], end=shift(ordered, first)['end'])
+    ordered['shifts'].append(peer)
+    ordered['focus_ids'].append(second)
+    place(ordered, first, [primary, ids['p1']])
+    place(ordered, second, [{'person_id': used, 'team_lead': True}, fresh])
+    assert losses(ordered, second) == ([used], SCALE)
 
 
 @register_check
@@ -238,6 +326,7 @@ def check_least_used_lead(data, ids, spec):
                 if row['policy_id'] == ids['share'] and row['aim'] == 'least_used_lead']
     assert {p['person_id']: p['prior'] for p in report['people']} == {
         ids[pid]: value for pid, value in expected['prior_turns'].items()}
+    check_ordered_lead_rotation(data, ids, expected, expected['seed_robustness']['seeds'][0])
 
     # A strong first-duty target makes the ordinary fair-share choice observable.
     preferred_by_score = ids[expected['weighted_control']]
@@ -292,5 +381,5 @@ def check_least_used_lead(data, ids, spec):
         items = allocation_score_items({**saved, 'policies': active_rules(saved['policies'], context=saved)})
         assert any(item['label'] == 'lead with fewer turns' and item['loss'] == SCALE for item in items)
     assertions = {'first_group', 'fallback_group', 'earlier_turns', 'protected_lead', 'saved_warning',
-                  'prior_turns', 'weighted_control', 'seed_robustness'}
+                  'prior_turns', 'weighted_control', 'seed_robustness', 'ordered_rotation'}
     return {'assertions': assertions, 'bindings': {'share': len(seeds) + 1}}

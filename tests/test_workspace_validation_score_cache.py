@@ -48,8 +48,8 @@ def projection(h, workspace):
 def baseline_draft(h):
     policy = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     workspace = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     retained_check(h, workspace)
     return h, workspace, policy
 
@@ -94,6 +94,7 @@ def test_content_currency_ignores_unrelated_and_frozen_edits_but_refresh_invalid
     preview = post(h, 'workspace.baseline.refresh.preview', {}, workspace['id'], workspace['revision'])
     refreshed = post(h, 'workspace.baseline.refresh.apply', {
         'expected_baseline_hash': preview['baseline']['snapshot_hash'],
+        'expected_comparison_hash': preview['comparison_hash'],
         'decisions': {source: 'use_department' for source in preview['conflicts']},
         'reason': 'Adopt reviewed advisory and score settings'}, workspace['id'], workspace['revision'])['workspace']
     # Refresh clears validation; recreate the next normal retained edit check before the worker completes it.

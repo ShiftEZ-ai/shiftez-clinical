@@ -136,7 +136,7 @@ def test_review_route_requires_two_independent_steps_before_publication(browser,
 def test_personal_list_survives_reload_and_bulk_closure_requires_explicit_save(browser, live_server, h):
     draft = h.workspace("Rota for bulk closure")
     for day in ("2026-10-04", "2026-10-05", "2026-10-06"):
-        draft = h.shift(draft, start=f"{day}T08:00:00+03:00", end=f"{day}T12:00:00+03:00")["workspace"]
+        draft = h.shift(draft, start=f"{day}T08:00:00+02:00", end=f"{day}T12:00:00+02:00")["workspace"]
     before = h.detail(draft)
     first, second, untouched = sorted(before["shifts"], key=lambda shift: shift["start"])
     reason = "Equipment unavailable for both sessions"

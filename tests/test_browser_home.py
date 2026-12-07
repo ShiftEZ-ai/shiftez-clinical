@@ -27,7 +27,7 @@ PLANNERS = ('admin', 'coordinator', 'approver', 'programme', 'auditor')
 
 
 def local_today():
-    return clock_now().astimezone(ZoneInfo('Asia/Riyadh')).date()
+    return clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date()
 
 
 def month_start(day, n=0):
@@ -40,8 +40,8 @@ def test_approver_home_uses_one_actionable_review_count(browser, live_server, h)
     month = month_start(local_today(), 1)
 
     def submit(name, start):
-        start_at = f'{start.isoformat()}T08:00:00+03:00'
-        end_at = f'{start.isoformat()}T12:00:00+03:00'
+        start_at = f'{start.isoformat()}T08:00:00+02:00'
+        end_at = f'{start.isoformat()}T12:00:00+02:00'
         w = h.workspace(name, start.isoformat(), (start + timedelta(days=7)).isoformat())
         return h.lifecycle(h.shift(w, start_at, end_at)['workspace'], 'submit')['workspace']
 
@@ -113,7 +113,7 @@ def populated(h):
     request waiting, a proposed rule and a colleague on annual leave today."""
     a, b, c = h.seed['people']
     day = local_today()
-    at = lambda d, hour: f'{d.isoformat()}T{hour:02}:00:00+03:00'
+    at = lambda d, hour: f'{d.isoformat()}T{hour:02}:00:00+02:00'
     end = max(month_start(day, 1), day + timedelta(days=8))
     w = h.workspace('Home published rota', month_start(day, -1).isoformat(), end.isoformat())
     for d, start, stop, people, service in ((day, 8, 12, [{'person_id': a, 'team_lead': True}, {'person_id': b}], 0),
@@ -444,7 +444,7 @@ def test_rota_months_name_the_published_days_and_start_keeps_the_month(browser, 
     day = local_today()
     first, end = day.replace(day=15), month_start(day, 1)
     w = h.workspace('Half month rota', first.isoformat(), end.isoformat())
-    w = h.shift(w, start=f'{first.isoformat()}T08:00:00+03:00', end=f'{first.isoformat()}T12:00:00+03:00')['workspace']
+    w = h.shift(w, start=f'{first.isoformat()}T08:00:00+02:00', end=f'{first.isoformat()}T12:00:00+02:00')['workspace']
     h.publish(w)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -539,7 +539,7 @@ def test_department_scale(browser, live_server, h):
         expect(today.locator('.rp.person')).to_have_count(72)
         today.get_by_role('button', name='Hide people', exact=True).click()
         expect(today.locator('.home-today-people')).to_be_hidden()
-        expect(today.locator('table').first.locator('thead th')).to_have_text([re.compile(n) for n in ('Clinic', '07:00–11:00', '11:00–15:00', '15:00–19:00', '19:00–23:00')])
+        expect(today.locator('table').first.locator('thead th')).to_have_text([re.compile(n) for n in ('Clinic', '06:00–10:00', '10:00–14:00', '14:00–18:00', '18:00–22:00')])
         expect(main.locator('.home-month')).to_have_count(4)
         expect(main.locator('[role=alert]')).to_have_count(0)
         page.set_viewport_size(PHONE)
@@ -670,7 +670,7 @@ def test_drafts_with_gaps_name_their_open_places(browser, live_server, h):
     first draft, "+1 draft" and its open places (never "no places to fill"), count pills share one width, and rows and
     months carry their keys (data-need, data-month)."""
     start, end = month_start(local_today(), 1), month_start(local_today(), 2)
-    at = lambda hour: f'{start.isoformat()}T{hour:02}:00:00+03:00'
+    at = lambda hour: f'{start.isoformat()}T{hour:02}:00:00+02:00'
     for name in ('Gap draft A', 'Gap draft B'):
         w = h.shift(h.workspace(name, start.isoformat(), end.isoformat()), start=at(8), end=at(12), people=[])['workspace']
         h.lifecycle(w, 'validate')
@@ -844,7 +844,7 @@ def test_staff_home_fills_coming_up_across_calendar_windows(browser, live_server
         starts = (day + timedelta(days=offset)).isoformat()
         ends = (day + timedelta(days=offset + int(overnight))).isoformat()
         return {'id': f'duty-{offset}', 'source_id': 'published-rota', 'kind': 'duty', 'person_id': person,
-                'start': f'{starts}T08:00:00+03:00', 'end': f'{ends}T12:00:00+03:00',
+                'start': f'{starts}T08:00:00+02:00', 'end': f'{ends}T12:00:00+02:00',
                 'services': [{'name': f'Clinic {offset}'}]}
 
     boundary = duty(13, overnight=True)
@@ -889,7 +889,7 @@ def test_a_later_failed_month_does_not_hide_the_next_duty(browser, live_server, 
         if offset == 45:
             return route.fulfill(status=500, json={'detail': 'boom'})
         events = [{'kind': 'duty', 'person_id': person, 'cancelled': False, 'label': 'Look-ahead duty',
-                   'start': f'{starts}T08:00:00+03:00', 'end': f'{starts}T12:00:00+03:00',
+                   'start': f'{starts}T08:00:00+02:00', 'end': f'{starts}T12:00:00+02:00',
                    'services': [{'name': 'Look-ahead clinic'}]}] if offset == 14 else []
         route.fulfill(json={'events': events, 'pair_names': {}})
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -1005,7 +1005,7 @@ def test_today_says_people_on_duty_never_a_ratio(browser, live_server, h, scheme
     for minimum, hour in ((2, 8), (0, 13)):
         typ = h.configure('assignment_types', {'name': f'Fictional minimum {minimum}', 'starts_on': '2020-01-01',
             'definition': {'requirements': [{'minimum': minimum}]}})['record']['id']
-        w = h.shift(w, start=f'{day}T{hour:02}:00:00+03:00', end=f'{day}T{hour+4:02}:00:00+03:00', typ=typ,
+        w = h.shift(w, start=f'{day}T{hour:02}:00:00+02:00', end=f'{day}T{hour+4:02}:00:00+02:00', typ=typ,
                     people=h.seed['people'][:2] if minimum else h.seed['people'][:1])['workspace']
     h.publish(w)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
@@ -1028,7 +1028,7 @@ def test_a_replaced_proposal_is_not_ready_on_home(browser, live_server, h):
     from apps.worker.main import process_one
     start, end = month_start(local_today(), 1), month_start(local_today(), 2)
     w = h.shift(h.workspace('Replaced proposal', start.isoformat(), end.isoformat()),
-                start=f'{start.isoformat()}T08:00:00+03:00', end=f'{start.isoformat()}T12:00:00+03:00', people=[])['workspace']
+                start=f'{start.isoformat()}T08:00:00+02:00', end=f'{start.isoformat()}T12:00:00+02:00', people=[])['workspace']
     run = lambda: h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation',
         'generation_options': {'mode': 'fill_gaps'}}, revision=h.detail(w)['workspace']['revision'])['job']
     older = run()
@@ -1127,7 +1127,7 @@ def test_open_home_updates_when_a_review_delegation_starts_and_expires(browser, 
 
 def test_home_swap_has_one_action_and_each_review_button_names_its_item(browser, live_server, h):
     h.command('staff', 'request.create', {
-        'person_id': h.seed['people'][0], 'start': '2026-10-07T09:00:00+03:00', 'end': '2026-10-07T12:00:00+03:00',
+        'person_id': h.seed['people'][0], 'start': '2026-10-07T09:00:00+02:00', 'end': '2026-10-07T12:00:00+02:00',
         'private_reason': 'Synthetic leave request',
     })
     h.command('coordinator', 'policy.create', {
@@ -1159,7 +1159,7 @@ def test_home_swap_has_one_action_and_each_review_button_names_its_item(browser,
 def test_a_rota_months_ahead_is_offered_for_review_on_home(browser, live_server, h):
     """A submitted rota three months ahead waits in Needs you as Rota to review, and Review opens its review."""
     start = local_today() + timedelta(days=99)
-    at = lambda hour: f'{start.isoformat()}T{hour:02}:00:00+03:00'
+    at = lambda hour: f'{start.isoformat()}T{hour:02}:00:00+02:00'
     w = h.workspace('Far review rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
     w = h.lifecycle(h.shift(w, start=at(8), end=at(12))['workspace'], 'submit')['workspace']
     context, page = sign_in(browser, live_server, 'approver', DESKTOP)
@@ -1172,6 +1172,44 @@ def test_a_rota_months_ahead_is_offered_for_review_on_home(browser, live_server,
         expect(dialog).to_be_visible()
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(page).to_have_url(re.compile('edit=' + re.escape(w['id'])))
+    finally:
+        context.close()
+
+
+def test_recipient_home_swap_item_says_waiting_for_your_reply(browser, live_server, h):
+    """On the recipient colleague's Home, a swap offer waiting for them says 'Waiting for your reply'
+    rather than 'Waiting for <their own name>'."""
+    colleague_id = h.seed['people'][1]
+    identity(h, 'staff_two', ['staff'], colleague_id)
+    colleague_name = next(p['display_name'] for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == colleague_id)
+    start = local_today() + timedelta(days=5)
+    w = h.workspace('Home swap rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
+    w = h.shift(w, f'{start.isoformat()}T08:00:00+03:00', f'{start.isoformat()}T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+    next_day = (start + timedelta(days=1)).isoformat()
+    w = h.shift(w, f'{next_day}T08:00:00+03:00', f'{next_day}T12:00:00+03:00', people=[colleague_id])['workspace']
+    pub = h.publish(w)['publication_id']
+    duty = h.get('staff', '/api/swaps/options')['assignments'][0]
+    h.command('staff', 'swap.offer', {
+        'publication_id': pub, 'assignment_id': duty['assignment_id'],
+        'recipient_person_id': colleague_id, 'expires_at': (clock_now() + timedelta(days=1)).isoformat(),
+        'reason': 'Home wording check',
+    })
+
+    context, page = sign_in(browser, live_server, 'staff_two', DESKTOP)
+    try:
+        navigate(page, 'home')
+        mine = page.get_by_role('region', name='My requests')
+        item = mine.locator('.home-request-list li').first
+        expect(item.locator('.badge')).to_have_text('Waiting for your reply')
+        expect(mine).not_to_contain_text(f'Waiting for {colleague_name}')
+    finally:
+        context.close()
+
+    context, page = sign_in(browser, live_server, 'staff', DESKTOP)
+    try:
+        navigate(page, 'home')
+        mine = page.get_by_role('region', name='My requests')
+        expect(mine.locator('.home-request-list li .badge').first).to_have_text(f'Waiting for {colleague_name}')
     finally:
         context.close()
 

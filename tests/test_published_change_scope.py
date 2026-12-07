@@ -73,6 +73,16 @@ def test_owned_changes_keep_people_simultaneous_peers_and_quota_days(monkeypatch
 
 
 def test_availability_only_scope_keeps_unavailable_people_peers_and_quota_days(monkeypatch):
+    _check_unavailable_scope(monkeypatch, 'leave')
+
+
+@pytest.mark.parametrize('cause', ['source_copy', 'destination', 'destination_copy', 'successor',
+                                  'successor_chain', 'live_successor_chain'])
+def test_current_protection_rechecks_the_published_duty_and_its_peers(monkeypatch, cause):
+    _check_unavailable_scope(monkeypatch, cause)
+
+
+def _check_unavailable_scope(monkeypatch, cause):
     workspace = SimpleNamespace(id='candidate', base_publication_id='pub', department_id='d')
     person = {'person_id': 'first', 'start': '2026-10-04T08:00:00Z', 'end': '2026-10-04T12:00:00Z',
               'participation': 'staff', 'overtime': False}
@@ -92,10 +102,47 @@ def test_availability_only_scope_keeps_unavailable_people_peers_and_quota_days(m
     neighbour = {**later, 'id': 'other-rota', 'participants': [
         {**person, 'start': later['start'], 'end': later['end']}]}
     data = {'shifts': [*own, neighbour], 'organisation': {'timezone': 'UTC'},
-            'availability': [
-                {'id': 'leave', 'person_id': 'first', 'start': '2026-10-04T09:00:00Z', 'end': '2026-10-04T10:00:00Z'},
-                {'id': 'other-leave', 'person_id': 'second', 'start': '2026-10-04T09:00:00Z', 'end': '2026-10-04T10:00:00Z'},
-            ]}
+            'availability': [{'id': 'other-leave', 'person_id': 'second',
+                              'start': '2026-10-04T09:00:00Z', 'end': '2026-10-04T10:00:00Z'}]}
+    if cause == 'leave':
+        data['availability'].append({'id': 'leave', 'person_id': 'first',
+                                     'start': '2026-10-04T09:00:00Z', 'end': '2026-10-04T10:00:00Z'})
+    else:
+        rank = {'id': 'rank', 'starts_on': '2026-01-01', 'ends_on': '2026-10-04', 'active': True}
+        protection = {
+            'id': 'destination' if cause == 'destination' else 'scope-copy', 'status': 'active',
+            'department_id': 'd', '_current_safety_scope': True,
+            'definition': {'severity': 'mandatory', 'scope': {'category_id': 'rank'},
+                           'rule': {'kind': 'restriction', 'weekdays': [6], 'start_time': '09:00', 'end_time': '10:00'}},
+        }
+        if cause in ('source_copy', 'destination_copy'):
+            protection['_source_policy_id'] = 'source' if cause == 'source_copy' else 'destination'
+        if cause == 'successor':
+            protection['definition']['merged_ids'] = ['destination']
+        data.update(
+            types={'t': {'department_id': 'd'}}, people={'first': {'id': 'first'}, 'second': {'id': 'second'}},
+            categories={'rank': rank, 'base-rank': {**rank, 'id': 'base-rank', 'ends_on': None}},
+            memberships=[{'person_id': 'first', 'category_id': ident, 'department_id': 'd', 'starts_on': '2026-01-01'}
+                         for ident in ('rank', 'base-rank')],
+            _current_safety_scope_inputs={'categories': {'rank': {**rank, 'ends_on': None}}},
+            policies=[protection],
+            source_bindings=[{'source_policy_id': 'source', 'source_revision': 1,
+                              'source_order': 0, 'source_catalogue_id': 'protected_time',
+                              'destinations': [{'kind': 'policy', 'id': 'destination', 'line_id': 'line'}]}],
+        )
+        if cause in ('successor_chain', 'live_successor_chain'):
+            first_revision = {**protection, 'id': 'first-revision', 'status': 'retired',
+                              '_current_safety_scope': False,
+                              'definition': {**protection['definition'], 'replaces_id': 'destination'}}
+            protection['definition']['merged_ids'] = ['first-revision']
+            if cause == 'successor_chain':
+                data['policies'].append(first_revision)
+            else:
+                data['_live_safety_staleness'] = {'policies': [first_revision]}
+        captured = deepcopy(data)
+        captured.pop('_current_safety_scope_inputs')
+        assert changes.validation_scope(db, workspace, captured)
+        assert captured['_published_session_checks'] == set()
 
     assert changes.validation_scope(db, workspace, data)
     assert data['_published_session_checks'] == {'copy', 'peer'}

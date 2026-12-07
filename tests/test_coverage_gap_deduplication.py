@@ -40,8 +40,8 @@ def test_suppression_follows_intervals_and_keeps_distinct_capability_and_target_
                        requirement(h, from_minute=120)], h.seed["people"][:1])
     data["grants"] = []
     validation = evaluate(data)
-    before = [f["code"] for f in validation["findings"] if f["start"] == "2026-10-04T05:00:00+00:00"]
-    after = [f["code"] for f in validation["findings"] if f["start"] == "2026-10-04T07:00:00+00:00"]
+    before = [f["code"] for f in validation["findings"] if f["start"] == "2026-10-04T06:00:00+00:00"]
+    after = [f["code"] for f in validation["findings"] if f["start"] == "2026-10-04T08:00:00+00:00"]
     assert before == ["COVERAGE_GAP"]
     assert set(after) == {"CAPABILITY_GAP", "COVERAGE_TARGET"}
     assert validation["error_count"] == 2 and validation["warning_count"] == 1

@@ -14,6 +14,7 @@ from packages.domain.validation import evaluate
 from packages.domain.validation_scope import assignment_scope, evaluate_assignments
 from packages.contracts.schemas import ParticipantInput
 from .clock_support import freeze_clock
+from .test_resources_calendars import pool, typ
 from .test_scoped_job_inputs import proposal, apply, h_assignments
 from .test_writer_preparation import writer_evaluations  # noqa: F401
 
@@ -131,8 +132,8 @@ def test_scoped_edit_retains_unrelated_overlap_evidence_and_clears_changed_peer_
     w = h.shift(h.workspace(), people=[first], typ=typ)['workspace']
     w = h.shift(w, people=[first], service=1, typ=typ)['workspace']
     for service in (0, 1):
-        w = h.shift(w, people=[other], service=service, typ=typ, start='2026-10-05T08:00:00+03:00',
-                    end='2026-10-05T12:00:00+03:00')['workspace']
+        w = h.shift(w, people=[other], service=service, typ=typ, start='2026-10-05T08:00:00+02:00',
+                    end='2026-10-05T12:00:00+02:00')['workspace']
     detail = h.detail(w)
     prior = [f for f in detail['workspace']['validation']['findings']
              if f['code'] == 'TIME_OVERLAP' and f['person_id'] == other]
@@ -163,7 +164,7 @@ def test_manual_restriction_refusal_still_happens_before_queuing(h):
 @pytest.mark.parametrize('rule', ['max_duties', 'min_rest', 'forbidden_transition', 'restriction'])
 def test_apply_refuses_unsafe_bundles_synchronously_with_worker(h, rule):
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     pid = h.seed['people'][0]
     job, _, _ = proposal(h, w, [pid, pid])
     rules = {'max_duties': {'kind': 'max_duties', 'maximum': 1, 'window': 'week'},
@@ -237,7 +238,9 @@ def test_publish_rechecks_when_approved_evidence_is_incomplete(h, monkeypatch):
 @pytest.mark.parametrize('stage', ['submit', 'approve'])
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_invalid_stored_evidence_forces_complete_review_check(h, monkeypatch, invalid, stage):
-    w = h.shift(h.workspace())['workspace']
+    resource = pool(h, capacity=2) if invalid == 'input' else None
+    duty = typ(h, resource)['id'] if resource else None
+    w = h.shift(h.workspace(), typ=duty)['workspace']
     if stage == 'approve':
         w = h.lifecycle(w, 'submit')['workspace']
     with transaction(h.app.state.engine, write=True) as db:
@@ -254,8 +257,8 @@ def test_invalid_stored_evidence_forces_complete_review_check(h, monkeypatch, in
         elif invalid == 'score':
             check.pop('score')
         else:
-            # The captured ceiling still binds when capacity rises. Lower it to change the checked inputs.
-            db.get(m.Location, h.seed['locations'][0]).capacity -= 1
+            # Lower the live ceiling while leaving enough capacity for the booked duty.
+            db.get(m.ResourcePool, resource['id']).capacity = 1
         row.validation = check
     calls, original = [], planning.evaluate
     def counted(*args, **kwargs):
@@ -288,7 +291,7 @@ def test_scoped_comparison_matches_full_for_pooled_cover_and_person_windows(h):
     h.policy({'kind': 'min_rest', 'hours': 12})
     w = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
     w = h.shift(w, people=[], service=1)['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 people=[h.seed['people'][0]])['workspace']
     before = h.snapshot(w)
     after = copy.deepcopy(before)

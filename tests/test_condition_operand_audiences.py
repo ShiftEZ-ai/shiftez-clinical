@@ -39,7 +39,7 @@ def test_event_and_type_audience_guards_refuse_every_absolute_shape_and_sign(h, 
     else:
         with transaction(h.app.state.engine, write=True) as db:
             if reference == "foreign_person":
-                org = m.Organisation(name="Foreign operand audience organisation", timezone="Asia/Riyadh", week_start=6)
+                org = m.Organisation(name="Foreign operand audience organisation", timezone="Etc/GMT-2", week_start=6)
                 db.add(org)
                 db.flush()
                 row = m.Person(organisation_id=org.id, display_name="Foreign operand audience person")

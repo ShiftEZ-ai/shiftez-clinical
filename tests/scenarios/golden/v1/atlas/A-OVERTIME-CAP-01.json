@@ -36,9 +36,9 @@
     {"key": "first_type", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "assignment_types", "value": {"name": "A-OVERTIME-CAP-01 first_type duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "maximum": 1}]}}, "reason": "Synthetic scenario"}},
     {"key": "first", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$first_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": [{"start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "person_id": "$p0", "overtime": true, "fixed": true}]}},
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$first_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "participants": [{"start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "person_id": "$p0", "overtime": true, "fixed": true}]}},
     {"key": "next", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$first_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-05T08:00:00+03:00", "end": "2027-01-05T12:00:00+03:00", "participants": [{"person_id": "$p0", "start": "2027-01-05T08:00:00+03:00", "end": "2027-01-05T12:00:00+03:00", "fixed": true}]}}
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$first_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-05T08:00:00+02:00", "end": "2027-01-05T12:00:00+02:00", "participants": [{"person_id": "$p0", "start": "2027-01-05T08:00:00+02:00", "end": "2027-01-05T12:00:00+02:00", "fixed": true}]}}
   ],
   "inputs": {
     "generation_options": {
