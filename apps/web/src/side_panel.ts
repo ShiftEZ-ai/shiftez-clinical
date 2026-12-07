@@ -55,7 +55,7 @@ export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:nu
     else if(e.key==='Home'){e.preventDefault();set(min);}else if(e.key==='End'){e.preventDefault();set(max());}});
   aside.prepend(grip);
   if(!o.dock)pagePanel(aside,o.key,o.dismiss);
-  if(o.close)aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();e.stopPropagation();o.close!();}});
+  if(o.close)aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('dialog[open],.popover')){e.preventDefault();e.stopPropagation();o.close!();}});
   return aside;
 }
 
@@ -292,7 +292,7 @@ function finish(back:boolean,leaving=false){
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('focusin',e=>{if(focusReturn&&e.target!==focusReturn.fallback)focusReturn=null;});
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('keydown',e=>{
   const cur=live(),t=e.target as HTMLElement|null;
-  if(e.key!=='Escape'||e.defaultPrevented||!cur||t?.closest?.('input,textarea,select,[contenteditable=true]')||document.querySelector('dialog[open],.popover'))return;
+  if(e.key!=='Escape'||e.defaultPrevented||!cur||t?.closest?.('input:not([type=checkbox],[type=radio]),textarea,select,[contenteditable=true]')||document.querySelector('dialog[open],.popover'))return;
   e.preventDefault();pending=null;cur.g.tryClose();});
 /** Close the docked panel at once (after an action inside it, or when what it shows is gone); a page panel it covers
  *  comes back. */

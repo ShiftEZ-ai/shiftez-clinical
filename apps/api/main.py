@@ -3857,7 +3857,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             from .services.job_reads import (complete_validation_delta, current_source_digest,
-                                              generation_currency, result_stale, status_metadata)
+                                              generation_currency, metadata, result_stale, status_metadata)
+            from .serialization import effective_input_fingerprint
             status_options = (defer(m.Job.input_snapshot), defer(m.Job.result), defer(m.Job.read_metadata))
             from .services.jobs import superseded_flag
             found = db.execute(select(m.Job, superseded_flag(db, m.Job)).where(m.Job.id == job_id)
@@ -3868,7 +3869,13 @@ def create_app(settings: Settings | None = None, engine=None):
             require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
-            projection = status_metadata(db, job.id)
+            if job.kind == 'fill_options':
+                # Candidate read metadata is already small, and contains no generated rota evidence.
+                projection = metadata(job, load_legacy=False)
+                input_fingerprint = effective_input_fingerprint(job, projection=projection)
+            else:
+                projection = status_metadata(db, job.id)
+                input_fingerprint = projection.get('input_fingerprint')
             snapshot = projection['input_snapshot']
             include_events = events and job.kind == 'generation' and job.status == 'running'
             if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
@@ -3877,7 +3884,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     m.Job.id == job.id)) or []}
             value = job_record(job, include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
-                               input_fingerprint=projection.get('input_fingerprint'), include_error_detail=True)
+                               input_fingerprint=input_fingerprint, include_error_detail=True)
             if job.kind == 'generation':
                 from .services.jobs import application_recheckable, superseded_flag
                 deferred = (job.status in {'queued', 'running'}

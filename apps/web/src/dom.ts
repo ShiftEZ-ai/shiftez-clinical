@@ -1698,10 +1698,11 @@ export function enhanceTooltips(){
   window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(hoverNode||hoverTarget)){
     if(hoverNode){
       const layer=e.target instanceof Element?e.target.closest('dialog[open],.side-panel:not([hidden]):not(.slot-covered),.popover'):null;
+      const passiveHelp=hoverNode.classList.contains('help-tooltip')&&!hoverTarget?.matches('button[data-help]');
+      const dockedOpen=!layer&&passiveHelp&&!document.querySelector('dialog[open],.popover')&&!!document.querySelector('.dock-panel');
       // A passive label in the focused modal, side panel or popover must not take an Escape from its close/unsaved-changes
-      // guard. Nor may help on a control outside that layer (behind a modal/popover, or on the page beside a focused panel).
-      const layerEscape=!!layer&&(!hoverTarget||!layer.contains(hoverTarget)
-        ||hoverNode.classList.contains('help-tooltip')&&!hoverTarget.matches('button[data-help]'));
+      // guard. Nor may help on a control outside that layer (behind a modal/popover, or beside a docked panel at desktop widths).
+      const layerEscape=!!layer&&(!hoverTarget||!layer.contains(hoverTarget)||passiveHelp)||dockedOpen;
       if(!helpFromFocus&&!layerEscape){e.preventDefault();e.stopImmediatePropagation();}
     }
     dismiss();
