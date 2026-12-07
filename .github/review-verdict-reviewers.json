@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "reviewers": [
+    {
+      "id": 357328695,
+      "login": "neutral-release-publisher[bot]",
+      "role": "shared-agent-app"
+    }
+  ]
+}

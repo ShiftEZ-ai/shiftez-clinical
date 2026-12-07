@@ -505,10 +505,11 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     from datetime import date
     import uuid
     from packages.domain.conditions import scope_applies
-    from packages.domain.rule_lines import scope_of
+    from packages.domain.rule_lines import catalogue_display_policies, scope_of
     from packages.domain.time import local_midnight
     from packages.domain.validation import within_dates
 
+    data = {**data, 'policies': catalogue_display_policies(data.get('policies') or [], data)}
     workspace = data.get('workspace') or {}
     zone = data['organisation']['timezone']
     first = starts_on or date.fromisoformat(str(workspace['starts_on']))

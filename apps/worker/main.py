@@ -37,7 +37,8 @@ from apps.api.serialization import (GENERATION_RECOVERY_MARKER, clear_generation
 from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
 from apps.api.errors import Problem
-from apps.api.services.generation_resume import (clear_generation_resume, prune_generation_resume, resume_current,
+from apps.api.services.generation_resume import (clear_clash_candidate_evidence, clear_generation_resume,
+                                                 prune_generation_resume, resume_current,
                                                  resume_expired, has_generation_checkpoint, generation_resume_available, may_run,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  generation_search_receipt, search_seconds)
@@ -664,7 +665,7 @@ def validated_saved_proposal(job, *, preparation_key=None):
     return (job.read_metadata or {}).get('_candidate_preparation_key') == preparation_key
 
 
-def recover_saved_checkpoint(job, terminal):
+def recover_saved_checkpoint(job, terminal, *, cache_expired=False):
     from packages.domain.cp_sat import (checkpoint_assignments, checkpoint_candidate, checkpoint_has_unexpected_errors,
                                        set_diagnostic_mode, valid_decision_prefix)
     from packages.domain.generation import assignment_fixed
@@ -675,7 +676,7 @@ def recover_saved_checkpoint(job, terminal):
     status = terminal.get('status')
     translation_failed = status == 'translation_error'
     if not (translation_failed or status in RESUMABLE_GENERATION_RESULTS
-            and terminal.get('stop_reason') == 'operator_stop'):
+            and (cache_expired or terminal.get('stop_reason') == 'operator_stop')):
         return None
     snapshot = job.input_snapshot
     checkpoint = job.resume_checkpoint or {}
@@ -749,6 +750,10 @@ def recover_saved_checkpoint(job, terminal):
                 continue
         recovered = {key: value for key, value in recovered.items()
                      if key not in {'checkpoint_assignments', 'solver_status', 'weighted_status', 'generation_outcome'}}
+        if translation_failed and (message := terminal.get('message')):
+            warnings = recovered.get('warnings') or []
+            if message not in warnings:
+                recovered['warnings'] = [*warnings, message]
         return {**recovered, 'optimality_proven': False, 'score_completed': False, 'score': None,
                 GENERATION_RECOVERY_MARKER: status,
                 **{key: terminal[key] for key in ('solver_status', 'weighted_status', 'stop_reason', 'search_stop',
@@ -995,6 +1000,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             old.progress = job_progress_record(old.progress)
             clear_generation_resume(db, job_id=old.id)
             retain_terminal_generation_manifest(old)
+            clear_clash_candidate_evidence(db, old)
             old.revision += 1
             queue_generation_outcome(db, old)
             continue
@@ -1051,6 +1057,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             resume_available = generation_resume_available(db, old, days=resume_days(db), error=old.error_code,
                                                            expired=expired_cache)
             if not resume_available:
+                # The new attempt cannot inherit an expired private checkpoint.
                 clear_generation_resume(db, job_id=old.id)
                 if isinstance(old.result, dict):
                     old.result = {key: value for key, value in old.result.items() if key != 'resume_available'}
@@ -1058,6 +1065,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 old.result = {**(old.result or {}), 'resume_available': True}
         if old.kind == 'generation' and old.status == 'failed':
             retain_terminal_generation_manifest(old)
+            clear_clash_candidate_evidence(db, old)
         old.revision += 1
         queue_generation_outcome(db, old)
     queued = select(m.Job).where(wanted, m.Job.status == "queued", generation_sequence.ready_to_lease())
@@ -1087,6 +1095,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
         retain_terminal_generation_manifest(job)
+        clear_clash_candidate_evidence(db, job)
         job.revision += 1
         queue_generation_outcome(db, job)
         return None
@@ -1103,6 +1112,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             clear_generation_resume(db, job_id=job.id)
         if job.kind == 'generation':
             retain_terminal_generation_manifest(job)
+            clear_clash_candidate_evidence(db, job)
         if job.kind == "swap_audience":
             from apps.api.services.swaps import store_audience
             store_audience(db, job.input_snapshot, None, job.error_code)
@@ -1183,6 +1193,10 @@ class GenerationFinishChanged(Exception):
     """Reacquire completion inputs outside the writer."""
 
 
+class GenerationSearchCloseTimedOut(Exception):
+    """Leave the attempt for lease recovery when Add time cannot be reconciled."""
+
+
 def generation_finish_row(db, claim, *, expected_version=None):
     final = expected_version is not None
     postgres = db.get_bind().dialect.name == 'postgresql'
@@ -1257,7 +1271,8 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
             if has_saved_proposal and terminal.get('status') in RESUMABLE_GENERATION_RESULTS | {None}:
                 result = saved
             elif recover_checkpoint:
-                result = recover_saved_checkpoint(job, terminal) or result
+                # Finish the current attempt with its confirmed checkpoint before clearing expired preparation.
+                result = recover_saved_checkpoint(job, terminal, cache_expired=cache_expired) or result
         if error:
             saved = job.result
             if not recover_current:
@@ -1386,6 +1401,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             job.revision += 1
             if values['error_code'] is None:
                 persist_completed_candidate_evidence(db, job, evidence)
+            else:
+                clear_clash_candidate_evidence(db, job)
             queue_generation_outcome(db, job)
             if prepared is not None:
                 for key, value in encoded.items():
@@ -2209,26 +2226,37 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             with control_lock:
                 return dict(search_controls)
         def close_search(extension_after, search_seconds):
-            nonlocal lease_deadline, search_controls
-            # Keep an older heartbeat from replacing the controls returned by the closing write.
-            with checkpoint_write_lock:
-                with progress_lock:
-                    current_progress = {**elapsed_progress(progress, time.monotonic() - progress_reported_at),
-                                        'search_elapsed_seconds': search_seconds}
-                renewed_at = time.monotonic()
+            nonlocal lease_deadline, progress, search_controls
+            # Use the lease at entry so heartbeat renewals cannot prolong closing retries indefinitely.
+            deadline = lease_deadline
+            delay = .1
+            with progress_lock:
+                progress = {**progress, 'search_elapsed_seconds': search_seconds}
+            while not stopped.is_set() and time.monotonic() < deadline:
                 try:
-                    controls = retry_write(engine, lambda db: close_generation_search(
-                        db, claim, current_progress, extension_after), deadline=lease_deadline, serialize=False)
+                    # Keep an older heartbeat from replacing controls returned by the closing write.
+                    with checkpoint_write_lock:
+                        with progress_lock:
+                            current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
+                        renewed_at = time.monotonic()
+                        controls = retry_write(engine, lambda db: close_generation_search(
+                            db, claim, current_progress, extension_after), deadline=deadline, serialize=False,
+                            context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'search_close'})
+                        if controls is None:
+                            stopped.set()
+                        else:
+                            lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
+                            with control_lock:
+                                search_controls = controls
+                        return
                 except (DatabaseWriteTimeout, OperationalError) as exc:
                     log.warning('job_search_close_deferred', extra={'job_id': claim['id'],
                                 'error_code': type(exc).__name__})
-                    return
-                if controls is None:
-                    stopped.set()
-                else:
-                    lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
-                    with control_lock:
-                        search_controls = controls
+                    remaining = deadline - time.monotonic()
+                    if remaining > 0:
+                        stopped.wait(min(delay, remaining))
+                        delay = min(delay * 2, heartbeat_seconds)
+            raise GenerationSearchCloseTimedOut()
         def renew(db, snapshot, current_progress):
             alive = heartbeat_job(db, claim, current_progress)
             if alive and snapshot is not None:
@@ -2282,6 +2310,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         monitor = threading.Thread(target=maintain_lease, daemon=True)
         monitor.start()
         solver_started = solver_finished = None
+        defer_finish = False
         try:
             if error is not None:
                 pass  # A preparation refusal must reach the job receipt without running the solver.
@@ -2513,6 +2542,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     read.clear()  # Keep only the window, not the whole snapshot, through the finish.
                     claim['check_stamp'] = (since, preparation_stamp(db, workspace),
                                             selection and (selection['start'], selection['end']))
+        except GenerationSearchCloseTimedOut:
+            # The next owner will read the durable allowance before attempting search again.
+            defer_finish = True
         except Exception as exc:
             coded_failure = (isinstance(exc, InteractiveWriteRefused)
                              or claim['kind'] in {'catalogue_proof', 'validation', 'planner_preview',
@@ -2570,6 +2602,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             return stored
 
         try:
+            if defer_finish:
+                return True
             if claim['kind'] == 'feasibility' and result is not None and not error:
                 from apps.api.serialization import job_read_metadata, job_result_projection
                 feasibility_projection = (job_read_metadata(claim['input'], result),

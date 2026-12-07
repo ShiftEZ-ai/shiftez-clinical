@@ -484,8 +484,10 @@ def pending_assignment_check(db, workspace, before, *, admission=None):
     current = [row for row in data['shifts'] if row['id'] in focus]
     old = {row['id']: row for row in before['shifts']}
     changed = [row for row in current if row['participants'] != old[row['id']]['participants']]
-    scope = (bounded_assignment_scope(data, [old[row['id']] for row in changed], changed)
-             if admission is not None else assignment_scope(data, [old[row['id']] for row in changed], changed))
+    scope = admission[0].get('_assignment_settle_scope') if admission is not None else None
+    if scope is None:
+        scope_for = bounded_assignment_scope if admission is not None else assignment_scope
+        scope = scope_for(data, [old[row['id']] for row in changed], changed)
     if scope is None:
         return None
     # Names decorate conflicts only; no rule, scoring or diagnostic graph is needed.
@@ -536,12 +538,13 @@ def assignment_check(db, workspace, before, *, shared_inputs=None):
     return result, data
 
 
-def defer_complete_check(db, actor, workspace, previous, result, data):
+def defer_complete_check(db, actor, workspace, previous, result, data, change):
     """Keep historical whole-rota evidence visibly stale until the ordinary worker replaces it."""
     from .jobs import queue_validation, queue_current_validation
     from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE
     from packages.domain.rota_summary import fix_list_context, remember_fix_list
     scope = result.pop('_command_scope')
+    deferred_limits = result.pop('_assignment_settle_scope', None) is not None
     checked_scope = 'engine_version' in result
     preparation = db.info.get('_planning_preparation')
     if preparation is None or preparation['replay']:
@@ -574,6 +577,9 @@ def defer_complete_check(db, actor, workspace, previous, result, data):
         affected = (set(previous.get('stale_shift_ids') or ()) | scope['shifts']) & set(data['focus_ids'])
         pending = {'stale_since': stale_since, 'stale_shift_ids': sorted(affected)}
         stored = {**held, **pending, 'display_pending': True, PENDING_ASSIGNMENT_COVERAGE: pending_coverage}
+        if deferred_limits:
+            from packages.domain.draft_assignment_rules import retain_assignment_edit
+            stored['fix_list_state'] = retain_assignment_edit(held.get('fix_list_state') or {}, scope['people'], change.id)
         result.update(pending)
         summary = (previous.get('fix_list_delta') or {}).get('summary')
         result['fix_list_delta'] = {'cleared': [], 'new': [], 'changed': [], 'causes': [],
@@ -658,7 +664,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
             staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None,
             edit_sources=None):
-    """Every draft edit: one ChangeSet (one Undo) and a synchronous check. The reply says what changed, the same for a forward
+    """Every draft edit: one ChangeSet (one Undo) and an admission check. The reply says what changed, the same for a forward
     edit, an undo and a Resolve issues batch: the rota and its health summary, the sessions changed or removed, and the
     issues that came and went, so the open page patches it in place instead of reading the rota again."""
     from .planning_groups import guard_changes
@@ -760,7 +766,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         if result.get('scope') == 'command_changes':
             delta_scope = result.get('_command_scope') or {}
             overlap_focus = result['_command_scope']['shifts']
-            result = defer_complete_check(db, actor, workspace, previous, result, data)
+            result = defer_complete_check(db, actor, workspace, previous, result, data, change)
             captured[-1] = {**data, '_changed_overlap_focus': overlap_focus}
         else:
             workspace.validation = result
@@ -1596,7 +1602,7 @@ def adjusted_rule(policy, entry):
 
 def scoped_adjusted_rule(policy, entry):
     """Project a saved line/number adjustment; department rows and other people/dates retain their meaning."""
-    from packages.domain.rule_lines import expand, preserve_quota_maximum, tier, when
+    from packages.domain.rule_lines import expand, preserve_maximum_kind, tier, when
     definition = copy.deepcopy(policy['definition'])
     rule = definition['rule']
     if rule['kind'] != 'catalogue':
@@ -1613,7 +1619,7 @@ def scoped_adjusted_rule(policy, entry):
                   '_source_identity': identity, '_source_index': line.get('_source_index', n), '_source_tier': tier(line)}
         def add(row, label):
             row = copy.deepcopy(row)
-            preserve_quota_maximum(rule, line, row)
+            preserve_maximum_kind(rule, line, row)
             row['id'] = str(uuid5(NAMESPACE_URL, f"{line['id']}:{entry['id']}:{label}"))
             projected.append(row)
             metadata[row['id']] = copy.deepcopy(source)
@@ -1898,7 +1904,7 @@ def _same_admission_sessions(old, current, focus, saved_shift_id):
 
 def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_inputs=None,
                             override_reason=None, message=None, staffing_gaps_only=False, evaluated=None,
-                            edit_sources=None, saved_shift_id=None):
+                            edit_sources=None, saved_shift_id=None, draft_assignment_save=False):
     if code is None and actor is None:
         # Keep the pure comparison helper's historical four-argument form for domain tests.
         db, actor, workspace, before, code = None, None, actor, workspace, before
@@ -1906,7 +1912,7 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
         # Dependency and authority checks must reject before this D65 comparison can expose findings.
         from .planning_groups import guard_changes, retain_assignment_authority
         authority = guard_changes(db, actor, workspace, before)
-    from packages.domain.validation_scope import assignment_scope, evaluate_assignments
+    from packages.domain.validation_scope import assignment_scope, bounded_assignment_scope, evaluate_assignments
     from packages.domain.proposal_reconciliation import comparison as compare_checks
     from packages.domain.input_manifest import shift_input
     from packages.domain.finding_causes import DRAFT_STAFFING_GAP_CODES, EDIT_NON_REFUSING_CODES
@@ -1947,20 +1953,44 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
                 return None
     baseline = with_series_state({**data, 'shifts': before['shifts'] + open_places +
         [row for row in data['shifts'] if row['id'] not in focus]})
-    def compare():
+
+    def blocking_findings(findings):
+        # Open places and quota minimum shortfalls stay as must-fix work in the Fix list.
+        findings = [f for f in findings if f.get('code') not in EDIT_NON_REFUSING_CODES]
+        if staffing_gaps_only:
+            findings = [f for f in findings if f.get('code') in DRAFT_STAFFING_GAP_CODES]
+        if override_reason is not None and len(override_reason.strip()) >= 3:
+            findings = [f for f in findings if not assignment_reason_allowed(data, f)]
+        return findings
+
+    def compare(defer_limits=False):
         before_data, after_data = baseline, data
         if checked is None and _same_admission_sessions(old, current, focus, saved_shift_id):
             # Share only immutable scope and date lookups inside this comparison.
             matches = {'_policy_applies_cache': {}, '_policy_applies_people': True, '_scope_interval_cache': {},
                        '_allocation_match_cache': {}, '_person_dates_cache': {}, '_workload_matches_cache': {}}
             before_data, after_data = {**baseline, **matches}, {**data, **matches}
-        before_check = evaluate_assignments(before_data, scope, explain_findings=False)
-        after_check = checked if checked is not None else evaluate_assignments(after_data, scope, explain_findings=False)
+        before_check = evaluate_assignments(before_data, scope, explain_findings=False, draft_assignment_save=defer_limits)
+        after_check = checked if checked is not None else evaluate_assignments(
+            after_data, scope, explain_findings=False, draft_assignment_save=defer_limits)
         return compare_checks(before_check, after_check), after_check
+
+    def check_admission():
+        if draft_assignment_save and assignment_check_scope(data, before):
+            changed_rows = [row for row in touched if row['participants'] != old[row['id']]['participants']]
+            settle_scope = bounded_assignment_scope(data, [old[row['id']] for row in changed_rows], changed_rows)
+            if settle_scope is not None:
+                comparison, result = compare(defer_limits=True)
+                if comparison['comparison_complete'] and not blocking_findings(comparison['new_or_worse_findings']):
+                    return comparison, {**result, '_assignment_settle_scope': settle_scope}
+                # A synchronous refusal keeps its complete evidence, even when the edit also breaches a deferred limit.
+        return compare()
+
     preparation = db.info.get('_planning_preparation') if db is not None else None
-    computed = compare() if evaluated is not None else command_compute(db, 'edit_admission', data, compare,
+    computed = compare() if evaluated is not None else command_compute(db, 'edit_admission', data, check_admission,
         options={'before': [shift_input(row) for row in prior],
-                 'scope': {k: sorted(v) if isinstance(v, set) else v for k, v in scope.items()}},
+                 'scope': {k: sorted(v) if isinstance(v, set) else v for k, v in scope.items()},
+                 'draft_assignment_save': draft_assignment_save},
         input_token=data['fingerprint'] if preparation else None,
         defer=bool(preparation and preparation['kind'] == 'shift.update'))
     if computed is None:
@@ -1977,12 +2007,7 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
         known_findings = {(f.get('code'), f.get('shift_id'), f.get('start'), f.get('end')) for f in findings}
         findings.extend(f for f in current_calendar
                         if (f.get('code'), f.get('shift_id'), f.get('start'), f.get('end')) not in known_findings)
-    # An open place (a session short of people) stays must-fix work in the Fix list; it never refuses the edit.
-    findings = [f for f in findings if f.get('code') not in EDIT_NON_REFUSING_CODES]
-    if staffing_gaps_only:
-        findings = [f for f in findings if f.get('code') in DRAFT_STAFFING_GAP_CODES]
-    if override_reason is not None and len(override_reason.strip()) >= 3:
-        findings = [f for f in findings if not assignment_reason_allowed(data, f)]
+    findings = blocking_findings(findings)
     require(comparison['comparison_complete'], 'CHECK_INCOMPLETE', 'The edit could not be checked completely', 422)
     refusal_code = ('PERSON_UNAVAILABLE' if code == 'EDIT_INVALID' and findings
                     and all(assignment_reason_allowed(data, finding) for finding in findings) else code)
@@ -1992,7 +2017,6 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
     current_rule = next((f['rule_id'] for f in findings if (f.get('detail') or {}).get('live_zero')), None)
     if current_rule:
         refusal_message = (message or refusal_message) + f' (current department rule {current_rule})'
-    # A preview refuses exactly as its save will (F14; Master ruling 10 Nov).
     require(not findings, refusal_code, refusal_message or (findings[0]['message'] if findings else 'The edit introduces a blocking issue'),
             422, refusal_details(findings))
     if actor is not None:
@@ -2074,7 +2098,8 @@ def save_shift(db, actor, command, update=False):
     if 'bulk' not in db.info and update:
         admission = admit_assignment_change(db, actor, workspace, before, 'EDIT_INVALID',
             shared_inputs=inputs.get('shared_inputs'), override_reason=value.override_reason, message=refusal,
-            edit_sources=edit_sources, saved_shift_id=row.id)
+            edit_sources=edit_sources, saved_shift_id=row.id,
+            draft_assignment_save=bool(assignment_reply and not db.info.get('_planner_preview')))
     reason = value.override_reason.strip() if value.override_reason is not None else None
     result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
                      shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,

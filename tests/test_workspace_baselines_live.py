@@ -414,6 +414,29 @@ def test_prepared_and_fresh_people_have_the_same_complete_public_fields(request,
     assert frozen == before
 
 
+@BACKENDS
+def test_live_safety_inputs_reject_another_organisation_at_matching_revisions(request, backend):
+    h = request.getfixturevalue(backend)
+    draft = h.workspace("Safety input organisation check")
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = db.get(m.Workspace, draft["id"])
+        own = db.get(m.Organisation, h.seed["organisation_id"])
+        other = m.Organisation(name="Second synthetic organisation", timezone=own.timezone,
+                               input_revision=own.input_revision, availability_revision=own.availability_revision)
+        db.add(other)
+        db.flush()
+        other.input_revision = own.input_revision
+        other.availability_revision = own.availability_revision
+        db.flush()
+        foreign = snapshot_inputs(db, other)
+        assert foreign["organisation"]["input_revision"] == own.input_revision
+        assert foreign["organisation"]["availability_revision"] == own.availability_revision
+        frozen = verify(latest(db, workspace.id))
+
+        with pytest.raises(ValueError, match="Snapshot inputs belong to another organisation"):
+            live_safety_inputs(db, workspace, frozen, current=foreign)
+
+
 def test_overlay_and_drift_share_the_effective_field_definition(h, monkeypatch):
     from apps.api import workspace_baselines as baselines
     assert baselines.LIVE_VALIDITY_FIELDS == tuple(m.Effective.__annotations__)
