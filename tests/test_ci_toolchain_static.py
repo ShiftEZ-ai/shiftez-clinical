@@ -2,6 +2,7 @@ from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 from pathlib import Path
+import re
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -320,11 +321,19 @@ def test_required_static_installs_and_has_no_dependency_on_proof_workflow():
     assert static["needs"] == "checks"
     assert static["runs-on"] == "ubuntu-24.04" and static["timeout-minutes"] == "10"
     assert "static" in jobs["ci-gate"]["needs"]
-    assert not any("toolchain" in str(step) for step in static["steps"])
-    assert "if" not in steps["Install the committed runtime pins"]
-    assert "if" not in steps["Install hash-locked dependencies"]
-    assert "npm ci --ignore-scripts" in steps["Install hash-locked dependencies"]["run"]
-    assert steps["Typecheck"]["run"] == "npm run typecheck"
+    assert re.fullmatch(r"ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}",
+                        static["container"]["image"])
+    assert jobs["ci-gate"]["container"] == static["container"]
+    assert jobs["ci-gate"]["defaults"]["run"]["shell"] == static["defaults"]["run"]["shell"] == "bash"
+    assert not any("ci-toolchain-proof" in str(step) or "pip install" in step.get("run", "")
+                   for job in (static, jobs["ci-gate"]) for step in job["steps"])
+    assert "Install the committed runtime pins" not in steps
+    assert "Install hash-locked dependencies" not in steps
+    assert steps["Link preinstalled Node modules"]["run"] == "ln -sfnT /opt/ci/node_modules node_modules"
+    assert steps["Typecheck"]["run"] == (
+        'node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json '
+        '--incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/web.tsbuildinfo"'
+    )
 
 
 def test_proof_is_first_attempt_only_on_a_protected_main_push_and_scopes_the_token():
