@@ -26,7 +26,7 @@ import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js
 import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {goalBuilder,goalPreview,STRENGTHS} from './balance_goal.js';
-import {dateRange,dateList,lastDayIncluded,showDay} from './date_picker.js';
+import {dateRange,dateList,dayOf,lastDayIncluded,shiftDay,showDay} from './date_picker.js';
 import {addDays,needsClinic} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
 import {liveClashCheck} from './double_booking.js';
@@ -68,6 +68,18 @@ const defaultTimingMinutes=(timing:{start_time?:string;end_time?:string}|null|un
   const diff=end>start?end-start:end+1440-start;
   return Number.isFinite(diff)&&diff>0?diff:240;
 };
+/** Default local ISO start and end for a duty type's configured timing on `day` (next day when ending at 24:00 or crossing midnight). */
+export function defaultSessionTiming(day:string,timing:{start_time?:string;end_time?:string}|null|undefined):{start:string;end:string}|null{
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!timing?.start_time||!timing?.end_time)return null;
+  const endDay=timing.end_time==='24:00'||timing.end_time<=timing.start_time?shiftDay(day,1):day;
+  return {start:`${day}T${timing.start_time}`,end:`${endDay}T${timing.end_time==='24:00'?'00:00':timing.end_time}`};
+}
+/** True when local ISO start and end match the duty type's configured timing on start's day. */
+export function matchesDefaultTiming(start:string,end:string,timing:{start_time?:string;end_time?:string}|null|undefined):boolean{
+  if(localDateTimeMs(start)===null||localDateTimeMs(end)===null)return false;
+  const range=defaultSessionTiming(start.slice(0,10),timing);
+  return Boolean(range&&start===range.start&&end===range.end);
+}
 /** When Session start moves to another day, shift Session end so the duty duration stays intact (falling back to the
  *  duty type's default duration when Session end was empty or not after the prior start). Same-day start-time edits
  *  leave Session end alone so extending or trimming a session's start keeps its end. */
@@ -980,35 +992,56 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       syncProblem(holder);
       const form=services.wrap.closest('form');if(form&&was!==holder.required)markFields(form);};
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
-    const start=field('Session start','datetime-local',base?moved(base.start):`${day}T08:00`,{required:true,step:60});
-    const end=field('Session end','datetime-local',base?moved(base.end):`${day}T12:00`,{required:true,step:60});
-    let customTiming=Boolean(base),lastStart=start.input.value;
+    const typeTiming=()=>lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing;
+    const initialTimes=base?{start:moved(base.start),end:moved(base.end)}:defaultSessionTiming(day,typeTiming())||{start:`${day}T08:00`,end:`${day}T12:00`};
+    const start=field('Session start','datetime-local',initialTimes.start,{required:true,step:60});
+    const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60});
+    let customTiming=Boolean(base),lastStart=start.input.value,shiftingEnd=false;
+    const END_ORDER_MSG='The session must end after it starts.';
     // The end must come after the start: said on the field itself, as the browser shows any field error.
-    const order=()=>end.input.setCustomValidity(start.input.value&&end.input.value&&end.input.value<=start.input.value?'The session must end after it starts.':'');
-    // Moving Session start to another day shifts Session end so the duty duration stays intact.
-    start.input.addEventListener('change',()=>{
-      const now=start.input.value;
-      const shifted=shiftedSessionEnd(lastStart,now,end.input.value,defaultTimingMinutes(lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing));
-      if(localDateTimeMs(now)!==null)lastStart=now;
-      if(shifted&&shifted!==end.input.value){end.input.value=shifted;end.input.dispatchEvent(new Event('change',{bubbles:true}));}
-    });
-    for(const input of [start.input,end.input]){input.addEventListener('input',()=>{customTiming=true;});input.addEventListener('change',order);input.addEventListener('input',order);}
+    const order=()=>{
+      if(start.input.value&&end.input.value&&end.input.value<=start.input.value)end.input.setCustomValidity(END_ORDER_MSG);
+      else if(end.input.validationMessage===END_ORDER_MSG)end.input.setCustomValidity('');
+      syncProblem(end.input);
+    };
     const customBox=el('div',{class:'span-2'});let attrs=()=>({} as Record<string,unknown>);
     function renderAttrs(){const type=lookup(ctx,'assignment_types',typ.input.value);const controls=attributesForm(type?.definition?.fields||[],shift?.attributes||{});customBox.replaceChildren(controls.wrap);attrs=controls.read;}
     const useDefaultTiming=()=>{
-      const timing=lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing;if(!timing)return false;
-      const day=start.input.value.slice(0,10)||ws.starts_on,next=new Date(day+'T00:00:00Z');
-      if(timing.end_time==='24:00'||timing.end_time<timing.start_time)next.setUTCDate(next.getUTCDate()+1);
-      start.input.value=day+'T'+timing.start_time;end.input.value=next.toISOString().slice(0,10)+'T'+(timing.end_time==='24:00'?'00:00':timing.end_time);
-      lastStart=start.input.value;
-      start.input.dispatchEvent(new Event('change'));end.input.dispatchEvent(new Event('change'));
+      const range=defaultSessionTiming(dayOf(start.input)||day,typeTiming());if(!range)return false;
+      shiftingEnd=true;
+      try{
+        start.input.value=range.start;end.input.value=range.end;
+        lastStart=start.input.value;
+        start.input.dispatchEvent(new Event('change',{bubbles:true}));end.input.dispatchEvent(new Event('change',{bubbles:true}));
+      }finally{shiftingEnd=false;}
       return true;
     };
     const timingButton=button('Use default timing',()=>{if(useDefaultTiming()){customTiming=false;syncTiming();}},'link-button');
     // The duty type's default timing is a quiet fact while the times follow it; "Use default timing" only once they differ.
     const timingFact=el('small',{class:'muted'},'Default timing applied'),timing=el('div',{class:'span-2 session-timing'},timingFact,timingButton);
-    function syncTiming(){const has=!!lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing;timing.hidden=!has;timingFact.hidden=customTiming;timingButton.hidden=!customTiming;}
-    for(const input of [start.input,end.input])input.addEventListener('input',syncTiming);
+    function syncTiming(){
+      const t=typeTiming();
+      timing.hidden=!t;
+      const applied=Boolean(t&&matchesDefaultTiming(start.input.value,end.input.value,t));
+      timingFact.hidden=!applied;
+      timingButton.hidden=applied;
+    }
+    // Moving Session start to another day shifts Session end so the duty duration stays intact.
+    start.input.addEventListener('change',()=>{
+      const prevStart=lastStart,now=start.input.value;
+      const shifted=shiftedSessionEnd(prevStart,now,end.input.value,defaultTimingMinutes(typeTiming()));
+      if(localDateTimeMs(now)!==null)lastStart=now;
+      if(shifted&&shifted!==end.input.value){
+        shiftingEnd=true;
+        try{end.input.value=shifted;end.input.dispatchEvent(new Event('change',{bubbles:true}));}finally{shiftingEnd=false;}
+      }
+      if(!shiftingEnd&&localDateTimeMs(prevStart)!==null&&localDateTimeMs(now)!==null&&prevStart.slice(11)!==now.slice(11))customTiming=true;
+      syncTiming();
+    });
+    end.input.addEventListener('input',()=>{if(!shiftingEnd)customTiming=true;syncTiming();});
+    end.input.addEventListener('change',()=>{if(!shiftingEnd)customTiming=true;syncTiming();});
+    for(const input of [start.input,end.input]){input.addEventListener('change',order);input.addEventListener('input',order);}
+    start.input.addEventListener('input',syncTiming);
     typ.input.addEventListener('change',()=>{renderAttrs();if(!customTiming)useDefaultTiming();syncTiming();});renderAttrs();syncTiming();
     // Nothing to choose from yet (a new department): said under the field, with where it is set up.
     for(const [wrap,kind] of [[typ.wrap,'assignment_types'],[location.wrap,'locations']] as const){const missing=missingSetup(ctx,kind);if(missing)wrap.append(missing);}

@@ -1,5 +1,7 @@
 """Configured session defaults and complete-duty participant form journeys."""
+from datetime import datetime
 import re
+from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import expect
 from .test_browser import browser, live_server, sign_in, open_session, save_dialog, expect_when
@@ -202,6 +204,160 @@ def test_changing_session_start_date_keeps_duty_duration_intact(browser, live_se
         expect_when(form, 'Session end', '2026-10-06T04:00')
         expect(form.get_by_text('Whole session for everyone · 5 Oct 2026, 20:00 – 6 Oct 2026, 04:00', exact=True)).to_be_visible()
         assert end.evaluate('i => i.checkValidity()')
+        assert not errors
+    finally:
+        context.close()
+
+
+def _configure_single_active_type(h, start, end):
+    """Update the sole seeded duty type to the given default_timing."""
+    cats = h.get('admin', '/api/catalogues')
+    typ = next(t for t in cats['assignment_types'] if t['id'] == h.seed['type'])
+    h.command('admin', 'catalogue.update', {
+        'catalogue': 'assignment_types',
+        'value': {
+            **{k: typ[k] for k in ('name', 'short_code', 'description', 'starts_on', 'ends_on', 'active')},
+            'definition': {**typ['definition'], 'default_timing': {'start_time': start, 'end_time': end}},
+        },
+        'reason': 'Configure default session timing',
+    }, target=typ['id'], revision=typ['revision'])
+    return typ['id']
+
+
+@pytest.mark.parametrize('start_clock,end_clock,expected_end,expected_hours', [
+    pytest.param('08:00', '16:00', '2026-10-04T16:00', 8, id='same-day-08-16'),
+    pytest.param('20:00', '04:00', '2026-10-05T04:00', 8, id='overnight-20-04'),
+])
+def test_add_session_opens_with_configured_default_timing_and_no_refused_preview(
+        browser, live_server, h, start_clock, end_clock, expected_end, expected_hours):
+    """Opening Add session with an auto-selected duty type populates its configured default_timing
+    (including overnight next-day end) with zero duration errors and zero refused previews."""
+    _configure_single_active_type(h, start_clock, end_clock)
+    w = h.workspace()
+    previews = []
+    context, page = sign_in(browser, live_server, 'coordinator')
+    page.on('response', lambda r: previews.append(r.status) if '/api/planner/preview' in r.url else None)
+    try:
+        open_planner(page)
+        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        form = page.locator('.dock-panel')
+        expect(form.get_by_role('heading', name='Add session', exact=True)).to_be_visible()
+        expect_when(form, 'Session start', '2026-10-04T' + start_clock)
+        expect_when(form, 'Session end', expected_end)
+        expect(form.get_by_text('Default timing applied', exact=True)).to_be_visible()
+        expect(form.get_by_role('button', name='Use default timing', exact=True)).to_be_hidden()
+        expect(form.locator('.notice.error')).to_have_count(0)
+        # Choose clinic and location without editing Session start or Session end: live preview uses the
+        # initial configured default timing and succeeds with zero duration refusals.
+        form.get_by_label('Continuity clinic', exact=True).check()
+        form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])
+        expect(form.get_by_text(re.compile(r'Not saved yet: review what this changes'))).to_be_visible(timeout=10000)
+        expect(form.locator('.notice.error')).to_have_count(0)
+        assert previews and all(status == 200 for status in previews), previews
+        save_dialog(form, 'Save draft session')
+        saved = h.detail(w)['shifts'][0]
+        zone = ZoneInfo('Etc/GMT-2')
+        assert datetime.fromisoformat(saved['start']).astimezone(zone).strftime('%Y-%m-%dT%H:%M') == '2026-10-04T' + start_clock
+        assert datetime.fromisoformat(saved['end']).astimezone(zone).strftime('%Y-%m-%dT%H:%M') == expected_end
+        elapsed = (datetime.fromisoformat(saved['end']) - datetime.fromisoformat(saved['start'])).total_seconds() / 3600
+        assert elapsed == expected_hours
+    finally:
+        context.close()
+
+
+def test_switching_duty_type_after_start_date_only_move_applies_new_default_timing(browser, live_server, h):
+    """Moving only the start date in Add session keeps default timing active so switching duty types
+    applies the newly chosen duty type's configured timing cleanly on the chosen day."""
+    day_type = configured_type(h, '08:00', '16:00')
+    night_type = h.configure('assignment_types', {'name': 'Night configured duty', 'starts_on': '2020-01-01',
+        'definition': {'default_timing': {'start_time': '20:00', 'end_time': '04:00'}}})['record']
+    h.workspace()
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_planner(page)
+        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        form = page.locator('.dock-panel')
+        form.get_by_label('Duty type', exact=True).select_option(day_type['id'])
+        expect_when(form, 'Session start', '2026-10-04T08:00')
+        expect_when(form, 'Session end', '2026-10-04T16:00')
+        expect(form.get_by_text('Default timing applied', exact=True)).to_be_visible()
+        start = form.get_by_label('Session start', exact=True)
+        start.fill('2026-10-06')
+        start.blur()
+        expect_when(form, 'Session start', '2026-10-06T08:00')
+        expect_when(form, 'Session end', '2026-10-06T16:00')
+        expect(form.get_by_text('Default timing applied', exact=True)).to_be_visible()
+        form.get_by_label('Duty type', exact=True).select_option(night_type['id'])
+        expect_when(form, 'Session start', '2026-10-06T20:00')
+        expect_when(form, 'Session end', '2026-10-07T04:00')
+        expect(form.get_by_text('Default timing applied', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('start_clock,end_clock,init_start,init_end,pick_day,picked_start,picked_end,typed_day,final_start,final_end,final_whole', [
+    pytest.param(
+        '08:00', '16:00',
+        '2026-10-04T08:00:00+02:00', '2026-10-04T16:00:00+02:00',
+        '2026-10-07', '2026-10-07T08:00', '2026-10-07T16:00',
+        '2026-10-09', '2026-10-09T08:00', '2026-10-09T16:00',
+        'Whole session for everyone · 9 Oct 2026, 08:00 – 16:00',
+        id='same-day-existing',
+    ),
+    pytest.param(
+        '20:00', '04:00',
+        '2026-10-04T20:00:00+02:00', '2026-10-05T04:00:00+02:00',
+        '2026-10-07', '2026-10-07T20:00', '2026-10-08T04:00',
+        '2026-10-09', '2026-10-09T20:00', '2026-10-10T04:00',
+        'Whole session for everyone · 9 Oct 2026, 20:00 – 10 Oct 2026, 04:00',
+        id='overnight-existing',
+    ),
+])
+def test_editing_existing_session_start_date_shifts_end_date_and_saves(
+        browser, live_server, h, start_clock, end_clock, init_start, init_end,
+        pick_day, picked_start, picked_end, typed_day, final_start, final_end, final_whole):
+    """Editing an existing session's start date via date picker or typing shifts the end date by the
+    same day delta, tolerates invalid intermediate text without corrupting end date, and saves cleanly."""
+    typ = configured_type(h, start_clock, end_clock)
+    w = h.shift(h.workspace(), start=init_start, end=init_end, typ=typ['id'])['workspace']
+    previews = []
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator')
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('response', lambda r: previews.append(r.status) if '/api/planner/preview' in r.url else None)
+    try:
+        open_planner(page)
+        open_session(page)
+        page.get_by_role('button', name='Edit session', exact=True).click()
+        form = page.locator('.dock-panel')
+        start = form.get_by_label('Session start', exact=True)
+        end = form.get_by_label('Session end', exact=True)
+
+        # 1. Pick a new start date via the date picker calendar.
+        form.get_by_role('group', name='Session start: date and time').get_by_role('button', name='Choose date', exact=True).click()
+        page.locator(f'.date-pop button.dp-day[data-day="{pick_day}"]').click()
+        expect_when(form, 'Session start', picked_start)
+        expect_when(form, 'Session end', picked_end)
+        assert end.evaluate('i => i.checkValidity()')
+
+        # 2. Invalid/empty intermediate typing leaves Session end uncorrupted, then valid date shifts it cleanly.
+        start.fill('not-a-date')
+        expect_when(form, 'Session end', picked_end)
+        start.fill(typed_day)
+        start.blur()
+        expect_when(form, 'Session start', final_start)
+        expect_when(form, 'Session end', final_end)
+        expect(form.get_by_text(final_whole, exact=True)).to_be_visible()
+        expect(form.get_by_text(re.compile(r'Not saved yet: review what this changes'))).to_be_visible(timeout=10000)
+        expect(form.locator('.notice.error')).to_have_count(0)
+        assert end.evaluate('i => i.checkValidity()')
+
+        save_dialog(form, 'Save draft session')
+        saved = h.detail(w)['shifts'][0]
+        zone = ZoneInfo('Etc/GMT-2')
+        assert datetime.fromisoformat(saved['start']).astimezone(zone).strftime('%Y-%m-%dT%H:%M') == final_start, saved
+        assert datetime.fromisoformat(saved['end']).astimezone(zone).strftime('%Y-%m-%dT%H:%M') == final_end, saved
+        assert previews and all(status == 200 for status in previews), previews
         assert not errors
     finally:
         context.close()
