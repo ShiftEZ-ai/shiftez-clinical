@@ -11,7 +11,8 @@ from sqlalchemy.orm import defer
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
-from apps.api.snapshots import context_draft_hint, domain_snapshot, fingerprints, snapshot_hash
+from apps.api.snapshots import (context_draft_hint, domain_snapshot, fingerprints, hint_with_event_local_date,
+                                 snapshot_hash)
 from packages.contracts import schemas as s
 from packages.domain.solver_summary import REASON_KIND  # reason tags shared with the auto-schedule summary
 from packages.domain.assignment_override import assignment_override_allowed
@@ -1437,9 +1438,11 @@ def prepare_why(db, actor, value: s.WhyInput):
     expected(workspace, value.expected_revision)
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
+    # Recurring blocking events project from today's local date: key it as the check receipt does.
     source_key = (workspace.id, workspace.revision, workspace.content_revision, organisation.revision,
                   organisation.input_revision, organisation.availability_revision, department.revision,
-                  department.catalogue_revision, snapshot_hash(context_draft_hint(db, workspace)))
+                  department.catalogue_revision,
+                  snapshot_hash(hint_with_event_local_date(db, workspace, context_draft_hint(db, workspace), organisation)))
     source = copy.deepcopy(_WHY_SOURCE_CACHE.get(source_key)) if source_key in _WHY_SOURCE_CACHE else None
     if source is None:
         source = domain_snapshot(db, workspace)

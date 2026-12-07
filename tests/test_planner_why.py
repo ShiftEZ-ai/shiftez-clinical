@@ -88,6 +88,45 @@ def test_why_refreshes_after_linked_context_draft_session_changes(h):
     assert all(f['code'] != 'MIN_REST' for f in after['findings'])
 
 
+def test_why_refreshes_recurring_blocking_events_after_local_midnight(h, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from sqlalchemy import select
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .clock_support import freeze_clock
+    from .test_events import event, event_type, repeat
+    person = h.seed['people'][0]
+    # 23:30 local on Saturday 3 October; today's weekly blocking occurrence ends at local midnight.
+    late = datetime.fromisoformat('2026-10-03T23:30:00+02:00').astimezone(UTC)
+    # Created a month earlier with the shortest horizon, so the occurrence is projected from the clock, not stored.
+    freeze_clock(monkeypatch, late - timedelta(days=30))
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).event_horizon_days = 7
+    event_id = event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}),
+                     start='2026-10-03T23:00:00+02:00', end='2026-10-04T00:00:00+02:00',
+                     repeat=repeat(anchor='2026-10-03', days=[{'weekday': 5, 'start_time': '23:00', 'end_time': '24:00'}]))['id']
+    h.clients.pop('coordinator').close()
+    freeze_clock(monkeypatch, late)
+    draft = h.workspace('Why across local midnight', '2026-10-03', '2026-10-11')
+    current = h.shift(draft, '2026-10-03T23:00:00+02:00', '2026-10-04T00:00:00+02:00', people=[])
+    draft, shift_id = current['workspace'], current['shift_id']
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.EventOccurrence.id).where(m.EventOccurrence.event_id == event_id)) is None
+
+    def explanation():
+        [row] = why(h, draft, [shift_id], person_id=person)['sessions'][0]['rows']
+        return row
+
+    before = explanation()
+    assert before['group'] == 'rule'
+    assert any(str(f['rule_id']).startswith('event:') for f in before['findings']), before
+    # Ten past midnight local: the receipt's clock-dependent date moves and today's occurrence has ended.
+    freeze_clock(monkeypatch, late + timedelta(minutes=40))
+    after = explanation()
+    assert after['group'] == 'free', after
+    assert not any(str(f['rule_id']).startswith('event:') for f in after['findings'])
+
+
 def test_why_does_not_return_fill_options_reason_short(h):
     workspace = h.shift(h.workspace('Why response contract'), people=[h.seed['people'][0]])['workspace']
     shift_id = h.detail(workspace)['shifts'][0]['id']
