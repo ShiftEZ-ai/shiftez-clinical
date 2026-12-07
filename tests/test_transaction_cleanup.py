@@ -71,7 +71,7 @@ def test_shared_transaction_releases_connections_on_every_exit(cleanup_harness, 
 def test_overlap_removal_preview_save_and_read_requests_release_transactions(cleanup_harness):
     pg = cleanup_harness
     workspace = pg.shift(pg.workspace("Synthetic overlapping October sessions"))["workspace"]
-    workspace = pg.shift(workspace, start="2026-10-04T09:00:00+03:00", end="2026-10-04T11:00:00+03:00")["workspace"]
+    workspace = pg.shift(workspace, start="2026-10-04T09:00:00+02:00", end="2026-10-04T11:00:00+02:00")["workspace"]
     before = pg.detail(workspace)
     assert any(f["code"] == "TIME_OVERLAP" for f in before["workspace"]["validation"]["findings"])
     command = {"kind": "shift.action", "expected_revision": workspace["revision"], "payload": {

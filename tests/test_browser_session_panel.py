@@ -34,7 +34,7 @@ def department(h):
         db.execute(insert(m.Membership), [{'person_id': p, 'department_id': s['department_id'], 'starts_on': date(2020, 1, 1), 'category_id': s['category']} for p in ids])
     w = h.workspace('Session panel rota')
     for day in (4, 5, 6):
-        w = h.shift(w, f'2026-10-{day:02}T13:00:00+03:00', f'2026-10-{day:02}T17:00:00+03:00', people=s['people'][:2])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T13:00:00+02:00', f'2026-10-{day:02}T17:00:00+02:00', people=s['people'][:2])['workspace']
     return w
 
 

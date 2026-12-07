@@ -5,6 +5,8 @@ from uuid import uuid4
 import pytest
 from ortools.sat.python import cp_model
 
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.domain.cp_sat import canonical_order, generate, objective_bound
 from packages.domain.cp_sat_score import ScoreModel, ScorePrecisionError, fractional_scale
 from packages.domain.score import schedule_score
@@ -226,7 +228,7 @@ def test_full_period_reassignment_respects_rest_and_availability(h):
     h.policy({'kind': 'restriction', 'weekdays': [0], 'start_time': '00:00', 'end_time': '24:00'},
              {'person_id': first_only})
     w = h.shift(h.workspace(), people=[flexible])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (flexible, first_only)}
     data['generation_options'] = {'mode': 'rebalance'}
@@ -264,8 +266,8 @@ def test_diagnostic_proposal_score_matches_full_rota_after_apply_with_kept_scope
     typ = h.configure('assignment_types', {'name': 'Four required places', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 4, 'maximum': 4}]}})['record']['id']
     workspace = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', typ=typ, people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', typ=typ, people=[])['workspace']
     before = canonical_order(h.snapshot(workspace))
     selected = next(s for s in before['shifts'] if s['assignment_type_id'] == typ)
     kept = next(s for s in before['shifts'] if s['id'] != selected['id'])
@@ -349,9 +351,9 @@ def test_uncompleted_score_is_never_retained_as_a_candidate(h, monkeypatch, comp
 def test_solver_respects_configurable_rest_across_editing_scope(h):
     person = h.seed['people'][0]
     h.policy({'kind': 'min_rest', 'hours': 12})
-    w = h.shift(h.workspace(), start='2026-10-04T16:00:00+03:00',
-                end='2026-10-05T00:00:00+03:00', people=[person])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace(), start='2026-10-04T16:00:00+02:00',
+                end='2026-10-05T00:00:00+02:00', people=[person])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
     data['generation_session_ids'] = [data['shifts'][1]['id']]
@@ -363,9 +365,9 @@ def test_solver_respects_configurable_rest_across_editing_scope(h):
 def test_rest_and_coverage_conflict_has_a_source_linked_sufficient_set(h):
     person = h.seed['people'][0]
     h.policy({'kind': 'min_rest', 'hours': 12})
-    w = h.shift(h.workspace(), start='2026-10-04T16:00:00+03:00',
-                end='2026-10-05T00:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace(), start='2026-10-04T16:00:00+02:00',
+                end='2026-10-05T00:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
     result = generate(data, 5)
@@ -393,6 +395,36 @@ def test_unsupported_rule_is_rejected_before_search(h):
     assert result['status'] == 'unsupported_rules'
     assert result['issues'][0]['field'] == 'definition.rule.kind'
     assert result['additions'] == result['removals'] == []
+
+
+@pytest.mark.parametrize('stored_rule', [None, []], ids=['null', 'list'])
+def test_historical_non_mapping_rule_returns_structured_solver_incompatibility(h, stored_rule):
+    rule = h.policy({'kind': 'max_hours', 'hours': 60, 'window': 'week'}, severity='advisory')
+    draft = h.shift(h.workspace(), people=[])['workspace']
+    data = h.snapshot(draft)
+    row = next(policy for policy in data['policies'] if policy['id'] == rule['id'])
+    row['definition']['rule'] = stored_rule
+    original = copy.deepcopy(row['definition'])
+
+    result = generate(data, 5)
+    assert result['status'] == 'unsupported_rules'
+    assert result['additions'] == result['removals'] == []
+    assert row['definition'] == original
+    assert any(issue['code'] == 'INVALID_RULE_DEFINITION' and issue['field'].startswith('definition.rule')
+               and issue['rule_id'] == rule['id'] and issue['rule_revision'] == rule['revision']
+               for issue in result['issues'])
+    with transaction(h.app.state.engine, write=True) as db:
+        policy = db.get(m.Policy, rule['id'])
+        policy.definition = {**policy.definition, 'rule': stored_rule}
+        policy.revision += 1
+        revision = policy.revision
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    error = h.lifecycle(draft, 'validate', status=422)['error']
+    assert error['code'] == 'SOLVER_RULE_INCOMPATIBLE'
+    assert any(issue['code'] == 'INVALID_RULE_DEFINITION' and issue['field'].startswith('definition.rule')
+               and issue['rule_id'] == rule['id'] and issue['rule_revision'] == revision for issue in error['details'])
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Policy, rule['id']).definition['rule'] == stored_rule
 
 
 @pytest.mark.parametrize('setting', [
@@ -431,8 +463,8 @@ def test_small_workload_tolerances_return_structured_precision_issue(h, measure,
     from packages.domain.solver_rules import compatibility_issues
 
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(workspace)
     people = set(h.seed['people'][:2])
     data['people'] = {pid: person for pid, person in data['people'].items() if pid in people}
@@ -459,8 +491,8 @@ def test_small_global_scoring_fractions_return_structured_precision_issue(h, set
 
     workspace = h.workspace()
     for day in (4, 5, 6, 7):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(workspace)
     for shift in data['shifts']:
         shift['type_snapshot']['definition'] = TypeDefinition.model_validate({
@@ -504,6 +536,7 @@ def test_named_supervision_respects_scoped_supervisor_limits(h):
     preview = h.command('coordinator', 'workspace.baseline.refresh.preview', {}, w['id'], w['revision'])
     refreshed = h.command('coordinator', 'workspace.baseline.refresh.apply', {
         'expected_baseline_hash': preview['baseline']['snapshot_hash'],
+        'expected_comparison_hash': preview['comparison_hash'],
         'decisions': {source: 'use_department' for source in preview['conflicts']},
         'reason': 'Refresh the draft baseline after the reviewed supervision limit change',
     }, w['id'], w['revision'])
@@ -629,6 +662,60 @@ def test_compiled_supervision_spread_checks_selected_pairs_and_capacity_variants
             assert any(ref.get('rule_id') == rule_id for ref in result['conflict']['requirements']), result
         else:
             assert result['validation']['valid'], result
+
+
+@pytest.fixture(scope='session')
+def spread_mode_case(golden_case):
+    return golden_case('A-SPREAD-01', lambda data, ids, spec: (data, ids))
+
+
+@pytest.mark.parametrize('rule_key,other_rule_key,skewed_loads,wider_gap', [
+    ('spread', 'weekly', (3, 0), 3),
+    ('weekly', 'spread', (2, 2), 2),
+], ids=['session', 'calendar_week'])
+def test_spread_evenly_mode_changes_match_solver_feasibility(
+        spread_mode_case, rule_key, other_rule_key, skewed_loads, wider_gap):
+    from packages.contracts.schemas import SpreadEvenly
+    from packages.domain.rule_lines import weakens_safety_rules
+    from tests.golden_checks import disabled, place
+    from tests.golden_safety import policy
+
+    baseline, ids = spread_mode_case
+    baseline = disabled(baseline, ids[other_rule_key])
+    current = policy(baseline, ids[rule_key])
+    supervisors = [ids['p0'], ids['p1']]
+    trainees = [ids[key] for key in ('p2', 'p3', 'p4')]
+
+    def check_mode(mode, gap, allows_skew):
+        definition = current['definition']
+        rule = SpreadEvenly.model_validate({**definition['rule'], 'mode': mode, 'maximum_gap': gap})
+        replacement = {**current, 'definition': {**definition, 'rule': rule.model_dump(mode='json')}}
+        # Counts are for the first supervisor on each duty. (2, 1) passes both scopes,
+        # (2, 2) exceeds the weekly gap of one, and (3, 0) exceeds the session gap of one.
+        for loads, feasible in [((2, 1), True), (skewed_loads, allows_skew)]:
+            trial = copy.deepcopy(baseline)
+            trial['policies'] = [replacement if p['id'] == current['id'] else p for p in trial['policies']]
+            for duty_key, first_load in zip(('one', 'two'), loads, strict=True):
+                pairs = [supervisors[0]] * first_load + [supervisors[1]] * (len(trainees) - first_load)
+                place(trial, ids[duty_key], [
+                    *({'person_id': pid, 'participation': 'supervisor', 'fixed': True} for pid in supervisors),
+                    *({'person_id': pid, 'participation': 'trainee', 'supervisor_person_id': supervisor, 'fixed': True}
+                      for pid, supervisor in zip(trainees, pairs, strict=True)),
+                ])
+            original = copy.deepcopy(trial)
+            result = generate(trial, 5, workers=1, feasibility_only=True)
+            assert result['solver_status'] == ('FEASIBLE' if feasible else 'INFEASIBLE'), (mode, gap, loads, result)
+            assert evaluate(trial)['valid'] is feasible, (mode, gap, loads)
+            assert trial == original
+        return replacement
+
+    levelled = check_mode('levelled', 1, False)
+    same_gap = check_mode('maximum_gap', 1, False)
+    wider = check_mode('maximum_gap', wider_gap, True)
+    assert not weakens_safety_rules([levelled], [same_gap])
+    assert not weakens_safety_rules([same_gap], [levelled])
+    assert weakens_safety_rules([levelled], [wider])
+    assert not weakens_safety_rules([wider], [levelled])
 
 
 @pytest.mark.parametrize('selected_supervision_case', ['zero_gap'], indirect=True)
@@ -881,7 +968,7 @@ def test_fixed_clinician_with_verified_grant_can_be_named_supervisor(h):
             'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
                 'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1,
                 'require_pairing': True}}})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     workspace = h.workspace()
     result = h.shift(workspace, typ=typ['id'], people=[{'person_id': clinician,
         'start': start, 'end': end, 'participation': 'staff', 'fixed': True}])
@@ -906,7 +993,7 @@ def test_overnight_supervision_respects_consecutive_grants(h, gap):
             'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1,
             'require_pairing': True}}})['record']
-    w = h.shift(h.workspace(), typ=typ['id'], people=[], start='2026-10-04T20:00:00+03:00', end='2026-10-05T04:00:00+03:00')['workspace']
+    w = h.shift(h.workspace(), typ=typ['id'], people=[], start='2026-10-04T20:00:00+02:00', end='2026-10-05T04:00:00+02:00')['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (trainee, supervisor)}
     grant = next(g for g in data['grants'] if g['person_id'] == supervisor and g['capability_id'] == h.seed['supervisor_capability'])
@@ -922,6 +1009,20 @@ def test_overnight_supervision_respects_consecutive_grants(h, gap):
     assert evaluate(witness)['valid'] is not gap
     result = generate(data, 5)
     assert result['status'] == ('requirements_conflict' if gap else 'candidate_feasible')
+
+
+@pytest.mark.parametrize('collection', ['programmes', 'cohorts', 'rotation_types'])
+def test_overnight_solver_splits_coverage_at_current_definition_dates(h, collection):
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain.cp_sat import _prepare
+    from packages.domain.solver_control import SolverControl
+
+    out = h.shift(h.workspace(), people=[], start='2026-10-04T20:00:00+02:00', end='2026-10-05T04:00:00+02:00')
+    data = h.snapshot(out['workspace'])
+    data['policies'] = []  # Other rule clocks may independently cut the duty at midnight.
+    data['_current_safety_scope_inputs'] = {collection: {'definition': {'starts_on': '2026-10-05'}}}
+    prepared = _prepare(data, 3, 1, SolverControl(), GenerationOptions(), False, False)
+    assert [row[0] for row in prepared['live_coverage']] == [out['shift_id']] * 2
 
 
 @pytest.mark.parametrize('named', [False, True])
@@ -941,7 +1042,7 @@ def test_split_overnight_authority_does_not_invent_full_duty_pairing(h, named, u
         h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week', 'group_by': 'supervisor'},
                  {'person_id': trainee}, severity='advisory' if unrelated_rule == 'advisory_quota' else 'mandatory')
     draft = h.workspace()
-    w = h.shift(draft, typ=typ['id'], people=[], start='2026-10-04T20:00:00+03:00', end='2026-10-05T04:00:00+03:00')['workspace']
+    w = h.shift(draft, typ=typ['id'], people=[], start='2026-10-04T20:00:00+02:00', end='2026-10-05T04:00:00+02:00')['workspace']
     data = h.snapshot(w)
     if unrelated_rule == 'limit':
         h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'trainee_category_ids': [], 'maximum': 1},
@@ -1001,7 +1102,7 @@ def test_soft_rest_never_weakens_a_mandatory_rest_rule(h):
     person = h.seed['people'][0]
     h.stored_advisory_safety({'kind': 'min_rest', 'hours': 24})
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
     # Safety kinds are always mandatory, including a stored advisory minimum rest.
@@ -1018,7 +1119,7 @@ def test_workload_limits_cover_both_fm_clinics_and_configured_windows(h, window,
         rule['window_days'] = 1
     h.policy(rule)
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     person = h.seed['people'][0]
     data['people'] = {person: data['people'][person]}
@@ -1056,7 +1157,7 @@ def test_next_day_prohibition_is_separate_from_elapsed_rest(h):
     person = h.seed['people'][0]
     h.policy({'kind': 'forbidden_transition', 'from_type_ids': [h.seed['type']], 'to_type_ids': [h.seed['type']]})
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T16:00:00+03:00', end='2026-10-05T20:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T16:00:00+02:00', end='2026-10-05T20:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
     assert generate(data, 5)['status'] == 'requirements_conflict'  # 28 hours rest still prohibits this next-day pair.
@@ -1071,7 +1172,7 @@ def test_consecutive_days_include_protected_history_and_exact_exception_window(h
     h.policy({'kind': 'max_consecutive_days', 'maximum': 2}, exception=True)
     w = h.workspace()
     for day in (4, 5, 6):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00',
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00', end=f'2026-10-{day:02}T12:00:00+02:00',
                     people=[person] if day < 6 else [])['workspace']
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
@@ -1090,7 +1191,7 @@ def test_travel_buffer_respects_locations_and_exact_threshold(h):
     h.policy({'kind': 'travel_buffer', 'from_location_id': h.seed['locations'][0],
               'to_location_id': h.seed['locations'][1], 'minutes': 61})
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00', location=1, people=[])['workspace']
+    w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00', location=1, people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
     assert generate(data, 5)['status'] == 'requirements_conflict'
@@ -1103,7 +1204,7 @@ def test_weekend_limit_counts_configured_weekends_and_overtime_condition(h):
     h.policy({'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 4, 'weekend_days': 2})
     w = h.workspace(start='2026-10-01', end='2026-10-15')
     for day in (2, 9):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00', end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
     assert generate(data, 5)['status'] == 'requirements_conflict'
@@ -1124,7 +1225,7 @@ def test_overtime_is_permitted_for_whole_duties_and_never_bypasses_rest(h):
     overtime = h.policy({'kind': 'allocation_overtime', 'required_policy_ids': [cap['id']]},
                         {'person_id': person}, severity='advisory')
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
     without_overtime = copy.deepcopy(data)
@@ -1169,7 +1270,7 @@ def test_person_preference_never_overrides_recorded_leave(h):
 def test_configured_duty_balancing_distributes_work(h):
     h.policy({'kind': 'allocation_preference', 'priority': 0, 'balance_by': 'duties', 'balance_weight': 2}, severity='advisory')
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     result = generate(h.snapshot(w), 5)
     assert result['status'] == 'candidate_feasible'
     assert len({r['participant']['person_id'] for r in result['additions']}) == 2
@@ -1205,8 +1306,8 @@ def test_diagnostic_proposal_keeps_mandatory_minimum_with_unrelated_staffing_gap
     optional = h.configure('assignment_types', {'name': 'Optional quota duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [] if amount == 1 else [{'minimum': 1, 'maximum': 1}]}})['record']['id']
     workspace = h.shift(h.workspace(), typ=optional, people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     before = canonical_order(h.snapshot(workspace))
     before['people'] = {person: before['people'][person]}
     assert generate(before, 5)['status'] == 'requirements_conflict'
@@ -1239,8 +1340,8 @@ def test_diagnostic_quota_minimum_preserves_staffing_priority(h):
     h.policy({'kind': 'restriction', 'weekdays': [0]})
     workspace = h.shift(h.workspace(), typ=optional, people=[])['workspace']
     workspace = h.shift(workspace, location=1, people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(workspace)
     data['people'] = {person: data['people'][person]}
     result = generate(data, 5, diagnostic_proposal=True)
@@ -1263,7 +1364,7 @@ def test_diagnostic_proposal_exposes_gaps_without_relaxing_rest_or_quota_maximum
         h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
                   'metric': 'duties', 'comparison': comparison, 'amount': amount}, {'person_id': person})
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
     original = copy.deepcopy(data)
@@ -1302,7 +1403,7 @@ def test_context_check_reports_bad_credit_precision_despite_another_staffing_sho
     typ = h.configure('assignment_types', {'name': 'FM fractional clinic credit', 'starts_on': '2020-01-01',
         'definition': {'requirements': [], 'session_units': 0.0000000001}})['record']
     w = h.shift(h.workspace(), typ=typ['id'], people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     result = generate(data, 5, feasibility_only=True)
     assert result['status'] == 'invalid_inputs', result
@@ -1317,8 +1418,8 @@ def test_extra_cover_keeps_manual_regular_placements_without_inventing_overtime_
     duty_type = extra_type(h, 'gap')
     person = h.seed['people'][0]
     workspace = h.shift(h.workspace(), typ=duty_type['id'], people=[{
-        'person_id': person, 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'overtime': False, 'fixed': fixed,
+        'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'overtime': False, 'fixed': fixed,
     }])['workspace']
     data = h.snapshot(workspace)
     data['people'] = {person: data['people'][person]}
@@ -1336,8 +1437,8 @@ def test_extra_cover_rebalance_converts_regular_placement_with_overtime_permissi
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
     workspace = h.shift(h.workspace(), typ=duty_type['id'], people=[{
-        'person_id': person, 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'overtime': False, 'fixed': False,
+        'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'overtime': False, 'fixed': False,
     }])['workspace']
     data = h.snapshot(workspace)
     data['people'] = {person: data['people'][person]}

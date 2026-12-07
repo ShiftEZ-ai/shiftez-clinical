@@ -116,7 +116,7 @@ def test_leave_groups_only_the_shortage_it_causes_and_preserves_cover(h, minimum
                     'definition': {'requirements': [{'minimum': minimum}]}})['record']['id']
     w = h.shift(h.workspace(), typ=typ, people=h.seed['people'][:people])['workspace']
     data = h.snapshot(w)
-    start, end = ('05:00:00', '09:00:00') if minimum > people else ('06:00:00', '08:00:00')
+    start, end = ('06:00:00', '10:00:00') if minimum > people else ('07:00:00', '09:00:00')
     data['availability'] = [{'id': f'leave-{pid}', 'person_id': pid, 'kind': 'recorded_leave',
                             'start': f'2026-10-04T{start}Z', 'end': f'2026-10-04T{end}Z'}
                            for pid in h.seed['people'][:people]]
@@ -157,9 +157,9 @@ def test_three_leave_problems_agree_across_api_health_home_and_resolution(h):
     from apps.api.services.issues import issue_key
     w = h.workspace('Three leave problems')
     for day in ('04', '05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00')['workspace']
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00')['workspace']
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-              'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-07T00:00:00+03:00', 'private_reason': 'Private'})
+              'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Private'})
     w = h.lifecycle(w, 'validate')['workspace']
     check = w['validation']
     assert check['error_count'] == check['score']['blocking_count'] == len(check['findings']) == 3
@@ -381,3 +381,61 @@ def test_issued_counts_carry_the_fix_lists_causes(h):
     causes = summary['fix_list']['summary']
     assert causes['must'] + causes['could'] > 0
     assert (summary['issued_counts']['must'], summary['issued_counts']['could']) == (causes['must'], causes['could'])
+
+
+def test_generation_fix_lists_deduplicates_same_session_replacements_without_mutating_inputs(h):
+    """changes_by_cause counts removing and re-adding the same person on the same session as 1 change, matching the UI."""
+    from packages.domain.rota_summary import generation_fix_lists, generation_fix_lists_fallback
+
+    p1, p2, p3 = h.seed['people'][:3]
+    w = h.workspace('Deduplicated change counts')
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[p1])['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[p2])['workspace']
+    w = h.shift(w, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00', people=[])['workspace']
+    source = h.snapshot(w)
+    s1, s2, s3 = sorted(source['shifts'], key=lambda sh: sh['start'])
+    a1, a2 = s1['participants'][0], s2['participants'][0]
+
+    # 1 same-session replacement (p1 on s1), 1 pure removal (p2 on s2), 1 pure addition (p3 on s3),
+    # plus 1 cross-session move of p2 onto s3 (2 total for p2: removed from s2, added to s3) -> 4 deduplicated changes.
+    result = {
+        'input_fingerprint': source['fingerprint'],
+        'additions': [
+            {'shift_id': s1['id'], 'participant': {**a1, 'id': 'new-a1', 'team_lead': True}},
+            {'shift_id': s3['id'], 'participant': {**a1, 'id': 'new-a3', 'person_id': p3, 'start': s3['start'], 'end': s3['end']}},
+            {'shift_id': s3['id'], 'participant': {**a2, 'id': 'new-a2', 'person_id': p2, 'start': s3['start'], 'end': s3['end']}},
+        ],
+        'removals': [
+            {'shift_id': s1['id'], 'assignment_id': a1['id'], 'person_id': p1},
+            {'shift_id': s2['id'], 'assignment_id': a2['id'], 'person_id': p2},
+        ],
+    }
+    before_source, before_result = copy.deepcopy(source), copy.deepcopy(result)
+
+    projected = generation_fix_lists(source, result)
+    assert sum(row['changes'] for row in projected['changes_by_cause']) == 4
+    fallback = generation_fix_lists_fallback(source, result)
+    assert sum(row['changes'] for row in fallback['changes_by_cause']) == 4
+    assert source == before_source and result == before_result
+
+    # Removal carrying only assignment_id (no person_id) resolves person_id from source['shifts'] and still deduplicates.
+    without_pid = {
+        **result,
+        'removals': [
+            {'shift_id': s1['id'], 'assignment_id': a1['id']},
+            {'shift_id': s2['id'], 'assignment_id': a2['id']},
+        ],
+    }
+    projected_no_pid = generation_fix_lists(source, without_pid)
+    assert sum(row['changes'] for row in projected_no_pid['changes_by_cause']) == 4
+    fallback_no_pid = generation_fix_lists_fallback(source, without_pid)
+    assert sum(row['changes'] for row in fallback_no_pid['changes_by_cause']) == 4
+    assert source == before_source
+
+    # Replacing p1 on s1 with a DIFFERENT person (p3) stays 2 changes.
+    swap_people = {
+        'input_fingerprint': source['fingerprint'],
+        'additions': [{'shift_id': s1['id'], 'participant': {**a1, 'id': 'new-p3', 'person_id': p3}}],
+        'removals': [{'shift_id': s1['id'], 'assignment_id': a1['id'], 'person_id': p1}],
+    }
+    assert sum(row['changes'] for row in generation_fix_lists(source, swap_people)['changes_by_cause']) == 2

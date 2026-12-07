@@ -38,7 +38,7 @@ def duty_types(h):
 
 def series(h, name, typ, location, service, days, people=(), starts='2026-09-01', ends=None, active=True):
     return h.configure('recurring_series', {'name': name, 'description': NOTE, 'starts_on': starts, 'ends_on': ends, 'active': active,
-        'assignment_type_id': typ['id'], 'location_id': location, 'definition': {'anchor': starts,
+        'assignment_type_id': typ['id'], 'location_id': location, 'definition': {'timezone': 'Etc/GMT-2', 'anchor': starts,
             'days': [{'weekday': d, 'start_time': typ['definition']['default_timing']['start_time'],
                       'end_time': typ['definition']['default_timing']['end_time']} for d in days],
             'service_ids': [service], 'default_person_ids': list(people)}})['record']
@@ -62,7 +62,7 @@ def department(h, clinics=25):
 
             def add(label, typ, day, person):
                 t = typ['definition']['default_timing']
-                definition = SeriesDefinition(anchor=date(2026, 9, 1), service_ids=[service.id], default_person_ids=[person],
+                definition = SeriesDefinition(timezone='Etc/GMT-2', anchor=date(2026, 9, 1), service_ids=[service.id], default_person_ids=[person],
                                               days=[{'weekday': day, 'start_time': t['start_time'], 'end_time': t['end_time']}])
                 db.add(m.RecurringSeries(id=m.uid(), department_id=h.seed['department_id'], name=label, description=NOTE,
                                          assignment_type_id=typ['id'], location_id=room.id, starts_on=date(2026, 9, 1),
@@ -406,9 +406,62 @@ def test_clash_dialog_primary_is_back(browser, live_server):
     try:
         page.evaluate("""async () => {const {clashDialog}=await window.importBundle('double_booking.js');
           void clashDialog([{code:'TIME_OVERLAP',person_name:'Alex',session_name:'A',other_session_name:'B',date:'2026-10-05',
-            start:'2026-10-05T08:00:00+03:00',end:'2026-10-05T12:00:00+03:00',shift_id:'s1',other_shift_id:'s2',cancel_actions:[]}],()=>undefined);}""")
+            start:'2026-10-05T08:00:00+02:00',end:'2026-10-05T12:00:00+02:00',shift_id:'s1',other_shift_id:'s2',cancel_actions:[]}],()=>undefined);}""")
         dialog = page.get_by_role('dialog', name='Double bookings')
         expect(dialog.locator('.actions button.primary')).to_have_text('Back')
         expect(dialog.get_by_role('button', name='Save with these double bookings', exact=True)).not_to_have_class(re.compile(r'\bprimary\b'))
     finally:
         context.close()
+
+
+def test_inline_times_and_days_popovers_do_not_steal_focus_after_open(browser, live_server, h):
+    """Opening inline Times or Days editors must not steal focus back after focus moves to another control."""
+    types = duty_types(h)
+    series(h, 'Fictional Clinic · Afternoon', types['pm'], h.seed['locations'][1], h.seed['services'][1], [2, 3])
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_recurring(page)
+        layout(page, 'Table')
+        row = page.locator('[data-table="catalogue-recurring_series"] tbody tr[data-row]').filter(has_text='Review clinic')
+        expect(row).to_have_count(1)
+        expect(row.locator('td[data-col=times]')).to_have_text('13:00–16:00')
+
+        # Open Times popover and synchronously move focus to End before any queued macrotask runs.
+        moved_end = row.locator('td[data-col=times]').evaluate("""cell => {
+          cell.click();
+          const inputs = [...document.querySelectorAll('.popover .sr-times-edit input')];
+          if (inputs.length < 2) return false;
+          inputs[0].value = '13:30';
+          inputs[0].dispatchEvent(new Event('input', {bubbles: true}));
+          inputs[1].focus();
+          return document.activeElement === inputs[1];
+        }""")
+        assert moved_end is True
+        # Wait for queued macrotasks and frames to flush; focus must stay on End, not jump back to Start.
+        still_on_end = page.evaluate("""() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+          const inputs = [...document.querySelectorAll('.popover .sr-times-edit input')];
+          resolve({onEnd: document.activeElement === inputs[1], startValue: inputs[0]?.value, endValue: inputs[1]?.value});
+        })))""")
+        assert still_on_end == {'onEnd': True, 'startValue': '13:30', 'endValue': '16:00'}, still_on_end
+        page.keyboard.press('Control+a')
+        page.keyboard.type('16:30')
+        page.get_by_role('button', name='Save', exact=True).click()
+        expect(row.locator('td[data-col=times]')).to_have_text('13:30–16:30')
+
+        # Open Days popover and synchronously move focus to a later weekday checkbox before queued tasks run.
+        moved_day = row.locator('td[data-col=days]').evaluate("""cell => {
+          cell.click();
+          const boxes = [...document.querySelectorAll('.popover .sr-day-boxes input[type="checkbox"]')];
+          if (boxes.length < 4) return false;
+          boxes[3].focus();
+          return document.activeElement === boxes[3];
+        }""")
+        assert moved_day is True
+        still_on_later = page.evaluate("""() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+          const boxes = [...document.querySelectorAll('.popover .sr-day-boxes input[type="checkbox"]')];
+          resolve(document.activeElement === boxes[3]);
+        })))""")
+        assert still_on_later is True
+    finally:
+        context.close()
+

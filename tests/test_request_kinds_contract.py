@@ -15,7 +15,7 @@ def test_stored_request_kinds_include_rotation_changes_but_keep_input_contracts(
     assert set(s.REQUEST_KINDS) == {*ordinary, *overtime, *absence, 'rotation_change'}
     with pytest.raises(ValidationError):
         s.LeaveInput(person_id='00000000-0000-0000-0000-000000000001', kind='rotation_change',
-            start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00', private_reason='Synthetic invalid request')
+            start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', private_reason='Synthetic invalid request')
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -30,5 +30,5 @@ def test_rotation_change_is_exported_and_still_uses_its_governed_command(databas
     [listed] = h.get('staff', '/api/requests/all')['items']
     assert listed['id'] == asked['id'] and listed['kind'] in s.REQUEST_KINDS
     h.command('staff', 'request.create', {'person_id': rotation['person_id'], 'kind': 'rotation_change',
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'private_reason': 'Synthetic attempt to bypass rotation approval'}, status=422)

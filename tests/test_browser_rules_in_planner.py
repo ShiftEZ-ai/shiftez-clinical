@@ -10,8 +10,8 @@ from .test_rule_templates import propose, activate
 from .rules_support import rule_action, rule_row
 
 pytestmark = pytest.mark.browser
-MON = ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
-TUE = ('2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')
+MON = ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
+TUE = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
 _UNEXPLAINED = "Can\u2019t explain this rule right now. Its check still applies."
 
 
@@ -429,7 +429,7 @@ def test_schedule_rules_panel_orders_unexplained_rules(browser, live_server, h, 
     person = h.seed['people'][0]
     if variant == 'breach':
         # The seeded safety rule supplies a real finding for B, while the browser receives the four-rule map below.
-        w = h.shift(w, '2026-10-05T20:00:00+03:00', '2026-10-05T23:30:00+03:00', people=[person])['workspace']
+        w = h.shift(w, '2026-10-05T20:00:00+02:00', '2026-10-05T23:30:00+02:00', people=[person])['workspace']
         w = h.lifecycle(w, 'validate')['workspace']
 
     shift_ids = [s['id'] for s in h.detail(w)['shifts']]
@@ -526,6 +526,82 @@ def test_show_all_opens_only_its_own_section(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.parametrize(
+    ('total', 'unexplained_count', 'focus_kind'),
+    [
+        (3, 1, 'fold'),
+        (2, 2, 'fold'),
+        (50, 2, 'show-all'),
+        (46, 2, 'show-all'),
+    ],
+    ids=['fold-recounted', 'fold-removed', 'show-all-recounted', 'show-all-removed'],
+)
+def test_rules_panel_refill_keeps_focus_when_fold_or_show_all_changes(browser, live_server, h, total, unexplained_count, focus_kind):
+    """Issue 2523: arriving explainer sentences can move folded rules above the fold, changing the label of the fold or
+    'Show all' button (or removing it). The in-place refill keeps focus on that control by identity, or falls back to
+    the panel's first row when the control is gone, so Escape still closes the selection panel."""
+    w, _ = rota(h)
+    shift_ids = [s['id'] for s in h.detail(w)['shifts']]
+    rules = synthetic_rules(total, h.seed['people'], shift_ids)
+    map_payload = {'days': [f'2026-10-{day:02}' for day in range(4, 11)], 'shifts': shift_ids,
+                   'checked': True, 'fresh': True, 'rules': rules, 'markers': []}
+    explained_payload = {
+        'workspace_id': w['id'],
+        'rules': [{'rule_id': rule['id'], 'title': rule['name'], 'question_group': 'D Workload per person',
+                   'level': 'mandatory', 'safety': False, 'sentences': [],
+                   'unexplained': index < unexplained_count, 'summary_sentence': f'{rule["name"]} explained.',
+                   'summary_short': f'{rule["name"]}.', 'line_ids': []} for index, rule in enumerate(rules)],
+        'conflicts': [],
+    }
+    held_explained = []
+    context, page = sign_in(browser, live_server, 'coordinator'); errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        page.route(re.compile(r'.*/api/workspaces/[^/]+/rule-map$'), lambda route: route.fulfill(json=map_payload))
+        page.route(re.compile(r'.*/api/workspaces/[^/]+/rules-explained$'), lambda route: held_explained.append(route))
+        open_planner(page, w)
+        page.locator('.wk-day[data-rk*="2026-10-05"]').first.click()
+        panel = page.locator('.rk-panel')
+        fold = panel.locator('.rk-fold')
+        expect(fold).to_have_text(f'{total} more are met')
+        wait_held(page, held_explained)
+
+        if focus_kind == 'fold':
+            fold.focus()
+            expect(fold).to_be_focused()
+        else:
+            fold.click()
+            show_all = panel.get_by_role('button', name=f'Show all {total}', exact=True)
+            expect(show_all).to_be_visible()
+            show_all.focus()
+            expect(show_all).to_be_focused()
+
+        while held_explained:
+            held_explained.pop().fulfill(json=explained_payload)
+        expect(panel).not_to_have_attribute('aria-busy', 'true')
+
+        remaining = total - unexplained_count
+        if focus_kind == 'fold' and remaining > 0:
+            expect(fold).to_have_text(f'{remaining} more {"is" if remaining == 1 else "are"} met')
+            expect(fold).to_be_focused()
+        elif focus_kind == 'show-all' and remaining > 45:
+            show_all_after = panel.get_by_role('button', name=f'Show all {remaining}', exact=True)
+            expect(show_all_after).to_be_visible()
+            expect(show_all_after).to_be_focused()
+        else:
+            if focus_kind == 'fold':
+                expect(fold).to_have_count(0)
+            else:
+                expect(panel.get_by_role('button', name=re.compile(r'^Show all '))).to_have_count(0)
+            expect(panel.locator('.rk-row-head').first).to_be_focused()
+
+        press_escape(page)
+        expect(page.locator('.rk-panel')).to_have_count(0)
+        assert errors == []
+    finally:
+        context.close()
+
+
 @pytest.fixture
 def department_sized_rule_map(browser, live_server, h):
     """974 rules and 142 people (the real department's size) served as the rule map: the planner decorates, hovers,
@@ -601,7 +677,7 @@ def test_a_goal_warns_on_the_assignment_when_someone_is_outside_the_band(browser
     g = goal(h, period='rota', scope={'person_ids': [a, b]})
     w = h.workspace('Uneven week')
     for day in (5, 6, 7, 8):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[a])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[a])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -640,11 +716,11 @@ def test_clinic_skills_and_leave_buffers_are_exact_on_the_planner(browser, live_
                         name='Sign-off hours'))
     activate(h, propose(h, {'kind': 'restriction', 'weekdays': list(range(7)), 'start_time': '00:00', 'end_time': '24:00', 'leave_buffer_days': 1},
                         name='Rest next to leave'))
-    h.command('coordinator', 'availability.record', {'person_id': a, 'kind': 'recorded_leave', 'start': '2026-10-07T00:00:00+03:00',
-                                                     'end': '2026-10-08T00:00:00+03:00', 'private_reason': 'Synthetic'})
+    h.command('coordinator', 'availability.record', {'person_id': a, 'kind': 'recorded_leave', 'start': '2026-10-07T00:00:00+02:00',
+                                                     'end': '2026-10-08T00:00:00+02:00', 'private_reason': 'Synthetic'})
     w = h.workspace('Exact rules')
     w = h.shift(w, *MON, people=[a])['workspace']                                                                  # Continuity clinic
-    w = h.shift(w, '2026-10-05T13:00:00+03:00', '2026-10-05T17:00:00+03:00', people=[a], service=1)['workspace']   # Review clinic
+    w = h.shift(w, '2026-10-05T13:00:00+02:00', '2026-10-05T17:00:00+02:00', people=[a], service=1)['workspace']   # Review clinic
     w = h.shift(w, *TUE, people=[a, b], seed_restricted=True)['workspace']                                                               # the day before the leave
     shifts = {s['id']: s for s in h.detail(w)['shifts']}
     context, page = sign_in(browser, live_server, 'coordinator'); errors = []
@@ -809,7 +885,7 @@ def test_click_on_a_day_head_does_not_pin_the_rules_panel(browser, live_server, 
     (planner_rules.ts drawPanel): the first rule row shown, else the selected tab (rules that are met are folded)."""
     w, _ = rota(h)
     if unmet:  # Staff 01 works Monday evening too: under 11 h before Tuesday morning, so Rest between duties is not met
-        w = h.shift(w, '2026-10-05T20:00:00+03:00', '2026-10-05T23:30:00+03:00', people=[h.seed['people'][0]])['workspace']
+        w = h.shift(w, '2026-10-05T20:00:00+02:00', '2026-10-05T23:30:00+02:00', people=[h.seed['people'][0]])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page, w)
@@ -869,6 +945,7 @@ def test_a_list_row_keeps_one_exception_mark_across_sweeps(browser, live_server,
         pick_view(page, 'List')
         row = page.locator(f'tr[data-rk][data-session="{shift_ids[0]}"]')
         expect(row.locator('.rk-mark-slot > .rk-mark')).to_have_count(1)
+        expect(page.locator('.planner-main .view-legend li[data-lg-k="exception"]')).to_have_count(1)
         # Each node added to the view wakes one more sweep over every tagged place, the unchanged row included.
         page.evaluate("""() => {window.rkSweeps=0;const measure=performance.measure.bind(performance);
           performance.measure=(name,o)=>{if(name==='rk-decorate')window.rkSweeps++;return measure(name,o);};}""")
@@ -876,6 +953,7 @@ def test_a_list_row_keeps_one_exception_mark_across_sweeps(browser, live_server,
             page.evaluate("() => document.querySelector('.planner-main').append(document.createElement('span'))")
             page.wait_for_function(f"() => window.rkSweeps >= {sweeps}")
         expect(row.locator('.rk-mark')).to_have_count(1)
+        expect(page.locator('.planner-main .view-legend li[data-lg-k="exception"]')).to_have_count(1)
     finally:
         context.close()
 

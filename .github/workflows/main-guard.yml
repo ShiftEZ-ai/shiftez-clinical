@@ -1,0 +1,71 @@
+name: Main guard
+'on':
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: main-guard
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+    working-directory: candidate
+jobs:
+  guard:
+    name: Main fast checks
+    if: vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:8e82a30dbe8f5a95f6f35731ddc1cccbf7facc15321e977718601f979cbbe497
+    timeout-minutes: 10
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - name: Check out the main candidate
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.event_name == 'push' && github.sha || 'refs/heads/main' }}
+        path: candidate
+        fetch-depth: 1
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Link preinstalled Node modules
+      run: ln -sfn /opt/ci/node_modules node_modules
+    - name: Check workflow privacy
+      run: python -I .github/scripts/workflow_privacy.py .github/workflows
+    - name: Lint
+      run: |
+        python -m ruff check --select F821,F822,F823 --output-format=concise .
+        python scripts/check_web_permission_literals.py
+    - name: Typecheck
+      run: node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json
+    - name: Generated contracts
+      run: python scripts/generate_contracts.py --check
+    - name: Require exactly one migration head
+      run: |
+        python - <<'PY'
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        heads = ScriptDirectory.from_config(Config('alembic.ini')).get_heads()
+        if len(heads) != 1:
+            raise SystemExit('Exactly one migration head is required')
+        print(heads[0])
+        PY
+    - name: Build and stamp the web client
+      run: python scripts/build_web.py && python scripts/compiled_client.py stamp
+    - name: Run fast integration and hard-limit tests
+      env:
+        ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
+      run: |
+        python -m pytest -q -p no:cacheprovider -n 4 --dist=worksteal --max-worker-restart=0 --runxfail \
+          -m 'not (browser or postgres or cpu_budget or wall_benchmark)' \
+          tests/test_about.py tests/test_api_startup.py tests/test_data_safety.py tests/test_domain.py \
+          tests/test_legacy_prefix_guard.py tests/test_mandatory_safety_rules.py tests/test_migration_ids.py \
+          tests/test_organisation_isolation.py tests/test_readme_empty.py

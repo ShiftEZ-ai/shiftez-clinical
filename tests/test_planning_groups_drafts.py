@@ -225,10 +225,10 @@ def test_membership_is_dated_deterministic_and_attribution_is_disjoint(h):
     assert GroupResolver(data, [first, tied]).primary(h.seed['people'][0], shift) is None
     future = {**first, 'id': str(uuid4()), 'revision': 2,
         'definition': {**first['definition'], 'starts_on': '2026-10-05', 'active': False}}
-    future_shift = {**shift, 'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00'}
+    future_shift = {**shift, 'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'}
     assert GroupResolver(data, [first, future]).primary(h.seed['people'][0], shift)
     assert GroupResolver(data, [first, future]).primary(h.seed['people'][0], future_shift) is None
-    overnight = {**shift, 'start': '2026-10-04T23:00:00+03:00', 'end': '2026-10-05T03:00:00+03:00'}
+    overnight = {**shift, 'start': '2026-10-04T23:00:00+02:00', 'end': '2026-10-05T03:00:00+02:00'}
     assert GroupResolver(data, [first, future]).primary(h.seed['people'][0], overnight) is None
 
 
@@ -344,7 +344,7 @@ def test_group_projection_at_department_scale_does_no_per_person_or_session_sql(
 def test_linked_supervisor_cannot_be_removed_from_another_groups_unchanged_assignment(h):
     own, outsider = h.seed['people'][:2]
     workspace, shift, _ = integrated(h, people=[own, {'person_id': outsider,
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'supervisor_person_id': own}])
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'supervisor_person_id': own}])
     outsider_row = next(p for p in shift['participants'] if p['person_id'] == outsider)
     denied = edit(h, workspace, shift, [outsider_row], status=409)
     assert denied['error']['code'] == 'GROUP_DEPENDENCY_PROTECTED'
@@ -424,6 +424,60 @@ def test_generation_rejects_broader_populations_and_accepts_owned_conditions(h):
     assert unrestricted['status'] == 'queued'
 
 
+@pytest.fixture
+def dated_role_group(h):
+    binding = h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['staff'],
+        'role': 'credentialer', 'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'reason': REASON})['record']
+    membership = {'conditions': [{'field': 'roles', 'values': [binding['role']]}]}
+    workspace, early, group_row = integrated(h, membership=membership)
+    overnight = h.shift(workspace, start='2026-10-04T22:00:00+03:00', end='2026-10-05T02:00:00+03:00',
+                        people=[], role='admin')
+    late = h.shift(overnight['workspace'], start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+                   people=[], role='admin')
+    return late['workspace'], group_row, binding, (early['id'], overnight['shifts'][0]['id'], late['shifts'][0]['id'])
+
+
+def test_readiness_uses_dated_role_group_membership(h, dated_role_group):
+    from .test_planning_context import post
+
+    workspace, group_row, _, (early, overnight, late) = dated_role_group
+    payload = {'generation_scope': {'conditions': group_row['definition']['membership']}}
+    ready = post(h, workspace, 'readiness', {**payload, 'session_ids': [early]})
+    assert ready['session_ids'] == [early]
+    for shift_id in (overnight, late):
+        refused = post(h, workspace, 'readiness', {**payload, 'session_ids': [shift_id]}, status=422)
+        assert refused['error']['code'] == 'INVALID_SCOPE'
+
+
+@pytest.mark.parametrize('revoked', [False, True], ids=['effective-role', 'revoked-role'])
+def test_generation_apply_rechecks_dated_role_group_membership(h, dated_role_group, revoked):
+    workspace, group_row, binding, (early, overnight, late) = dated_role_group
+    person = h.seed['people'][0]
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
+        'planning_group_version_id': group_row['id'], 'lookahead': 'none'}, revision=workspace['revision'])['job']
+    assert h.process_jobs()
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job['id'])
+        assert row.status == 'succeeded'
+        assert row.input_snapshot['planning_population'] == {early: [person], overnight: [], late: []}
+        assert [(a['shift_id'], a['participant']['person_id']) for a in row.result['additions']] == [(early, person)]
+
+    if revoked:
+        h.command('admin', 'role.revoke', {'reason': REASON}, binding['id'], binding['revision'])
+    result = h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
+        'reason': REASON}, revision=workspace['revision'], status=403 if revoked else 200)
+    if revoked:
+        assert result['error']['code'] == 'GROUP_EDIT_AUTHORITY'
+    else:
+        assert result['reconciliation']['status'] == 'applied'
+        assert result['reconciliation']['population_people'] == [person]
+        with transaction(h.app.state.engine) as db:
+            change = db.get(m.ChangeSet, result['workspace']['undo_change_id'])
+            assert change.before_snapshot['_planning_group_ids'] == [group_row['group_id']]
+    assigned = {s['id']: [p['person_id'] for p in s['participants']] for s in h.detail(workspace)['shifts']}
+    assert assigned == {early: [] if revoked else [person], overnight: [], late: []}
+
+
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_generation_continuation_rechecks_group_authority(h):
     from dataclasses import replace
@@ -490,8 +544,8 @@ def test_sole_admin_queues_and_applies_whole_department_generation(h, with_group
         'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})['workspace']
     workspace = command('shift.create', {'workspace_id': workspace['id'],
         'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
-        'service_ids': [h.seed['services'][0]], 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'participants': []}, workspace['revision'])['workspace']
+        'service_ids': [h.seed['services'][0]], 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'participants': []}, workspace['revision'])['workspace']
     if with_groups:
         group(h, owner='admin')
         assert h.get('admin', '/api/planning-settings')['definition']['coordinator_identity_ids'] == [admin]

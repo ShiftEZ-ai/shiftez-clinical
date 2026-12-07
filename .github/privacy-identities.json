@@ -1,0 +1,13 @@
+[
+  {
+    "domain": "users.noreply.github.com",
+    "mailbox": "neutral-release-publisher[bot]",
+    "names": ["neutral-release-publisher[bot]"],
+    "github_app": true
+  },
+  {
+    "domain": "github.com",
+    "mailbox": "noreply",
+    "names": ["GitHub"]
+  }
+]

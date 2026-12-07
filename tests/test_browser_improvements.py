@@ -8,7 +8,8 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
 from .test_browser_cp_sat import _joins, _check_after_apply
-from .test_browser import auto_setup, auto_result, route_fetch, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
+from .test_events import event_type
+from .test_browser import auto_setup, auto_result, route_fetch, wait_held, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -16,7 +17,7 @@ pytestmark = pytest.mark.browser
 def test_choose_which_suggestions_to_apply_then_undo(browser, live_server, h):
     from apps.worker.main import process_one
     w = h.shift(h.workspace('Choose suggestions'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner')
@@ -54,7 +55,7 @@ def test_choose_which_suggestions_to_apply_then_undo(browser, live_server, h):
 def test_chosen_apply_then_undo_restores_the_draft(browser, live_server, h):
     from apps.worker.main import process_one
     w = h.shift(h.workspace('Choose then undo'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner')
@@ -99,7 +100,7 @@ def test_resolve_walks_through_open_places(browser, live_server, h):
 def test_arrow_keys_move_between_people_in_the_week(browser, live_server, h):
     a, b = h.seed['people'][:2]
     w = h.shift(h.workspace('Keyboard rota'), people=[a])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[b])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[b])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner')
@@ -122,8 +123,8 @@ def test_arrow_keys_move_between_people_in_the_week(browser, live_server, h):
 
 def test_long_rota_is_scheduled_a_month_at_a_time(browser, live_server, h):
     w = h.workspace('Two month rota', '2026-10-04', '2026-12-04')
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, start='2026-11-20T08:00:00+03:00', end='2026-11-20T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, start='2026-11-20T08:00:00+02:00', end='2026-11-20T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner')
@@ -170,6 +171,31 @@ def test_staff_subscribe_to_their_calendar_and_stop_sharing(browser, live_server
         context.close()
 
 
+def test_staff_choose_how_much_their_calendar_shows_and_undo_it(browser, live_server, h):
+    me = h.get('staff', '/api/me')['person_id']
+    h.publish(h.shift(h.workspace('Subscribed rota'), people=[me])['workspace'])
+    feed = h.command('staff', 'calendar_feed.create', {})
+    hidden = [event_type(h)['id']]
+    h.command('staff', 'calendar_feed.settings', {'hidden_event_type_ids': hidden}, revision=feed['revision'])
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        shows = page.get_by_role('radiogroup', name='Shows', exact=True)
+        expect(shows.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
+        shows.get_by_role('radio', name='Event and date', exact=True).click()
+        expect(page.get_by_text('Calendar shows: Event and date.')).to_be_visible()
+        expect(page.get_by_role('radio', name='Event and date', exact=True)).to_have_attribute('aria-checked', 'true')
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['detail'] == 'event_date' and saved['hidden_event_type_ids'] == hidden
+        page.get_by_role('button', name='Undo', exact=True).click()
+        expect(page.get_by_text('Undone.')).to_be_visible()
+        expect(page.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
+        restored = h.get('staff', '/api/calendar-feed')
+        assert restored['detail'] == 'generic' and restored['hidden_event_type_ids'] == hidden
+    finally:
+        context.close()
+
+
 def search_for(page, word, tap=False):
     """Search for a word and wait for its results to settle; returns the open command menu. `tap`: as on a phone, the
     search button in Menu (which stays open behind what search opened), not Ctrl K."""
@@ -206,6 +232,19 @@ def test_staff_reach_their_calendar_subscription_from_schedule_and_search(browse
         expect(link).to_have_value(re.compile(r'/calendar/[\w-]+\.ics$'))
         expect(link).to_be_focused()
         assert h.get('staff', '/api/calendar-feed')['active'] is True
+        detail = dialog.get_by_role('radio', name='Event and date', exact=True)
+        held = []
+        page.route('**/api/commands', lambda route: held.append(route))
+        with page.expect_request('**/api/commands'):
+            detail.click()
+        wait_held(page, held)
+        [save] = held
+        assert save.request.post_data_json['kind'] == 'calendar_feed.settings'
+        expect(dialog.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
+        save.continue_()
+        page.unroute('**/api/commands')
+        expect(detail).to_have_attribute('aria-checked', 'true')
+        assert h.get('staff', '/api/calendar-feed')['detail'] == 'event_date'
         dialog.get_by_role('button', name='Close dialog', exact=True).click()
         expect(dialog).to_have_count(0)
         for word in ('calendar', 'subscribe', 'sync'):
@@ -214,6 +253,514 @@ def test_staff_reach_their_calendar_subscription_from_schedule_and_search(browse
             expect(dialog.get_by_role('button', name='More link actions', exact=True)).to_be_visible()  # the same subscription
             dialog.get_by_role('button', name='Close dialog', exact=True).click()
             expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_calendar_detail_reports_committed_settings_when_status_read_fails(browser, live_server, h):
+    me = h.get('staff', '/api/me')['person_id']
+    h.publish(h.shift(h.workspace('Subscribed rota'), people=[me])['workspace'])
+    feed = h.command('staff', 'calendar_feed.create', {})
+    initial = h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=feed['revision'])
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        shows = page.get_by_role('radiogroup', name='Shows', exact=True)
+        generic = shows.get_by_role('radio', name='Generic', exact=True)
+        detailed = shows.get_by_role('radio', name='Event and date', exact=True)
+        expect(detailed).to_have_attribute('aria-checked', 'true')
+        status_path = '**/api/calendar-feed'
+        page.route(status_path, lambda route: route.fulfill(status=500, content_type='application/json',
+                   body='{"error":{"code":"READ_FAILED","message":"Cannot load calendar settings."}}'))
+
+        def failed_read(response):
+            return response.url.endswith('/api/calendar-feed') and response.status == 500
+
+        with page.expect_response(failed_read):
+            generic.click()
+        expect(generic).to_have_attribute('aria-checked', 'true')
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['detail'] == 'generic' and saved['revision'] == initial['revision'] + 1
+        with page.expect_response(failed_read):
+            page.get_by_role('button', name='Undo', exact=True).click()
+        expect(page.get_by_text('Undone.', exact=True)).to_be_visible()
+        expect(detailed).to_have_attribute('aria-checked', 'true')
+        restored = h.get('staff', '/api/calendar-feed')
+        assert restored['detail'] == 'event_date' and restored['revision'] == saved['revision'] + 1
+
+        # A later write makes the displayed revision stale and the status endpoint is still unavailable.
+        current = h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, revision=restored['revision'])
+        with page.expect_response(failed_read):
+            generic.click()
+        reload_button = page.get_by_role('button', name='Reload calendar settings')
+        expect(reload_button).to_be_visible()
+        expect(shows).to_have_count(0)
+        page.unroute(status_path)
+        reload_button.click()
+        expect(shows.get_by_role('radio', name='Event', exact=True)).to_have_attribute('aria-checked', 'true')
+        assert h.get('staff', '/api/calendar-feed')['revision'] == current['revision']
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('replace_link', [False, True], ids=['later-privacy-edit', 'replacement-at-same-revision'])
+def test_calendar_detail_undo_refuses_a_superseded_change(browser, live_server, h, replace_link):
+    me = h.get('staff', '/api/me')['person_id']
+    h.publish(h.shift(h.workspace('Subscribed rota'), people=[me])['workspace'])
+    feed = h.command('staff', 'calendar_feed.create', {})
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=feed['revision'])
+    hidden = [event_type(h)['id']] if replace_link else []
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        shows = page.get_by_role('radiogroup', name='Shows', exact=True)
+        shows.get_by_role('radio', name='Event', exact=True).click()
+        expect(page.get_by_text('Calendar shows: Event.', exact=True)).to_be_visible()
+        undo_button = page.get_by_role('button', name='Undo', exact=True)
+        undo_button.focus()
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['detail'] == 'event'
+        if replace_link:
+            replacement = h.command('staff', 'calendar_feed.create', {})
+            # The replacement reaches the same revision as the edit whose Undo is still on screen.
+            replacement = h.command('staff', 'calendar_feed.settings', {'hidden_event_type_ids': hidden},
+                                    revision=replacement['revision'])
+            assert replacement['feed_id'] != saved['feed_id']
+            current = h.command('staff', 'calendar_feed.settings', {'detail': 'generic'}, revision=replacement['revision'])
+            assert current['revision'] == saved['revision']
+        else:
+            current = h.command('staff', 'calendar_feed.settings', {'detail': 'generic'}, revision=saved['revision'])
+
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                  and r.request.post_data_json['kind'] == 'calendar_feed.settings') as undo:
+            undo_button.click()
+        assert undo.value.status == 409 and undo.value.json()['error']['code'] == 'STALE_REVISION'
+        attempted = undo.value.request.post_data_json
+        assert (attempted['target_id'], attempted['expected_revision'], attempted['payload']) == (
+            saved['feed_id'], saved['revision'], {'detail': 'event_date'})
+        expect(page.get_by_text('This record changed while you were working. Your change was not saved.', exact=True)).to_be_visible()
+        expect(shows.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
+        stored = h.get('staff', '/api/calendar-feed')
+        assert all(stored[k] == current[k] for k in ('feed_id', 'revision', 'detail', 'hidden_event_type_ids'))
+    finally:
+        context.close()
+
+
+def hold_calendar_reply(page, kind):
+    """Commit the real command, then let the test deliver its reply after navigation or another confirmed write."""
+    held = []
+    page.evaluate("""kind => {
+        window.calendarCommitted = false;
+        window.calendarSettled = false;
+        const saved = e => {if (e.detail.kind === kind) {
+            window.removeEventListener('rota-saved', saved);
+            setTimeout(() => {window.calendarSettled = true;}, 0);
+        }};
+        window.addEventListener('rota-saved', saved);
+    }""", kind)
+
+    def hold(route):
+        if route.request.post_data_json['kind'] != kind or held:
+            route.continue_()
+            return
+        response = route_fetch(route)
+        assert response.ok
+        held.append((route, response))
+        page.evaluate('window.calendarCommitted = true')
+
+    page.route('**/api/commands', hold)
+
+    def release():
+        [(route, response)] = held
+        route.fulfill(response=response)
+        page.wait_for_function('() => window.calendarSettled')  # command callbacks have returned to the event loop
+
+    return release
+
+
+def reopen_calendar(page, later_visit):
+    if later_visit:
+        navigate(page, 'requests')
+        navigate(page, 'insights/exports')
+    else:
+        panel = page.locator('#main .subscription')
+        panel.evaluate("n => n.dataset.previousPanel = 'true'")
+        with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed')):
+            page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+        expect(page.locator('#main .subscription[data-previous-panel]:not([inert])')).to_be_visible()
+    expect(page.get_by_role('radiogroup', name='Shows', exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize('later_visit', [False, True], ids=['same-visit-redraw', 'later-visit'])
+def test_delayed_creation_shows_private_link_only_in_its_own_visit(browser, live_server, h, later_visit):
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        release = hold_calendar_reply(page, 'calendar_feed.create')
+        page.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
+        page.wait_for_function('() => window.calendarCommitted')
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['active']
+        reopen_calendar(page, later_visit)
+        link = page.get_by_label('Your private calendar link', exact=True)
+        expect(link).to_have_count(0)
+        release()
+        if later_visit:
+            reopen_calendar(page, False)  # a redraw in the new visit must not resurrect the old bearer
+            expect(link).to_have_count(0)
+            expect(page.locator('.subscription-apps')).to_have_count(0)
+        else:
+            expect(link).to_be_visible()
+            assert page.request.get(link.input_value()).ok
+        assert h.get('staff', '/api/calendar-feed')['feed_id'] == saved['feed_id']
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(('later_visit', 'replace'), [(False, False), (True, False), (False, True)],
+                         ids=['same-visit-newer-revision', 'later-visit-newer-revision', 'replacement-link'])
+def test_delayed_privacy_reply_preserves_more_recent_status(browser, live_server, h, later_visit, replace):
+    feed = h.command('staff', 'calendar_feed.create', {})
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, feed['feed_id'], feed['revision'])
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        release = hold_calendar_reply(page, 'calendar_feed.settings')
+        page.get_by_role('radio', name='Generic', exact=True).click()
+        page.wait_for_function('() => window.calendarCommitted')
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['detail'] == 'generic'
+        target = h.command('staff', 'calendar_feed.create', {}) if replace else saved
+        current = h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, target['feed_id'], target['revision'])
+        assert (current['feed_id'] != saved['feed_id']) == replace
+        assert (current['revision'] < saved['revision']) == replace
+        reopen_calendar(page, later_visit)
+        detailed = page.get_by_role('radio', name='Event and date', exact=True)
+        expect(detailed).to_have_attribute('aria-checked', 'true')
+        path = '**/api/calendar-feed'
+        page.route(path, lambda route: route.fulfill(status=500, content_type='application/json',
+                   body='{"error":{"code":"READ_FAILED","message":"Cannot load calendar settings."}}'))
+        release()
+        expect(page.get_by_text('Calendar shows: Generic.', exact=True)).to_have_count(0)
+        expect(detailed).to_have_attribute('aria-checked', 'true')
+        # Even a fresh panel whose status GET fails keeps the newer status it already read this visit.
+        with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.status == 500):
+            reopen_calendar(page, False)
+        expect(page.get_by_text('Calendar shows: Generic.', exact=True)).to_have_count(0)
+        expect(detailed).to_have_attribute('aria-checked', 'true')
+        stored = h.get('staff', '/api/calendar-feed')
+        assert (stored['feed_id'], stored['revision'], stored['detail']) == (current['feed_id'], current['revision'], 'event_date')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('stale_edit', [True, False], ids=['rejected-revision', 'delayed-newer-status'])
+def test_calendar_accepts_only_confirmed_privacy_evidence(browser, live_server, h, stale_edit):
+    feed = h.command('staff', 'calendar_feed.create', {})
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, feed['feed_id'], feed['revision'])
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        release = hold_calendar_reply(page, 'calendar_feed.settings')
+        generic = page.get_by_role('radio', name='Generic', exact=True)
+        generic.click()
+        page.wait_for_function('() => window.calendarCommitted')
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['detail'] == 'generic'
+        reopen_calendar(page, False)
+        expect(generic).to_have_attribute('aria-checked', 'true')
+        current = h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, saved['feed_id'], saved['revision'])
+        path = '**/api/calendar-feed'
+        held = []
+
+        def status(route):
+            if not stale_edit and not held:
+                response = route_fetch(route)
+                assert response.ok and response.json()['revision'] == current['revision']
+                held.append((route, response))
+                page.evaluate('window.newerStatusHeld = true')
+            else:
+                route.fulfill(status=500, content_type='application/json',
+                              body='{"error":{"code":"READ_FAILED","message":"Cannot load calendar settings."}}')
+
+        page.route(path, status)
+        def failed_read(r):
+            return r.url.endswith('/api/calendar-feed') and r.status == 500
+
+        reload_settings = page.get_by_role('button', name='Reload calendar settings')
+        detailed = page.get_by_role('radio', name='Event and date', exact=True)
+        if stale_edit:
+            with page.expect_response(failed_read), page.expect_response(
+                    lambda r: r.url.endswith('/api/commands') and r.status == 409) as refused:
+                page.get_by_role('radio', name='Event', exact=True).click()
+            assert refused.value.json()['error']['details']['current_revision'] == current['revision']
+            expect(reload_settings).to_be_visible()
+        else:
+            page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+            page.wait_for_function('() => window.newerStatusHeld')
+        with page.expect_response(failed_read):
+            release()
+        if stale_edit:
+            expect(reload_settings).to_be_visible()
+            expect(generic).to_have_count(0)
+        else:
+            route, response = held[0]
+            route.fulfill(response=response)
+            expect(detailed).to_have_attribute('aria-checked', 'true')
+        expect(page.get_by_text('Calendar shows: Generic.', exact=True)).to_have_count(0)
+        expect(page.get_by_role('button', name='Undo', exact=True)).to_have_count(0)
+        if stale_edit:
+            page.unroute(path)
+            reload_settings.click()
+            expect(detailed).to_have_attribute('aria-checked', 'true')
+        stored = h.get('staff', '/api/calendar-feed')
+        assert (stored['feed_id'], stored['revision'], stored['detail']) == (saved['feed_id'], saved['revision'] + 1, 'event_date')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('hold_status', [False, True], ids=['replacement-before-receipt', 'replacement-after-failed-refresh'])
+def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_server, h, hold_status):
+    first = h.command('staff', 'calendar_feed.create', {})
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        release = hold_calendar_reply(page, 'calendar_feed.revoke')
+        page.get_by_role('button', name='More link actions', exact=True).click()
+        page.get_by_role('menuitem', name='Stop sharing', exact=True).click()
+        page.get_by_role('menuitem', name='Confirm? Stop sharing', exact=True).click()
+        page.wait_for_function('() => window.calendarCommitted')
+        assert not h.get('staff', '/api/calendar-feed')['active']
+        replacement = h.command('staff', 'calendar_feed.create', {})
+        assert replacement['feed_id'] != first['feed_id']
+        if hold_status:
+            held = []
+
+            def status(route):
+                if held:
+                    route.fulfill(status=500, json={'error': {'code': 'READ_FAILED', 'message': 'Cannot load calendar settings.'}})
+                    return
+                response = route_fetch(route)
+                assert response.ok and response.json()['feed_id'] == replacement['feed_id']
+                held.append((route, response))
+                page.evaluate('window.replacementHeld = true')
+
+            page.route('**/api/calendar-feed', status)
+            page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+            page.wait_for_function('() => window.replacementHeld')
+            with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.status == 500):
+                release()
+            expect(page.get_by_role('button', name='Reload calendar settings')).to_be_visible()
+            expect(page.get_by_role('button', name='Subscribe in my calendar')).to_have_count(0)
+            expect(page.get_by_text('Calendar link stopped.', exact=True)).to_have_count(0)
+            route, response = held[0]
+            route.fulfill(response=response)
+        else:
+            reopen_calendar(page, False)
+            with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.ok):
+                release()
+            reopen_calendar(page, False)
+        expect(page.get_by_text('Calendar link stopped.', exact=True)).to_have_count(0)
+        expect(page.get_by_role('button', name='More link actions', exact=True)).to_be_visible()
+        assert h.get('staff', '/api/calendar-feed')['feed_id'] == replacement['feed_id']
+    finally:
+        context.close()
+
+
+def test_subscribe_from_two_inactive_visits_keeps_the_first_installed_link(browser, live_server, h):
+    first_context, first = sign_in(browser, live_server, 'staff')
+    next_context, other = sign_in(browser, live_server, 'staff')
+    try:
+        for page in (other, first):
+            navigate(page, 'insights/exports')
+            expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
+        first.get_by_role('button', name='Subscribe in my calendar').click()
+        link = first.get_by_label('Your private calendar link', exact=True)
+        expect(link).to_be_visible()
+        installed = h.get('staff', '/api/calendar-feed')
+        with other.expect_response(lambda r: r.url.endswith('/api/commands') and r.status == 409) as refused:
+            other.get_by_role('button', name='Subscribe in my calendar').click()
+        assert refused.value.request.post_data_json['payload'] == {
+            'expected_feed_id': None, 'expected_person_id': installed['person_id']}
+        expect(other.get_by_role('button', name='More link actions')).to_be_visible()
+        expect(other.get_by_label('Your private calendar link')).to_have_count(0)
+        assert h.get('staff', '/api/calendar-feed')['feed_id'] == installed['feed_id']
+        assert first.request.get(link.input_value()).ok
+    finally:
+        next_context.close()
+        first_context.close()
+
+
+@pytest.mark.parametrize('discover_before_loss', [False, True], ids=['reload-during-replay', 'status-before-replay'])
+def test_undelivered_subscribe_cannot_reverse_a_confirmed_stop(browser, live_server, h, discover_before_loss):
+    context, page = sign_in(browser, live_server, 'staff')
+    peer_context, peer = sign_in(browser, live_server, 'staff')
+    try:
+        for tab in (page, peer):
+            navigate(tab, 'insights/exports')
+            expect(tab.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
+        before = h.get('staff', '/api/calendar-feed')
+        held = []
+        def hold(route):
+            if route.request.post_data_json['kind'] != 'calendar_feed.create':
+                return route.continue_()
+            held.append(route)
+            page.evaluate('n => window.heldSubscribe = n', len(held))
+
+        page.route('**/api/commands', hold)
+        page.get_by_role('button', name='Subscribe in my calendar').click()
+        page.wait_for_function('() => window.heldSubscribe === 1')
+        if not discover_before_loss:
+            held[0].abort('failed')
+            expect(page.get_by_role('button', name='Reload calendar settings')).to_be_visible()
+        with peer.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok) as installed:
+            peer.get_by_role('button', name='Subscribe in my calendar').click()
+        link = peer.get_by_label('Your private calendar link', exact=True)
+        expect(link).to_be_visible()
+        path = link.input_value()
+        peer_id = installed.value.json()['feed_id']
+        if discover_before_loss:
+            reopen_calendar(page, False)
+            held[0].abort('failed')
+        else:
+            page.get_by_role('button', name='Reload calendar settings').click()
+        expect(page.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
+        # The landed visit holds other link actions until its in-flight Subscribe settles.
+        expect(page.get_by_role('button', name='More link actions')).to_be_disabled()
+        peer.get_by_role('button', name='More link actions').click()
+        peer.get_by_role('menuitem', name='Stop sharing', exact=True).click()
+        with peer.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok) as stop:
+            peer.get_by_role('menuitem', name='Confirm? Stop sharing', exact=True).click()
+        assert stop.value.request.post_data_json['payload']['expected_feed_id'] == peer_id
+        expect(peer.get_by_text('Calendar link stopped.', exact=True)).to_be_visible()
+        stopped = h.get('staff', '/api/calendar-feed')
+        assert not stopped['active'] and stopped['binding_revision'] > before['binding_revision']
+        page.wait_for_function('() => window.heldSubscribe >= 2')
+        delayed = held[1]
+        assert held[0].request.headers['idempotency-key'] == delayed.request.headers['idempotency-key']
+        assert delayed.request.headers['idempotency-key'] != installed.value.request.headers['idempotency-key']
+        assert held[0].request.post_data_json == delayed.request.post_data_json
+        assert delayed.request.post_data_json['expected_revision'] == before['binding_revision']
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.status == 409) as stale:
+            delayed.continue_()
+        assert stale.value.json()['error']['code'] == 'STALE_CALENDAR_FEED'
+        expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
+        assert h.get('staff', '/api/calendar-feed') == stopped and peer.request.get(path).status == 404
+    finally:
+        peer_context.close()
+        context.close()
+
+
+@pytest.mark.parametrize(('action', 'newer'), [('subscribe', False), ('rotate', False), ('stop', False), ('not-applied', False),
+                                              ('settings', False), ('undo', False), ('settings', True)])
+def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server, h, action, newer):
+    if action != 'subscribe':
+        h.command('staff', 'calendar_feed.create', {})
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'insights/exports')
+        if action == 'undo':
+            page.get_by_role('radio', name='Event and date', exact=True).click()
+            expect(page.get_by_text('Calendar shows: Event and date.', exact=True)).to_be_visible()
+        before = h.get('staff', '/api/calendar-feed')
+        kind = 'calendar_feed.' + {'subscribe': 'create', 'rotate': 'create', 'stop': 'revoke',
+                                   'settings': 'settings', 'undo': 'settings', 'not-applied': 'settings'}[action]
+        requests, snapshots = [], []
+        page.evaluate("""() => {
+            window.addEventListener('rota-save-checking', () => window.checkingCalendar = true, {once:true});
+            window.addEventListener('rota-save-failed', e => window.calendarFailure = e.detail.code, {once:true});
+        }""")
+
+        def write(route):
+            if route.request.post_data_json['kind'] != kind:
+                return route.continue_()
+            requests.append(route)
+            if len(requests) == 1:
+                page.evaluate('window.calendarWriteHeld = true')
+            elif len(requests) > 2:
+                route.abort('failed')
+
+        def status(route):
+            if snapshots:
+                return route.fulfill(status=500, json={'error': {'code': 'READ_FAILED', 'message': 'Cannot confirm settings.'}})
+            response = route_fetch(route)
+            assert response.ok
+            snapshots.append((route, response))
+            page.evaluate('window.calendarReadHeld = true')
+
+        page.route('**/api/commands', write)
+        if action == 'subscribe':
+            page.get_by_role('button', name='Subscribe in my calendar').click()
+        elif action in ('rotate', 'stop'):
+            words = 'New link' if action == 'rotate' else 'Stop sharing'
+            page.get_by_role('button', name='More link actions').click()
+            page.get_by_role('menuitem', name=words, exact=True).click()
+            page.get_by_role('menuitem', name='Confirm? ' + words, exact=True).click()
+        elif action in ('settings', 'not-applied'):
+            page.get_by_role('radio', name='Event and date', exact=True).click()
+        else:
+            page.get_by_role('button', name='Undo', exact=True).click()
+        page.wait_for_function('() => window.calendarWriteHeld')
+        route = requests[0]
+        if newer:
+            assert route_fetch(route).ok
+        page.route('**/api/calendar-feed', status)
+        panel = page.locator('#main .subscription')
+        panel.evaluate("n => n.dataset.originalPanel = 'true'")
+        page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+        page.wait_for_function('() => window.calendarReadHeld')
+        delayed, reply = snapshots[0]
+        assert reply.json()['revision'] == (before['revision'] + 1 if newer else before['revision'])
+        if not newer and action != 'not-applied':
+            assert route_fetch(route).ok
+        current = h.get('staff', '/api/calendar-feed')
+        route.abort('failed')
+        page.wait_for_function('() => window.checkingCalendar')
+        # Keep a replay in flight before advancing past the confirmation window.
+        wait_held(page, requests, count=2)
+        with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.status == 500):
+            page.clock.set_system_time(page.evaluate('Date.now()') + 181_000)
+            requests[1].abort('failed')
+        page.wait_for_function("() => window.calendarFailure === 'SAVE_UNCONFIRMED'")
+        assert len(requests) >= 2 and len({r.request.headers['idempotency-key'] for r in requests}) == 1
+        reload_settings = page.get_by_role('button', name='Reload calendar settings', exact=True)
+        expect(reload_settings).to_be_visible()
+        delayed.fulfill(response=reply)
+        expect(page.locator('#main .subscription[data-original-panel]:not([inert])')).to_be_visible()
+        if not newer:
+            expect(reload_settings).to_be_visible()
+            expect(page.get_by_role('radio', name='Generic', exact=True)).to_have_count(0)
+            expect(page.get_by_role('button', name='Subscribe in my calendar')).to_have_count(0)
+            expect(page.get_by_role('button', name='More link actions')).to_have_count(0)
+            page.unroute('**/api/calendar-feed')
+            reload_settings.click()
+        if current['active']:
+            expect(page.get_by_role('button', name='More link actions')).to_be_visible()
+            label = 'Event and date' if action == 'settings' else 'Generic'
+            expect(page.get_by_role('radio', name=label, exact=True)).to_have_attribute('aria-checked', 'true')
+        else:
+            expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
+        assert current['active'] == (action != 'stop')
+        assert (current['feed_id'] != before['feed_id']) == (action in ('subscribe', 'rotate', 'stop'))
+        assert h.get('staff', '/api/calendar-feed')['revision'] == current['revision']
+        if action == 'subscribe':
+            # This create committed, but every reply was lost and the client retained its operation key.
+            page.unroute('**/api/commands', write)
+            page.get_by_role('button', name='More link actions').click()
+            page.get_by_role('menuitem', name='Stop sharing', exact=True).click()
+            page.get_by_role('menuitem', name='Confirm? Stop sharing', exact=True).click()
+            expect(page.get_by_text('Calendar link stopped.', exact=True)).to_be_visible()
+            stopped = h.get('staff', '/api/calendar-feed')
+            assert not stopped['active'] and stopped['binding_revision'] > before['binding_revision']
+            with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok) as fresh:
+                page.get_by_role('button', name='Subscribe in my calendar').click()
+            assert fresh.value.request.headers['idempotency-key'] != requests[0].request.headers['idempotency-key']
+            assert fresh.value.request.post_data_json['expected_revision'] == stopped['binding_revision']
+            link = page.get_by_label('Your private calendar link', exact=True)
+            expect(link).to_be_visible()
+            active = h.get('staff', '/api/calendar-feed')
+            assert active['feed_id'] == fresh.value.json()['feed_id'] != current['feed_id']
+            assert active['active'] and page.request.get(link.input_value()).ok
     finally:
         context.close()
 
@@ -376,7 +923,7 @@ PHONE_CUT_OFF = """() => [...document.querySelectorAll('.topbar *, main *')].fil
 def test_nothing_is_cut_off_on_a_phone(browser, live_server, h, role):
     me = h.get('staff', '/api/me')['person_id']
     h.publish(h.shift(h.workspace('Phone rota'), people=[me] if me else None)['workspace'])
-    h.shift(h.workspace('Phone draft', '2026-10-11', '2026-10-18'), start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00', people=[])
+    h.shift(h.workspace('Phone draft', '2026-10-11', '2026-10-18'), start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00', people=[])
     pages = {'coordinator': ['overview', 'today', 'planner', 'timeline', 'published', 'people', 'directory', 'rules', 'availability', 'swaps', 'reports', 'data', 'calendar'],
              'staff': ['overview', 'today', 'timeline', 'published', 'availability', 'swaps', 'reports', 'calendar']}[role]
     context, page = sign_in(browser, live_server, role)
@@ -426,7 +973,7 @@ def test_messages_about_a_page_clear_when_you_leave_it(browser, live_server, h):
 
 def test_empty_calendar_week_offers_the_next_scheduled_day(browser, live_server, h):
     """The schedule is one continuous timeline: the Year view shows where the next published day is and opens its week."""
-    h.publish(h.shift(h.workspace('Later rota', '2026-11-29', '2026-12-06'), start='2026-12-01T08:00:00+03:00', end='2026-12-01T12:00:00+03:00')['workspace'])
+    h.publish(h.shift(h.workspace('Later rota', '2026-11-29', '2026-12-06'), start='2026-12-01T08:00:00+02:00', end='2026-12-01T12:00:00+02:00')['workspace'])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'schedule/week/2026-11-15?edit=none')
@@ -439,5 +986,29 @@ def test_empty_calendar_week_offers_the_next_scheduled_day(browser, live_server,
         page.locator('.sd-panel').get_by_role('button', name='Open in Week').click()
         expect(page).to_have_url(re.compile('#schedule/week/2026-12-01'))
         expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Week view')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 390, 'height': 844}], ids=['desktop', 'phone'])
+def test_calendar_subscription_initial_state_explains_what_it_does_and_shares(browser, live_server, h, viewport):
+    """W-14: before subscribing, Calendar subscription explains in plain English what Subscribe creates and shares."""
+    context, page = sign_in(browser, live_server, 'staff', viewport, phone_notice=True)
+    try:
+        navigate(page, 'schedule')
+        page.get_by_role('button', name='Schedule tools', exact=True).click()
+        page.get_by_role('menu', name='Schedule tools').get_by_role('menuitem', name='Subscribe in my calendar…', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Calendar subscription', exact=True)
+        expect(dialog.get_by_role('button', name='Subscribe in my calendar', exact=True)).to_be_visible()
+        expect(dialog).to_contain_text('Creates a private read-only calendar link with your published duties and events.')
+        expect(dialog).to_contain_text('Your calendar app updates it automatically; you can replace or stop the link at any time.')
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
+        dialog.get_by_role('button', name='Close dialog', exact=True).click()
+        expect(dialog).to_have_count(0)
+        if viewport['width'] >= 1024:
+            navigate(page, 'insights/exports')
+            panel = page.locator('#main .subscription')
+            expect(panel).to_contain_text('Creates a private read-only calendar link with your published duties and events.')
+            assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
     finally:
         context.close()

@@ -5,10 +5,10 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_RESULT_VISIBILITY, candidate_evidence_count,
-                                    effective_input_fingerprint, job_read_metadata, job_result_metadata,
-                                    job_result_projection, job_run_context, public_generation_result)
+                                    effective_input_fingerprint, job_read_metadata, job_reconciliation_columns,
+                                    job_result_metadata, job_result_projection, job_result_with_reconciliation,
+                                    job_run_context, public_generation_result, public_job_reconciliation)
 from packages.domain.generation_outcome import unvalidated_checkpoint
-from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation
 
 
 def job_stamp(db, *, department_id=None, workspace_id=None):
@@ -85,6 +85,34 @@ def metadata(job, *, load_legacy=True, legacy_results=None):
         if manifest:
             result = {**(result or {}), 'generation_manifest': manifest}
     return {**projection, 'input_snapshot': {'run_context': None, **projection['input_snapshot']}, 'result': result}
+
+
+def _reconciliation_query(db):
+    receipt, _, _ = job_reconciliation_columns()
+    return select(m.Job.id, receipt).where(m.Job.kind == 'generation', ~unvalidated_checkpoint_column(db))
+
+
+def valid_job_reconciliation_ids(db, jobs):
+    """Validate only the receipt JSON for the selected versions of projected jobs."""
+    versions = [(job.id, job.revision) for job in jobs]
+    if not versions:
+        return set()
+    rows = db.execute(_reconciliation_query(db).where(tuple_(m.Job.id, m.Job.revision).in_(versions)))
+    return {job_id for job_id, raw in rows if public_job_reconciliation(raw) is not None}
+
+
+def projected_job_metadata(db, jobs):
+    legacy = legacy_generation_results(db, legacy_projection_versions(jobs))
+    projections = {job.id: metadata(job, load_legacy=False, legacy_results=legacy) for job in jobs}
+    with_receipts = [job for job in jobs if job.kind == 'generation'
+                     and 'reconciliation' in (projections[job.id]['result'] or {})]
+    valid_ids = valid_job_reconciliation_ids(db, with_receipts)
+    for job in with_receipts:
+        projection = projections[job.id]
+        result = projection['result']
+        if job.id not in valid_ids or public_job_reconciliation(result['reconciliation']) is None:
+            projection['result'] = {key: value for key, value in result.items() if key != 'reconciliation'}
+    return projections
 
 
 def legacy_run_context(db, job):
@@ -265,7 +293,7 @@ def current_source_digest():
 
 
 def proposals(db, actor, workspaces):
-    """One ranked metadata-only read, at most one eligible candidate per visible draft."""
+    """Read ranked job metadata for at most one eligible candidate per visible draft."""
     from sqlalchemy.orm import load_only
     from apps.api.serialization import job_outcome
     if not actor.permits('coordinator'):
@@ -283,10 +311,10 @@ def proposals(db, actor, workspaces):
                       .where(ranked.c.position == 1).options(
                           load_only(m.Job.id, m.Job.kind, m.Job.status, m.Job.revision, m.Job.workspace_id, m.Job.input_fingerprint,
                                     m.Job.read_metadata, m.Job.created_at))).all()
-    legacy = legacy_generation_results(db, legacy_projection_versions(job for job, _ in rows))
+    projections = projected_job_metadata(db, [job for job, _ in rows])
     found = {}
     for job, superseded in rows:
-        projection = metadata(job, load_legacy=False, legacy_results=legacy)
+        projection = projections[job.id]
         result = projection['result'] or {}
         outcome = job_outcome('succeeded', result)
         if outcome in {'complete', 'partial'} and not result.get('applied'):
@@ -407,20 +435,10 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
 
 
 def reconciliation_page(db, job_id, section, offset, limit):
-    """Receipt ID, count and rows come from one statement's MVCC snapshot."""
-    receipt, _, _ = job_reconciliation_columns()
-    source = receipt[section]
-    if db.bind.dialect.name == 'sqlite':
-        entries = func.json_each(source).table_valued('key', column('value', JSON))
-        candidate, ordinal = entries.c.value, cast(entries.c.key, Integer)
-    else:
-        array = case((func.json_typeof(source) == 'array', source), else_=literal([], JSON))
-        entries = func.json_array_elements(array).table_valued(column('value', JSON), with_ordinality='ordinal').render_derived()
-        candidate, ordinal = entries.c.value, entries.c.ordinal
-    page = select(candidate.label('value'), ordinal.label('ordinal')).select_from(m.Job).join(entries, true()).where(
-        m.Job.id == job_id).order_by(ordinal).offset(offset).limit(limit).subquery()
-    aggregate = (func.json_group_array(func.json(page.c.value)) if db.bind.dialect.name == 'sqlite' else
-                 func.coalesce(func.json_agg(aggregate_order_by(page.c.value, page.c.ordinal)), literal([], JSON)))
-    values = select(type_coerce(aggregate, JSON)).select_from(page).scalar_subquery()
-    return db.execute(select(receipt['id'].as_string(), func.json_array_length(source), values).where(
-        m.Job.id == job_id, ~unvalidated_checkpoint_column(db))).one_or_none() or (None, 0, [])
+    """Validate the whole receipt before selecting a page from that same snapshot."""
+    row = db.execute(_reconciliation_query(db).where(m.Job.id == job_id)).one_or_none()
+    receipt = public_job_reconciliation(row[1]) if row is not None else None
+    if receipt is None:
+        return None, 0, []
+    rows = receipt.get(section, [])
+    return receipt['id'], len(rows), rows[offset:offset + limit]

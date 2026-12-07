@@ -69,3 +69,32 @@ def test_times_of_day_are_checked_saved_with_a_reason_and_undone(browser, live_s
         assert errors == []
     finally:
         context.close()
+
+
+def test_times_of_day_inputs_align_across_all_rows_on_desktop(browser, live_server, h):
+    """Issue 2967: Configuration > Times of day aligns Name, Code, Starts, Colour, and Until vertically across every
+    row on desktop even when the last row reads 'Until 06:00 next day'."""
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'configuration/times-of-day')
+        rows = page.locator('.tod-row')
+        expect(rows).to_have_count(4)
+        cols = rows.evaluate_all("""rows => rows.map(row => {
+            const fields = row.querySelectorAll('.field');
+            const box = el => { const r = el.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.width)]; };
+            return {
+                name: box(fields[0].querySelector('input')),
+                code: box(fields[1].querySelector('input')),
+                starts: box(fields[2].querySelector('input')),
+                colour: box(fields[3].querySelector('select')),
+                until: box(row.querySelector('.tod-until')),
+            };
+        })""")
+        for col in ('name', 'code', 'starts', 'colour', 'until'):
+            lefts = [r[col][0] for r in cols]
+            assert max(lefts) - min(lefts) <= 1, (col, cols)
+            if col != 'until':
+                widths = [r[col][1] for r in cols]
+                assert max(widths) - min(widths) <= 1, (col, cols)
+    finally:
+        context.close()

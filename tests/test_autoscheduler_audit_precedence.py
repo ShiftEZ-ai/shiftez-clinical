@@ -59,8 +59,8 @@ def two_duties(h, *, assigned=False):
     person = h.seed["people"][0]
     w = h.workspace()
     for day in (4, 5):
-        w = h.shift(w, start=f"2026-10-{day:02}T08:00:00+03:00",
-                    end=f"2026-10-{day:02}T12:00:00+03:00",
+        w = h.shift(w, start=f"2026-10-{day:02}T08:00:00+02:00",
+                    end=f"2026-10-{day:02}T12:00:00+02:00",
                     people=[person] if assigned else [])["workspace"]
     data = h.snapshot(w)
     data["people"] = {person: data["people"][person]}
@@ -284,7 +284,7 @@ def test_optional_or_negated_person_cannot_override_group_cap(h, engine, selecto
 def test_nested_person_safety_line_cannot_relax_broader_rest(h, engine):
     person = h.seed["people"][0]
     w = h.shift(h.workspace(), people=[person])["workspace"]
-    w = h.shift(w, start="2026-10-04T14:00:00+03:00", end="2026-10-04T18:00:00+03:00",
+    w = h.shift(w, start="2026-10-04T14:00:00+02:00", end="2026-10-04T18:00:00+02:00",
                 people=[person])["workspace"]
     data = h.snapshot(w)
     data["people"] = {person: data["people"][person]}

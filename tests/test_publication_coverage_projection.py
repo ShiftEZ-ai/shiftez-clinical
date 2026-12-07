@@ -5,7 +5,9 @@ import pytest
 
 from apps.api import main as api, models as m
 from apps.api.db import transaction
-from packages.domain.validation import evaluate
+from packages.domain.validation import evaluate, finding_observations
+from .test_bulk import preview as bulk_preview
+from .test_catalogue_preview import preview as catalogue_preview
 from .test_schedule_window import published_rota
 
 
@@ -19,7 +21,7 @@ def draft_with_late_qualifications(h):
     h.command('admin', 'membership.create', {'person_id': person, 'category_id': rank['id'], 'starts_on': '2026-10-01'})
     credential = h.command('credentialer', 'eligibility.create', {
         'person_id': person, 'service_id': clinic['id'], 'starts_on': '2026-10-01'})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     saved = h.command('coordinator', 'shift.create', {
         'workspace_id': draft['id'], 'assignment_type_id': duty['id'], 'location_id': h.seed['locations'][0],
         'service_ids': [clinic['id']], 'start': start, 'end': end,
@@ -50,6 +52,54 @@ def test_publication_rechecks_dated_qualifications_added_after_draft_capture(h):
                for row in live['findings'])
     assert [row['places_filled'] for row in live['coverage']] == [0]
     assert h.get('coordinator', path)['original_validation'] == original
+
+
+def test_rebuilt_published_snapshot_uses_dated_live_qualifications(h):
+    saved, credential = draft_with_late_qualifications(h)
+    publication = h.publish(saved['workspace'])
+    path = '/api/publications/' + publication['publication_id']
+    issued = h.get('coordinator', path)
+
+    snapshot = h.snapshot(publication['workspace'])
+    assert snapshot['operational'] is False
+    assert evaluate(snapshot)['valid']
+
+    end_clinic_authorisation(h, credential)
+    current = evaluate(h.snapshot(publication['workspace']))
+    assert any(row['code'] == 'NOT_ELIGIBLE' and row['severity'] == 'error' and row['shift_id'] == saved['shift_id']
+               for row in finding_observations(current))
+    assert [row['places_filled'] for row in current['coverage']] == [0]
+
+    reread = h.get('coordinator', path)
+    assert reread['snapshot'] == issued['snapshot']
+    assert reread['original_validation'] == issued['original_validation']
+
+
+@pytest.mark.parametrize('preview_kind', ['catalogue', 'bulk'])
+def test_published_preview_counts_qualification_added_after_draft_capture(h, preview_kind):
+    saved, _ = draft_with_late_qualifications(h)
+    workspace = h.publish(saved['workspace'])['workspace']
+    [duty] = h.detail(workspace)['shifts']
+    typ = next(row for row in h.get('admin', '/api/catalogues')['assignment_types']
+               if row['id'] == duty['assignment_type_id'])
+    definition = typ['definition']
+    [requirement] = definition['requirements']
+    payload = {'catalogue': 'assignment_types', 'value': {'name': typ['name'], 'starts_on': typ['starts_on'],
+        'definition': {**definition, 'requirements': [{**requirement, 'minimum': 2}]}},
+        'reason': 'Check the proposed cover minimum'}
+    target = {'target_id': typ['id'], 'expected_revision': typ['revision'], 'payload': payload}
+
+    if preview_kind == 'catalogue':
+        result = catalogue_preview(h, {'kind': 'catalogue.update', **target})
+    else:
+        result = bulk_preview(h, 'admin', {'item_kind': 'catalogue.update', 'items': [target], 'reason': payload['reason']})
+
+    [impact] = result['impacts']
+    assert impact['workspace_id'] == workspace['id'] and impact['status'] == 'published'
+    assert impact['before_error_count'] == 0
+    [gap] = [row for row in impact['introduced'] if row['code'] == 'COVERAGE_GAP']
+    assert gap['shift_id'] == duty['id'] and gap['severity'] == 'error'
+    assert gap['detail']['required'] == 2 and gap['detail']['available'] == 1
 
 
 def test_approval_refuses_a_submitted_check_when_clinic_authorisation_ends(h):
@@ -93,7 +143,7 @@ def test_publication_coverage_accepts_slim_audit_snapshot_and_enforces_staff_dut
         publication = m.Publication(workspace_id=w.id, department_id=w.department_id, sequence=1,
             starts_on=w.starts_on, ends_on=w.ends_on, current=True, published_by=w.created_by,
             fingerprint="0" * 64, validation=validation,
-            snapshot={"timezone": "Asia/Riyadh", "shifts": [], "services": {}, "locations": {}})
+            snapshot={"timezone": "Etc/GMT-2", "shifts": [], "services": {}, "locations": {}})
         db.add(publication)
         db.flush()
         path = f"/api/publications/{publication.id}/coverage"

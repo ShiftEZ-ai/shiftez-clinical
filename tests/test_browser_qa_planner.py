@@ -21,7 +21,7 @@ def checked_rota(h, name='QA planner'):
     typ = clinic(h)
     w = h.workspace(name)
     w = h.shift(w, people=[a, b], typ=typ)['workspace']  # one session staffed by two
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[], typ=typ)['workspace']  # one open place
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[], typ=typ)['workspace']  # one open place
     return h.lifecycle(w, 'validate')['workspace'], typ
 
 

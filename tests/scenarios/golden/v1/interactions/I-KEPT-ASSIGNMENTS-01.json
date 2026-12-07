@@ -24,7 +24,7 @@
     {"key": "type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "Clinical duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "maximum": 1}]}}, "reason": "Reviewed synthetic golden scenario"}},
     {"key": "series", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "recurring_series", "value": {"name": "Recurring clinical duty", "starts_on": "2027-01-03", "assignment_type_id": "$type", "location_id": "$location", "definition": {"anchor": "2027-01-03", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}], "service_ids": ["$service"], "default_person_ids": ["$p0"], "usual_assignees_fixed": false}}, "reason": "Reviewed synthetic golden scenario"}},
     {"key": "workspace", "role": "coordinator", "kind": "workspace.create", "payload": {"name": "Synthetic assignment protection", "starts_on": "2027-01-03", "ends_on": "2027-01-04"}},
-    {"key": "locked", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-01-03T08:00:00+03:00", "end": "2027-01-03T12:00:00+03:00", "participants": [{"person_id": "$p0", "start": "2027-01-03T08:00:00+03:00", "end": "2027-01-03T12:00:00+03:00"}]}, "revision": "$workspace.revision"},
+    {"key": "locked", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-01-03T08:00:00+02:00", "end": "2027-01-03T12:00:00+02:00", "participants": [{"person_id": "$p0", "start": "2027-01-03T08:00:00+02:00", "end": "2027-01-03T12:00:00+02:00"}]}, "revision": "$workspace.revision"},
     {"key": "lock", "role": "coordinator", "kind": "shift.action", "payload": {"workspace_id": "$workspace", "shift_ids": ["$locked"], "action": "lock", "reason": "Retain the reviewed duty"}, "revision": "$workspace.revision"},
     {"key": "expanded", "role": "coordinator", "kind": "series.expand", "payload": {"workspace_id": "$workspace", "series_id": "$series"}, "revision": "$workspace.revision"}
   ],
@@ -39,8 +39,8 @@
       "person": "p0"
     },
     "boundary": {
-      "start": "2027-01-03T12:00:00+03:00",
-      "one_over": "2027-01-03T11:59:00+03:00"
+      "start": "2027-01-03T12:00:00+02:00",
+      "one_over": "2027-01-03T11:59:00+02:00"
     },
     "template_expansion": {
       "code": "TIME_OVERLAP",

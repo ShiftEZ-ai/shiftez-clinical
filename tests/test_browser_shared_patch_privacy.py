@@ -61,7 +61,8 @@ def test_calendar_links_text_fields_and_context_stay_private_without_disabling_h
                 route.continue_()
         page.route('**/api/commands', command)
         page.route('**/api/calendar-feed', lambda route: route.fulfill(json={
-            'linked': True, 'person_id': person, 'active': active, 'feed_id': feed_id if active else None, 'revision': 1 if active else None}))
+            'linked': True, 'person_id': person, 'active': active, 'feed_id': feed_id if active else None,
+            'revision': 1 if active else None, 'binding_revision': 2 if active else 1, 'detail': 'generic' if active else None}))
         navigate(page, 'insights/exports')
         page.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
         output = page.get_by_label('Your private calendar link', exact=True)

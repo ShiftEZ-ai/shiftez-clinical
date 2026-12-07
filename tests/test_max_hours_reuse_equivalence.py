@@ -14,10 +14,10 @@ def test_rules_sharing_a_scope_keep_their_own_findings(h, monkeypatch):
     people = h.seed['people']
     base = h.policy({'kind': 'max_hours', 'hours': 6, 'window': 'day'}, exception=True)
     w = h.workspace()
-    for start, end, staff in (('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', [people[0], people[1]]),
-                              ('2026-10-04T13:00:00+03:00', '2026-10-04T17:00:00+03:00', [people[0], people[1]]),
-                              ('2026-10-05T08:00:00+03:00', '2026-10-05T15:00:00+03:00', [people[0]]),
-                              ('2026-10-06T08:00:00+03:00', '2026-10-06T16:00:00+03:00', [people[1]])):
+    for start, end, staff in (('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', [people[0], people[1]]),
+                              ('2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', [people[0], people[1]]),
+                              ('2026-10-05T08:00:00+02:00', '2026-10-05T15:00:00+02:00', [people[0]]),
+                              ('2026-10-06T08:00:00+02:00', '2026-10-06T16:00:00+02:00', [people[1]])):
         w = h.shift(w, start=start, end=end, people=staff)['workspace']
     data = h.snapshot(w)
     template = next(p for p in data['policies'] if p['id'] == base['id'])

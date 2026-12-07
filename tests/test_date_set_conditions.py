@@ -40,16 +40,16 @@ def selected(*names, op='any', count='together'):
 @pytest.mark.parametrize('op,expected', [('any', [False, True, True, False]), ('all', [False, True, True, False]),
                                          ('none', [True, False, False, True])])
 def test_date_set_atom_uses_the_duty_start_in_department_timezone(op, expected):
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'date_sets': date_sets()}
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'date_sets': date_sets()}
     tree = selected('Eid', op=op)
-    starts = ['2026-10-04T20:59:00+00:00', '2026-10-04T21:00:00+00:00',
-              '2026-10-06T20:59:00+00:00', '2026-10-06T21:00:00+00:00']
+    starts = ['2026-10-04T21:59:00+00:00', '2026-10-04T22:00:00+00:00',
+              '2026-10-06T21:59:00+00:00', '2026-10-06T22:00:00+00:00']
     shifts = [{'start': start, 'service_ids': [], 'assignment_type_id': 't'} for start in starts]
     assert [conditions_match(data, tree, None, shift, None, None) for shift in shifts] == expected
     assert [session_matches(data, {'conditions': tree}, shift) for shift in shifts] == expected
     # A late participant interval and overnight duty still use the original duty date.
     assert conditions_match(data, selected('Eid'), None, shifts[1],
-                            datetime.fromisoformat(starts[-1]), datetime.fromisoformat('2026-10-07T05:00:00+00:00'))
+                            datetime.fromisoformat(starts[-1]), datetime.fromisoformat('2026-10-07T06:00:00+00:00'))
 
 
 @pytest.mark.parametrize('same_set', [False, True])
@@ -63,9 +63,9 @@ def test_gregorian_selection_does_not_resolve_unrelated_hijri_dates_outside_tabl
     else:
         other = uid('other-set')
         sets[other] = {'id': other, 'name': 'Hijri holidays', 'entries': [hijri]}
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'date_sets': sets}
-    holiday = {'start': '2080-10-07T08:00:00+03:00'}
-    ordinary = {'start': '2080-10-06T08:00:00+03:00'}
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'date_sets': sets}
+    holiday = {'start': '2080-10-07T08:00:00+02:00'}
+    ordinary = {'start': '2080-10-06T08:00:00+02:00'}
     assert conditions_match(data, selected('National Day'), None, holiday, None, None)
     assert not conditions_match(data, selected('National Day'), None, ordinary, None, None)
     if not same_set:
@@ -74,14 +74,14 @@ def test_gregorian_selection_does_not_resolve_unrelated_hijri_dates_outside_tabl
 
 def test_date_sets_are_session_fields_in_projections_and_counting_caches():
     tree = selected('Eid', count='each')
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'date_sets': date_sets(), '_bucket_keys_cache': {}}
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'date_sets': date_sets(), '_bucket_keys_cache': {}}
     assert has_session_lines(tree) and has_session_lines(tree, {'date_set_ids'})
     assert not has_person_lines(tree) and not has_dated_person_lines(tree)
     assert evaluate(tree, lambda field: None)  # Person-only projections leave the session unknown.
     unknown = rule_holds(data, 'p', None, None, None)
     assert evaluate(tree, unknown)
-    holiday = {'start': '2026-10-05T08:00:00+03:00'}
-    other_entry = {'start': '2026-10-07T08:00:00+03:00'}
+    holiday = {'start': '2026-10-05T08:00:00+02:00'}
+    other_entry = {'start': '2026-10-07T08:00:00+02:00'}
     assert bucket_keys(tree, rule_holds(data, 'p', holiday, None, None))
     assert bucket_keys(tree, rule_holds(data, 'q', holiday, None, None))
     assert not bucket_keys(tree, rule_holds(data, 'p', other_entry, None, None))
@@ -94,18 +94,18 @@ def test_all_date_sets_requires_same_day_membership_in_every_selected_set():
     sets[other] = {'id': other, 'name': 'Local breaks', 'entries': [
         {'id': uid('break'), 'name': 'Eid', 'repeat': 'once',
          'first_day': '2026-10-06', 'last_day': '2026-10-06'}]}
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'date_sets': sets}
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'date_sets': sets}
     atom = {**selected('Eid', op='all')['conditions'][0], 'values': [SET, other]}
     tree = {'conditions': [atom]}
-    assert not conditions_match(data, tree, None, {'start': '2026-10-05T08:00:00+03:00'}, None, None)
-    assert conditions_match(data, tree, None, {'start': '2026-10-06T08:00:00+03:00'}, None, None)
+    assert not conditions_match(data, tree, None, {'start': '2026-10-05T08:00:00+02:00'}, None, None)
+    assert conditions_match(data, tree, None, {'start': '2026-10-06T08:00:00+02:00'}, None, None)
 
 
 def test_count_buckets_keep_named_date_predicates_distinct_when_session_is_unknown():
     tree = {'match': 'all', 'conditions': [selected('Eid', count='each')['conditions'][0],
                                           selected('Ramadan', op='none')['conditions'][0]]}
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'date_sets': date_sets()}
-    holiday = {'start': '2026-10-05T08:00:00+03:00'}
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'date_sets': date_sets()}
+    holiday = {'start': '2026-10-05T08:00:00+02:00'}
     actual = bucket_keys(tree, rule_holds(data, None, holiday, None, None))
     assert actual and actual == bucket_keys(tree, lambda field: None)
     row = {'id': uid('counted'), 'definition': {'scope': {'conditions': tree}}}
@@ -134,8 +134,8 @@ def test_advisory_catalogue_date_scope_matches_validator_score_solver_and_rule_m
     person = h.seed['people'][0]
     workspace = h.workspace(start='2026-10-04', end='2026-10-09')
     for day in range(4, 8):
-        workspace = h.shift(workspace, f'2026-10-{day:02}T08:00:00+03:00',
-                            f'2026-10-{day:02}T12:00:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, f'2026-10-{day:02}T08:00:00+02:00',
+                            f'2026-10-{day:02}T12:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(workspace)
     row = catalogue('hours_per_period', line(id=uid('advisory-line'),
         who={'conditions': [{'field': 'person_ids', 'values': [person]}]}, where=selected('Eid'),
@@ -147,7 +147,7 @@ def test_advisory_catalogue_date_scope_matches_validator_score_solver_and_rule_m
     breaches = [f for f in validation['findings'] if f['rule_id'] == row['id']]
     assert len(breaches) == 2 and all(f['severity'] == 'warning' for f in breaches)
     from zoneinfo import ZoneInfo
-    assert {aware(f['start']).astimezone(ZoneInfo('Asia/Riyadh')).date().isoformat() for f in breaches} == {
+    assert {aware(f['start']).astimezone(ZoneInfo('Etc/GMT-2')).date().isoformat() for f in breaches} == {
         '2026-10-05', '2026-10-06'}
     options = {'scoring': {'weights': {'coverage': 0, 'rules': 1, 'fairness': 0, 'preferences': 0, 'stability': 0}}}
     score = schedule_score(data, validation, options)

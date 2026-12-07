@@ -121,7 +121,7 @@ def test_day_headers_tools_menu_and_footer_say_each_thing_once(browser, live_ser
         expect(grid.locator('.wk-head .wk-day').filter(has_text='Published')).to_have_count(0)
         expect(grid.get_by_role('columnheader', name=re.compile('published, read-only$'))).not_to_have_count(0)
         expect(grid.locator('.wk-corner').first).to_have_text('Service')
-        expect(page.locator('.app-footer')).not_to_contain_text('Asia/Riyadh')
+        expect(page.locator('.app-footer')).not_to_contain_text('Etc/GMT-2')
         page.get_by_role('button', name='Rota tools', exact=True).click()
         menu = page.get_by_role('menu', name='Rota tools')
         expect(menu).to_be_visible()
@@ -246,7 +246,7 @@ def test_an_undated_year_link_opens_where_it_is_and_the_draft_list_shows_dates_w
     # A rota published for today's week (the audit's case), and a draft months later.
     now = date.fromisoformat(today())
     current = h.shift(h.workspace('This week', now.isoformat(), (now + timedelta(days=7)).isoformat()),
-                      f'{now.isoformat()}T08:00:00+03:00', f'{now.isoformat()}T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+                      f'{now.isoformat()}T08:00:00+02:00', f'{now.isoformat()}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     h.publish(current)
     later = h.workspace('Far away draft', (now + timedelta(days=120)).isoformat(), (now + timedelta(days=127)).isoformat())
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -313,7 +313,7 @@ def test_copy_keeps_its_size_limit_when_the_target_day_changes(browser, live_ser
     w = h.workspace('Big copy draft', '2026-10-18', '2026-10-25')
     for i in range(101):
         day, hour = 18 + i % 7, 6 + i // 7  # 101 sessions, at most one per hour per day
-        w = h.shift(w, f'2026-10-{day}T{hour:02}:00:00+03:00', f'2026-10-{day}T{hour:02}:30:00+03:00', people=[])['workspace']
+        w = h.shift(w, f'2026-10-{day}T{hour:02}:00:00+02:00', f'2026-10-{day}T{hour:02}:30:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         show(page, f"schedule/week/2026-10-18?edit={w['id']}")
@@ -379,8 +379,8 @@ def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_b
     double booking with the one evaluator (clashesOf): an absence overlapping a session is not one."""
     a = h.seed['people'][0]
     d = h.shift(h.workspace('Unchecked draft', '2026-10-18', '2026-10-25'), *at(20), people=[a])['workspace']
-    h.command('coordinator', 'availability.record', {'person_id': a, 'start': '2026-10-20T09:00:00+03:00',
-              'end': '2026-10-20T10:00:00+03:00', 'kind': 'actual_absence', 'private_reason': 'Fictional appointment'})
+    h.command('coordinator', 'availability.record', {'person_id': a, 'start': '2026-10-20T09:00:00+02:00',
+              'end': '2026-10-20T10:00:00+02:00', 'kind': 'actual_absence', 'private_reason': 'Fictional appointment'})
     flags = h.detail(d)['shifts'][0].get('double_booking_conflicts') or []
     assert flags and all(f['code'] != 'TIME_OVERLAP' for f in flags), flags
     context, page = sign_in(browser, live_server, 'approver')
@@ -693,15 +693,17 @@ def test_published_schedule_agrees_with_approval_after_draft_qualifications_chan
 
 
 def test_personal_week_properties_say_row_details_and_keep_the_time_and_place_label(browser, live_server, h):
-    """C4-F03: on your own read-only Week a duty's chip keeps its time and place (S-12); Time, Location, Service and Hours are
-    row details there and View settings says so. Hide all and showing Time again only change the row."""
+    """C4-F03: on your own read-only Week a duty's chip avoids repeating the row header's time prefix when Time is shown
+    on the row, and shows time clearly when Time is hidden; Time, Location, Service and Hours are row details there."""
     from .test_browser_requests import published, day
     published(h)
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page, f'schedule/week/{day()}')
         chip = page.locator('.wk-grid .pchip:not(.gap) .pchip-name').first
-        expect(chip).to_contain_text('08:00')
+        expect(page.locator('.wk-rowhead .wk-fact-time').first).to_contain_text('08:00')
+        expect(chip).to_contain_text('North consulting room')
+        expect(chip).not_to_contain_text('08:00')
         bar = page.locator('.planner-toolbar')
         panel = view_settings(bar, 'Properties')
         expect(panel).to_contain_text('On each card or row · drag to reorder')
@@ -709,11 +711,13 @@ def test_personal_week_properties_say_row_details_and_keep_the_time_and_place_la
         panel.get_by_role('button', name='Hide all', exact=True).click()
         close_popover(page)
         expect(page.locator('.wk-rowhead .wk-fact')).to_have_count(0)
-        expect(chip).to_contain_text('08:00')  # the label, not a property: it stays
+        expect(chip).to_contain_text('08:00')  # non-redundant when row details are hidden
+        expect(chip).to_contain_text('North consulting room')
         view_settings(bar, 'Properties').get_by_role('button', name='Show Time · row detail', exact=True).click()
         close_popover(page)
         expect(page.locator('.wk-rowhead .wk-fact-time').first).to_be_visible()
-        expect(chip).to_contain_text('08:00')
+        expect(chip).to_contain_text('North consulting room')
+        expect(chip).not_to_contain_text('08:00')
     finally:
         context.close()
 

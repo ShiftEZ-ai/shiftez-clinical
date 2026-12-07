@@ -29,7 +29,7 @@ def test_home_strip_projects_large_workspace_and_pages(h):
     assert response.status_code == 200
     assert len(full) > 500_000 and len(response.content) < 4_000
     rows = response.json()['workspaces']
-    assert set(rows[0]) == {'id', 'name', 'status', 'starts_on', 'ends_on', 'base_publication_id', 'health'}
+    assert set(rows[0]) == {'id', 'name', 'status', 'starts_on', 'ends_on', 'base_publication_id', 'health', 'outdated'}
     assert next(r for r in rows if r['id'] == w['id'])['health']['summary']['places_open'] == 500
     page = h.get('coordinator', path + '&limit=1')
     last = h.get('coordinator', path + '&limit=1&offset=1')
@@ -128,7 +128,7 @@ def test_audit_keyset_paging_and_actor_picker_use_bounded_queries(h):
     assert first['events'][0]['id'] != next_page['events'][0]['id']
     assert next_page['events'] == h.get('auditor', '/api/audit?offset=1&limit=1')['events']
     offset_cursor = {**cursor, 'before_at': datetime.fromisoformat(cursor['before_at']).astimezone(
-        timezone(timedelta(hours=3))).isoformat()}
+        timezone(timedelta(hours=2))).isoformat()}
     assert h.get('auditor', '/api/audit?limit=1&' + urlencode(offset_cursor))['events'] == next_page['events']
     h.get('auditor', '/api/audit?before_id=' + first['events'][0]['id'], status=422)
 

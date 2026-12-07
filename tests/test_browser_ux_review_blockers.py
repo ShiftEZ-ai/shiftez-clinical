@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import auto_setup, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, open_rule, planner_tool  # noqa: F401
+from .test_browser import auto_setup, wait_run_created, browser, holding, live_server, sign_in, navigate, open_scheduling, open_rota, open_rule, planner_tool  # noqa: F401
 from .test_browser_qa_planner_a2 import settled
 from .test_series_reconciliation import template
 from packages.domain.time import now as clock_now
@@ -96,13 +96,42 @@ def test_failed_refresh_keeps_the_page_with_one_stale_banner_and_retry(browser, 
         context.close()
 
 
+def test_retry_clears_the_stale_banner_on_the_names_page(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        navigate(page, 'configuration/names')
+        expect(page.get_by_label('Find people', exact=True)).to_be_visible()
+        catalogues = re.compile(r'/api/catalogues\?(?!counts_only=)')
+        page.route(catalogues, lambda route: route.fulfill(status=500, json={
+            'error': {'code': 'INTERNAL_ERROR', 'message': 'Synthetic catalogue outage'},
+        }))
+        name = 'Fictional Jordan Reed'
+        h.configure('people', {'display_name': name})
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        main = page.locator('#main')
+        banner = main.locator(':scope > .stale-banner')
+        person = main.get_by_label('people table', exact=True).get_by_text(name, exact=True)
+        expect(banner).to_contain_text('Synthetic catalogue outage')
+        expect(person).to_have_count(0)
+        page.unroute(catalogues)
+        # Keep badge responses out of the redraw so only the refresh's own reads can clear the banner.
+        with holding(page) as held:
+            held.hold(re.compile(r'/api/(?:workspaces|home|requests/all|notifications)(?:\?|$)|/api/catalogues\?counts_only='))
+            banner.get_by_role('button', name='Retry', exact=True).click()
+            expect(person).to_be_visible()
+            expect(banner).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_a_failed_page_read_keeps_the_banner_and_its_time_through_a_healthy_pulse(browser, live_server, h):
     """G-01: the session and lists refresh fine but the page's own read fails: the page keeps its data under the banner,
     and a later healthy connection check neither clears it nor moves "saved data from" to now."""
     context, page = sign_in(browser, live_server, 'admin')
     try:
         navigate(page, 'insights/workload')
-        page.route(re.compile(r'/api/publications$'), lambda route: route.fulfill(status=500, content_type='application/json',
+        publications = re.compile(r'/api/publications$')
+        page.route(publications, lambda route: route.fulfill(status=500, content_type='application/json',
                                                                                 body='{"error":{"code":"INTERNAL_ERROR","message":"Synthetic page outage"}}'))
         # A refresh (/api/me and catalogues succeed): someone else's change moves the department's activity, and coming
         # back online asks for the pulse at once (app.ts onPulse; an unmoved pulse reads nothing, 60315a5de).
@@ -117,6 +146,13 @@ def test_a_failed_page_read_keeps_the_banner_and_its_time_through_a_healthy_puls
         expect(page.locator('#connection')).to_have_accessible_name('Connected')
         expect(banner).to_have_count(1)
         assert banner.inner_text() == said
+        page.unroute(publications)
+        page.route(publications, lambda route: route.fulfill(status=422, json={
+            'error': {'code': 'VALIDATION_ERROR', 'message': 'Synthetic read failure'},
+        }))
+        banner.get_by_role('button', name='Retry', exact=True).click()
+        expect(page.locator('#main .read-failed')).to_contain_text('Couldn’t load Workload. Synthetic read failure')
+        expect(banner).to_have_count(0)
     finally:
         context.close()
 
@@ -127,7 +163,7 @@ def _advisory_rota(h, name, start='2026-10-04', end='2026-10-11'):
     rule = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     w = h.workspace(name, start, end)
     for day in (4, 5, 6):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[alex])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[alex])['workspace']
     return h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace'], rule
 
 
@@ -157,7 +193,7 @@ def test_published_footer_health_reads_the_stored_check_in_every_view(browser, l
 def test_schedule_opens_on_the_rota_covering_today_and_views_keep_the_source(browser, live_server, h):
     """S-03/S-04: today is covered by a published rota, so the Schedule opens on it (not on a future draft), and Year and
     Week keep showing it; the draft is one choice away in the draft switcher."""
-    today = h.shift(h.workspace('Covers today', '2026-09-27', '2026-10-04'), '2026-10-01T08:00:00+03:00', '2026-10-01T12:00:00+03:00')['workspace']
+    today = h.shift(h.workspace('Covers today', '2026-09-27', '2026-10-04'), '2026-10-01T08:00:00+02:00', '2026-10-01T12:00:00+02:00')['workspace']
     h.publish(h.detail(today)['workspace'])
     future = h.workspace('Future draft', '2026-11-01', '2026-11-08')
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -176,7 +212,7 @@ def test_schedule_opens_on_the_rota_covering_today_and_views_keep_the_source(bro
 def test_a_draft_covering_today_opens_on_todays_week(browser, live_server, h):
     """S-04: the draft chosen because it covers today opens on today's week, not on its own first week. "Today" is the
     suite's clock (packages.domain.time.now, pinned by tests/conftest.py) in the department's zone."""
-    today = clock_now().astimezone(ZoneInfo('Asia/Riyadh')).date()
+    today = clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date()
     w = h.workspace('Covers today and more', (today - timedelta(days=13)).isoformat(), (today + timedelta(days=22)).isoformat())
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -258,7 +294,7 @@ def test_published_warnings_are_the_one_issue_list(browser, live_server, h):
 def test_rule_detail_measures_the_rota_covering_today_and_says_when_a_draft_is_empty(browser, live_server, h):
     """RU-02: the rule sheet reports on the draft covering today, not the empty draft open on the Schedule."""
     rule = h.policy({'kind': 'max_hours', 'hours': 12, 'window': 'day'})
-    h.shift(h.workspace('Covers today', '2026-09-27', '2026-10-04'), '2026-10-01T08:00:00+03:00', '2026-10-01T12:00:00+03:00')
+    h.shift(h.workspace('Covers today', '2026-09-27', '2026-10-04'), '2026-10-01T08:00:00+02:00', '2026-10-01T12:00:00+02:00')
     empty = h.workspace('Empty later', '2026-11-01', '2026-11-08')
     context, page = sign_in(browser, live_server, 'coordinator')
     try:

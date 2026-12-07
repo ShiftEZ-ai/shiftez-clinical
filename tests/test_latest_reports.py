@@ -1,5 +1,6 @@
 import hashlib
 import gzip
+from email.message import Message
 from io import BytesIO
 import json
 import os
@@ -8,7 +9,10 @@ from pathlib import Path
 import sys
 import subprocess
 from unittest.mock import Mock
-from zipfile import ZipFile
+from urllib import request
+from urllib.error import HTTPError, URLError
+from urllib.response import addinfourl
+from zipfile import BadZipFile, ZipFile
 
 import pytest
 import yaml
@@ -452,14 +456,39 @@ def test_shard_transport_downloads_only_the_requested_inputs(tmp_path, suite, lo
     assert result.stdout.splitlines() == expected
 
 
+def http_response(url, data=b"", *, status=200, fields=()):
+    headers = Message()
+    for key, value in fields:
+        headers[key] = value
+    response = addinfourl(BytesIO(data), headers, url, status)
+    response.msg = "synthetic response"
+    return response
+
+
+def http_error(status, detail="synthetic diagnostic", *, fields=None):
+    return HTTPError("https://example.test/download?signature=synthetic", status, detail, fields, None)
+
+
 @pytest.fixture
-def download_steps(tmp_path, monkeypatch):
+def github_api_env(monkeypatch):
+    monkeypatch.delenv("GITHUB_API_URL", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "synthetic-token")
+    pause = Mock()
+    monkeypatch.setattr(ci_artifacts, "sleep", pause)
+    return pause
+
+
+@pytest.fixture
+def download_steps(tmp_path, monkeypatch, github_api_env):
     steps = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]["steps"]
     verify = next(step["run"] for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ci_artifacts, "monotonic", lambda: 0)
+    archives = Mock()
 
     def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None,
-              sizes=None, limits=None, api_error=None):
+              report_suite=None, sizes=None, limits=None, api_error=None):
         sizes, limits = sizes or {}, limits or {}
         payloads, artifacts = {}, []
         for artifact_id, name in enumerate(names, 1):
@@ -467,53 +496,70 @@ def download_steps(tmp_path, monkeypatch):
             with ZipFile(data, "w") as archive:
                 for path, raw in (files or {}).get(name, {"junit.xml": b"report"}).items():
                     archive.writestr(path, raw)
-            payloads[artifact_id] = payload = data.getvalue()
+            payload = b"corrupt archive" if fault == "corrupt" else data.getvalue()
+            size = sizes.get(name, len(payload))
+            if fault is None and type(size) is int and size > len(payload):
+                # ZIP supports a prefix. Pad the fixture so the advertised size is exact.
+                payload = bytes(size - len(payload)) + payload
+            payloads[artifact_id] = payload
             digest = "0" * 64 if fault == "digest" else hashlib.sha256(payload).hexdigest()
             row = {"id": artifact_id, "name": name, "expired": False}
             if fault != "missing_digest":
                 row["digest"] = "sha256:" + digest
-            size = sizes.get(name, len(payload))
             if size is not None:
                 row["size_in_bytes"] = size
             artifacts.append(row)
 
-        def list_artifacts(command, *, timeout, stderr):
-            assert timeout == ci_artifacts.LIST_SECONDS and stderr == subprocess.PIPE
-            assert command[-1] == "repos/example/project/actions/runs/10/artifacts?per_page=100"
+        listing = "https://api.github.com/repos/example/project/actions/runs/10/artifacts?per_page=100"
+        next_page = "https://api.github.com/repositories/42/actions/runs/10/artifacts?per_page=100&page=2"
+
+        def list_artifacts(url, timeout):
+            assert timeout == ci_artifacts.LIST_SECONDS
+            assert url in (listing, next_page)
             if api_error and api_error[0] == "list":
                 raise api_error[1]
-            return json.dumps([{"artifacts": artifacts[:1]}, {"artifacts": artifacts[1:]}])
+            rows = artifacts[:1] if url == listing else artifacts[1:]
+            fields = [("Link", f'<{next_page}>; rel="next", <{next_page}>; rel="last"')] if url == listing else []
+            return http_response(url, json.dumps({"artifacts": rows}).encode(), fields=fields)
 
-        def get_archive(command, *, stdout, stderr, timeout, check):
-            assert command[-1].startswith("repos/example/project/actions/artifacts/")
-            artifact_id = int(command[-1].split("/")[-2])
+        def get_archive(url, timeout):
+            artifact_id = int(url.split("/")[-2])
             name = artifacts[artifact_id - 1]["name"]
             assert name in names
             expected_limit = limits.get(name, ci_artifacts.ARCHIVE_SECONDS)
-            assert timeout == expected_limit and check and stderr == subprocess.PIPE
+            assert timeout == expected_limit
             if fault == "timeout":
-                raise subprocess.TimeoutExpired(command, timeout)
+                raise TimeoutError
             if fault == "request":
-                raise subprocess.CalledProcessError(1, command)
+                raise http_error(404)
             if api_error and api_error[0] == "archive":
                 raise api_error[1]
-            stdout.write(payloads[artifact_id])
+            return http_response(url, payloads[artifact_id])
 
-        monkeypatch.setattr(subprocess, "check_output", list_artifacts)
-        monkeypatch.setattr(subprocess, "run", Mock(side_effect=get_archive))
+        def open_request(req, *, timeout):
+            url = req.full_url
+            assert req.get_method() == "GET"
+            if url.startswith("https://api.github.com/repos/example/project/actions/artifacts/"):
+                return archives(url, timeout)
+            return list_artifacts(url, timeout)
+
+        archives.reset_mock(side_effect=True)
+        archives.side_effect = get_archive
+        monkeypatch.setattr(request, "build_opener", lambda handler: Mock(open=open_request))
         scratch = tmp_path / "scratch"
         scratch.mkdir()
         root = None if destinations else tmp_path / ".candidate-evidence/test-results"
-        downloaded = ci_artifacts.download("example/project", "10", destinations or {}, root, report_attempt, scratch, unpack)
+        downloaded = ci_artifacts.download("example/project", "10", destinations or {}, root, report_attempt, scratch,
+                                           unpack, report_suite=report_suite)
         monkeypatch.setenv("EXPECTED_NAMES", ",".join(downloaded))
         return downloaded
 
-    return fetch, verify
+    return fetch, verify, archives
 
 
 @pytest.mark.parametrize("red", [False, True])
 def test_single_download_retains_provider_identity_and_test_outcome(download_steps, tmp_path, plan, current, red):
-    select, verify = download_steps
+    select, verify, _ = download_steps
     name = "ci-test-1-unit-1-1"
     root = Path(".candidate-evidence/test-results")
     plan["suites"]["unit"]["shards"] = plan["suites"]["unit"]["shards"][:1]
@@ -533,8 +579,23 @@ def test_single_download_retains_provider_identity_and_test_outcome(download_ste
         assert maker.evaluate(current, current, runs)
 
 
+@pytest.mark.parametrize("attempt", [None, "2"])
+def test_browser_report_download_keeps_coverage_files_and_excludes_other_artifacts(download_steps, attempt):
+    fetch, verify, _ = download_steps
+    older, current = "ci-test-1-browser-1-1", "ci-test-2-browser-1-1"
+    coverage = "reports/ui-coverage/sample.json"
+    names = ["ci-plan-2", "ci-test-2-unit-1-1", older, current]
+    files = {name: {coverage: name.encode()} for name in (older, current)}
+    expected = [older, current] if attempt is None else [current]
+    assert fetch(names, files, report_attempt=attempt, report_suite="browser") == expected
+    exec(verify, {})
+    root = Path(".candidate-evidence/test-results")
+    for name in expected:
+        assert (root / name / coverage).read_bytes() == name.encode()
+
+
 def test_download_inventory_binds_all_attempts_and_refuses_partial_or_extra_directories(download_steps):
-    select, verify = download_steps
+    select, verify, _ = download_steps
     names = ["ci-test-1-unit-1-1", "ci-test-2-unit-1-1"]
     assert select(names, report_attempt=None) == names
     root = Path(".candidate-evidence/test-results")
@@ -551,7 +612,7 @@ def test_download_inventory_binds_all_attempts_and_refuses_partial_or_extra_dire
 
 @pytest.mark.parametrize("names", [[], ["ci-test-1-../unit"], ["ci-test-1-unit-1-1"] * 2])
 def test_download_inventory_refuses_invalid_provider_metadata(download_steps, names):
-    select, _ = download_steps
+    select, _, _ = download_steps
     with pytest.raises(SystemExit):
         select(names)
 
@@ -562,13 +623,15 @@ def test_download_inventory_refuses_invalid_provider_metadata(download_steps, na
     ("missing_digest", SystemExit, "Invalid run artifact metadata"),
     ("digest", ValueError, "digest differs"),
     ("empty", SystemExit, "Empty run artifact"),
+    ("corrupt", BadZipFile, "not a zip file"),
 ])
 def test_failed_or_invalid_archives_refuse_the_transport(download_steps, fault, error, match):
-    fetch, _ = download_steps
+    fetch, _, archives = download_steps
     name = "ci-test-1-unit-1-1"
     files = {name: {}} if fault == "empty" else None
     with pytest.raises(error, match=match):
         fetch([name], files, fault=fault)
+    assert archives.call_count == {"timeout": 3, "missing_digest": 0, "digest": 1, "empty": 1, "corrupt": 1}[fault]
 
 
 @pytest.mark.parametrize(("stage", "action", "seconds"), [
@@ -576,23 +639,24 @@ def test_failed_or_invalid_archives_refuse_the_transport(download_steps, fault, 
     ("archive", "Run artifact 1 download", 60),
 ])
 @pytest.mark.parametrize(("error", "message"), [
-    (subprocess.TimeoutExpired(["gh"], 0, stderr=b"private diagnostic"), "timed out after {seconds}s"),
-    (subprocess.CalledProcessError(1, ["gh"], stderr=b"gh: HTTP 502\nprivate diagnostic"),
-     "failed (GitHub CLI exit status 1, HTTP 502)"),
-    (subprocess.CalledProcessError(1, ["gh"], stderr=b"gh: private diagnostic (HTTP 403)\r\n"),
-     "failed (GitHub CLI exit status 1, HTTP 403)"),
-    (subprocess.CalledProcessError(2, ["gh"], stderr=b"gh: private diagnostic"),
-     "failed (GitHub CLI exit status 2)"),
+    pytest.param(TimeoutError("private diagnostic"), "timed out after {seconds}s",
+                 id="error0-timed out after {seconds}s"),
+    pytest.param(http_error(502, "private diagnostic"), "failed (HTTP 502)",
+                 id="error1-failed (GitHub CLI exit status 1, HTTP 502)"),
+    pytest.param(http_error(403, "private diagnostic"), "failed (HTTP 403)",
+                 id="error2-failed (GitHub CLI exit status 1, HTTP 403)"),
+    pytest.param(ConnectionResetError("private diagnostic"), "failed (transport error)",
+                 id="error3-failed (GitHub CLI exit status 2)"),
 ])
 def test_artifact_api_failures_report_only_safe_categories(download_steps, stage, action, seconds, error, message):
-    fetch, _ = download_steps
+    fetch, _, _ = download_steps
     with pytest.raises(SystemExit) as failure:
         fetch(["ci-test-1-unit-1-1"], api_error=(stage, error))
     assert str(failure.value) == f"{action} {message.format(seconds=seconds)}"
 
 
 def test_named_inputs_bind_exact_attempt_and_keep_each_destination(download_steps, tmp_path):
-    fetch, _ = download_steps
+    fetch, _, _ = download_steps
     names = ["ci-plan-2", "ci-web-2"]
     destinations = {name: tmp_path / name for name in names}
     files = {name: {"proof.txt": name.encode()} for name in names}
@@ -601,9 +665,14 @@ def test_named_inputs_bind_exact_attempt_and_keep_each_destination(download_step
         assert (target / "proof.txt").read_bytes() == name.encode()
 
 
-@pytest.mark.parametrize("size, limit", [(1_000_000, 60), (211_079_956, 106), (500_000_000, 120)])
-def test_browser_archive_uses_size_bounded_deadline(download_steps, tmp_path, capsys, size, limit):
-    fetch, _ = download_steps
+@pytest.mark.parametrize("size, limit", [
+    pytest.param(160, 60, id="1000000-60"),
+    pytest.param(421, 106, id="211079956-106"),
+    pytest.param(1000, 120, id="500000000-120"),
+])
+def test_browser_archive_uses_size_bounded_deadline(download_steps, tmp_path, capsys, monkeypatch, size, limit):
+    monkeypatch.setattr(ci_artifacts, "ARCHIVE_BYTES_PER_SECOND", 4)
+    fetch, _, _ = download_steps
     names = ["ci-browser-1", "ci-web-1", "ci-plan-1"]
     destinations = {name: tmp_path / name for name in names}
     assert fetch(names, destinations=destinations, sizes={names[0]: size}, limits={names[0]: limit}) == names
@@ -612,38 +681,199 @@ def test_browser_archive_uses_size_bounded_deadline(download_steps, tmp_path, ca
 
 @pytest.mark.parametrize("size", [None, -1, True, "211079956", 0, 2.5])
 def test_invalid_browser_archive_size_is_refused_before_download(download_steps, tmp_path, size):
-    fetch, _ = download_steps
+    fetch, _, archives = download_steps
     name = "ci-browser-1"
     with pytest.raises(SystemExit, match="Invalid run artifact metadata"):
         fetch([name], destinations={name: tmp_path / name}, sizes={name: size})
-    subprocess.run.assert_not_called()
+    archives.assert_not_called()
 
 
 def test_browser_archive_timeout_is_terminal(download_steps, tmp_path, capsys):
-    fetch, _ = download_steps
+    fetch, _, archives = download_steps
     name = "ci-browser-1"
     target = tmp_path / name
     with pytest.raises(SystemExit, match="timed out after 106s"):
         fetch([name], destinations={name: target}, fault="timeout", sizes={name: 211_079_956}, limits={name: 106})
-    subprocess.run.assert_called_once()
+    assert archives.call_count == 3
     assert "0 of 211079956 bytes in " in capsys.readouterr().out
     assert not target.exists()
 
 
 @pytest.mark.parametrize("name", ["ci-web-1", "ci-plan-1", "ci-test-1-unit-1-1", "ci-test-1-browser-1-1"])
-def test_run_artifact_deadline_scales_with_size_for_each_kind(download_steps, tmp_path, capsys, name):
-    fetch, _ = download_steps
+def test_run_artifact_deadline_scales_with_size_for_each_kind(download_steps, tmp_path, capsys, monkeypatch, name):
+    monkeypatch.setattr(ci_artifacts, "ARCHIVE_BYTES_PER_SECOND", 4)
+    fetch, _, _ = download_steps
     destinations = None if name.startswith("ci-test-") else {name: tmp_path / name}
-    assert fetch([name], destinations=destinations, sizes={name: 121_000_000}, limits={name: 61}) == [name]
+    assert fetch([name], destinations=destinations, sizes={name: 241}, limits={name: 61}) == [name]
     assert f"{name} download:" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name", ["ci-plan-1", "ci-web-1", "ci-browser-1"])
 def test_fast_archive_failure_stops_without_retry(download_steps, tmp_path, capsys, name):
-    fetch, _ = download_steps
+    fetch, _, archives = download_steps
     target = tmp_path / name
     with pytest.raises(SystemExit, match="download failed"):
         fetch([name], destinations={name: target}, fault="request")
-    subprocess.run.assert_called_once()
+    archives.assert_called_once()
     assert "0 of " in capsys.readouterr().out
     assert not target.exists()
+
+
+@pytest.mark.parametrize(("location", "expected_auth"), [
+    ("/redirected", ["Bearer synthetic-token", "Bearer synthetic-token"]),
+    ("https://blob.example.test/download?signature=synthetic", ["Bearer synthetic-token", None]),
+    ("https://api.github.com:8443/download", ["Bearer synthetic-token", None]),
+    ("http://blob.example.test/download", ["Bearer synthetic-token"]),
+], ids=["same-origin", "cross-origin", "different-port", "http-downgrade"])
+def test_artifact_redirect_isolates_authorization(monkeypatch, github_api_env, location, expected_auth):
+    build_opener = request.build_opener
+    authorization = []
+
+    class FakeHTTPS(request.HTTPSHandler):
+        def https_open(self, req):
+            authorization.append(req.get_header("Authorization"))
+            if len(authorization) == 1:
+                assert req.host == "api.github.com"
+                assert req.get_header("Accept") == "application/vnd.github+json"
+                assert req.get_header("X-github-api-version") == "2022-11-28"
+                return http_response(req.full_url, status=302, fields=[("Location", location)])
+            return http_response(req.full_url, b"archive")
+
+    class RefuseHTTP(request.HTTPHandler):
+        def http_open(self, req):
+            pytest.fail("HTTP redirect was followed")
+
+    monkeypatch.setattr(request, "build_opener", lambda handler: build_opener(handler, FakeHTTPS(), RefuseHTTP()))
+    api = ci_artifacts.GitHubAPI("example/project")
+    url = api.actions + "artifacts/1/zip"
+    if location.startswith("http://"):
+        with pytest.raises(ci_artifacts.GitHubRequestError, match="unsafe redirect"):
+            api.read(url, seconds=ci_artifacts.ARCHIVE_SECONDS)
+    else:
+        assert api.read(url, seconds=ci_artifacts.ARCHIVE_SECONDS) == b"archive"
+    assert authorization == expected_auth
+    github_api_env.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [502, 503, 429, "connection-reset", "timeout"])
+def test_transient_get_succeeds_on_second_attempt(monkeypatch, github_api_env, failure):
+    api = ci_artifacts.GitHubAPI("example/project")
+    url = api.actions + "artifacts/1/zip"
+    headers = Message()
+    if failure == 429:
+        headers["Retry-After"] = "999"
+    if isinstance(failure, int):
+        error = http_error(failure, fields=headers)
+    elif failure == "connection-reset":
+        error = URLError(ConnectionResetError("synthetic"))
+    else:
+        error = TimeoutError()
+    open_request = Mock(side_effect=[error, http_response(url, b"archive")])
+    monkeypatch.setattr(request, "build_opener", lambda handler: Mock(open=open_request))
+    assert api.read(url, seconds=ci_artifacts.ARCHIVE_SECONDS) == b"archive"
+    assert [call.args[0].full_url for call in open_request.call_args_list] == [url, url]
+    github_api_env.assert_called_once_with(5 if failure == 429 else 0.25)
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422])
+def test_permanent_http_error_stops_on_first_attempt(monkeypatch, github_api_env, status):
+    open_request = Mock(side_effect=http_error(status))
+    monkeypatch.setattr(request, "build_opener", lambda handler: Mock(open=open_request))
+    api = ci_artifacts.GitHubAPI("example/project")
+    with pytest.raises(ci_artifacts.GitHubRequestError, match=f"HTTP {status}") as error:
+        api.read(api.actions + "artifacts/1/zip", seconds=ci_artifacts.ARCHIVE_SECONDS)
+    assert "signature" not in str(error.value)
+    open_request.assert_called_once()
+    github_api_env.assert_not_called()
+
+
+def test_archive_retry_discards_partial_response(monkeypatch, github_api_env, tmp_path):
+    api = ci_artifacts.GitHubAPI("example/project")
+    url = api.actions + "artifacts/1/zip"
+    partial = http_response(url)
+    partial.read1 = Mock(side_effect=[b"partial download", ConnectionResetError()])
+    open_request = Mock(side_effect=[partial, http_response(url, b"archive")])
+    monkeypatch.setattr(request, "build_opener", lambda handler: Mock(open=open_request))
+    archive = tmp_path / "artifact.zip"
+    with archive.open("wb") as output:
+        api.get(url, output, seconds=ci_artifacts.ARCHIVE_SECONDS, max_bytes=20)
+    assert archive.read_bytes() == b"archive"
+    assert open_request.call_count == 2
+
+
+@pytest.mark.parametrize("fields", [[], [("Content-Length", "8")]])
+def test_archive_response_size_is_bounded(monkeypatch, github_api_env, fields):
+    api = ci_artifacts.GitHubAPI("example/project")
+    url = api.actions + "artifacts/1/zip"
+    open_request = Mock(return_value=http_response(url, b"oversize", fields=fields))
+    monkeypatch.setattr(request, "build_opener", lambda handler: Mock(open=open_request))
+    output = BytesIO()
+    with pytest.raises(ValueError, match="size limit"):
+        api.get(url, output, seconds=ci_artifacts.ARCHIVE_SECONDS, max_bytes=4)
+    assert output.getvalue() == b""
+    open_request.assert_called_once()
+
+
+@pytest.mark.parametrize(("next_url", "reason"), [
+    ("https://blob.example.test/?page=2", "outside the API origin"),
+    ("http://api.github.com/?page=2", "Expected an HTTPS URL"),
+    ("?page=1", "repeated a page"),
+    ("?page=2", "exceeded its page limit"),
+])
+def test_api_pagination_refuses_unsafe_or_excess_pages(monkeypatch, github_api_env, next_url, reason):
+    api = ci_artifacts.GitHubAPI("example/project")
+    first = api.actions + "runs/10/artifacts?per_page=100&page=1"
+    if next_url == "?page=1":
+        next_url = first
+    open_request = Mock(return_value=http_response(first, b"{}", fields=[("Link", f'<{next_url}>; rel="next"')]))
+    monkeypatch.setattr(request, "build_opener", lambda handler: Mock(open=open_request))
+    monkeypatch.setattr(ci_artifacts, "MAX_PAGES", 1 if next_url == "?page=2" else 2)
+    with pytest.raises(ValueError, match=reason):
+        list(ci_artifacts.pages(first, lambda url: api.read(url, seconds=ci_artifacts.LIST_SECONDS)))
+    open_request.assert_called_once()
+
+
+def test_github_api_requires_a_token_before_opening(monkeypatch, github_api_env):
+    monkeypatch.setenv("GH_TOKEN", " ")
+    build_opener = Mock()
+    monkeypatch.setattr(request, "build_opener", build_opener)
+    with pytest.raises(ValueError, match="GitHub API token is required"):
+        ci_artifacts.GitHubAPI("example/project")
+    build_opener.assert_not_called()
+
+
+def test_github_api_accepts_configured_https_base_and_fallback_token(monkeypatch, github_api_env):
+    monkeypatch.delenv("GH_TOKEN")
+    monkeypatch.setenv("GITHUB_TOKEN", "fallback-token")
+    base = "https://github.example.test/api/v3"
+    monkeypatch.setenv("GITHUB_API_URL", base + "/")
+    url = base + "/repos/example/project/actions/runs/10"
+    open_request = Mock(return_value=http_response(url, b"{}"))
+    monkeypatch.setattr(request, "build_opener", lambda handler: Mock(open=open_request))
+    api = ci_artifacts.GitHubAPI("example/project")
+    assert api.read(api.actions + "runs/10", seconds=ci_artifacts.LIST_SECONDS) == b"{}"
+    req = open_request.call_args.args[0]
+    assert req.full_url == url
+    assert req.get_header("Authorization") == "Bearer fallback-token"
+
+
+@pytest.mark.parametrize("base", [
+    "http://api.github.com", "https://api.github.com@example.test",
+    "https://api.github.com:0", "https://api.github.com/../api", "https://api.github.com?other",
+])
+def test_github_api_refuses_invalid_base(monkeypatch, github_api_env, base):
+    monkeypatch.setenv("GITHUB_API_URL", base)
+    with pytest.raises(ValueError):
+        ci_artifacts.GitHubAPI("example/project")
+
+
+@pytest.mark.parametrize(("repo", "run"), [
+    ("example/..", "10"), ("example/project?query", "10"), ("example/project", "001"),
+    ("example/project", "10/artifacts"), ("example/project", "\uff11\uff10"),
+])
+def test_artifact_listing_refuses_invalid_identity(monkeypatch, github_api_env, tmp_path, repo, run):
+    build_opener = Mock()
+    monkeypatch.setattr(request, "build_opener", build_opener)
+    with pytest.raises(ValueError, match="Invalid GitHub"):
+        ci_artifacts.download(repo, run, {}, tmp_path / "reports", None, tmp_path, unpack)
+    build_opener.assert_not_called()

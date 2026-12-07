@@ -558,15 +558,16 @@ def test_rules_count_what_needs_attention_in_one_unit(browser, live_server, h):
 
 
 def test_operations_opens_failed_jobs_names_events_and_counts_the_whole_outbox(browser, live_server, h):
-    """SW3-D-24: Operations showed "2 failed" jobs that could not be opened, raw event keys ("Absence_approved") and
-    "100 events" beside "1–100 of 148". The failed count opens those jobs with their run details, events read in
-    words, and the count is the server's total."""
+    """Operations opens failed jobs with details for a reader who also coordinates, names events in words and counts
+    the full outbox."""
     import json
     from datetime import datetime, timezone
     from sqlalchemy import insert
     from apps.api import models as m
     from apps.api.db import transaction
+    from .governance_support import identity
     from .test_browser import route_fetch
+    identity(h, 'scheduling-operator', ['operator', 'coordinator'])
     w = h.workspace('Failed run rota')
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Job), [{'id': 'ops-failed-run', 'department_id': h.seed['department_id'], 'workspace_id': w['id'],
@@ -580,13 +581,14 @@ def test_operations_opens_failed_jobs_names_events_and_counts_the_whole_outbox(b
         body['outbox'] = [{**body['outbox'][0], 'kind': 'absence_approved'}, *body['outbox'][1:]] if body['outbox'] else [
             {'id': 'ev-1', 'revision': 1, 'kind': 'absence_approved', 'state': 'queued', 'attempts': 0, 'last_error': None}]
         route.fulfill(response=response, body=json.dumps(body))
-    context, page = sign_in(browser, live_server, 'operator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'scheduling-operator', DESKTOP)
     try:
         page.route('**/api/operations?*', more)
         navigate(page, 'system/operations')
         page.locator('.ops-queues').get_by_role('button', name=re.compile('failed')).click()
         pop = page.locator('.popover')
-        expect(pop).to_contain_text('WORKER_LOST')
+        expect(pop).to_contain_text('Interrupted before it finished — run again')
+        expect(pop).not_to_contain_text('WORKER_LOST')
         expect(pop.get_by_role('button', name='Run details')).to_be_visible()
         page.keyboard.press('Escape')
         expect(page.locator('#main').get_by_text('Absence approved', exact=True).first).to_be_visible()
@@ -646,8 +648,42 @@ def test_operations_never_offers_run_details_the_server_refuses(browser, live_se
     try:
         navigate(page, 'system/operations')
         page.locator('.ops-queues').get_by_role('button', name=re.compile('failed')).click()
-        listed = page.locator('.popover').get_by_role('listitem').filter(has_text='SOLVER_RULE_INCOMPATIBLE')
+        pop = page.locator('.popover')
+        listed = pop.get_by_role('listitem').filter(has_text='A rule can’t be scheduled automatically')
         expect(listed).to_have_count(1)
-        expect(page.locator('.popover').get_by_role('button', name='Run details')).to_have_count(0)
+        expect(pop).not_to_contain_text('SOLVER_RULE_INCOMPATIBLE')
+        expect(pop.get_by_role('button', name='Run details')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_failed_jobs_popover_explains_stale_inputs_and_issue_gone_in_plain_words(browser, live_server, h):
+    """Operations failed-jobs popover translates STALE_INPUTS and ISSUE_GONE into plain words instead of raw codes."""
+    from datetime import datetime, timezone
+    from sqlalchemy import insert
+    from apps.api import models as m
+    from apps.api.db import transaction
+
+    w = h.workspace('Failed jobs plain words rota')
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Job), [
+            {'id': 'ops-failed-stale', 'department_id': h.seed['department_id'], 'workspace_id': w['id'],
+             'requested_by': h.seed['identities']['coordinator'], 'kind': 'fill_options', 'status': 'failed',
+             'error_code': 'STALE_INPUTS', 'input_fingerprint': 'ops-stale',
+             'created_at': datetime(2026, 10, 2, 9, tzinfo=timezone.utc), 'input_snapshot': {}},
+            {'id': 'ops-failed-gone', 'department_id': h.seed['department_id'], 'workspace_id': w['id'],
+             'requested_by': h.seed['identities']['coordinator'], 'kind': 'fill_options', 'status': 'failed',
+             'error_code': 'ISSUE_GONE', 'input_fingerprint': 'ops-gone',
+             'created_at': datetime(2026, 10, 2, 10, tzinfo=timezone.utc), 'input_snapshot': {}},
+        ])
+    context, page = sign_in(browser, live_server, 'operator', DESKTOP)
+    try:
+        navigate(page, 'system/operations')
+        page.locator('.ops-queues').get_by_role('button', name=re.compile('failed')).click()
+        pop = page.locator('.popover')
+        expect(pop).to_contain_text('Inputs changed while it ran — run again')
+        expect(pop).to_contain_text('Issue is no longer open')
+        expect(pop).not_to_contain_text('STALE_INPUTS')
+        expect(pop).not_to_contain_text('ISSUE_GONE')
     finally:
         context.close()

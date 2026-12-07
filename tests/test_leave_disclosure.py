@@ -16,17 +16,17 @@ from packages.contracts.schemas import ABSENCE_CATEGORIES, ABSENCE_CATEGORY_LABE
 from packages.domain.time import aware, now as clock_now
 from .test_planner_why import why
 
-NOTE = 'Conference in Riyadh'
+NOTE = 'Synthetic conference leave'
 
 
 def rota(h, day=None):
     """Person 0 on a 4 Oct session while on annual leave 3–5 Oct (with a note); the check is stored on the rota."""
-    day = day or clock_now().astimezone(ZoneInfo('Asia/Riyadh')).date().replace(year=2026, month=10, day=4)
+    day = day or clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date().replace(year=2026, month=10, day=4)
     away = h.seed['people'][0]
     h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': f'{day - timedelta(days=1)}T00:00:00+03:00', 'end': f'{day + timedelta(days=2)}T00:00:00+03:00', 'private_reason': NOTE})
+        'start': f'{day - timedelta(days=1)}T00:00:00+02:00', 'end': f'{day + timedelta(days=2)}T00:00:00+02:00', 'private_reason': NOTE})
     w = h.workspace('Leave shown', start=(day - timedelta(days=1)).isoformat(), end=(day + timedelta(days=3)).isoformat())
-    w = h.shift(w, start=f'{day}T08:00:00+03:00', end=f'{day}T12:00:00+03:00')['workspace']
+    w = h.shift(w, start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00')['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     return w, away
 
@@ -102,7 +102,7 @@ def test_approved_absence_findings_and_flags_read_the_request_text_once(h):
     reason, note = 'sick', 'Report note stays behind the setting'
     with transaction(h.app.state.engine, write=True) as db:
         report = m.RequestRecord(department_id=h.seed['department_id'], person_id=person, kind='absence_report',
-            start=aware('2026-10-04T08:00:00+03:00'), end=aware('2026-10-04T12:00:00+03:00'),
+            start=aware('2026-10-04T08:00:00+02:00'), end=aware('2026-10-04T12:00:00+02:00'),
             private_reason='Legacy free reason', status='approved', created_by=h.seed['identities']['staff'],
             details={'reporter_category': reason, 'note': note, 'document_reference': 'DOC-1'})
         db.add(report); db.flush()
@@ -111,8 +111,8 @@ def test_approved_absence_findings_and_flags_read_the_request_text_once(h):
             request_id=report.id)
         db.add(absence); db.flush()
         absence_id = absence.id
-    finding = {'code': 'UNAVAILABLE', 'person_id': person, 'start': '2026-10-04T05:00:00+00:00',
-               'end': '2026-10-04T09:00:00+00:00', 'availability_id': absence_id,
+    finding = {'code': 'UNAVAILABLE', 'person_id': person, 'start': '2026-10-04T06:00:00+00:00',
+               'end': '2026-10-04T10:00:00+00:00', 'availability_id': absence_id,
                'detail': {'leave': {'type': 'Annual leave', 'starts_on': '2026-10-04',
                                     'ends_on': '2026-10-04', 'note': note}},
                'summary': {'leave': 3}}
@@ -184,7 +184,7 @@ def test_migration_adds_the_setting_defaulting_to_type(tmp_path):
     org, dept = str(uuid.uuid4()), str(uuid.uuid4())
     with engine.begin() as c:
         c.execute(text("INSERT INTO organisations (id, revision, created_at, name, timezone, week_start, input_revision, availability_revision) "
-                       "VALUES (:id, 1, '2026-01-01', 'Org', 'Asia/Riyadh', 6, 1, 1)"), {'id': org})
+                       "VALUES (:id, 1, '2026-01-01', 'Org', 'Etc/GMT-2', 6, 1, 1)"), {'id': org})
         c.execute(text("INSERT INTO departments (id, revision, created_at, organisation_id, name, generation_defaults) "
                        "VALUES (:id, 1, '2026-01-01', :o, 'Dept', '{}')"), {'id': dept, 'o': org})
         add_historical_admin(c, dept)

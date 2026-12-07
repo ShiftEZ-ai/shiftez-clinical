@@ -24,11 +24,11 @@ def test_offer_swap_opens_one_new_request_sheet_when_the_page_redraws_during_its
         page.evaluate("key => { location.hash = '#' + key; }", f'requests?new=1&type=swap&duty={ids[days[1].isoformat()]}')
         wait_held(page, held)
         first = len(held)
-        reconnect(page)  # a refresh redraws the page under its first load
-        deadline = time.monotonic() + 30
-        while len(held) <= first and time.monotonic() < deadline:  # the redraw's own list read
-            page.evaluate('0')
-        assert len(held) > first, 'the refresh never redrew Requests'
+        with page.expect_response(lambda r: r.url.endswith('/api/me') and r.status == 200):
+            reconnect(page)  # a refresh redraws the page under its first load
+        # The overlapping render shares firstRead and Requests supplies its own badge count (no extra /api/requests/all read).
+        page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+        assert len(held) == first
         for route in held:  # released once each, before unroute (unroute continues whatever it still holds)
             route.continue_()
         page.unroute(re.compile(r'/api/requests/all\?'))
@@ -112,7 +112,7 @@ def test_a_wish_on_a_settled_rotas_days_is_refused_before_it_is_sent_naming_the_
     start = local_today() + timedelta(days=200)
     day = lambda n: (start + timedelta(days=n)).isoformat()  # noqa: E731
     w = h.workspace('FE-C9 settled rota', day(0), day(20))
-    h.lifecycle(h.shift(w, start=day(2) + 'T08:00:00+03:00', end=day(2) + 'T12:00:00+03:00')['workspace'], 'submit')
+    h.lifecycle(h.shift(w, start=day(2) + 'T08:00:00+02:00', end=day(2) + 'T12:00:00+02:00')['workspace'], 'submit')
     context, page = sign_in(browser, live_server, 'staff', PHONE, phone_notice=True)
     try:
         sent = []
@@ -138,10 +138,10 @@ def test_a_wish_on_a_settled_rotas_days_is_refused_before_it_is_sent_naming_the_
 def test_the_list_and_its_csv_say_an_absent_doctor_is_absent_not_covering(browser, live_server, h):
     """SW3-C-02: the List (which Print or export › CSV is drawn from) said "Covered" with the absent doctor as its
     person, while the grid struck them through as absent."""
-    w = h.shift(h.workspace('FE-C9 absent export'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(h.workspace('FE-C9 absent export'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     h.publish(w)
-    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'start': '2026-10-05T00:00:00+03:00',
-                                                     'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Approved leave'})
+    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'start': '2026-10-05T00:00:00+02:00',
+                                                     'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Approved leave'})
     context, page = sign_in(browser, live_server, 'staff', DESKTOP)
     try:
         navigate(page, 'schedule/list/2026-10-05')
@@ -452,7 +452,7 @@ def test_needs_you_leaves_out_a_doctors_own_uncoverable_duty_and_shows_far_dates
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         rows = page.evaluate("""async()=>{const H=await window.importBundle('home.js');const went=[];
-          const ctx={me:{organisation:{timezone:'Asia/Riyadh'},person_id:'me'},catalogues:{people:[{id:'p1',display_name:'Alice Underwood'}]},navigate(to){went.push(to);},setWorkspace(){}};
+          const ctx={me:{organisation:{timezone:'Etc/GMT-2'},person_id:'me'},catalogues:{people:[{id:'p1',display_name:'Alice Underwood'}]},navigate(to){went.push(to);},setWorkspace(){}};
           const far=(new Date().getUTCFullYear()+1)+'-09-07T05:30:00Z';
           const x={person_id:'me',start:far,end:far,shift_id:'s',publication_id:'pub'};
           const own=H.needsOf(ctx,{},{attention:[{key:'published_absence_conflicts',count:1,sample:[x],action:null}],rotas:0,my_requests:[],recent_changes:[]});
@@ -470,7 +470,7 @@ def test_needs_you_leaves_out_a_doctors_own_uncoverable_duty_and_shows_far_dates
 def test_inbox_times_follow_the_department_day_as_its_groups_do(browser, live_server):
     """SW3-C-09: an item from the department's yesterday said "20 h ago" and one from two days back said "Yesterday"."""
     import json
-    tz = '+03:00'  # the test department's zone (Asia/Riyadh)
+    tz = '+02:00'  # the test department's zone (Etc/GMT-2)
     items = [{'id': 'n1', 'title': 'From yesterday', 'message': '', 'kind': 'announcement', 'created_at': f'2026-11-04T06:40:00{tz}', 'read_at': None},
              {'id': 'n2', 'title': 'From two days ago', 'message': '', 'kind': 'announcement', 'created_at': f'2026-11-03T23:30:00{tz}', 'read_at': None}]
     context, page = sign_in(browser, live_server, 'staff', DESKTOP)

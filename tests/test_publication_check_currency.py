@@ -72,6 +72,23 @@ def test_a_publication_inside_the_snapshot_window_invalidates_its_reader(databas
     assert refused['error']['code'] == 'STALE_INPUTS'
 
 
+def test_a_publication_inside_the_duty_run_window_invalidates_its_reader(h):
+    h.policy({'kind': 'rest_after_duty_run', 'assignment_type_ids': [h.seed['type']],
+              'run_days': 31, 'hours': 168})
+    reader = month(h, 'Earlier reader', '2026-10-01', '2026-11-01', '2026-10-05')
+    later = month(h, 'Later duties', '2026-12-07', '2026-12-14', '2026-12-07')
+    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    reader = h.lifecycle(reader, 'submit')['workspace']
+    revision = input_revision(h)
+    assert home_check_current(h, reader)
+
+    h.lifecycle(later, 'publish')
+
+    assert input_revision(h) == revision + 1
+    assert not home_check_current(h, reader)
+    assert any(shift['workspace_id'] == later['id'] for shift in h.snapshot(reader)['shifts'])
+
+
 @pytest.mark.parametrize('database', DATABASES)
 @pytest.mark.parametrize('source', ['department-rule', 'person-workload', 'overtime-cap'])
 def test_a_publication_outside_the_schedule_window_can_change_a_quota(database, request, source):
@@ -180,9 +197,9 @@ def test_publication_considers_a_reader_in_a_sibling_department(database, reques
     seen_starts = set()
     snapshot_window = snapshots.snapshot_window
 
-    def remember_window(workspace, zone):
+    def remember_window(workspace, zone, **options):
         seen_starts.add(workspace.starts_on)
-        return snapshot_window(workspace, zone)
+        return snapshot_window(workspace, zone, **options)
 
     monkeypatch.setattr(snapshots, 'snapshot_window', remember_window)
     h.lifecycle(publication, 'publish')

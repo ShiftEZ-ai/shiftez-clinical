@@ -1,5 +1,20 @@
 # Paths requiring review before landing. Match repository-relative paths with fnmatchcase.
-# Sign-in, access control, and privacy
+
+# Data loss
+migrations/*
+alembic.ini
+apps/api/services/audit_log.py
+apps/api/services/leavers.py
+apps/worker/main.py
+packages/contracts/audit.py
+scripts/backup*.py
+scripts/manage.py
+scripts/preflight.py
+scripts/repair_rule_definitions.py
+scripts/restore_drill.py
+scripts/system_command.py
+
+# Exposure
 apps/api/auth.py
 apps/api/commands.py
 apps/api/data_crypto.py
@@ -7,63 +22,109 @@ apps/api/identity_store.py
 apps/api/main.py
 apps/api/oidc.py
 apps/api/rate_limit.py
+apps/api/read_io.py
 apps/api/serialization.py
 apps/api/services/access.py
+apps/api/services/account_onboarding.py
 apps/api/services/accounts.py
-apps/api/services/audit_log.py
+apps/api/services/agent_*.py
+apps/api/services/announcements.py
 apps/api/services/auth_configuration.py
-apps/api/services/contacts.py
-apps/api/services/independence.py
 apps/api/services/*audience*.py
+apps/api/services/calendar*.py
+apps/api/services/collection_filters.py
+apps/api/services/conditional_reads.py
+apps/api/services/contacts.py
+apps/api/services/email_messages.py
+apps/api/services/email_settings.py
+apps/api/services/event_delivery.py
+apps/api/services/events.py
+apps/api/services/feedback.py
+apps/api/services/github_integrations.py
+apps/api/services/job_reads.py
+apps/api/services/leave_disclosure.py
+apps/api/services/mailboxes.py
+apps/api/services/notifications.py
+apps/api/services/people.py
 apps/api/services/person_accounts.py
+apps/api/services/person_availability.py
+apps/api/services/person_card.py
+apps/api/services/person_history.py
+apps/api/services/person_record.py
+apps/api/services/published_*.py
+apps/api/services/pwa*.py
+apps/api/services/read_projections.py
+apps/api/services/search.py
+apps/api/services/self_profile.py
 apps/api/services/workspace_access.py
+apps/api/services/workspace_detail.py
+apps/api/services/workspace_reads.py
+apps/api/session_activity.py
 apps/web/src/account_memory.ts
 apps/web/src/api.ts
 apps/web/src/app.ts
+apps/web/src/print_presets.ts
+apps/web/src/schedule_export.ts
 apps/web/src/sign_in_config.ts
+apps/web/src/signin_recovery.ts
+apps/worker/email_delivery.py
+apps/worker/push_delivery.py
+packages/contracts/agent_access.py
 packages/contracts/notification_audiences.py
+packages/contracts/tenancy.py
+package-lock.json
+requirements/*
+scripts/install_browser.py
 
-# Safety kinds, validation, and rule resolution
+# Approval separation
+apps/api/services/independence.py
+apps/api/services/reviews.py
+
+# Clinical safety
 apps/api/workspace_baselines.py
 apps/api/services/bulk_rule_lines.py
 apps/api/services/condition_context.py
 apps/api/services/planning.py
-apps/api/services/published_*.py
 apps/api/services/rule_catalogue*.py
 apps/api/services/swaps.py
 apps/web/src/conditions.ts
+packages/contracts/condition_limits.py
 packages/contracts/rule_catalogue.py
 packages/contracts/schemas.py
-packages/domain/assignment_override.py
-packages/domain/conditions.py
-packages/domain/cp_sat*.py
-packages/domain/generation.py
-packages/domain/rule_catalogue_migration.py
-packages/domain/rule_effects.py
-packages/domain/rule_lines.py
-packages/domain/solver_rules.py
-packages/domain/validation*.py
+packages/domain/*
 
-# Migrations, pipeline, deployment, and public policy
-migrations/*
-alembic.ini
+# Merge gates
 .github/*
+.githooks/*
+.gitleaksignore
 ci/*
-requirements/ci-runtimes.json
-requirements/hosted-lint.lock
-requirements/policy.lock
+apps/web/tsconfig.json
+package.json
+pyproject.toml
 scripts/affected_tests.py
+scripts/benchmark_scheduler_build.py
 scripts/build_web.py
+scripts/check_release_version.py
+scripts/check_web_permission_literals.py
 scripts/ci_*.py
 scripts/compiled_client.py
-pyproject.toml
-package.json
+scripts/generate_contracts.py
+scripts/initial_seed.py
+scripts/preload_web.py
+scripts/privacy_check.py
+scripts/public_image_exceptions.json
+scripts/scan_public_image.py
+scripts/ui_coverage_map.py
+tests/__init__.py
+tests/conftest.py
 tests/quarantine.json
 tests/quarantine.py
+tests/quarantine-retired.json
+tests/test_readme_empty.py
+# Root policy documents
+[A-Z]*.md
+
+# Production
 infra/*
 .dockerignore
-scripts/backup*.py
-scripts/preflight.py
-scripts/restore_drill.py
-# Root Markdown documents, including DESIGN.md when present.
-[A-Z]*.md
+apps/api/settings.py

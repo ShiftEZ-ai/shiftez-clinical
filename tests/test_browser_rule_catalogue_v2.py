@@ -1,5 +1,6 @@
 """Catalogue v2 uses the existing Rules/People surfaces and independent decision workflow."""
-from .browser_seed import seeded
+import json
+from .browser_seed import authenticated, seeded
 import os
 import re
 import uuid
@@ -17,8 +18,12 @@ from apps.api.db import transaction
 from packages.contracts.rule_catalogue import RULE_CATALOGUE_V2
 from packages.contracts.schemas import ROLE_NAMES, SupervisionLimit
 from packages.domain.rule_lines import expand
+from .conftest import TEST_PASSWORD
 from .governance_support import identity, retirement_vote
-from .test_browser import add_filter, browser, condition, holding, live_server, fonts_ready, navigate, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import (  # noqa: F401
+    PAGE_LOAD_MS, add_filter, browser, condition, fonts_ready, holding, live_server,
+    navigate, new_context, open_app, route_fetch, sign_in, wait_held,
+)
 from .test_browser_rule_catalogue import flag, rule_action, rules_action
 from .test_browser_rule_filter_builder import pick, rota_this_week
 from .test_browser_shared_controls import panel_has_handle
@@ -49,11 +54,21 @@ def shot(page, name, width, theme):
 
 
 def themed(browser, origin, role, width=1440, theme='light'):
-    context, page = sign_in(browser, origin, role, {'width': width, 'height': 1000 if width == 1440 else 844})
-    page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
-    page.reload()
-    expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
-    return context, page
+    context = new_context(browser, {'width': width, 'height': 1000 if width == 1440 else 844})
+    try:
+        prefs = json.dumps({'forms': 'all', 'theme': theme})
+        context.add_init_script(f"try{{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',{json.dumps(prefs)});}}catch(e){{}}")
+        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
+        if not authenticated(context, origin, cookies):
+            reply = context.request.post(origin + '/auth/login', data={'username': role, 'password': TEST_PASSWORD}, headers={'origin': origin})
+            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
+        page = open_app(context, origin)
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        return context, page
+    except BaseException:
+        context.close()
+        raise
 
 
 def line(numbers, **more):
@@ -85,6 +100,7 @@ def converted_world(h):
     return rule
 
 
+@seeded
 def simple_legacy(h):
     flag(h, legacy=False)
     h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
@@ -118,6 +134,7 @@ def test_allocation_order_editor_offers_mandatory_and_keeps_it_in_the_proposal(b
         context.close()
 
 
+@seeded
 def blank_strength_children(h, *, workload_donor_ends=None):
     """Each donor line and a narrower child for the first seeded person with its own amount, the child's strength then
     set to blank on the same line ids by an approved edit (first authoring fills blank strengths); and one historical
@@ -329,7 +346,8 @@ def reason(page, text, label):
 
 def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, live_server, h):
     flag(h, legacy=False)
-    rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}})])
+    rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}},
+        settings={'allocation_preference': {'first_trainee_places': True}})])
     first = rule['definition']['rule']['lines'][0]['id']
     context, page = themed(browser, live_server, 'coordinator')
     try:
@@ -337,14 +355,21 @@ def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, l
         panel = page.locator('.rc-line-panel')
         panel.get_by_role('button', name='Edit…', exact=True).click()
         settings = page.get_by_role('dialog', name='Allocation order settings', exact=True)
-        control = settings.locator('.rc-line-setting').filter(has_text='Fill first trainee places')
+        control = settings.locator('.rc-line-setting').filter(has_text='Trainee place with each supervisor')
         control.get_by_role('radio', name='Own value', exact=True).click()
-        control.get_by_role('checkbox', name='Fill first trainee places', exact=True).check()
-        counting = settings.locator('.rc-line-setting').filter(has_text='Count first placements')
+        place_number = control.get_by_role('spinbutton', name='Trainee place with each supervisor', exact=True)
+        expect(place_number).to_have_value('1')
+        place_number.fill('2')
+        counting = settings.locator('.rc-line-setting').filter(has_text='Count trainee placements')
         counting.get_by_role('radio', name='Own value', exact=True).click()
-        counting.get_by_role('combobox', name='Count first placements', exact=True).select_option('distinct_trainees')
+        counting.get_by_role('combobox', name='Count trainee placements', exact=True).select_option('distinct_trainees')
         settings.get_by_role('button', name='Keep', exact=True).click()
-        expect(panel.locator('.rc-lp-settings')).to_contain_text('Fill first trainee places')
+        expect(settings).to_be_hidden()
+        summary = panel.locator('.rc-lp-settings').get_by_role('listitem')
+        place_row = summary.filter(has_text='Trainee place with each supervisor')
+        count_row = summary.filter(has_text='Count trainee placements')
+        expect(place_row.locator('b')).to_have_text('2')
+        expect(count_row.locator('b')).to_have_text('Distinct trainees each week')
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
@@ -355,7 +380,7 @@ def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, l
         proposals = h.get('coordinator', '/api/policies?status=proposed')['policies']
         [saved] = [row for proposal in proposals for row in proposal['definition']['rule'].get('lines', [])
                    if row['id'] == first]
-        assert saved['settings']['allocation_preference']['first_trainee_places'] is True
+        assert saved['settings']['allocation_preference']['trainee_place'] == 2
         assert saved['settings']['allocation_preference']['count'] == 'distinct_trainees'
     finally:
         context.close()
@@ -562,8 +587,9 @@ assert NO_UPPER_LIMIT['field'] is None and SUPERVISION['safety'] and TRAINEE_RAN
 
 @pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
 def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_without_a_maximum(browser, live_server, h, width, theme):
-    """Issue 2139: the line panel's Applies (allowed ranks only) with Maximum left empty stores no limit, on an edited
-    line and on a new one, and Keep change never takes a maximum nobody typed."""
+    """Issues 2139 and 2145: Supervision names its allowed-ranks tick "Only these ranks" (panel, table column, accessible
+    name), names both limits when a maximum and the tick are both set ("Up to 2; only these ranks"), and clearing Maximum
+    stores no upper limit on an edited line and on a new one."""
     flag(h, legacy=False)
     supervisors, trainees = h.seed['category'], h.seed['trainee_category']
     rank_name = {c['id']: c['name'] for c in h.get('coordinator', '/api/catalogues')['categories']}
@@ -571,35 +597,61 @@ def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_witho
     first = v2_rule(h, SUPERVISION['id'], [line({'max': {'value': 2, 'level': 'mandatory'}})], ranks)['definition']['rule']['lines'][0]['id']
     context, page = themed(browser, live_server, 'coordinator', width, theme)
     try:
-        # Edit: the everyone line's maximum is cleared and Applies ticked.
+        # Edit: open the supervision line; the table column and checkbox use "Only these ranks", never "Applies".
         navigate(page, f"rules/{SUPERVISION['id']}/{first}")
         panel = page.locator('.rc-line-panel')
-        maximum, applies = panel.get_by_label('Maximum', exact=True), panel.get_by_role('checkbox', name='Applies', exact=True)
+        maximum = panel.get_by_label('Maximum', exact=True)
+        only_ranks = panel.get_by_role('checkbox', name='Only these ranks', exact=True)
+        says = panel.locator('.rc-says-text')
+        expect(panel.get_by_role('checkbox', name='Applies', exact=True)).to_have_count(0)
         expect(maximum).to_have_value('2')
-        expect(applies).not_to_be_checked()
+        expect(only_ranks).not_to_be_checked()
+        expect(says).to_contain_text('Up to 2')
+        expect(says).not_to_contain_text('only these ranks')
+        expect(panel.locator('.rc-lp-numbers .hint')).to_have_count(0)
+        # Ticking Only these ranks while Maximum is set states that both limits apply, with no extra help text.
+        only_ranks.check()
+        expect(says).to_contain_text('Up to 2; only these ranks')
+        expect(panel.get_by_role('heading', level=2)).to_contain_text('≤ 2; only these ranks')
+        expect(panel.locator('.rc-lp-numbers .hint')).to_have_count(0)
+        shot(page, 'supervision-both-limits', width, theme)
+        assert panel.evaluate('el => el.scrollWidth <= el.clientWidth + 1'), 'Line panel overflows horizontally'
+        # Clearing Maximum leaves Only these ranks alone (no upper limit).
         maximum.fill('')
-        applies.check()
+        expect(says).to_contain_text('Only these ranks')
+        expect(says).not_to_contain_text('Up to 2')
+        expect(panel.get_by_role('heading', level=2)).to_contain_text('only these ranks')
         shot(page, 'supervision-no-upper-limit', width, theme)
         panel.get_by_role('button', name='Keep change', exact=True).click()
         # Keep change reopens the line from the draft: what was kept is what is shown.
         expect(maximum).to_have_value('')
-        expect(applies).to_be_checked()
+        expect(only_ranks).to_be_checked()
+        expect(says).to_contain_text('Only these ranks')
         panel.get_by_role('button', name='Close panel', exact=True).click()
         expect(panel).to_have_count(0)
-        # Create: a new line for the supervisors' rank starts with no number; Applies alone makes it keepable.
+        # The rule table (or phone card) labels the field "Only these ranks", never "Applies".
+        if width >= 768:
+            expect(page.get_by_role('columnheader', name='Only these ranks', exact=True)).to_be_visible()
+            expect(page.get_by_role('columnheader', name='Applies', exact=True)).to_have_count(0)
+        else:
+            expect(page.locator('article dt', has_text='Only these ranks')).to_be_visible()
+            expect(page.locator('article dt', has_text='Applies')).to_have_count(0)
+        shot(page, 'supervision-table', width, theme)
+        # Create: a new line for the supervisors' rank starts with no number; Only these ranks alone makes it keepable.
         page.get_by_role('button', name='New line: a person, rank, clinic or #tag', exact=True).click()
         page.get_by_role('combobox', name='Search New line').fill(rank_name[supervisors])
         page.get_by_role('option', name=re.compile('^' + re.escape(rank_name[supervisors]))).first.click()
         expect(panel.get_by_role('heading', level=2)).to_contain_text(rank_name[supervisors])
         keep = panel.get_by_role('button', name='Keep change', exact=True)
         expect(maximum).to_have_value('')
-        expect(applies).not_to_be_checked()
+        expect(only_ranks).not_to_be_checked()
         expect(keep).to_have_attribute('aria-disabled', 'true')
-        applies.check()
+        only_ranks.check()
+        expect(says).to_contain_text('Only these ranks')
         expect(keep).to_have_attribute('aria-disabled', 'false')
         expect(maximum).to_have_value('')
         keep.click()
-        expect(applies).to_be_checked()
+        expect(only_ranks).to_be_checked()
         expect(maximum).to_have_value('')
         panel.get_by_role('button', name='Close panel', exact=True).click()
         page.locator('.topbar').get_by_role('button', name='Propose 2 changes', exact=True).click()
@@ -669,14 +721,21 @@ def test_measure_or_period_alone_refreshes_draft_reach(browser, live_server, h, 
         context.close()
 
 
-@pytest.mark.parametrize('role', READERS)
-@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
-def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h, role, width, theme):
+@seeded
+def role_permissions_world(h, role):
     original = converted_world(h)
     if role not in h.seed['identities']:
         identity(h, role, [role])
-    person = h.get('staff', '/api/me')['person_id'] if role == 'staff' else h.seed['people'][0]
-    active_facts(h, person)
+    who = h.get('staff', '/api/me')['person_id'] if role == 'staff' else h.seed['people'][0]
+    active_facts(h, who)
+    h.client(role)
+    return original, who
+
+
+@pytest.mark.parametrize('role', READERS)
+@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
+def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h, role, width, theme):
+    original, person = role_permissions_world(h, role)
     context, page = themed(browser, live_server, role, width, theme)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))

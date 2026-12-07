@@ -463,6 +463,13 @@ def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_
         assert not share.evaluate('x => x.checkValidity()')
         expect(page.get_by_role('dialog', name='Save auto-schedule defaults')).to_have_count(0)
         share.fill('0.25')
+        first_round_share = page.get_by_label('First-round fill time share (0–0.5)', exact=True)
+        expect(first_round_share).to_have_value('0')
+        first_round_share.fill('0.6')
+        page.get_by_role('button', name='Save defaults', exact=True).click()
+        assert not first_round_share.evaluate('x => x.checkValidity()')
+        expect(page.get_by_role('dialog', name='Save auto-schedule defaults')).to_have_count(0)
+        first_round_share.fill('0.4')
         shot(page, f'auto-schedule-advanced-{theme}')
         page.get_by_role('button', name='Save defaults', exact=True).click()
         reason(page, 'Fill higher priorities first', 'Save defaults')
@@ -470,11 +477,30 @@ def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_
         saved = h.get('admin', '/api/me')['department']['generation_defaults']
         assert saved['allocation_order'] == 'tiered' and saved['pair_limit_max_opportunities'] == 80000, saved
         assert saved['fill_tier_time_share'] == 0.25
+        assert saved['first_round_fill_time_share'] == 0.4
         page.reload()
         expect(page.get_by_label('Fill priorities', exact=True)).to_have_value('tiered')
         page.get_by_role('tab', name='Advanced', exact=True).click()
         expect(page.get_by_label('Most pairs a pair limit may weigh', exact=True)).to_have_value('80000')
         expect(page.get_by_label('Fill-priority time share (0–1)', exact=True)).to_have_value('0.25')
+        expect(first_round_share).to_have_value('0.4')
+    finally:
+        context.close()
+
+
+def test_first_round_fill_time_share_on_phone(browser, live_server, h):
+    context, page = themed(browser, live_server, 'admin', 390, 'light')
+    try:
+        navigate(page, 'configuration/auto_schedule')
+        page.get_by_role('tab', name='Advanced', exact=True).click()
+        first_round_share = page.get_by_label('First-round fill time share (0–0.5)', exact=True)
+        expect(first_round_share).to_be_visible()
+        expect(first_round_share).to_have_value('0')
+        first_round_share.fill('0.5')
+        page.get_by_role('button', name='Save defaults', exact=True).click()
+        reason(page, 'Allow more search time for first places', 'Save defaults')
+        expect(page.locator('#toast-tray')).to_contain_text('Auto-schedule defaults saved')
+        assert h.get('admin', '/api/me')['department']['generation_defaults']['first_round_fill_time_share'] == 0.5
     finally:
         context.close()
 
@@ -489,11 +515,11 @@ RETIRED_CLOSE = 'No longer closes sessions: they stay open when every usual assi
 def closing_series(h):
     """A recurring session whose one usual person is on leave for the whole of its Monday, materialised in a draft."""
     from .test_series_reconciliation import template, materialise
-    source = template(h, days=(0,), definition={'anchor': '2026-10-04', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
+    source = template(h, days=(0,), definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': [h.seed['people'][0]],
         'usual_assignees_fixed': True, 'close_when_all_usual_unavailable': True})
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-        'start': '2026-10-05T00:00:00+03:00', 'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Synthetic leave'})
+        'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
     return source, materialise(h, source)
 
 

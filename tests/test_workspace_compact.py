@@ -93,9 +93,9 @@ def test_compact_legacy_projection_and_unchecked_workspace(backend):
 def test_windowed_parts_page_overlap_findings_and_keep_full_detail(backend):
     h = backend
     w = h.workspace()
-    for start, end in [('2026-10-04T23:00:00+03:00', '2026-10-05T03:00:00+03:00'),
-                       ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00'),
-                       ('2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')]:
+    for start, end in [('2026-10-04T23:00:00+02:00', '2026-10-05T03:00:00+02:00'),
+                       ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'),
+                       ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')]:
         w = h.shift(w, start, end, people=[])['workspace']
     full = h.detail(w)
     path = f"/api/workspaces/{w['id']}/parts"
@@ -126,8 +126,8 @@ def test_windowed_parts_page_overlap_findings_and_keep_full_detail(backend):
 
 def test_windowed_shift_keeps_conflicts_with_overnight_peers_outside_the_window(backend):
     h = backend
-    w = h.shift(h.workspace(), '2026-10-04T23:00:00+03:00', '2026-10-05T03:00:00+03:00')['workspace']
-    w = h.shift(w, '2026-10-05T01:00:00+03:00', '2026-10-05T04:00:00+03:00')['workspace']
+    w = h.shift(h.workspace(), '2026-10-04T23:00:00+02:00', '2026-10-05T03:00:00+02:00')['workspace']
+    w = h.shift(w, '2026-10-05T01:00:00+02:00', '2026-10-05T04:00:00+02:00')['workspace']
     full = h.detail(w)['shifts']
     assert full[0]['double_booking_conflicts']
     path = f"/api/workspaces/{w['id']}/parts?part=shifts&start=2026-10-04&end=2026-10-05&limit=1"
@@ -139,22 +139,22 @@ def test_windowed_shift_keeps_conflicts_with_overnight_peers_outside_the_window(
 
 def test_window_coverage_matches_full_intervals_and_pages_independently_of_findings(backend):
     h = backend
-    w = h.shift(h.workspace(), '2026-10-04T23:00:00+03:00', '2026-10-05T03:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace(), '2026-10-04T23:00:00+02:00', '2026-10-05T03:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     # Split an overnight session's stored coverage at local midnight; keep a legacy undated row as well.
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Workspace, w['id'])
         check = deepcopy(row.validation)
         night = min(check['coverage'], key=lambda c: c['start'])
-        midnight = '2026-10-05T00:00:00+03:00'
+        midnight = '2026-10-05T00:00:00+02:00'
         check['coverage'] = [c for c in check['coverage'] if c is not night] + [
             {**night, 'end': midnight}, {**night, 'start': midnight},
             {key: value for key, value in night.items() if key not in {'start', 'end'}}]
         row.validation = check
     full = h.detail(w)
-    lo, hi = aware('2026-10-05T00:00:00+03:00'), aware('2026-10-06T00:00:00+03:00')
+    lo, hi = aware('2026-10-05T00:00:00+02:00'), aware('2026-10-06T00:00:00+02:00')
     ids = {row['id'] for row in full['shifts'] if aware(row['start']) < hi and aware(row['end']) > lo}
     expected = [row for row in full['workspace']['validation']['coverage'] if row['shift_id'] in ids
         and (not row.get('start') or not row.get('end') or (aware(row['start']) < hi and aware(row['end']) > lo))]
@@ -193,7 +193,7 @@ def test_window_coverage_matches_full_intervals_and_pages_independently_of_findi
 def test_covered_window_with_no_findings_still_exposes_all_coverage_pages(backend):
     h = backend
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     full = h.detail(w)['workspace']['validation']
     assert full['findings'] == [] and len(full['coverage']) == 2
@@ -245,8 +245,8 @@ def test_department_scale_compact_byte_budget(backend):
     window = client.get(path + '/parts', params=query)
     assert window.status_code == 200
     expected = [row for row in full.json()['workspace']['validation']['coverage']
-        if aware(row['start']) < aware('2026-10-11T00:00:00+03:00')
-        and aware(row['end']) > aware('2026-10-04T00:00:00+03:00')]
+        if aware(row['start']) < aware('2026-10-11T00:00:00+02:00')
+        and aware(row['end']) > aware('2026-10-04T00:00:00+02:00')]
     assert len(expected) == 192 and window.json()['coverage'] == expected
     assert window.json()['coverage_total'] == 192 and not window.json()['coverage_has_more']
     print('Window validation bytes:', json.dumps({'backend': h.app.state.engine.dialect.name,

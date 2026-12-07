@@ -11,8 +11,8 @@ from apps.api.services import planning
 
 def _publication(h, name):
     workspace = h.workspace(name)
-    workspace = h.shift(workspace, start="2026-10-04T08:00:00+03:00", end="2026-10-04T12:00:00+03:00")["workspace"]
-    workspace = h.shift(workspace, start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00")["workspace"]
+    workspace = h.shift(workspace, start="2026-10-04T08:00:00+02:00", end="2026-10-04T12:00:00+02:00")["workspace"]
+    workspace = h.shift(workspace, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00")["workspace"]
     return h.publish(workspace)["publication_id"]
 
 

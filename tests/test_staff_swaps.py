@@ -16,17 +16,38 @@ from tests.outbox_support import process_one_after_undo as process_one
 from packages.contracts.schemas import AssignmentSource, ROLE_NAMES
 from packages.domain.time import aware
 from .governance_support import identity, swap_automation, transition
+from .unit_seed import (
+    PgTemplatePool,
+    SqliteScenarioPool,
+    fast_publish,
+    fast_shift,
+    fast_workspace,
+    restore_scenario,
+)
+
+
+_TICKS = [count()]
 
 
 @contextmanager
-def ordered_clock(monkeypatch):
+def _seed_ticks():
+    prev = _TICKS[0]
+    _TICKS[0] = count(0)
+    try:
+        yield
+    finally:
+        _TICKS[0] = prev
+
+
+@contextmanager
+def ordered_clock(monkeypatch, *, start=10_000):
     # These are explicitly synthetic future duties, reproducible after October 2026 too.
     value = datetime(2026, 9, 18, 10, 0, tzinfo=timezone.utc)
     freeze_clock(monkeypatch, value)
     monkeypatch.setattr(auth, "now", lambda: value)
-    ticks = count()
+    _TICKS[0] = count(start)
     def stamp(mapper, connection, row):
-        row.created_at = value + timedelta(microseconds=next(ticks))
+        row.created_at = value + timedelta(microseconds=next(_TICKS[0]))
 
     # Journey histories need ordered event dates while request/provenance clocks stay frozen.
     for model in (m.AuditEvent, m.SwapEvent):
@@ -40,30 +61,76 @@ def ordered_clock(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def fixed_clock(monkeypatch):
-    with ordered_clock(monkeypatch):
+    with ordered_clock(monkeypatch, start=10_000):
         yield
+
+
+def _disable_swap_automation(harness):
+    with transaction(harness.app.state.engine, write=True) as db:
+        department = db.get(m.Department, harness.seed["department_id"])
+        department.swap_auto_prepare = department.swap_auto_publish = False
+
+
+@pytest.fixture(scope="module")
+def _w2a_swaps_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp("w2a-staff-swaps"),
+        template_path,
+        seed,
+        base_setup=_disable_swap_automation,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_w2a_swaps_sqlite_pool):
+    return _w2a_swaps_sqlite_pool.prepare_test()
+
+
+@pytest.fixture(scope="module")
+def _w2a_swaps_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_disable_swap_automation)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def pg(_w2a_swaps_pg_pool):
+    with _w2a_swaps_pg_pool.test_harness() as harness:
+        yield harness
 
 
 @pytest.fixture(autouse=True)
 def manual_swap_workflow(request):
     """These regressions exercise the coordinator workflow; automation has its own default-on suite."""
     h = request.getfixturevalue("pg" if "pg" in request.fixturenames else "h")
-    with transaction(h.app.state.engine, write=True) as db:
-        department = db.get(m.Department, h.seed["department_id"])
-        department.swap_auto_prepare = department.swap_auto_publish = False
+    if getattr(h, "_unit_seed_base_ready", False):
+        return
+    _disable_swap_automation(h)
 
 
-def source_pair(h, third=False):
+def _build_source_pair(h, third=False):
     identity(h, "staff_two", ["staff"], h.seed["people"][1])
     identity(h, "staff_three", ["staff"], h.seed["people"][2])
-    w = h.shift(h.workspace())["workspace"]
-    w = h.shift(w, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[h.seed["people"][1]])["workspace"]
+    w = fast_shift(h, fast_workspace(h))["workspace"]
+    w = fast_shift(h, w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
     if third:
-        w = h.shift(w, "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00", people=[h.seed["people"][2]])["workspace"]
-    pub = h.publish(w)
+        w = fast_shift(h, w, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=[h.seed["people"][2]])["workspace"]
+    pub = fast_publish(h, w)
     source = h.get("coordinator", "/api/publications/" + pub["publication_id"])["snapshot"]
     first, second = [shift["participants"][0]["id"] for shift in source["shifts"][:2]]
     return pub["publication_id"], first, second, source
+
+
+def source_pair(h, third=False):
+    return restore_scenario(h, ("source_pair", bool(third)), lambda target: _build_source_pair(target, third=third), clock_context=_seed_ticks)
 
 
 def offered(h, pid, first, key=None, kind="exchange"):
@@ -82,9 +149,13 @@ def swap_settings(h, **settings):
         **settings}, dept['id'], org['revision'])
 
 
-def accepted(h, kind="exchange", third=False):
-    swap_automation(h, prepare=False, publish=False)
-    pid, first, second, source = source_pair(h, third=third)
+def _build_accepted(h, kind="exchange", third=False):
+    with transaction(h.app.state.engine) as db:
+        dept = db.get(m.Department, h.seed["department_id"])
+        needs_disable = bool(dept.swap_auto_prepare or dept.swap_auto_publish)
+    if needs_disable:
+        swap_automation(h, prepare=False, publish=False)
+    pid, first, second, source = _build_source_pair(h, third=third)
     row = offered(h, pid, first, kind=kind)
     row = (transition(h, row, "accept", "staff_two") if kind == "give" else
            transition(h, row, "counteroffer", "staff_two", {"assignment_id": second, "reason": "I offer this exact duty"}))["swap"]
@@ -92,10 +163,18 @@ def accepted(h, kind="exchange", third=False):
     return row, source
 
 
-def prepared(h, kind="exchange"):
-    row, source = accepted(h, kind)
+def accepted(h, kind="exchange", third=False):
+    return restore_scenario(h, ("accepted", kind, bool(third)), lambda target: _build_accepted(target, kind=kind, third=third), clock_context=_seed_ticks)
+
+
+def _build_prepared(h, kind="exchange"):
+    row, source = _build_accepted(h, kind)
     result = transition(h, row, "prepare", "coordinator")
     return result["swap"], result["workspace"], source
+
+
+def prepared(h, kind="exchange"):
+    return restore_scenario(h, ("prepared", kind), lambda target: _build_prepared(target, kind=kind), clock_context=_seed_ticks)
 
 
 def test_swap_prepare_captures_draft_baseline(h):
@@ -459,7 +538,7 @@ def test_revoked_recipient_after_approval_cannot_complete_publication(h, kind):
 def test_failed_complete_validation_rolls_back_substitutions_workspace_and_events(h, kind):
     row, source = accepted(h, kind)
     h.command("coordinator", "availability.record", {"person_id": h.seed["people"][1],
-        "start": "2026-10-04T08:00:00+03:00", "end": "2026-10-04T12:00:00+03:00",
+        "start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T12:00:00+02:00",
         "kind": "actual_absence", "private_reason": "Must not appear in a swap projection"})
     with transaction(h.app.state.engine) as db:
         before = [db.scalar(select(func.count()).select_from(model)) for model in (m.Workspace, m.Assignment, m.SwapEvent, m.Outbox)]
@@ -671,7 +750,7 @@ def test_ineligible_bindings_are_neither_recipients_nor_offer_targets(h, state):
             db.add(department); db.flush()
             binding.department_id = department.id
         else:
-            organisation = m.Organisation(name='Other organisation')
+            organisation = m.Organisation(timezone='Etc/GMT-2', name='Other organisation')
             db.add(organisation); db.flush()
             person.organisation_id = organisation.id
     assert person_id not in {r['id'] for r in h.get('staff', '/api/swaps/options')['recipients']}

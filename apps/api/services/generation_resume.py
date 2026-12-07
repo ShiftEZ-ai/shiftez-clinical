@@ -2,11 +2,12 @@
 from datetime import datetime, timedelta
 from math import isfinite
 
-from sqlalchemy import and_, exists, func, null, or_, select, update
+from sqlalchemy import and_, delete, exists, func, null, or_, select, update
 from sqlalchemy.orm import aliased, load_only
 
 from apps.api import models as m
 from apps.api.auth import current_roles
+from apps.api.serialization import CANDIDATE_EVIDENCE_REF
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS
 from packages.domain.time import aware
 
@@ -67,8 +68,11 @@ def may_run(db, identity, job):
 
 
 def generation_resume_available(db, job, *, days, error=None, expired=None, completed_before_cancel=False):
-    """Whether this job still owns private preparation that its requester may continue."""
+    """Whether private preparation can survive worker recovery or an explicit Continue."""
     if job.kind != 'generation' or not (job.resume_state and job.resume_checkpoint):
+        return False
+    from .generation_sequence import BINDING
+    if job.status not in {'queued', 'running'} and job.input_snapshot.get(BINDING):
         return False
     identity = db.get(m.Identity, job.requested_by)
     if not identity or identity.disabled or not may_run(db, identity, job):
@@ -120,6 +124,19 @@ def requeue_conflicted_generation(job, snapshot, search_control, *, prepared, ch
     job.started_at = job.completed_at = job.heartbeat_at = job.worker_id = None
     job.result = job.progress = job.error_code = None
     job.revision += 1
+
+
+def clear_clash_candidate_evidence(db, job, *, replacing=False):
+    """Clear the previous phase's evidence under the lock on its owning run."""
+    if 'attempts_before_requeue' not in (job.search_control or {}):
+        return
+    if not replacing and (job.status not in {'failed', 'cancelled'}
+                          or CANDIDATE_EVIDENCE_REF in (job.result or {})):
+        return
+    evidence = m.JobCandidateEvidence.__table__
+    owner = select(m.Job.id).where(m.Job.id == job.id, m.Job.department_id == job.department_id,
+                                   m.Job.kind == 'generation')
+    db.connection().execute(delete(evidence).where(evidence.c.job_id == owner.scalar_subquery()))
 
 
 def resume_expired(job, days):

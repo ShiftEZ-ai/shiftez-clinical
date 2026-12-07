@@ -1,0 +1,64 @@
+name: CI toolchain proof
+permissions:
+  contents: read
+'on':
+  push:
+    branches: [main]
+    paths: [.github/workflows/ci-toolchain-proof.yml]
+jobs:
+  measure:
+    name: Toolchain proof (${{ matrix.setup }})
+    if: >-
+      github.event_name == 'push' && github.repository == 'ShiftEZ-ai/shiftez-clinical'
+      && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && github.ref_protected
+      && github.sha == github.workflow_sha && github.run_attempt == '1'
+      && !github.event.forced && !github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        setup: [normal, verified]
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.sha }}
+        fetch-depth: 0
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Verify the protected measurement snapshot
+      env:
+        PUSH_BEFORE: ${{ github.event.before }}
+      run: python3 -I -B .github/scripts/ci_toolchain_static.py check-push
+    - name: Install the committed runtime pins
+      if: matrix.setup == 'normal'
+      run: |
+        python3 .github/scripts/hosted_ci.py runtime --tool python
+        python3 .github/scripts/hosted_ci.py runtime --tool node
+    - name: Install hash-locked dependencies
+      if: matrix.setup == 'normal'
+      run: |
+        python3 -m venv "$RUNNER_TEMP/public-ci-venv"
+        export PATH="$RUNNER_TEMP/public-ci-venv/bin:$PATH"
+        python -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r requirements/policy.lock -r requirements/hosted-lint.lock
+        echo "$RUNNER_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
+        npm ci --ignore-scripts
+    - name: Verify and prepare the cold image
+      id: image
+      if: matrix.setup == 'verified'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -I -B .github/scripts/ci_toolchain_static.py prepare
+    - name: Run the same Static checks
+      if: matrix.setup == 'normal' || steps.image.outputs.available == 'true'
+      env:
+        TOOLCHAIN_SETUP: ${{ matrix.setup }}
+      run: python -I -B .github/scripts/ci_toolchain_checks.py "$TOOLCHAIN_SETUP"

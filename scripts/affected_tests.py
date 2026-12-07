@@ -253,11 +253,12 @@ def _graph(root, signature, test_readers_only):
              if not test_readers_only or path.startswith("tests/")}
     modules = {path[:-3].replace("/", ".").removesuffix(".__init__"): path for path, _, _ in signature}
     namespaces = {name.rsplit(".", i)[0] for name in modules for i in range(name.count(".") + 1)}
-    reverse, opaque = {}, set()
+    reverse, opaque, compiled_readers = {}, set(), {}
 
     for source, text in texts.items():
         tree = parsed(text)
         package = source.rpartition("/")[0].replace("/", ".")
+        index_compiled_reads = not test_readers_only and not source.endswith("/conftest.py")
         loaders = {alias.asname or alias.name: alias.name for node in ast.walk(tree)
                    if isinstance(node, ast.ImportFrom) and node.module in ("importlib", "importlib.util")
                    for alias in node.names if alias.name in ("import_module", "spec_from_file_location")}
@@ -301,6 +302,12 @@ def _graph(root, signature, test_readers_only):
                         depend(plugin)
             elif isinstance(node, ast.Call):
                 name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ""
+                if index_compiled_reads and name in {"as_uri", "read_text", "read_bytes"} and isinstance(node.func, ast.Attribute):
+                    receiver = node.func.value
+                    if (isinstance(receiver, ast.BinOp) and isinstance(receiver.op, ast.Div)
+                            and isinstance(receiver.right, ast.Constant) and isinstance(receiver.right.value, str)
+                            and receiver.right.value.endswith(".js")):
+                        compiled_readers.setdefault(receiver.right.value, set()).add(source)
                 if name in loaders or name.endswith(("import_module", "__import__", "spec_from_file_location")):
                     argument = 1 if loaders.get(name, name).endswith("spec_from_file_location") else 0
                     if len(node.args) > argument and isinstance(node.args[argument], ast.Constant):
@@ -322,11 +329,11 @@ def _graph(root, signature, test_readers_only):
                 conftest = (parent / "conftest.py").as_posix()
                 if conftest != source and conftest in texts:
                     reverse.setdefault(conftest, set()).add(source)
-    return reverse, texts, opaque
+    return reverse, texts, opaque, compiled_readers
 
 
 def owners(root, changed, *, pr=False):
-    reverse, texts, opaque = graph(root)
+    reverse, texts, opaque, _ = graph(root)
     seeds = set(changed)
     for path in changed:
         name = Path(path).name
@@ -396,7 +403,7 @@ def fixture_suites(path, reverse, texts, files):
 
 def direct_test_owners(changed, candidate_tests, *, direct_only=False, optional_unowned=(), root=None):
     """Resolve paths through protected imports, file reads and shared API fixtures."""
-    reverse, texts, _ = graph(ROOT if root is None else root, test_readers_only=direct_only)
+    reverse, texts, _, _ = graph(ROOT if root is None else root, test_readers_only=direct_only)
     files = {test: texts[test] for test in test_files(root)}
     # Unit tests that read a compiled module (app.js) never name the TypeScript sources behind it.
     selected = set() if direct_only else compiled_web_tests(changed, root=root) & files.keys()
@@ -472,13 +479,8 @@ def compiled_web_tests(changed, *, root=None):
     root = ROOT if root is None else root
     _, importers = web_graph(root)
     modules = {path.with_suffix(".js").name for path in closure(importers, [(root / p).resolve() for p in sources])}
-    reverse, texts, _ = graph(root)
-    readers = {path for path, text in texts.items() if not path.endswith("/conftest.py") and any(
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and node.func.attr in {"as_uri", "read_text", "read_bytes"}
-        and isinstance(node.func.value, ast.BinOp) and isinstance(node.func.value.op, ast.Div)
-        and isinstance(node.func.value.right, ast.Constant) and node.func.value.right.value in modules
-        for node in ast.walk(parsed(text)))}
+    reverse, _, _, compiled_readers = graph(root)
+    readers = {path for module in modules for path in compiled_readers.get(module, ())}
     reverse = {path: {consumer for consumer in consumers if not consumer.endswith("/conftest.py")}
                for path, consumers in reverse.items()}
     return {path for path in closure(reverse, readers)

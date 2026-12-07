@@ -74,8 +74,8 @@ def test_greedy_avoids_repeated_outside_who_partner_despite_lower_workload(h):
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
     workspace = h.workspace()
     for day, people in ((5, [who, repeated]), (6, [alternative]), (7, [alternative]), (8, [who])):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00',
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00',
                             typ=typ if day in (5, 8) else h.seed['type'], people=people)['workspace']
     data = h.snapshot(workspace)
     data['people'] = {pid: data['people'][pid] for pid in (who, repeated, alternative)}

@@ -58,7 +58,7 @@ def test_submission_keeps_its_check_fresh_while_invalidating_neighbour_allocatio
     standing(h, points=3)
     candidate = h.shift(h.workspace('Submit first week'))['workspace']
     neighbour = h.shift(h.workspace('Next week', '2026-10-11', '2026-10-18'),
-        start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00')['workspace']
+        start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00')['workspace']
     h.lifecycle(neighbour, 'validate')
     before = h.detail(neighbour)
     assert before['workspace']['validation']['fingerprint'] == before['current_fingerprint']
@@ -101,7 +101,7 @@ def test_open_ended_defaults_are_listed_and_expand_to_unique_concrete_days(h):
     listed = h.get('staff', '/api/wishes?start=2026-10-01&end=2026-11-01')
     assert [w['id'] for w in listed['wishes']] == [wish['id']]
     # The existing domain evaluator consumes concrete wishes without a repeat branch.
-    data = {'workspace': workspace, 'organisation': {'timezone': 'Asia/Riyadh'}, 'shifts': [], 'wishes': concrete}
+    data = {'workspace': workspace, 'organisation': {'timezone': 'Etc/GMT-2'}, 'shifts': [], 'wishes': concrete}
     assert [wish_days(w, data) for w in concrete] == [[date.fromisoformat(w['first_day'])] for w in concrete]
     assert wish_outcomes(data) == {w['id']: (1, 1) for w in concrete}
 
@@ -156,7 +156,7 @@ def test_adjacent_live_one_off_uses_current_scoring_without_changing_publication
     saved = h.command('staff', 'wish.create', {'person_id': person, 'kind': 'prefer_off',
         'first_day': '2026-10-14', 'last_day': '2026-10-15', 'points': 2})['wish']
     first = h.shift(h.workspace('Issued first half', '2026-10-01', '2026-10-15'),
-        start='2026-10-14T08:00:00+03:00', end='2026-10-14T12:00:00+03:00', people=[person])['workspace']
+        start='2026-10-14T08:00:00+02:00', end='2026-10-14T12:00:00+02:00', people=[person])['workspace']
     publication_id = h.publish(first)['publication_id']
     original = h.get('coordinator', '/api/publications/' + publication_id)['snapshot']
     assert [(w['weight'], w['multiplier']) for w in original['wishes']] == [(0.2, 1)]
@@ -268,7 +268,7 @@ def test_rota_number_keeps_earlier_matches_in_suffix_views(h, start, end, number
 def test_rota_number_replay_excludes_leave_before_the_budget_window(h):
     workspace = h.workspace(start='2026-10-15', end='2026-11-22')
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-        'start': '2026-10-19T00:00:00+03:00', 'end': '2026-10-27T00:00:00+03:00',
+        'start': '2026-10-19T00:00:00+02:00', 'end': '2026-10-27T00:00:00+02:00',
         'private_reason': 'Synthetic annual leave'})
     saved = standing(h)['wish']
     override(h, saved, workspace_id=workspace['id'], number=3)
@@ -443,7 +443,7 @@ def test_override_ownership_stale_revision_and_submitted_rota_lock(h):
                          ids=['skip', 'points', 'number', 'reset'])
 def test_draft_rota_override_cannot_change_overlapping_submitted_wishes(h, modifier):
     settled = h.shift(h.workspace('Submitted rota', '2026-10-01', '2026-10-20'),
-                      start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+                      start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     draft = h.workspace('Overlapping draft', '2026-10-15', '2026-11-01')
     saved = standing(h)['wish']
     if not modifier:
@@ -488,7 +488,7 @@ def test_adjacent_draft_skip_cannot_fund_an_unfunded_settled_occurrence(h, statu
     configure(h, wish_budget_points=10)
     draft = h.workspace('Open first half', '2026-10-01', '2026-10-15')
     settled = h.shift(h.workspace('Settled second half', '2026-10-15', '2026-11-01'),
-                      start='2026-10-19T08:00:00+03:00', end='2026-10-19T12:00:00+03:00')['workspace']
+                      start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00')['workspace']
     saved = standing(h, points=points)['wish']
     before = expanded(h, settled)
     assert [(w['first_day'], w['points']) for w in before] == [(day, points) for day in funded]
@@ -520,7 +520,7 @@ def test_reopening_neighbouring_rota_reconciles_generation_without_losing_eviden
     configure(h, wish_period='month', wish_budget_points=10)
     saved = standing(h, points=3)['wish']
     settled = h.shift(h.workspace('Settled second half', '2026-10-15', '2026-11-01'),
-                      start='2026-10-19T08:00:00+03:00', end='2026-10-19T12:00:00+03:00')['workspace']
+                      start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00')['workspace']
     before_submit = h.snapshot(settled)
     settled = h.lifecycle(settled, 'submit')['workspace']
     submitted = h.snapshot(settled)
@@ -532,7 +532,7 @@ def test_reopening_neighbouring_rota_reconciles_generation_without_losing_eviden
         settled = h.lifecycle(settled, 'approve', 'approver')['workspace']
         assert h.snapshot(settled)['fingerprint'] == submitted['fingerprint']
     draft = h.shift(h.workspace('Open first half', '2026-10-01', '2026-10-15'),
-                    start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00', people=[])['workspace']
+                    start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[])['workspace']
     # The settled 3-point occurrence leaves room for only one 4-point draft occurrence.
     override(h, saved, workspace_id=draft['id'], points=4)
     before = h.snapshot(draft)
@@ -589,7 +589,7 @@ def test_neighbouring_draft_lifecycle_and_dates_reconcile_retained_generation(pg
             'choice': 'start_after', 'reason': 'Start after the issued week'},
             neighbour['id'], neighbour['revision'])['workspace']
     draft = h.shift(h.workspace('Neighbouring second half', '2026-10-15', '2026-11-01'),
-                    start='2026-10-19T08:00:00+03:00', end='2026-10-19T12:00:00+03:00', people=[])['workspace']
+                    start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[])['workspace']
     before = h.snapshot(draft)
     released = mutation in ('restore', 'undo_dates')
     assert [w['first_day'] for w in before['wishes']] == (
@@ -644,8 +644,8 @@ def test_cp_sat_and_score_use_the_same_expanded_standing_wishes(h):
     a, b = h.seed['people'][:2]
     workspace = h.workspace()
     for day in (4, 5):
-        workspace = h.shift(workspace, start=f'2026-10-0{day}T08:00:00+03:00',
-                            end=f'2026-10-0{day}T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-0{day}T08:00:00+02:00',
+                            end=f'2026-10-0{day}T12:00:00+02:00', people=[])['workspace']
     standing(h, weekdays=[6], number=1, person=a, points=3, role='coordinator')
     standing(h, weekdays=[0], number=1, person=b, kind='prefer_on', role='coordinator')
     data = h.snapshot(workspace)
@@ -733,14 +733,14 @@ def test_replacement_trims_prior_published_occurrences_without_rewriting_snapsho
     person = h.seed['people'][0]
     standing(h)
     first = h.workspace('Original month', '2026-10-01', '2026-11-01')
-    first = h.shift(first, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[person])['workspace']
+    first = h.shift(first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     first_id = h.publish(first)['publication_id']
     with transaction(h.app.state.engine) as db:
         original = copy.deepcopy(db.get(m.Publication, first_id).snapshot)
     assert [wish['first_day'] for wish in original['wishes']] == ['2026-10-05', '2026-10-12', '2026-10-19', '2026-10-26']
     later = h.command('coordinator', 'workspace.create', {'name': 'Replacement second half',
         'starts_on': '2026-10-15', 'ends_on': '2026-11-01', 'replaces_publication_id': first_id})['workspace']
-    later = h.shift(later, start='2026-10-19T08:00:00+03:00', end='2026-10-19T12:00:00+03:00', people=[person])['workspace']
+    later = h.shift(later, start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[person])['workspace']
     h.publish(later)
     for role in ('staff', 'coordinator'):
         prior = h.get(role, '/api/publications/' + first_id)
@@ -761,7 +761,7 @@ def test_published_standing_charges_stay_reserved_after_defaults_change_and_with
     saved = standing(h, points=3)['wish']
     first = h.workspace('Issued first half', '2026-10-01', '2026-10-15')
     later = h.workspace('Open second half', '2026-10-15', '2026-11-01')
-    first = h.shift(first, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[person])['workspace']
+    first = h.shift(first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     publication_id = h.publish(first)['publication_id']
     issued = h.get('staff', '/api/publications/' + publication_id)['snapshot']
     issued_raw = h.get('coordinator', '/api/publications/' + publication_id)['snapshot']['wishes']
@@ -787,7 +787,7 @@ def test_legacy_publication_replacement_keeps_one_offs_without_adding_backdated_
     original_wish = h.command('staff', 'wish.create', {'person_id': person, 'kind': 'prefer_off',
         'first_day': '2026-10-05', 'last_day': '2026-10-05', 'points': 2})['wish']
     first = h.workspace('Legacy month', '2026-10-01', '2026-11-01')
-    first = h.shift(first, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[person])['workspace']
+    first = h.shift(first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     current_snapshot = planning.publication_snapshot
 
     def legacy_snapshot(*args, **kwargs):
@@ -809,7 +809,7 @@ def test_legacy_publication_replacement_keeps_one_offs_without_adding_backdated_
     standing(h)  # A backdated default must not become historical one-off evidence.
     later = h.command('coordinator', 'workspace.create', {'name': 'Modern second half',
         'starts_on': '2026-10-15', 'ends_on': '2026-11-01', 'replaces_publication_id': publication_id})['workspace']
-    later = h.shift(later, start='2026-10-19T08:00:00+03:00', end='2026-10-19T12:00:00+03:00', people=[person])['workspace']
+    later = h.shift(later, start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[person])['workspace']
     h.publish(later)
     with transaction(h.app.state.engine) as db:
         publication = db.get(m.Publication, publication_id)
@@ -825,7 +825,7 @@ def test_amendment_releases_base_standing_charges_and_publishes_exact_checked_wi
     person = h.seed['people'][0]
     saved = standing(h)['wish']
     first = h.workspace('Original standing month', '2026-10-01', '2026-11-01')
-    first = h.shift(first, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[person])['workspace']
+    first = h.shift(first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     first_id = h.publish(first)['publication_id']
     with transaction(h.app.state.engine) as db:
         original = copy.deepcopy(db.get(m.Publication, first_id).snapshot)
@@ -865,13 +865,13 @@ def test_planned_replacement_applies_new_override_and_preserves_published_skip(h
     saved = standing(h)['wish']
     first = h.workspace('Skipped original month', '2026-10-01', '2026-11-01')
     skipped = override(h, saved, workspace_id=first['id'], skip=True)
-    first = h.shift(first, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[person])['workspace']
+    first = h.shift(first, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     first_id = h.publish(first)['publication_id']
     later = h.command('coordinator', 'workspace.create', {'name': 'Repriced replacement',
         'starts_on': '2026-10-15', 'ends_on': '2026-11-01', 'replaces_publication_id': first_id})['workspace']
     changed = override(h, skipped['wish'], workspace_id=later['id'], points=2)
     assert changed['override']['points'] == 2
-    later = h.shift(later, start='2026-10-19T08:00:00+03:00', end='2026-10-19T12:00:00+03:00', people=[person])['workspace']
+    later = h.shift(later, start='2026-10-19T08:00:00+02:00', end='2026-10-19T12:00:00+02:00', people=[person])['workspace']
     assert [(wish['first_day'], wish['points']) for wish in h.snapshot(later)['wishes']] == [
         ('2026-10-19', 2), ('2026-10-26', 2)]
     later_id = h.publish(later)['publication_id']
@@ -934,7 +934,7 @@ def test_restoring_override_dates_refuses_overlap_without_changing_data(h, mutat
 def test_standing_dates_on_leave_are_not_charged(h):
     person = h.seed['people'][0]
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'start': '2026-10-12T00:00:00+03:00', 'end': '2026-10-13T00:00:00+03:00',
+        'start': '2026-10-12T00:00:00+02:00', 'end': '2026-10-13T00:00:00+02:00',
         'private_reason': 'Synthetic annual leave'})
     standing(h, points=3)
     workspace = h.workspace(start='2026-10-01', end='2026-11-01')
@@ -951,7 +951,7 @@ def test_recurring_creates_read_current_standing_wishes(database, request, monke
     saved = standing(h)['wish']
     series = h.configure('recurring_series', {'name': 'Synthetic preference template',
         'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0], 'starts_on': '2026-10-01',
-        'definition': {'anchor': '2026-10-01', 'service_ids': [h.seed['services'][0]],
+        'definition': {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-01', 'service_ids': [h.seed['services'][0]],
                        'days': [{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}],
                        'default_person_ids': [h.seed['people'][0]]}})['record']
     checked = []
@@ -985,7 +985,7 @@ def test_planner_reuses_manifest_wishes_and_batches_standing_reads(h, standing_c
         override(h, saved, role='coordinator', period_start='2026-10-01', points=2)
     if standing_count:
         h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-            'start': '2026-10-12T00:00:00+03:00', 'end': '2026-10-13T00:00:00+03:00',
+            'start': '2026-10-12T00:00:00+02:00', 'end': '2026-10-13T00:00:00+02:00',
             'private_reason': 'Synthetic annual leave'})
     h.client('coordinator')
     reads = Counter()
