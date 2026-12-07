@@ -1,4 +1,4 @@
-import {MARKS,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,labelOf,formatDate,formatTime,toLocal,type Tone,hostLegend,PAGE_WHY} from './dom.js';
+import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,labelOf,formatDate,formatTime,toLocal,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,request} from './api.js';
@@ -155,8 +155,9 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // The table draws, pages, groups and appends rows itself: the key follows what it draws now (dom.ts legend `follow`).
     const key=legend('Key'),mark=key.mark,keyed:Legend=key;
     const hue=<T extends Element>(n:T,s:Row)=>mark(n,'c:t:'+s.assignment_type_id,'duty-'+dutyColour(s),s.type_snapshot.name,0);
-    const led=<T extends Element>(n:T,p:Row)=>p.team_lead?mark(n,'tag:lead',markTag('lead'),MARKS.lead[1]):n;
-    const tl=(p:Row,s?:Row)=>(p.team_lead?' '+MARKS.lead[0]:'')+(s&&absentOf(s).has(p.person_id)?' (absent)':'');
+    const leadMark=legendMark('lead');
+    const led=<T extends Element>(n:T,p:Row)=>{const sw=p.team_lead&&leadMark.on?markTag('lead'):null;return sw?mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;};
+    const tl=(p:Row,s?:Row)=>(p.team_lead&&leadMark.on?' '+leadMark.short:'')+(s&&absentOf(s).has(p.person_id)?' (absent)':'');
     // A person display (Search › Show) leaves others out: they are counted, never dropped silently.
     const who=(s:Row)=>{const d=drawnPeople(s);return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[])];};
     // The People cell: one short pill per person, a supervision team as one one-line team box (team_view.ts), the first

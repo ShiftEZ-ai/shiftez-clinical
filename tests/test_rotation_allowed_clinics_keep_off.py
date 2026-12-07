@@ -65,16 +65,16 @@ def _workspace_with_places(h, person_id, *, include_outside=True, assigned=True)
     w = h.workspace("keep off rotation places", "2026-10-04", "2026-10-13")
     participant = lambda start, end: [person_id] if assigned else []
     # Blocked: service 1 and location 0 match neither none-of selector.
-    blocked = h.shift(w, "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00",
+    blocked = h.shift(w, "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00",
                       people=participant("", ""), service=1, location=0, seed_restricted=assigned)["workspace"]
     # Allowed through the service selector, even at location 0.
-    service_allowed = h.shift(blocked, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00",
+    service_allowed = h.shift(blocked, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00",
                              people=participant("", ""), service=0, location=0)["workspace"]
     # Allowed through the location selector, even for service 1.
-    location_allowed = h.shift(service_allowed, "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00",
+    location_allowed = h.shift(service_allowed, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00",
                                 people=participant("", ""), service=1, location=1)["workspace"]
     if include_outside:
-        outside = h.shift(location_allowed, "2026-10-12T08:00:00+03:00", "2026-10-12T12:00:00+03:00",
+        outside = h.shift(location_allowed, "2026-10-12T08:00:00+02:00", "2026-10-12T12:00:00+02:00",
                            people=participant("", ""), service=1, location=0)["workspace"]
     else:
         outside = location_allowed
@@ -168,9 +168,9 @@ def test_keep_off_rotation_line_blocks_swap_recipient_with_public_wording(h):
     _activate_keep_off(h, rotation_type["id"], service_id=h.seed["services"][1], location_id=h.seed["locations"][1],
                        starts_on="2026-10-10", ends_on="2026-10-17")
     w = h.workspace("keep off swap", "2026-10-10", "2026-10-17")
-    w = h.shift(w, "2026-10-10T08:00:00+03:00", "2026-10-10T12:00:00+03:00",
+    w = h.shift(w, "2026-10-10T08:00:00+02:00", "2026-10-10T12:00:00+02:00",
                 people=[h.seed["people"][0]], service=0, location=0)["workspace"]
-    w = h.shift(w, "2026-10-11T08:00:00+03:00", "2026-10-11T12:00:00+03:00",
+    w = h.shift(w, "2026-10-11T08:00:00+02:00", "2026-10-11T12:00:00+02:00",
                 people=[recipient_person], service=1, location=1)["workspace"]
     publication_id = h.publish(w)["publication_id"]
     source = h.get("coordinator", f"/api/publications/{publication_id}")["snapshot"]
@@ -190,7 +190,7 @@ def test_keep_off_rotation_line_blocks_swap_recipient_with_public_wording(h):
                for finding in specific["findings"])
     response = h.command("staff", "swap.offer", {
         "kind": "give", "publication_id": publication_id, "assignment_id": first,
-        "recipient_person_id": recipient_person, "expires_at": "2026-10-09T00:00:00+03:00",
+        "recipient_person_id": recipient_person, "expires_at": "2026-10-09T00:00:00+02:00",
         "reason": "Synthetic rotation clinic check",
     }, status=422)
     assert response["error"]["code"] == "SWAP_INELIGIBLE"

@@ -11,8 +11,8 @@ from packages.domain.validation import evaluate
 from .test_alpha_calendar import programme
 from .test_rule_conditions import line, tree
 
-DAY = ('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00')
-AFTERNOON = ('2026-10-04T13:00:00+03:00', '2026-10-04T17:00:00+03:00')
+DAY = ('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00')
+AFTERNOON = ('2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00')
 
 
 def propose(h, rule, scope=None, severity='mandatory', status=200, name='Synthetic rule', starts_on='2020-01-01', ends_on=None, **extra):
@@ -57,7 +57,7 @@ def test_template_lines_are_quota_blocks_with_their_own_amounts(h):
     w = h.workspace()
     for person in (a, b):
         w = h.shift(w, *DAY, people=[person])['workspace']
-        w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[person])['workspace']
+        w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[person])['workspace']
     result = evaluate(h.snapshot(w))
     rows = {r['person_id']: r for r in result['quota_report']['rows'] if r['policy_id'] == rule['id']}
     assert {p: (r['amount'], r['starts_on'], r['status']) for p, r in rows.items()} == {
@@ -74,7 +74,7 @@ def test_solver_uses_each_persons_number_from_the_template(h):
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'})
     w = h.workspace()
     for day in ('04', '05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=[])['workspace']
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00', people=[])['workspace']
     assert generate(copy.deepcopy(h.snapshot(w)), 10)['status'] != 'candidate_feasible'
     activate(h, propose(h, {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, per_person=[{'person_id': a, 'amount': 3}]))
     # The plain rule above still caps a at one; retire it so only the template speaks.
@@ -251,7 +251,7 @@ def test_protecting_an_academic_calendar_entry_keeps_programme_members_off_duty(
                                starts_on='2026-10-01', ends_on='2026-11-01', calendar_entry_id=entry['id']))
     assert rule['definition']['calendar_entry_id'] == entry['id']
     w = h.shift(h.workspace(), *DAY, people=[a], seed_restricted=True)['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[b])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[b])['workspace']
     findings = h.lifecycle(w, 'validate')['workspace']['validation']['findings']
     assert {(f['code'], f['person_id']) for f in findings if f['rule_id'] == rule['id']} == {('RESTRICTION', a)}
     propose(h, {'kind': 'restriction'}, calendar_entry_id='00000000-0000-0000-0000-000000000009', status=404)

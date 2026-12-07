@@ -30,7 +30,7 @@ def request_offer(data, pid, name, first, last, source, **line):
 
 def probe(day, start='08:00', end='12:00', end_day=None):
     return {'id': 'probe-' + day, 'assignment_type_id': ident('type'), 'service_ids': [],
-            'start': f'{day}T{start}:00+03:00', 'end': f'{end_day or day}T{end}:00+03:00', 'participants': []}
+            'start': f'{day}T{start}:00+02:00', 'end': f'{end_day or day}T{end}:00+02:00', 'participants': []}
 
 
 @pytest.mark.parametrize('compact', [False, True], ids=['legacy-daily', 'compact-range'])

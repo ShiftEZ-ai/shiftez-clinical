@@ -4093,6 +4093,20 @@
             "title": "First Trainee Places",
             "type": "boolean"
           },
+          "trainee_place": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Trainee Place"
+          },
           "count": {
             "default": "places",
             "enum": [
@@ -17854,6 +17868,20 @@
             "default": false,
             "title": "First Trainee Places",
             "type": "boolean"
+          },
+          "trainee_place": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Trainee Place"
           },
           "count": {
             "default": "places",
@@ -45304,6 +45332,23 @@
         "maxItems": 500,
         "title": "Hidden Event Type Ids",
         "type": "array"
+      },
+      "detail": {
+        "anyOf": [
+          {
+            "enum": [
+              "generic",
+              "event",
+              "event_date"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Detail"
       }
     },
     "title": "CalendarFeedSettingsInput",

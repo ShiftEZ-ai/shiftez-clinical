@@ -151,7 +151,7 @@ def test_dated_population_requires_whole_actual_interval_and_keys_all_scope_inpu
     data['generation_scope'] = scope('category_ids', category)
     shift = data['shifts'][0]
     assert population_allows(data, shift, pid)
-    crossing = {**shift, 'start': '2026-10-04T23:00:00+03:00', 'end': '2026-10-05T01:00:00+03:00'}
+    crossing = {**shift, 'start': '2026-10-04T23:00:00+02:00', 'end': '2026-10-05T01:00:00+02:00'}
     assert not population_allows(data, crossing, pid)
     # OR is re-evaluated at each boundary; two ranks may jointly cover the complete duty.
     later = str(uuid4())
@@ -376,7 +376,7 @@ def test_apply_checks_population_against_actual_assignment_not_only_duty_start(h
         row.result = {'status': 'candidate_with_gaps', 'generation_scope': source['generation_scope'],
             'generation_scope_source': source['generation_scope_source'], 'removals': [],
             'additions': [{'shift_id': shift['id'], 'participant': {'person_id': pid,
-                'start': '2026-10-04T23:00:00+03:00', 'end': '2026-10-05T01:00:00+03:00'}}]}
+                'start': '2026-10-04T23:00:00+02:00', 'end': '2026-10-05T01:00:00+02:00'}}]}
         row.status = 'succeeded'
     assert apply(h, w, job, status=409)['error']['code'] == 'INVALID_SCOPE'
     assert [p['person_id'] for p in h.detail(w)['shifts'][0]['participants']] == [other]

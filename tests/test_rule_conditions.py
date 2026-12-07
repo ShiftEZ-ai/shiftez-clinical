@@ -29,7 +29,7 @@ def tree(*lines, match='all'):
 def data():
     """Person p: rank R1 until 1 Oct then R2; skill S from 1 Oct; programme P in Oct; rotation type RT and cohort C."""
     return {
-        'organisation': {'timezone': 'Asia/Riyadh'},
+        'organisation': {'timezone': 'Etc/GMT-2'},
         'people': {'p': {'tags': ['Night']}, 'q': {'tags': []}},
         'categories': {'R1': {'active': True}, 'R2': {'active': True}},
         'capabilities': {'S': {'active': True}},
@@ -48,9 +48,9 @@ def data():
 
 
 SHIFT = {'service_ids': ['clinic'], 'location_id': 'room', 'assignment_type_id': 'T'}
-SEPT = (T('2026-09-20T08:00:00+03:00'), T('2026-09-20T12:00:00+03:00'))
-OCT = (T('2026-10-12T08:00:00+03:00'), T('2026-10-12T12:00:00+03:00'))
-NOV = (T('2026-11-12T08:00:00+03:00'), T('2026-11-12T12:00:00+03:00'))
+SEPT = (T('2026-09-20T08:00:00+02:00'), T('2026-09-20T12:00:00+02:00'))
+OCT = (T('2026-10-12T08:00:00+02:00'), T('2026-10-12T12:00:00+02:00'))
+NOV = (T('2026-11-12T08:00:00+02:00'), T('2026-11-12T12:00:00+02:00'))
 
 
 def quota_data():
@@ -87,22 +87,22 @@ def test_every_field_is_evaluated_at_the_time_of_the_duty(field, value, sept, oc
 
 
 def test_boundaries_are_exclusive_end_dates():
-    last_day_r1 = (T('2026-09-30T20:00:00+03:00'), T('2026-09-30T23:00:00+03:00'))
-    across = (T('2026-09-30T20:00:00+03:00'), T('2026-10-01T02:00:00+03:00'))
+    last_day_r1 = (T('2026-09-30T20:00:00+02:00'), T('2026-09-30T23:00:00+02:00'))
+    across = (T('2026-09-30T20:00:00+02:00'), T('2026-10-01T02:00:00+02:00'))
     assert matches(tree(line('category_ids', 'R1')), last_day_r1)
     # Each rank's obligation applies, but neither rank qualifies throughout the promotion window.
     for rank in ('R1', 'R2'):
         scope = {'conditions': tree(line('category_ids', rank))}
         assert scope_applies(data(), scope, 'p', SHIFT, *across)
         assert not scope_matches_throughout(data(), scope, 'p', SHIFT, *across)
-    assert matches(tree(line('rotation_type_ids', 'RT')), (T('2026-10-19T08:00:00+03:00'), T('2026-10-19T12:00:00+03:00')))
-    assert not matches(tree(line('rotation_type_ids', 'RT')), (T('2026-10-20T08:00:00+03:00'), T('2026-10-20T12:00:00+03:00')))
+    assert matches(tree(line('rotation_type_ids', 'RT')), (T('2026-10-19T08:00:00+02:00'), T('2026-10-19T12:00:00+02:00')))
+    assert not matches(tree(line('rotation_type_ids', 'RT')), (T('2026-10-20T08:00:00+02:00'), T('2026-10-20T12:00:00+02:00')))
 
 
 @pytest.mark.parametrize('shift', [None, SHIFT])
 def test_scope_segments_keep_simultaneous_dated_any_branches(shift):
     scope = {'conditions': tree(line('category_ids', 'R1'), line('programme_ids', 'P'), match='any')}
-    points = [T(f'{day}T00:00:00+03:00') for day in
+    points = [T(f'{day}T00:00:00+02:00') for day in
               ('2026-09-30', '2026-10-01', '2026-10-10', '2026-10-20', '2026-11-01', '2026-11-02')]
     assert list(scope_segments(data(), scope, 'p', shift, points[0], points[-1])) == [
         (lo, hi, matched) for lo, hi, matched in zip(points, points[1:], (True, True, True, True, False))]
@@ -118,7 +118,7 @@ def test_scope_segments_keep_transitive_override_boundaries():
         {'id': 'inner', 'starts_on': '2026-10-04', 'ends_on': '2026-10-06',
          'definition': {'rule': {'kind': 'max_hours', 'hours': 32}, 'scope': {'person_id': 'p'}}}]
     scope = {'conditions': tree(line(OVERRIDDEN, 'middle', op='none'))}
-    a, first, last, b = [T(f'2026-10-{day:02}T00:00:00+03:00') for day in (1, 4, 6, 8)]
+    a, first, last, b = [T(f'2026-10-{day:02}T00:00:00+02:00') for day in (1, 4, 6, 8)]
     assert list(scope_segments(source, scope, 'p', None, a, b, extra_points={first, last})) == [
         (a, first, True), (first, last, False), (last, b, True)]
 
@@ -131,7 +131,7 @@ def test_scope_segments_keep_empty_and_inverted_windows_false(a, b):
 
 
 def test_static_person_scope_does_not_split_at_unrelated_dated_facts():
-    a, b = T('2026-09-30T00:00:00+03:00'), T('2026-11-02T00:00:00+03:00')
+    a, b = T('2026-09-30T00:00:00+02:00'), T('2026-11-02T00:00:00+02:00')
     assert list(scope_segments(data(), {'person_id': 'p'}, 'p', None, a, b)) == [(a, b, True)]
 
 
@@ -151,8 +151,8 @@ def test_flat_and_nested_person_scopes_select_the_same_moments(field, value, tra
         for row in source[rows]:
             if row['person_id'] == pid and row[key] == value:
                 row.update(dates)
-    before, midnight, after = (T('2026-09-30T23:00:00+03:00'), T('2026-10-01T00:00:00+03:00'),
-                               T('2026-10-01T02:00:00+03:00'))
+    before, midnight, after = (T('2026-09-30T23:00:00+02:00'), T('2026-10-01T00:00:00+02:00'),
+                               T('2026-10-01T02:00:00+02:00'))
     predicate = tree(line(field, value, op=op))
     for who in (predicate, tree(predicate), tree(predicate, match='any')):
         scope = scope_of({'who': who})
@@ -179,7 +179,7 @@ def test_flat_and_nested_person_scopes_select_the_same_moments(field, value, tra
 
 def test_scope_conjunctions_require_one_simultaneous_moment():
     source = data()
-    a, b = T('2026-09-30T23:00:00+03:00'), T('2026-10-01T02:00:00+03:00')
+    a, b = T('2026-09-30T23:00:00+02:00'), T('2026-10-01T02:00:00+02:00')
     for who in (tree(line('category_ids', 'R1'), line('programme_ids', 'P')),
                 tree(tree(line('category_ids', 'R1'), line('programme_ids', 'P'))),
                 tree(line('category_ids', 'R1', 'R2', op='all'))):
@@ -196,7 +196,7 @@ def test_quota_rank_counting_accepts_continuous_matching_memberships_equally(sam
     source, pid = quota_data()
     if same_rank:
         source['memberships'][1]['category_id'] = 'R1'
-    a, b = T('2026-09-30T23:00:00+03:00'), T('2026-10-01T02:00:00+03:00')
+    a, b = T('2026-09-30T23:00:00+02:00'), T('2026-10-01T02:00:00+02:00')
     who = tree(line('category_ids', *(['R1'] if same_rank else ['R1', 'R2'])))
     for selector in (who, tree(who)):
         scope = scope_of({'who': selector})
@@ -222,7 +222,7 @@ def test_quota_precedence_uses_the_same_starting_placement_as_contributions(prec
                   'specific': {'starts_on': '2020-01-01', 'definition': {'scope': selected}}}}
     source['policies'] = [higher]
     general = {'conditions': tree(line(precedence, 'specific', op='none'))}
-    before, midnight, after = T('2026-09-30T23:00:00+03:00'), T('2026-10-01T00:00:00+03:00'), T('2026-10-01T02:00:00+03:00')
+    before, midnight, after = T('2026-09-30T23:00:00+02:00'), T('2026-10-01T00:00:00+02:00'), T('2026-10-01T02:00:00+02:00')
     for a, b, expected in ((before, midnight, [True, False]), (before, after, [True, False]),
                            (midnight, after, [False, True])):
         shift = {**SHIFT, 'start': a.isoformat(), 'end': b.isoformat(), 'type_snapshot': {'definition': {}}}
@@ -240,7 +240,7 @@ def test_source_scope_cache_grows_with_scopes_instead_of_duties():
     source = {**data(), 'policies': [], '_line_index_cache': {}}
     scope = {'conditions': tree(line(OUTRANKED, 'missing', op='none'))}
     for day in range(1, 29):
-        a, b = T(f'2026-10-{day:02}T08:00:00+03:00'), T(f'2026-10-{day:02}T12:00:00+03:00')
+        a, b = T(f'2026-10-{day:02}T08:00:00+02:00'), T(f'2026-10-{day:02}T12:00:00+02:00')
         assert scope_applies(source, scope, 'p', SHIFT, a, b)
     assert len(source_index(source['policies'], source['_line_index_cache'])[5]) == 1
 
@@ -248,7 +248,7 @@ def test_source_scope_cache_grows_with_scopes_instead_of_duties():
 def test_source_date_cache_is_shared_across_windows_and_people_but_not_policy_pools(monkeypatch):
     from packages.domain import conditions
     source = {**data(), '_line_index_cache': {}, '_person_dates_cache': {}}
-    a, b = T('2026-09-30T23:00:00+03:00'), T('2026-10-01T02:00:00+03:00')
+    a, b = T('2026-09-30T23:00:00+02:00'), T('2026-10-01T02:00:00+02:00')
     # Warm person boundaries; below we measure only conversion of the source's two dates.
     for pid in ('p', 'q'):
         conditions.change_points(source, pid, a, b)
@@ -261,9 +261,9 @@ def test_source_date_cache_is_shared_across_windows_and_people_but_not_policy_po
         converted.append(day)
         return original(day, zone)
     monkeypatch.setattr(conditions, 'local_midnight', measured)
-    windows = [(a, T('2026-10-01T00:00:00+03:00'), True, True), (a, b, True, False),
-               (T('2026-10-01T00:00:00+03:00'), b, False, False),
-               (T('2026-10-02T00:00:00+03:00'), T('2026-10-02T02:00:00+03:00'), True, True)]
+    windows = [(a, T('2026-10-01T00:00:00+02:00'), True, True), (a, b, True, False),
+               (T('2026-10-01T00:00:00+02:00'), b, False, False),
+               (T('2026-10-02T00:00:00+02:00'), T('2026-10-02T02:00:00+02:00'), True, True)]
     for lo, hi, applies, throughout in windows:
         for pid in ('p', 'q'):
             assert scope_applies(source, scope, pid, SHIFT, lo, hi) == (pid == 'q' or applies)
@@ -277,7 +277,7 @@ def test_source_date_cache_is_shared_across_windows_and_people_but_not_policy_po
 def test_obligation_needs_simultaneous_rule_dates_and_membership():
     source = data()
     source['programme_memberships'][0].update(starts_on='2020-01-01', ends_on='2026-10-01')
-    a, b = T('2026-09-30T23:00:00+03:00'), T('2026-10-01T02:00:00+03:00')
+    a, b = T('2026-09-30T23:00:00+02:00'), T('2026-10-01T02:00:00+02:00')
     for scope in ({'programme_id': 'P'}, {'conditions': tree(tree(line('programme_ids', 'P')))}):
         policy = {'status': 'active', 'active': True, 'department_id': 'd', 'starts_on': '2026-10-01',
                   'definition': {'scope': scope, 'rule': {'kind': 'min_rest', 'hours': 4}}}
@@ -288,14 +288,14 @@ def test_obligation_needs_simultaneous_rule_dates_and_membership():
 def test_allocation_permission_requires_scope_throughout_duty():
     from packages.domain.generation import allocation_policy_matches
     source = data()
-    a, b = T('2026-09-30T23:00:00+03:00'), T('2026-10-01T02:00:00+03:00')
+    a, b = T('2026-09-30T23:00:00+02:00'), T('2026-10-01T02:00:00+02:00')
     for scope in ({'programme_id': 'P'}, {'conditions': tree(tree(line('programme_ids', 'P')))}):
         policy = {'status': 'active', 'active': True, 'department_id': 'd', 'starts_on': '2020-01-01',
                   'definition': {'scope': scope, 'rule': {'kind': 'allocation_overtime'}}}
         shift = {**SHIFT, 'start': a.isoformat(), 'end': b.isoformat()}
         assert policy_applies(source, policy, 'p', shift, a, b)
         assert not allocation_policy_matches(source, policy, shift, 'p')
-        assert allocation_policy_matches(source, policy, {**shift, 'start': '2026-10-01T00:00:00+03:00'}, 'p')
+        assert allocation_policy_matches(source, policy, {**shift, 'start': '2026-10-01T00:00:00+02:00'}, 'p')
 
 
 @pytest.mark.parametrize('field', ['rotation_type_ids', 'cohort_ids'])
@@ -307,7 +307,7 @@ def test_rotation_scope_tracks_parent_programme_definition_midnight(field, trans
     source['programme_memberships'] = []  # The rotation's parent definition supplies the only boundary.
     source['programmes']['P'].update(starts_on='2026-10-01' if transition == 'join' else '2020-01-01',
                                     ends_on='2026-11-01' if transition == 'join' else '2026-10-01')
-    a, b = T('2026-09-30T23:00:00+03:00'), T('2026-10-01T02:00:00+03:00')
+    a, b = T('2026-09-30T23:00:00+02:00'), T('2026-10-01T02:00:00+02:00')
     value = 'RT' if field == 'rotation_type_ids' else 'C'
     for who in (tree(line(field, value)), tree(tree(line(field, value)))):
         scope = scope_of({'who': who})
@@ -343,7 +343,7 @@ def test_legacy_fields_and_conditions_both_apply():
 
 
 def test_ever_matches_finds_any_moment_in_a_period():
-    a, b = T('2026-09-01T00:00:00+03:00'), T('2026-12-01T00:00:00+03:00')
+    a, b = T('2026-09-01T00:00:00+02:00'), T('2026-12-01T00:00:00+02:00')
     assert ever_matches(data(), tree(line('programme_ids', 'P')), 'p', a, b)
     assert not ever_matches(data(), tree(line('programme_ids', 'P')), 'q', a, b)
     assert ever_matches(data(), tree(line('category_ids', 'R1', op='none')), 'p', a, b)
@@ -379,8 +379,8 @@ def test_validator_max_hours_for_everyone_except_consultants(h):
                     {'conditions': tree(line('category_ids', h.seed['trainee_category'], op='none'))})
     w = h.workspace()
     for person in (a, b):
-        w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[person])['workspace']
-        w = h.shift(w, '2026-10-04T13:00:00+03:00', '2026-10-04T17:00:00+03:00', people=[person], location=1)['workspace']
+        w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[person])['workspace']
+        w = h.shift(w, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', people=[person], location=1)['workspace']
     findings = h.lifecycle(w, 'validate')['workspace']['validation']['findings']
     assert {f['person_id'] for f in findings if f['rule_id'] == rule['id']} == {b}
 
@@ -392,8 +392,8 @@ def test_coverage_split_session_fields_select_sessions_person_fields_select_who_
     rule = h.policy({'kind': 'minimum_cover', 'minimum': 1},
                     {'conditions': tree(line('service_ids', clinic), line('category_ids', h.seed['trainee_category']))})
     w = h.shift(h.workspace(), people=[b])['workspace']                                            # clinic, no consultant: gap
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[a])['workspace']  # clinic, consultant
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[b], service=1)['workspace']  # other clinic
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[a])['workspace']  # clinic, consultant
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[b], service=1)['workspace']  # other clinic
     detail = h.detail(w)
     starts = {s['id']: s['start'][:10] for s in detail['shifts']}
     gaps = {starts[f['shift_id']] for f in h.lifecycle(w, 'validate')['workspace']['validation']['findings'] if f['rule_id'] == rule['id']}
@@ -410,8 +410,8 @@ def test_solver_honours_exclusions_in_prefilters_and_limits(h):
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'},
              {'conditions': tree(line('category_ids', h.seed['trainee_category'], op='none'))})
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     result = generate(copy.deepcopy(data), 10)
     assert result['status'] == 'candidate_feasible', result
@@ -472,7 +472,7 @@ def six_duties(h, fixed=True, *, restricted=()):
         if other is None:
             with transaction(h.app.state.engine) as db:
                 other = db.scalar(select(m.AssignmentType.id).where(m.AssignmentType.name == 'Second duty'))
-        w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[person] if fixed else [],
+        w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[person] if fixed else [],
                     service=1, location=1, typ=other, seed_restricted=(i, 6) in restricted)['workspace']
         if not fixed:
             break

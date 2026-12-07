@@ -114,7 +114,7 @@ def test_stricter_safety_person_line_is_visible_in_all_rule_reads(h):
               proposed_rule['id'], proposed_rule['revision'])
     workspace = h.workspace('Display fixture')
     workspace = h.shift(workspace, people=[person])['workspace']
-    h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[person])
+    h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])
 
     mapped = h.get('coordinator', f'/api/workspaces/{workspace["id"]}/rule-map')
     rules = [row for row in mapped['rules'] if row.get('catalogue_id') == 'duty_spacing']

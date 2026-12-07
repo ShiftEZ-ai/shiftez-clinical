@@ -63,11 +63,11 @@ def test_explainer_when_text_separates_rule_dates_from_rota_dates():
     copy = {'starts_on': '2026-11-10', 'ends_on': '2026-11-15', 'definition': {'scope': {
         'weekdays': [2], 'start_time': '23:30', 'end_time': '01:30'}}}
 
-    assert _when_text(copy, workspace, 'Asia/Riyadh', rota=False) == \
+    assert _when_text(copy, workspace, 'Etc/GMT-2', rota=False) == \
         '10 November 2026–14 November 2026, Wednesday, 23:30–01:30'
-    assert _when_text(copy, workspace, 'Asia/Riyadh', rota=True) == \
+    assert _when_text(copy, workspace, 'Etc/GMT-2', rota=True) == \
         '11 November 2026–12 November 2026, Wednesday, 23:30–01:30'
-    assert _when_text({**copy, 'starts_on': None, 'ends_on': None}, workspace, 'Asia/Riyadh', rota=False) == \
+    assert _when_text({**copy, 'starts_on': None, 'ends_on': None}, workspace, 'Etc/GMT-2', rota=False) == \
         'Wednesday, 23:30–01:30'
 
 
@@ -169,6 +169,20 @@ def test_explainer_renders_usual_assignee_condition_without_placeholder(h):
     ]})
     assert rendered.startswith('usual assignees are ')
     assert 'conditions apply' not in rendered
+
+
+def test_complete_condition_text_preserves_group_operators_and_redacts_unavailable_people():
+    labels = {'_review_rule_labels': True, 'people': {}, 'tags': {'A': {'name': 'First'}, 'B': {'name': 'Second'}}}
+    tags = {'field': 'tags', 'op': 'all', 'values': ['A', 'B']}
+    other = {'field': 'person_ids', 'op': 'any', 'values': ['outside-scope']}
+    tree = {'match': 'all', 'conditions': [
+        {'match': 'any', 'conditions': [tags, other]},
+        {'field': 'tags', 'op': 'none', 'values': ['B']},
+    ]}
+    text = _condition_text(labels, tree, complete=True)
+    assert '(tags include all of First, Second or people include any of Unavailable person)' in text
+    assert 'and tags include none of Second' in text
+    assert 'outside-scope' not in text
 
 
 def test_explainer_collapses_equal_mandatory_minimum_and_advisory_target(h):
