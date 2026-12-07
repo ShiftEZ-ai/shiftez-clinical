@@ -1,4 +1,4 @@
-import {el,plural,badge,spanLabel,formatTime,departmentTimeZone} from './dom.js';
+import {el,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
 
 /** Current operational warnings include leave, recorded absence and unavailable rotations; not all are approvals. */
 export const publishedAbsenceLabel=(count:number,own=false)=>own
@@ -216,13 +216,30 @@ export function causeWhat(hints:Hint[]=[]):string{
 export const hintDates=(hints:Hint[]=[])=>{const p=hints.map(h=>h.prefill).filter(x=>x?.starts_on&&x?.ends_on);if(!p.length)return '';
   return spanLabel(p.map(x=>x.starts_on).sort()[0]+'T00:00:00Z',p.map(x=>x.ends_on).sort().at(-1)+'T00:00:00Z','UTC');};
 const sessionsOf=(n:number,what:string)=>`${n} ${what?what+' ':''}session${n===1?'':'s'}`;
+type ProrationLike=Pick<QuotaProration,'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'>>;
+const prorationDays=(p:Pick<QuotaProration,'weekdays'>)=>p.weekdays?.length?` on ${weekdayNames(p.weekdays,true)}`:'';
+/** Plain-language basis for a prorated quota calculation (quotas.ts Target calculation): names the basis and any chosen weekdays. */
+export const prorationCalculation=(p:Pick<QuotaProration,'configured_amount'|'basis'|'weekdays'>)=>{
+  const basis=p.basis==='eligible_duty_days'?'eligible duty days'
+    :p.basis==='countable_session_days'?'matching session days'
+    :p.basis==='rotation_weekdays'?'rotation weekdays'
+    :'working days';
+  return `${p.configured_amount} prorated by ${basis}${prorationDays(p)}`;
+};
 /** How a bound the server prorated by working days says so, the same everywhere (findings, quota reports, previews):
  *  " (prorated: 1 of 5 days)", or '' when it was not prorated. Never recalculated here. */
-export const prorated=(p?:Pick<QuotaProration,'working_days'|'full_working_days'|'basis'|'planned_days'|'window_days'>|null)=>{
+export const prorated=(p?:ProrationLike|null)=>{
   if(!p)return '';
-  const unit=p.basis==='countable_session_days'?'matching session days':p.basis==='rotation_weekdays'?'days by rotation schedule':'days';
+  const unit=p.basis==='eligible_duty_days'?'eligible duty days'
+    :p.basis==='countable_session_days'?'matching session days'
+    :p.basis==='rotation_weekdays'?'days by rotation schedule'
+    :'days';
   const plan=p.planned_days==null||p.window_days==null?'':`, ${num(p.planned_days)} of ${num(p.window_days)} planned days`;
-  return ` (prorated: ${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan})`;
+  const days=prorationDays(p);
+  const body=`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}`;
+  if(!p.full_working_days)return ` (${body}, configured amount retained)`;
+  if((p.weekdays?.length||p.basis==='eligible_duty_days')&&p.configured_amount!=null&&p.amount!=null&&p.amount===p.configured_amount)return ` (${body})`;
+  return ` (prorated: ${body})`;
 };
 const needs=(c:FindingCause)=>c.proration?num(c.proration.amount)+prorated(c.proration):num(c.required);
 const CAUSES:Record<string,{head:(what:string)=>string;why:(c:FindingCause,what:string,dates:string)=>string}>={
