@@ -647,13 +647,14 @@ def test_pr_unit_stale_base_selects_from_its_verified_tree_and_logs_each_full_ca
 
     selected, out = select(changed)
     assert owner in selected and unrelated not in selected
-    assert f"reading test ownership from PR base {base}; trusted {trusted} differs first at A tests/test_new_on_main.py" in out
+    assert f"reading test ownership from PR base {base}; main differs first at A tests/test_new_on_main.py" in out
     assert "FULL" not in out
 
     ancestor = False
     selected, out = select(changed)
     assert unrelated in selected
-    assert f"FULL (the PR base is not an ancestor of the trusted commit: base {base}, trusted {trusted})" in out
+    assert f"FULL ({trusted_ci.UNRELATED_BASE}: {base})" in out
+    assert trusted not in out
     ancestor = True
 
     selected, out = select(changed | {"package-lock.json", "apps/web/src/generated.ts", "tests/conftest.py"},

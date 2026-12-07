@@ -32,7 +32,7 @@ PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
 PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE,
             "tests/test_legacy_prefix_guard.py"}
 PR_UNIT_ONLY = {"reason": "pr-unit-only"}
-NOT_TRUSTED_ANCESTOR = "the PR base is not an ancestor of the trusted commit"
+UNRELATED_BASE = "the PR base is not an ancestor of the main commit running the selector"
 PR_UNIT_TARGET_SECONDS = 60
 PR_UNIT_HEAVY_SECONDS = 280
 PR_UNIT_NODE_BUCKETS = 2
@@ -144,7 +144,7 @@ def ownership_drift(git, base, trusted_sha):
     except subprocess.CalledProcessError as error:
         if error.returncode != 1:
             raise
-        return NOT_TRUSTED_ANCESTOR
+        return UNRELATED_BASE
     delta = policy.paths(git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z",
                              base, trusted_sha, "--"))
     for status, path in zip(delta[::2], delta[1::2], strict=True):
@@ -335,12 +335,13 @@ def pr_unit_files(changed, files, *, base, candidate, trusted_sha, labels=()):
     owners, ownership_base = None, None
     if not causes:
         drift = ownership_drift(policy.git, base, trusted_sha)
-        if drift == NOT_TRUSTED_ANCESTOR:
-            causes.append(f"{drift}: base {base}, trusted {trusted_sha}")
+        # Log only the base and the differing path; the selector commit is in the job's outputs.
+        if drift == UNRELATED_BASE:
+            causes.append(f"{UNRELATED_BASE}: {base}")
         elif drift is not None:
             # The base is trusted history, so its tests are read as data by the trusted selector.
             print(f"PR unit selection: reading test ownership from PR base {base}; "
-                  f"trusted {trusted_sha} differs first at {drift}")
+                  f"main differs first at {drift}")
             ownership_base = base
     if not causes and (control := pr_test_controls(scope, base, candidate)):
         causes.append(f"test configuration or control: {control}")
