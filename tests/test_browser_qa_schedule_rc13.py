@@ -25,12 +25,12 @@ def test_an_incomplete_proposal_shows_the_footer_score_and_its_blocking_issues(
         'definition': {'requirements': [{'minimum': 4, 'maximum': 4}]}})['record']['id']
     workspace = h.workspace('Incomplete proposal')
     for day in range(4, 4 + occupied):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00',
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00',
                             people=[h.seed['people'][0]])['workspace']
     # Empty preserves the legacy ledger; two prefilled places also exercise a capped baseline and uncapped gain.
     workspace = h.shift(workspace, typ=typ, people=h.seed['people'][1:1 + prefilled],
-                        start='2026-10-08T08:00:00+03:00', end='2026-10-08T10:00:00+03:00')['workspace']
+                        start='2026-10-08T08:00:00+02:00', end='2026-10-08T10:00:00+02:00')['workspace']
     job = run_job(h, workspace, diagnostic_proposal=True)
     summary = job['result']['summary']
     saved, before = summary['score_saved'], summary['score_before']
@@ -109,8 +109,8 @@ def test_read_only_viewers_are_not_told_to_add_a_session(browser, live_server, h
 
 def test_a_link_to_a_published_only_week_shows_the_published_rota_not_a_draft_elsewhere(browser, live_server, h):
     h.publish(h.shift(h.workspace('Published week'))['workspace'])  # 4–10 Oct, one session
-    h.shift(h.workspace('Later draft', '2026-10-18', '2026-10-25'), start='2026-10-18T08:00:00+03:00',
-            end='2026-10-18T12:00:00+03:00')  # the newest draft, another week
+    h.shift(h.workspace('Later draft', '2026-10-18', '2026-10-25'), start='2026-10-18T08:00:00+02:00',
+            end='2026-10-18T12:00:00+02:00')  # the newest draft, another week
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'schedule/week/2026-10-04')

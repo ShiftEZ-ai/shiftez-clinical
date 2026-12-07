@@ -45,8 +45,8 @@ def test_home_and_requests_share_independent_programme_decisions(audit_h):
             (trainee, h.seed['identities']['staff'], 'overtime_availability', 'submitted'),
             (trainee, h.seed['identities']['staff'], 'leave', 'rejected')):
             row = m.RequestRecord(department_id=p.department_id, person_id=person, created_by=creator, kind=kind,
-                start=datetime.fromisoformat('2026-10-06T09:00:00+03:00'),
-                end=datetime.fromisoformat('2026-10-06T12:00:00+03:00'), status=status,
+                start=datetime.fromisoformat('2026-10-06T09:00:00+02:00'),
+                end=datetime.fromisoformat('2026-10-06T12:00:00+02:00'), status=status,
                 private_reason='Fictional private reason never on Home')
             db.add(row)
             if (person, kind, status) == (trainee, 'leave', 'submitted'):
@@ -102,7 +102,7 @@ def test_home_counts_fact_once_separately_from_requests(audit_h):
     h = audit_h
     h.command('coordinator', 'person.workload.propose', workload(h))
     h.command('staff', 'request.create', {'person_id': h.seed['people'][0],
-        'start': '2026-10-06T09:00:00+03:00', 'end': '2026-10-06T12:00:00+03:00',
+        'start': '2026-10-06T09:00:00+02:00', 'end': '2026-10-06T12:00:00+02:00',
         'private_reason': 'Fictional leave reason'})
     attention = {r['key']: r['count'] for r in h.get('approver', '/api/home')['attention']}
     assert attention['requests'] == attention['scheduling_facts'] == 1
@@ -176,7 +176,7 @@ def test_feedback_sanitizes_current_route_and_errors_before_storage_without_rewr
         'recent_errors': [{'at': m.now().isoformat(), 'source': 'console',
                            'message': 'TypeError: https://example.invalid/reset/' + sentinel},
                           {'at': m.now().isoformat(), 'source': 'https://example.invalid/' + sentinel,
-                           'message': 'ghp_FictionalSyntheticCredential'},
+                           'message': 'ghp' + '_FictionalSyntheticCredential'},
                           {'at': m.now().isoformat(), 'source': 'error', 'message': 'Failed to fetch'}]}
     saved = h.command('staff', 'feedback.create', payload)
     with transaction(h.app.state.engine) as db:

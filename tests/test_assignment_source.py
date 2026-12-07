@@ -127,9 +127,9 @@ def test_generation_retains_existing_sources_and_manual_retime_clears_run(reques
     w = edit(h, w, row, location_id=h.seed['locations'][1])
     row = h.detail(w)['shifts'][0]
     assert next(provenance(p) for p in row['participants'] if p['person_id'] == generated['person_id']) == provenance(generated)
-    w = edit(h, w, row, start='2026-10-04T09:00:00+03:00', end='2026-10-04T13:00:00+03:00',
+    w = edit(h, w, row, start='2026-10-04T09:00:00+02:00', end='2026-10-04T13:00:00+02:00',
         participants=[{**{key: p[key] for key in s.ParticipantInput.model_fields},
-                      'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T13:00:00+03:00'}
+                      'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T13:00:00+02:00'}
                       for p in row['participants']])
     assert all(p['source'] == 'manual' and p['source_run_id'] is None for p in h.detail(w)['shifts'][0]['participants'])
     w = undo(h, w)
@@ -138,7 +138,7 @@ def test_generation_retains_existing_sources_and_manual_retime_clears_run(reques
 
 def test_draft_swap_undo_and_amendment_source_inheritance(h):
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 people=[h.seed['people'][1]])['workspace']
     before = h.detail(w)['shifts']
     result = h.command('coordinator', 'draft.swap', {'workspace_id': w['id'],
@@ -164,7 +164,7 @@ def test_bulk_keep_and_one_undo_preserve_each_assignments_source(request, fixtur
         'person_id': h.seed['people'][0], 'start': row['start'], 'end': row['end']}}])
     w = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
         'reason': 'Keep generated and manually assigned work together'}, revision=w['revision'])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     before = h.detail(w)['shifts']
     assert {p['source'] for shift in before for p in shift['participants']} == {'manual', 'auto_schedule'}
     items = []
@@ -186,7 +186,7 @@ def test_bulk_keep_and_one_undo_preserve_each_assignments_source(request, fixtur
 
 
 def test_recurring_materialisation_reconciliation_and_undo(h):
-    series = template(h, days=(6, 0), definition={'anchor': '2026-10-04',
+    series = template(h, days=(6, 0), definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
         'days': [{'weekday': day, 'start_time': '08:00', 'end_time': '12:00'} for day in (6, 0)],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': [h.seed['people'][0]]})
     w = materialise(h, series)

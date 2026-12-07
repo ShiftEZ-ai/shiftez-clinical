@@ -238,7 +238,8 @@ def test_apply_reply_keeps_the_compact_check_for_either_plan_scope(h, monkeypatc
 def test_department_defaults_and_run_override_are_snapshotted(h):
     me = h.get('admin', '/api/me')
     dept, org = me['department'], me['organisation']
-    defaults = GenerationOptions(mode='fill_gaps', search_seconds=600, fill_tier_time_share=0.25).model_dump(mode='json')
+    defaults = GenerationOptions(mode='fill_gaps', search_seconds=600, fill_tier_time_share=0.25,
+                                 first_round_fill_time_share=0.25).model_dump(mode='json')
     h.command('admin', 'department.settings', {
         'department_name': dept['name'], 'department_revision': dept['revision'],
         'organisation_name': org['name'], 'timezone': org['timezone'],
@@ -263,12 +264,12 @@ def test_department_defaults_and_run_override_are_snapshotted(h):
     assert detail['effective_options'] == defaults
     assert detail['compiler_version'] == result['algorithm_version']
     assert 'input_snapshot' not in detail
-    override = {'search_seconds': 300}
+    override = {'search_seconds': 300, 'first_round_fill_time_share': 0.5}
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation',
         'generation_options': override}, revision=w['revision'])['job']
     with transaction(h.app.state.engine) as db:
         snapshot = db.get(m.Job, job['id']).input_snapshot
-        assert snapshot['generation_options'] == {**defaults, 'search_minutes': 5}
+        assert snapshot['generation_options'] == {**defaults, 'search_minutes': 5, 'first_round_fill_time_share': 0.5}
         assert snapshot['generation_defaults'] == defaults
         assert snapshot['generation_options_overridden']
         assert db.get(m.Department, dept['id']).generation_defaults == defaults
@@ -339,7 +340,7 @@ def test_fill_gaps_does_not_rebalance_existing_people(h):
     h.policy({'kind': 'min_rest', 'hours': 24})
     h.policy({'kind': 'restriction', 'weekdays': [0]}, {'person_id': second})
     w = h.shift(h.workspace(), people=[first])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
     data['generation_options'] = {'mode': 'fill_gaps'}
@@ -430,8 +431,8 @@ def test_scheduler_upgrade_rejects_old_proposals_before_mutation(h):
     assert saved_check['score']['score'] == pair['score']['score']
     assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']['summary'] == original_result['summary']
     # A later edit cannot rewrite the run's comparison or make its old suggestions applicable again.
-    changed = h.shift(applied['workspace'], start='2026-10-05T08:00:00+03:00',
-                      end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    changed = h.shift(applied['workspace'], start='2026-10-05T08:00:00+02:00',
+                      end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     assert changed['validation']['score']['score'] != pair['score_before']['score']
     reread = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']['summary']
     assert {key: reread[key] for key in pair} == pair
@@ -606,8 +607,8 @@ def test_run_wish_catchup_keeps_the_saved_draft_score_before_and_after_apply(h):
     h.policy({'kind': 'allocation_preference', 'priority': 1}, {'person_id': person}, severity='advisory')
     wish(h, '2026-10-12', points=2)
     w = h.workspace('Catch-up score consistency', start='2026-10-11', end='2026-10-18')
-    w = h.shift(w, start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00', people=[person])['workspace']
-    w = h.shift(w, start='2026-10-13T08:00:00+03:00', end='2026-10-13T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', people=[person])['workspace']
+    w = h.shift(w, start='2026-10-13T08:00:00+02:00', end='2026-10-13T12:00:00+02:00', people=[])['workspace']
     before = h.detail(w)['workspace']['validation']['score']['score']
     client = h.client('coordinator')
     with transaction(h.app.state.engine, write=True) as db:

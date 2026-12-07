@@ -2,9 +2,9 @@ import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningCont
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed} from './dom.js';
 import {get,keptRead,ApiError,type KeptReadOptions} from './api.js';
-import {summaryCheckWords} from './rule_check_api.js';
-import {addDays} from './planner_logic.js';
-import {skeleton,swap} from './loading.js';
+import {CHECK_AGAIN,summaryCheckWords} from './rule_check_api.js';
+import {addDays,isClosed} from './planner_logic.js';
+import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,fetchViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
 import {treeMatches,lineMatches} from './conditions.js';
 import type {Row} from './types.js';
@@ -40,7 +40,10 @@ export type FixCause=Omit<FixListCause,'action'|'rule_lines'|'who'|'evidence'|'a
   rule_lines:FixRuleLine[];who:Conditions[];evidence:FixEvidence[];acknowledgement?:FixAcknowledgement|null};
 /** `checking`: a recheck is running (keep the last counts, with a spinner); `since`: causes cleared / new today. */
 export type FixSummary=Omit<FixListSummary,'since'>&{since?:{at?:string;cleared:number;new:number}|null;
-  /** The check's words where its job is known (the Planner: checkingWords); else the summary's (summaryCheckWords). */checking_words?:string};
+  /** The check's words where its job is known (the Planner: checkingWords); else the summary's (summaryCheckWords). */checking_words?:string;
+  /** When the check began (epoch ms; the Planner's one clock, from the server's stale_since): "· m:ss" after its words. */checking_since?:number;
+  /** Must fix the server marked New on the held list (#1437's late must fix first): "n must fix · 1 new". */added?:number;
+  check_stop?:{lead:string;cause:string;tryAgain?:()=>void}};
 export type FixList=Omit<FixListWire,'summary'|'causes'|'review_items'>&{summary:FixSummary;causes:FixCause[];review_items?:ReviewItem[]};
 export type ReviewItem=Omit<RotaReviewItem,'source'>&{source:Row};
 export type ReviewDecision=RotaItemDecision;
@@ -144,8 +147,31 @@ export interface FixHooks{
   fill?:(c:FixCause)=>HTMLElement|null;
   /** A cause one Assign can fix and not in focus: its button puts it in focus. Null: the cause's own action. */
   assign?:(c:FixCause)=>(()=>void)|null;
+  /** A mandatory session breach fixable by replacing an assigned colleague on the session. Null: keep the cause's own action. */
+  replace?:(c:FixCause)=>(()=>void)|null;
   /** Set by the list that draws the rows: draw them again (a chip moved the focus). */
   redraw?:()=>void;
+}
+/** A mandatory session breach whose default action only opens the rule (e.g. a safety rule such as minimum rest):
+ *  returns an unlocked, open session and the affected person's assignment so the coordinator can replace them directly. */
+export function replaceableSession(c:FixCause,shifts:readonly Row[],preferredShift?:string):{shift:Row;assignment:Row}|null{
+  if(c.level!=='must'||c.action?.kind!=='open_line')return null;
+  const pids=new Set([...(c.person_ids||[]),...(c.action?.scope?.person_ids||[]),...(c.evidence||[]).map(e=>e.person_id||'')].filter(Boolean));
+  if(!pids.size)return null;
+  const sids=new Set([...(c.shift_ids||[]),...(c.action?.scope?.shift_ids||[]),...(c.evidence||[]).flatMap(e=>[e.shift_id||'',...(e.shift_ids||[])])].filter(Boolean));
+  if(!sids.size)return null;
+  const matching=shifts.filter(s=>sids.has(String(s.id))&&!s.locked&&!isClosed(s)).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
+  if(!matching.length)return null;
+  const ordered=[
+    ...(preferredShift?matching.filter(s=>String(s.id)===preferredShift):[]),
+    ...matching.filter(s=>String(s.id)!==preferredShift&&!!c.session_findings?.[String(s.id)]),
+    ...matching.filter(s=>String(s.id)!==preferredShift&&!c.session_findings?.[String(s.id)]),
+  ];
+  for(const shift of ordered){
+    const assignment=((shift.participants||[]) as Row[]).find(p=>pids.has(String(p.person_id))&&p.id);
+    if(assignment)return {shift,assignment};
+  }
+  return null;
 }
 /** A fix kind's word comes from the contract (FIX_ACTION_LABELS, FIXLIST-BACKEND §3), only when the server offers that fix. */
 export const fixLabel=(c:FixCause,kind:string,fallback:string)=>{const f=c.fixes?.find(x=>x.kind===kind);return f?FIX_ACTION_LABELS[f.kind]||fallback:fallback;};
@@ -203,10 +229,12 @@ export function fixRow(c:FixCause,h:FixHooks,o:{primary?:boolean;extra?:Child;de
   // Every safety cause says so (it changes what may be done: no waiver), at both levels and on every surface.
   const text=needText([c.sentence,c.new?badge('New','info','fix-tag'):'',c.safety?safetyTag():''],meta,{id,cls:'fix-meta',tip:meta});  // SW-22: one line; cut, the shared hover card says it all, and focus in the row unclamps it
   const focus=h.act?h.fill?.(c)||null:null,assign=h.act&&!focus?h.assign?.(c)||null:null;
-  const own=h.act&&c.action?button(actionLabel(c),()=>h.act!(c),(o.primary&&!focus&&!assign?'primary':'secondary')+' small',{'aria-describedby':id}):null;
-  // Assign is the row's fix when one assignment can fix it; the cause's own action then joins its other fixes (▾).
-  const act=focus?null:assign?button(fixLabel(c,'assign','Assign someone'),assign,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id}):own;
-  const aside=(focus||assign)&&!ASSIGN_KINDS.has(c.action?.kind)?own:null;  // the server's action is often Assign itself
+  const replace=h.act&&!focus&&!assign?h.replace?.(c)||null:null;
+  const own=h.act&&c.action?button(actionLabel(c),()=>h.act!(c),(o.primary&&!focus&&!assign&&!replace?'primary':'secondary')+' small',{'aria-describedby':id}):null;
+  // Assign (open place) or Find a replacement (mandatory session breach) is the row's direct fix; the cause's own action then joins its other fixes (▾).
+  const act=focus?null:assign?button(fixLabel(c,'assign','Assign someone'),assign,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id,'data-busy':'Applying…'})
+    :replace?button('Find a replacement',replace,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id}):own;
+  const aside=(focus||assign||replace)&&!ASSIGN_KINDS.has(c.action?.kind)?own:null;  // the server's action is often Assign itself
   const detail=o.detail===false?null:deferredEvidence.has(c)?el('div',{class:'fix-detail'}):evidence(c,h,aside);
   // A worded toggle (no arrow glyph): "Show evidence" / "Hide evidence", its state in aria-expanded, its cause by aria-describedby.
   const more=detail?el('button',{type:'button',class:'link-button small fix-more','aria-expanded':'false','aria-controls':id+'-d','aria-describedby':id},'Show evidence'):null;
@@ -272,16 +300,22 @@ const withIconPrimary=(label:string,run:()=>unknown)=>{const b=button(label,run,
 /** The gate line (R1): what stops submitting, in must-fix causes (`scoped`: how many of them are in this view), beside
  *  the places filled, the day's cleared / new, and when it was checked; "Checking…" keeps the last counts meanwhile. */
 export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:string},step:FixStep='submit'):HTMLElement{
+  if(s.check_stop){const {lead,cause,tryAgain}=s.check_stop;
+    return el('div',{class:'fix-gate warn check-stopped'},icon('clock'),
+      el('span',{class:'grow'},el('strong',{},lead),cause?' '+cause:''),
+      tryAgain?button(CHECK_AGAIN,tryAgain,'secondary small'):'');}
   const blocked=s.must>0||!!s.submission_issue,places=s.places_total&&!scoped?`${s.places_filled} of ${s.places_total} places filled`:'';
   // SW3-A-22: said in words ("Today: 2 cleared · 1 new"), not a bare "−2 +1".
   const since=s.since&&(s.since.cleared||s.since.new)?el('span',{class:'fix-since'},'Today: ',
     s.since.cleared?el('span',{class:'up'},`${s.since.cleared} cleared`):'',s.since.cleared&&s.since.new?' · ':'',s.since.new?el('span',{class:'down'},`${s.since.new} new`):''):'';
-  return el('div',{class:'fix-gate '+(blocked?'err':'ok'),role:'status'},icon(blocked?'alert':'check'),
+  return el('div',{class:'fix-gate '+(blocked?'err':'ok'),...(s.checking_since?{}:{role:'status'})},icon(blocked?'alert':'check'),
     el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:[el('strong',{},'Nothing must be fixed'),step?` · ready to ${step}`:'']),
       scoped?[' · ',el('strong',{},String(scoped.count)),` in ${scoped.view}`]:'',places?` · ${places}`:'',
       // Who was checked is the server's explanation, not the verdict: contextual help beside it (FIXLIST-UX).
       s.population_note?el('button',{type:'button',class:'icon-button bare page-info fix-population','aria-label':'Who was checked','data-help':'','data-tip':s.population_note},icon('help')):''),
-    since,s.checking?el('span',{class:'muted fix-checking'},el('span',{class:'spinner','aria-hidden':'true'}),s.checking_words||summaryCheckWords(s)||'Checking…'):s.checked_at?el('span',{class:'muted'},checkedAgo(s.checked_at)):'');
+    since,s.checking?el('span',{class:'muted fix-checking'},el('span',{class:'spinner','aria-hidden':'true'}),s.checking_words||summaryCheckWords(s)||'Checking…',
+      // The time ticks in place (app.ts tickCheck) and is never said: nothing is announced while the check runs.
+      ...(s.checking_since?[' · ',el('span',{class:'elapsed-time','data-check-clock':String(s.checking_since),'aria-hidden':'true'},clock(Date.now()-s.checking_since))]:[])):s.checked_at?el('span',{class:'muted'},checkedAgo(s.checked_at)):'');
 }
 export const byLevel=(l:FixList,level:FixLevel)=>l.causes.filter(c=>c.level===level);
 /** Whether a list's causes are the ones `s` counts: a check view never lists causes of another check (issue 2429). */
@@ -326,7 +360,7 @@ export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>Fi
     },{label:'Rota health',placement:'below',key});});
     queueMicrotask(()=>adoptPopover(key,b));
     return b;};
-  if(s.must)wrap.append(pill('err','alert',String(s.must),' must fix',mustWords(s.must)+(o.lists?'':' · open the fix list')));
+  if(s.must)wrap.append(pill('err','alert',String(s.must),' must fix'+(s.added?` · ${s.added} new`:''),mustWords(s.must)+(s.added?` · ${s.added} new`:'')+(o.lists?'':' · open the fix list')));
   else{const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
   // Could improve: the issue marker's gold circle (D78), on a draft and the published rota alike.
   if(s.could)wrap.append(pill('warn could','notice',String(s.could),' could improve',couldWords(s.could)));
@@ -382,6 +416,7 @@ export interface FixPageHooks extends FixHooks{
   /** The rota's whole Fix list as the page holds it (an edit's fix_list_delta applied, no read per edit); a scheduling
    *  group's view still reads its own. Unset: read it. */
   read?:()=>Promise<FixList>;
+  checkSummary?:(summary:FixSummary)=>FixSummary;
 }
 /** Whether a cause meets a view's Filter. Its plain rows (`filters`): the rule lines' population (who) names one of a
  *  property's values, or someone in the cause has one. The rest of its tree (`conditions`) is read with the shared
@@ -423,7 +458,8 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
         body.replaceChildren(readFailed('the Fix list',error,draw));});}return;}
     const shown=list.causes.filter(c=>inView(c)).sort((a,b)=>rankOf(a,view.sort)-rankOf(b,view.sort));h.all=shown;key.clear();
     const must=shown.filter(c=>c.level==='must'),could=shown.filter(c=>c.level==='could'),filtered=narrows(view);
-    const parts:HTMLElement[]=[fixGate(list.summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step)];
+    const summary=h.checkSummary?.(list.summary)??list.summary;
+    const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step)];
     if(list.summary.submission_issue&&h.addSession)parts.push(button('Add session',h.addSession,'primary small'));
     if(view.group==='rule'){
       const by=new Map<string,FixCause[]>();for(const c of shown){const k=h.ruleName?.(c.rule_lines[0]?.rule_id||'')||'Other';by.set(k,[...(by.get(k)||[]),c]);}
@@ -436,6 +472,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
       const row=(name:string,n:number,open?:()=>void)=>el('li',{class:'fix-outside'},el('strong',{},name),el('span',{class:'grow'}),badge(String(n),n?'err':'neutral','fix-count'),el('span',{class:'muted'},'must fix'),open?button('Open view',open,'link-button'):'');
       const rows=[...others.map(v=>row(v.name,rest.filter(c=>inView(c,stateOf(v.definition))).length,()=>{take(v);})),...(elsewhere.length?[row('Everyone else',elsewhere.length)]:[])];
       if(rows.length)parts.push(el('section',{class:'panel fix-panel','aria-label':'Outside this view'},el('div',{class:'fix-level'},el('h2',{},'Outside this view'),badge(String(rest.length),'neutral')),el('ul',{class:'fix-list'},...rows)));}
+    if(summary.checking)body.setAttribute('aria-busy','true');else body.removeAttribute('aria-busy');
     body.replaceChildren(...parts);search();bar.sync();};
   // Search reads what each row says (its sentence, line and evidence, names included): nothing is counted again.
   let searching:Promise<void>|null=null;

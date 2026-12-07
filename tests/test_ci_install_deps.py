@@ -17,6 +17,29 @@ INSTALL = "timeout --kill-after=30 600 python -m playwright install-deps chromiu
 STOP = "sudo pkill -KILL -x apt-get || true; sudo pkill -KILL -x dpkg || true"
 REPAIR = "sudo dpkg --configure -a || true"
 
+# These harnesses parse fixture JSON even when ci-core has no jq binary.
+JQ_STUB = '''
+jq() {
+    python -I -c '
+import json
+from pathlib import Path
+import sys
+
+flags, query, *files = sys.argv[1:]
+assert flags == "-er"
+group, key = {
+    (".scanner.url | strings", 1): ("scanner", "url"),
+    (".scanner.sha256 | strings", 1): ("scanner", "sha256"),
+    (".config.digest", 0): ("config", "digest"),
+}[query, len(files)]
+data = json.loads(Path(files[0]).read_bytes()) if files else json.load(sys.stdin)
+value = data[group][key]
+assert isinstance(value, str)
+print(value)
+' "$@"
+}
+'''
+
 
 def test_toolchain_build_is_lock_triggered_and_read_only_on_pull_requests():
     workflow = yaml.load((ROOT / ".github/workflows/ci-toolchain.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
@@ -145,7 +168,7 @@ exit {scan_status}
     output = tmp_path / "output"
     scan_args = tmp_path / "scan-args"
     script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
-    stubs = '''
+    stubs = JQ_STUB + '''
 manifest=$1 context=$2 fixture=$3 GITHUB_OUTPUT=$4 lock_digest=test-lock
 export SCAN_ARGS=$5
 tag_moved=$6
@@ -191,7 +214,7 @@ def test_toolchain_publishes_only_the_scanned_image(tmp_path, config_matches):
         "GITHUB_SHA": "3" * 40, "GITHUB_REPOSITORY": "example/repo", "LOCK_DIGEST": "4" * 64,
         "IMAGE_ID": image_id, "PUSHED_DIGEST": digest, "CONFIG_DIGEST": image_id if config_matches else digest,
     }
-    stubs = '''
+    stubs = JQ_STUB + '''
 docker() {
     case "$1" in
         tag) test "$2" = "$IMAGE_ID" && test "$3" = "$image:$tag" ;;
@@ -494,6 +517,52 @@ def test_the_shard_evidence_upload_is_retried_once():
     paths = set(first["with"]["path"].splitlines())
     assert {"candidate/.run/reports/", "candidate/.run/traces/", "candidate/.run/api-logs/"} <= paths
     assert "${{ inputs.suite == 'browser' && 'candidate/.run/captures/*.png' || '' }}" in paths
+
+
+def shard_job():
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    return workflow["jobs"]["tests"]
+
+
+def run_with_timeout_status(script, status, tmp_path, monkeypatch):
+    timeout = tmp_path / "timeout"
+    timeout.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@"\nexit {status}\n', encoding="utf-8")
+    timeout.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    return subprocess.run(["bash", "-eo", "pipefail", "-c", script],
+                          capture_output=True, text=True, timeout=5)
+
+
+def test_shard_postgres_startup_refuses_a_timeout(tmp_path, monkeypatch):
+    start = next(step for step in shard_job()["steps"] if step.get("id") == "postgres")
+    assert "timeout --kill-after=2s 90s bash -eu <<'POSTGRES'" in start["run"]
+    assert "--publish 127.0.0.1::5432/tcp" in start["run"]
+    assert "pg_isready -q -h 127.0.0.1" in start["run"]
+    assert "TEST_POSTGRES_URL=" in start["run"] and "CI_POSTGRES_CONTAINER=" in start["run"]
+
+    result = run_with_timeout_status(start["run"], 124, tmp_path, monkeypatch)
+    assert result.returncode == 1, result.stderr
+    assert "::error::Disposable shard PostgreSQL failed to become ready" in result.stdout
+
+
+@pytest.mark.parametrize("cleanup_status", [0, 124])
+def test_shard_postgres_cleanup_is_bounded_and_preserves_the_result(tmp_path, monkeypatch, cleanup_status):
+    job = shard_job()
+    assert "services" not in job
+    steps = job["steps"]
+    cleanup = steps[-1]
+    assert cleanup["name"] == "Remove the disposable shard database"
+    assert cleanup["if"] == "always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'"
+    assert steps[-2]["name"] == "Retry the evidence upload once"
+
+    monkeypatch.setenv("CI_POSTGRES_NAME", job["env"]["CI_POSTGRES_NAME"])
+    result = run_with_timeout_status(cleanup["run"], cleanup_status, tmp_path, monkeypatch)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[:6] == [
+        "--kill-after=2s", "15s", "docker", "rm", "--force", "--volumes",
+    ]
+    assert result.stdout.splitlines()[6] == job["env"]["CI_POSTGRES_NAME"]
+    assert ("::warning::" in result.stdout) == (cleanup_status != 0)
 
 
 def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():

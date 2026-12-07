@@ -1,7 +1,7 @@
 /** The Schedule page's own parts: views over one continuous timeline (period by anchor day), the published layer merged
  *  with the editable draft, Year/Month day dots, the Day timeline and the overlap choice. Week, People, Coverage and List
  *  reuse the planner renderers unchanged. */
-import {grants,type Capability,announce,el,icon,legend,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
+import {grants,type Capability,announce,el,icon,legend,legendMark,markTag,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
@@ -13,7 +13,6 @@ import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type Prop
 import {personPill} from './person_pill.js';
 import {issueGlyph} from './issue_marker.js';
 import {byValue} from './schedule_dimensions.js';
-import {MARKS} from './dom.js';
 import {UNLINKED_STAFF} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {mustWords,couldWords} from './fix_list.js';
@@ -22,7 +21,7 @@ import {teamView,teamProblem,rankOn,BOX_CODES} from './team_view.js';
 import type {Context} from './forms.js';
 import type {PlannerSession,Row,WorkspaceData,Evaluation} from './types.js';
 import {dateInput,lastIncludedDate} from './date_picker.js';
-import {sidePanel} from './side_panel.js';
+import {sidePanel,panelResizeButton} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
 
 export type SchedView='year'|'month'|'week'|'day'|'timeline'|'people'|'coverage'|'list';
@@ -279,7 +278,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     const draftId=draftOn(list);
     const openWeek=el('button',{type:'button',class:'link-button'},'Open in Week',icon('chevronRight'));openWeek.addEventListener('click',()=>o.open(selected,'week',draftId));
     const openDay=el('button',{type:'button',class:'link-button'},'Open day',icon('chevronRight'));openDay.addEventListener('click',()=>o.open(selected,'day',draftId));
-    inner.replaceChildren(el('div',{class:'rc-panel-head'},el('h2',{},long),dateMarks(marks(selected)),list.length?null:el('small',{class:'muted'},'Not planned')),
+    inner.replaceChildren(el('div',{class:'rc-panel-head'},el('div',{class:'rc-panel-head-row'},el('h2',{},long),panelResizeButton()),dateMarks(marks(selected)),list.length?null:el('small',{class:'muted'},'Not planned')),
       list.length?el('div',{class:'rc-panel-body'},el('ul',{class:'rc-issues'},...list.map(e=>{const s=sources.get(e.source)!;
         const tone=e.errors?'err':e.open?'warn':'',state=s.kind==='draft'?'draft':'';
         return el('li',{class:'rc-issue'},stateDot(el('span',{class:`sd-dot ${tone} ${state}`.trim(),'aria-hidden':'true'}),state,tone),el('span',{class:'issue-text'},
@@ -338,7 +337,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       const a=Math.max(0,minute(s.start)-from),b=Math.min(span,minute(s.end)-from);if(b<=0||a>=span)continue;
       const ends=lanes[overlay&&s.context?'published':'draft']??=[];let lane=ends.findIndex(e=>e<=a);if(lane<0)lane=ends.length;ends[lane]=b;laneCount=Math.max(laneCount,ends.length);
       // Each supervisor once, their trainees in brackets (planner_teams.ts); the shared TL mark.
-      const tl=(p:Row)=>on('lead')&&p.team_lead?' '+MARKS.lead[0]:'',nameOf=(id:string)=>hooks.name(people.get(id))||'named supervisor';
+      const leadMark=legendMark('lead'),tl=(p:Row)=>on('lead')&&leadMark.on&&p.team_lead?' '+leadMark.short:'',nameOf=(id:string)=>hooks.name(people.get(id))||'named supervisor';
       const drawn=drawnPeople(s),hidden=drawn.hidden.length;  // a person display's others: counted (Search › Show)
       // Teams as one-line team boxes (team_view.ts) where the bar is tall enough; the half bars of an overlay say them in words.
       const sessionErrs=errorsByShift.get(s.id)!;
@@ -369,7 +368,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       // The bar is its layer (fill or dashed), its colour (Colour by, colourRule), and the TL, pairs and closed it says.
       const hue=colours.seen(s,bar);bar.classList.add('duty-'+hue);
       key.mark(bar,'l:'+layer,el('span',{class:`sd-bar key ${layer==='draft'?'draft':''} duty-${hue}`,'aria-hidden':'true'}),layer==='draft'?'Draft':'Published',0);
-      if(on('lead')&&s.participants.some((p:Row)=>p.team_lead))key.mark(bar,'tag:lead',el('abbr',{class:'wk-tag lead'},MARKS.lead[0]),MARKS.lead[1],2);
+      if(on('lead')&&leadMark.on&&s.participants.some((p:Row)=>p.team_lead)){const sw=markTag('lead');if(sw)key.mark(bar,'tag:lead',sw,leadMark.label,2);}
       if(showPairs('bar')&&overlay&&s.participants.some((p:Row)=>p.supervisor_person_id))key.mark(bar,'pair',el('span',{class:'pchip-with','aria-hidden':'true'},'(supervising …)'),'A supervisor and their named trainees',2);
       if(s.cancelled)key.mark(bar,'closed',el('span',{class:'sd-bar key cancelled lg-mark duty-'+hue,'aria-hidden':'true'},'08:00'),'Session closed',3);
       bar.style.setProperty('--lane',String(lane));bar.style.setProperty('left',`calc(${(a/span*100).toFixed(2)}% + 3px)`);bar.style.setProperty('width',`calc(${((b-a)/span*100).toFixed(2)}% - 6px)`);

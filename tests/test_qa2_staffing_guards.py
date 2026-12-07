@@ -27,7 +27,7 @@ def test_person_score_checks_secondary_session_limit_even_when_personal_pick_is_
         'definition': {'requirements': [{'minimum': 2}], 'allow_shared_services': True,
                        'shared_duty_reason': 'Synthetic shared clinic duty'}})['record']
     w = h.workspace()
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     w = h.command('coordinator', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': typ['id'],
         'location_id': h.seed['locations'][0], 'service_ids': clinics, 'start': start, 'end': end,
         'participants': [{'person_id': kept, 'start': start, 'end': end, 'fixed': True}]}, revision=w['revision'])['workspace']
@@ -68,11 +68,11 @@ def quota_world(h, unsafe, buckets):
         services = [0, 0, 1]
     w = h.workspace()
     for day, service in enumerate(services, 4):
-        w = h.shift(w, service=service, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=[pid])['workspace']
+        w = h.shift(w, service=service, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[pid])['workspace']
     day = 4 + len(services)
-    created = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+03:00',
-                      end=f'2026-10-{day:02}T12:00:00+03:00', people=[])
+    created = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+02:00',
+                      end=f'2026-10-{day:02}T12:00:00+02:00', people=[])
     source = h.snapshot(created['workspace'])
     shift = next(s for s in source['shifts'] if s['id'] == created['shift_id'])
     return created['workspace'], source, shift, pid, policy
@@ -123,7 +123,7 @@ def test_day_and_rule_map_project_old_duplicate_checks_without_rewriting_them(pg
     w = h.workspace()
     created = h.command('coordinator', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': typ['id'],
         'location_id': h.seed['locations'][0], 'service_ids': clinics,
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'participants': []}, revision=w['revision'])
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'participants': []}, revision=w['revision'])
     w, checked = created['workspace'], created['validation']
     old = copy.deepcopy(h.detail(w)['workspace']['validation'])
     old['findings'] = list(finding_observations(old))

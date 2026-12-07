@@ -19,8 +19,8 @@ def test_coverage_accepts_sparse_snapshots_without_broadening_staff_access(datab
     h = request.getfixturevalue(database)
     own, other, outside = h.seed['people']
     workspace = h.shift(h.workspace(), people=[own])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[other])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[other])['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         stored = db.get(m.Workspace, workspace['id'])
         snapshot = publication_snapshot(db, stored, evaluation=stored.validation)
@@ -43,7 +43,7 @@ def test_coverage_accepts_sparse_snapshots_without_broadening_staff_access(datab
         publication_id = publication.id
     frozen = copy.deepcopy(snapshot)
     h.command('coordinator', 'availability.record', {'person_id': own,
-        'start': '2026-10-04T10:00:00+03:00', 'end': '2026-10-04T11:00:00+03:00',
+        'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T11:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'Synthetic confidential reason'})
     path = f'/api/publications/{publication_id}/coverage'
     operator = h.get('coordinator', path)['evaluation']
@@ -68,9 +68,9 @@ def test_coverage_accepts_sparse_snapshots_without_broadening_staff_access(datab
 
 @pytest.mark.parametrize('frozen_work', [False, True])
 def test_sparse_replaced_snapshot_keeps_wish_outcomes_and_frozen_work(frozen_work):
-    snapshot = {'timezone': 'Asia/Riyadh', 'shifts': [
-        {'id': f'duty-{day}', 'assignment_type_id': 'type', 'start': f'2026-10-{day:02}T08:00:00+03:00',
-         'participants': [{'person_id': 'person', 'start': f'2026-10-{day:02}T08:00:00+03:00'}]}
+    snapshot = {'timezone': 'Etc/GMT-2', 'shifts': [
+        {'id': f'duty-{day}', 'assignment_type_id': 'type', 'start': f'2026-10-{day:02}T08:00:00+02:00',
+         'participants': [{'person_id': 'person', 'start': f'2026-10-{day:02}T08:00:00+02:00'}]}
         for day in (4, 5)], 'wishes': [
             {'id': 'off', 'kind': 'prefer_off', 'person_id': 'person', 'first_day': '2026-10-04',
              'last_day': '2026-10-06', 'outcome': 'partly',

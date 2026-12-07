@@ -21,8 +21,8 @@ def usual_workspace(h):
         'name': 'Synthetic usual assignee preservation', 'starts_on': '2026-10-04',
         'ends_on': '2026-10-11', 'series_ids': [series['id']]})['workspace']
     usual = h.detail(workspace)['shifts'][0]
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     return workspace, usual
 
 
@@ -40,8 +40,8 @@ def test_usual_assignees_are_kept_and_conflicts_reported(h, engine, mode, confli
             'start': usual['start'], 'end': usual['end'], 'private_reason': 'Private synthetic absence'})
     else:
         h.policy({'kind': 'min_rest', 'hours': 12})
-        workspace = h.shift(workspace, start='2026-10-04T13:00:00+03:00',
-                            end='2026-10-04T17:00:00+03:00', people=[pid])['workspace']
+        workspace = h.shift(workspace, start='2026-10-04T13:00:00+02:00',
+                            end='2026-10-04T17:00:00+02:00', people=[pid])['workspace']
     source = h.snapshot(workspace)
     if mode is not None:
         source['generation_options'] = {'mode': mode}

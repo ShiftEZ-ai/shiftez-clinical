@@ -4,6 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .browser_seed import seeded
 from .legend_guard import assert_legend_matches
 from apps.api import models as m
 from apps.api.db import transaction
@@ -15,6 +16,7 @@ pytestmark = pytest.mark.browser
 OCTOBER = ('2026-10-01', '2026-11-01')
 
 
+@seeded
 def published_month(h):
     """Two published weeks in October: Alex works three duties (one overtime), Jordan two, Taylor one."""
     a, b, c = h.seed['people']
@@ -27,6 +29,43 @@ def published_month(h):
     w = session(h, w, 11, [a, b])
     h.publish(w)
     return a, b, c
+
+
+@seeded
+def _workload_goal_rota(h):
+    a = h.seed['people'][0]
+    w = h.workspace()
+    for day in (4, 5, 6, 7):
+        w = session(h, w, day, [a])
+    publication = h.publish(w)
+    return w, publication
+
+
+@seeded
+def _upcoming_published_rotas(h):
+    goal(h, metric='duties', period='rota')
+    publication = None
+    for name, month in [('Later published rota', '2027-04'), ('Next published rota', '2027-03')]:
+        rota = h.workspace(name, month + '-01', month + '-08')
+        rota = h.shift(rota, start=month + '-02T08:00:00+02:00', end=month + '-02T12:00:00+02:00')['workspace']
+        publication = h.publish(rota)['publication_id']
+    return publication
+
+
+@seeded
+def _checked_modern_fair_share(h):
+    from .test_browser_rule_catalogue import catalogue_rule, line
+    policy = catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})],
+                            settings={'balance_goal': {'metric': 'duties', 'period': 'rota'}})
+    w = session(h, h.workspace('Checked October draft'), 4, [h.seed['people'][0]])
+    w = h.lifecycle(w, 'validate')['workspace']
+    return policy, w
+
+
+@seeded
+def _big_department(h):
+    from .test_fairness_dashboard import big_department
+    return big_department(h)
 
 
 def october(page):
@@ -125,11 +164,7 @@ def test_dashboard_draws_every_section_and_drills_down(browser, live_server, h):
 def test_workload_goal_person_opens_its_counted_sessions(browser, live_server, h, scheme):
     from urllib.parse import parse_qs, urlsplit
 
-    a = h.seed['people'][0]
-    w = h.workspace()
-    for day in (4, 5, 6, 7):
-        w = session(h, w, day, [a])
-    publication = h.publish(w)
+    w, publication = _workload_goal_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         page.emulate_media(color_scheme=scheme)
@@ -297,9 +332,9 @@ def test_saved_views_group_by_and_density(browser, live_server, h):
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')])
 def test_staff_see_only_their_own_numbers_and_phone_fits(browser, live_server, h, width, scheme):
     long_name = 'Alexandra Fictional Department A Training Registrar Morgan'
+    published_month(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Person, h.seed['people'][0]).display_name = long_name
-    published_month(h)
     context, page = sign_in(browser, live_server, 'staff', viewport={'width': width, 'height': 900})
     try:
         page.emulate_media(color_scheme=scheme)
@@ -354,11 +389,7 @@ def test_empty_department_shows_one_published_only_empty_state(browser, live_ser
 
 @pytest.mark.parametrize('select_empty', [False, True], ids=['default', 'selected-empty'])
 def test_fairness_reaches_the_next_published_rota(browser, live_server, h, select_empty):
-    goal(h, metric='duties', period='rota')
-    for name, month in [('Later published rota', '2027-04'), ('Next published rota', '2027-03')]:
-        rota = h.workspace(name, month + '-01', month + '-08')
-        rota = h.shift(rota, start=month + '-02T08:00:00+03:00', end=month + '-02T12:00:00+03:00')['workspace']
-        publication = h.publish(rota)['publication_id']
+    publication = _upcoming_published_rotas(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         navigate(page, 'insights/fairness')
@@ -385,11 +416,7 @@ def test_fairness_reaches_the_next_published_rota(browser, live_server, h, selec
 
 @pytest.mark.parametrize('role,width,scheme', [('coordinator', 1440, 'light'), ('staff', 390, 'dark')])
 def test_checked_draft_and_modern_fair_share_appear_only_after_publication(browser, live_server, h, role, width, scheme):
-    from .test_browser_rule_catalogue import catalogue_rule, line
-    policy = catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})],
-                            settings={'balance_goal': {'metric': 'duties', 'period': 'rota'}})
-    w = session(h, h.workspace('Checked October draft'), 4, [h.seed['people'][0]])
-    w = h.lifecycle(w, 'validate')['workspace']
+    policy, w = _checked_modern_fair_share(h)
     draft = h.get('coordinator', '/api/fairness/goals?workspace_id=' + w['id'])
     assert draft['schedule'] is not None and len(draft['goals']) == 1
     assert draft['goals'][0]['policy_id'] == policy['id']
@@ -513,8 +540,7 @@ def test_compare_drafts_shows_parts_goals_and_people(browser, live_server, h):
 
 @pytest.fixture
 def big_department_dashboard(browser, live_server, h):
-    from .test_fairness_dashboard import big_department
-    big_department(h)
+    _big_department(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page,'insights/fairness')
@@ -601,9 +627,9 @@ def test_auditors_and_programme_leads_read_everyone_and_the_wishes(browser, live
     """Read-only: every person's numbers, the score, the wishes, and no way to add a goal or a wish. A programme lead
     has no published-rota page, so the drill-down offers no link there."""
     from .governance_support import identity
+    published_month(h)
     if role == 'programme_lead':
         identity(h, role, ['programme_lead'])
-    published_month(h)
     context, page = sign_in(browser, live_server, role, viewport=viewport)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
@@ -634,7 +660,7 @@ def test_overtime_shares_and_workload_show_the_hours_each_person_offered(browser
     a, b, _ = h.seed['people']
     offer(h, a, '2026-10-04', '2026-10-05', '08:00', '12:00')
     offer(h, b, '2026-10-04', '2026-10-05', '08:00', '16:00')
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     w = h.shift(h.workspace('October week 1', '2026-10-04', '2026-10-11'), start, end,
         people=[{'person_id': p, 'start': start, 'end': end, 'overtime': True} for p in (a, b)])['workspace']
     h.publish(w)
@@ -1007,9 +1033,9 @@ def test_empty_period_vs_filtered_empty_copy(browser, live_server, h):
 def test_phone_fairness_names_wrap_without_truncation_and_staff_table_link_is_scoped(browser, live_server, h):
     """#2733: at 390px person names in distribution rows do not truncate mid-name and never overflow; on staff view
     the monthly table disclosure reads "Your duties by month as a table"."""
+    published_month(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Person, h.seed['people'][0]).display_name = 'Avery Stone Clinical Registrar'
-    published_month(h)
     context, page = sign_in(browser, live_server, 'staff', viewport={'width': 390, 'height': 844})
     try:
         navigate(page, 'insights/fairness')

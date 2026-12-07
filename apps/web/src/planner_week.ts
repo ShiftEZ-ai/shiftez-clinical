@@ -4,8 +4,8 @@ import {onlyRotaCoordinator} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
-import {sidePanel,claimSlot,panelHead} from './side_panel.js';
-import {select,plural,phoneQuery,typeColour,rankColour,legend,MARKS,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
+import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
+import {select,plural,phoneQuery,typeColour,rankColour,legend,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
 import {get,request,command,onSessionReset,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom} from './planner_logic.js';
@@ -271,7 +271,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   hostLegend(box,key);  // and the rule map's exception marks drawn in it
   box.append(el('h3',{class:'wk-h3'},'People'),people.length?teamList(ctx,shift,people,o.name,pid=>errs.filter(f=>f.person_id===pid),key,(p,boxed)=>{
     // In a team box the box says who supervises (badge, indent, rank, and a named supervisor who is not here).
-    const facts=[boxed?'':p.participation==='trainee'?MARKS.tr[1]:p.participation==='supervisor'?MARKS.sup[1]:'',p.team_lead?MARKS.lead[1]:'',p.overtime?MARKS.ot[1]:''].filter(Boolean);
+    const facts=[boxed?'':p.participation==='trainee'?legendMark('tr').label:p.participation==='supervisor'?legendMark('sup').label:'',p.team_lead?legendMark('lead').label:'',p.overtime?legendMark('ot').label:''].filter(Boolean);
     const span=(a:string,b:string)=>formatTime(a,zone)+'–'+formatTime(b,zone);
     const partial=p.segments?.length?(p.segments as Row[]).map(x=>span(x.start,x.end)).join(', '):p.start&&p.end&&(p.start!==shift.start||p.end!==shift.end)?span(p.start,p.end):'';
     // The one person pill (D78), its name opening their card; the session's code, facts and times beside it.
@@ -501,7 +501,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       const nameOf=(id:string)=>id===you?'You':hooks.name(people.get(id))||'named supervisor';
       // My duties on screen: your own name goes (the scope says it), but a trainee keeps who supervises them ("(with …)").
       // Each supervisor once with their trainees (planner_teams.ts) and the shared TL mark.
-      const tl=(p:Row)=>on('lead')&&p.team_lead?' '+MARKS.lead[0]:'';
+      const leadMark=legendMark('lead'),tl=(p:Row)=>on('lead')&&leadMark.on&&p.team_lead?' '+leadMark.short:'';
       // Teams (and a trainee with a pairing problem) are drawn as team boxes; everyone else stays in the line of names.
       const errs=(pid:string)=>(ofShift.get(s.id)||[]).filter(f=>f.person_id===pid&&f.severity==='error');
       const teams=on('people')&&showPairs('agenda')?teamGroups(s.participants as Row[]).map(t=>({t,problem:teamProblem(t,s.participants as Row[],errs)})).filter(x=>x.t.length>1||x.problem):[];
@@ -520,7 +520,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
           return p.person_id===me?(sup?'(with '+nameOf(sup)+')':''):nameOf(p.person_id)+(sup?' (with '+nameOf(sup)+')':'');}).filter(Boolean)
         :showPairs('agenda')?[teamText(rest,nameOf,tl,s.participants as Row[])].filter(Boolean):s.participants.map((p:Row)=>nameOf(p.person_id)+tl(p));
       // The TL in the line of names: that line is its mark (the names are words, TL the shared tag).
-      const led=!dropOwn&&on('lead')&&on('people')&&(showPairs('agenda')?rest:s.participants as Row[]).some(p=>p.team_lead);
+      const led=!dropOwn&&on('lead')&&leadMark.on&&on('people')&&(showPairs('agenda')?rest:s.participants as Row[]).some(p=>p.team_lead);
       // Open places, rule issues and closures are written on the item; the key explains only colours and marks.
       const parts=itemParts(ctx,s,'',zone,props,{only:words}),time=parts.find(x=>x.key==='time');
       const head=parts.filter(x=>HEAD.has(x.key)),line=itemNodes(parts.filter(x=>x!==time&&!HEAD.has(x.key)),key,()=>'ag-part');
@@ -530,7 +530,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       const all=s.participants.length?teamText(s.participants as Row[],id=>id===you?'You':fullNameOf(people.get(id))):'';
       const full=namesHidden()?all:'',tip=full||(who.join(', ').length>80?all:'');
       const named=who.length?who.join(', '):dropOwn||boxes||!on('people')?'':'No one yet';
-      if(named)line.splice(whoAt,0,(n=>led?key.mark(n,'tag:lead',markTag('lead'),MARKS.lead[1]):n)(el('span',{class:'ag-part','data-part':'people'},named)));
+      if(named)line.splice(whoAt,0,(n=>{const sw=led?markTag('lead'):null;return sw?key.mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;})(el('span',{class:'ag-part','data-part':'people'},named)));
       const b=el('button',{type:'button',class:`ag-item${own?' mine':''}${isClosed(s)?' cancelled':''}`,'data-session':s.id,'data-person':s.participants.map((p:Row)=>p.person_id).join(' '),...(own?{'aria-current':'true'}:{}),...(tip?{'data-tip':tip}:{})},
         time?el('span',{class:'ag-time mono','data-part':'time'},time.text):null,
         // What the session is, for a screen reader, when the view hides its time or duty name.
@@ -760,6 +760,7 @@ export function colourRule(ctx:Context,days:readonly string[],key:Legend){
 }
 export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks){
   const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation,checks=hooks.checks!==false;
+  const stale=new Set(w.validation?.stale_shift_ids||[]);
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
   const locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
@@ -815,7 +816,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   function drawnMarks<T>(build:()=>T,drawn:(t:T)=>readonly Element[]):T{
     const was=sink,held:[Element,string,string|HTMLElement,string,number|undefined][]=[];
     const hold=<E extends Element>(n:E,k:string,sw:string|HTMLElement,t:string,o?:number):E=>{held.push([n,k,sw,t,o]);return n;};
-    sink={...was,mark:hold,tag:k=>hold(markTag(k),'tag:'+k,markTag(k),MARKS[k][1])};
+    sink={...was,mark:hold,tag:k=>{const m=legendMark(k),n=markTag(k),sw=markTag(k);return m.on&&n&&sw?hold(n,'tag:'+k,sw,m.label,markOrder(m)):null;}};
     let t:T;try{t=build();}finally{sink=was;}
     const kept=drawn(t);for(const [n,...a] of held)if(kept.some(x=>x.contains(n)))was.mark(n,...a);
     return t;
@@ -1235,7 +1236,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   }
   function roleCard(s:Row):Node[]{
     const c=cover.get(s.id),role=roleGap(cur,s.id,c) as 'lead'|'role'|null;if(!role||!c)return [];const words=ROLE_GAP_WORDS[role];
-    return [hcHead(role==='lead'?MARKS.lead[0]:'!',s.type_snapshot.name+' · '+words.toLowerCase(),`${dayLabel(dayOf(s))} · ${time(s)} · ${placeName(s,serviceName(s))}`,'gap'),
+    return [hcHead(role==='lead'?legendMark('lead').short:'!',s.type_snapshot.name+' · '+words.toLowerCase(),`${dayLabel(dayOf(s))} · ${time(s)} · ${placeName(s,serviceName(s))}`,'gap'),
       el('ul',{class:'hc-lines'},line('ok','Places filled',`${c.available} of ${c.required}`),line('warn',words,role==='lead'?'Name a qualified person already on this session as team lead':'Someone with the required skill or a named supervisor is missing')),
       el('div',{class:'hc-foot'},hooks.editable?'Click to fix':'Read-only')];
   }
@@ -1324,7 +1325,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Wishes this assignment grants or goes against (the server's per-day evaluator; "against" wins when both).
       const wishFx=(p.wish_effects||[]) as Row[],wish:''|'grants'|'against'=wishFx.some(x=>x.effect==='against')?'against':wishFx.length?'grants':'';
       const chip=el('button',{type:'button','data-person':p.person_id,'data-shift':s.id,'data-assignment':p.id,
-        'aria-label':`${fullNameOf(person)}, ${sessionWords(s)}${tags.length?', '+tags.map(t=>MARKS[t][1].toLowerCase()).join(', '):''}${pairs?', '+pairs:''}${missingWords}${away?', absent':''}${issue?', breaks a rule: '+errs[0].message:''}${wish==='against'?', goes against their wish':wish?', grants their wish':''}`});
+        'aria-label':`${fullNameOf(person)}, ${sessionWords(s)}${tags.length?', '+tags.map(t=>legendMark(t).label.toLowerCase()).join(', '):''}${pairs?', '+pairs:''}${missingWords}${away?', absent':''}${issue?', breaks a rule: '+errs[0].message:''}${wish==='against'?', goes against their wish':wish?', grants their wish':''}`});
       chip.className=`duty-${seenChip(s,p.person_id,chip)}${away?' absent':''}${removed.has(p.id)?' proposed-remove':''}${fresh?' is-new':''}`;
       // The one person pill (person_pill.ts): this chip's own name and listeners, the pill's look and issue marker.
       // My duties (a read-only grid with only you on it): the chip says when and where, not your own name (S-12).
@@ -1364,9 +1365,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Every place filled, but a named role is missing (TL-02): said as such, never as an extra open place.
       const role=roleGap(data,s.id,c) as 'lead'|'role',words=ROLE_GAP_WORDS[role];
       const g=tag(el('button',{type:'button',class:'pchip gap role-gap','data-open':'fill','data-shift':s.id,'aria-label':`${words} on ${sessionWords(s)}; every place is filled. ${hooks.editable?role==='lead'?'Click to choose a team lead':'Click to see who can fill it':'View staffing details'}.`},
-        el('span',{class:'pchip-text'},role==='lead'?(prop('open').form==='count'?MARKS.lead[0]+'?':'Choose team lead'):words)),
+        el('span',{class:'pchip-text'},role==='lead'?(prop('open').form==='count'?legendMark('lead').short+'?':'Choose team lead'):words)),
         {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
-      markRoleGap(key,g,role,el('span',{class:'pchip gap role-gap lg-mark','aria-hidden':'true'},role==='lead'&&prop('open').form==='count'?MARKS.lead[0]+'?':'!'));
+      markRoleGap(key,g,role,el('span',{class:'pchip gap role-gap lg-mark','aria-hidden':'true'},role==='lead'&&prop('open').form==='count'?legendMark('lead').short+'?':'!'));
       out.push(g);
     }else if(!s.participants.length&&!adds.length){
       // An empty session with no minimum is still a target (SI-17): it opens the fill panel, read-only grids its details.
@@ -1386,6 +1387,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         issueMarker(atOpen.map(f=>findingIssue(f)),{title,key,now:now(true),act:()=>atCause(atOpen)||(hooks.open?hooks.open(s):openPanel({kind:'fill',shift:s.id}))}));
       if(rest.length)out.push(el('span',{class:'wk-cell-mark'},issueMarker(rest.map(f=>findingIssue(f)),{title,key,now:now(false),act:()=>atCause(rest)||(hooks.open?hooks.open(s):openPanel({kind:'session',shift:s.id}))})));
     }
+    // #1436: a session an edit changed whose complete check is still to come shows a neutral clock (its marks as before).
+    if(stale.has(s.id)){const pending=el('span',{class:'wk-pending',role:'img','aria-label':'Checking'},icon('clock'));
+      const mark=out.find(n=>n.classList.contains('wk-cell-mark'));if(mark)mark.append(pending);else out.push(el('span',{class:'wk-cell-mark'},pending));}
     return out;
   }
 
@@ -1487,12 +1491,12 @@ function helpPanel(close:()=>void){
     ['People, Coverage and List','People groups duties by person. Coverage compares places filled with places needed. List shows each session as a row, card or board item.'],
     ['Fill open places','Select an open place in Grid, a short Coverage cell, or Fill open place in a List row menu. Resolve works through open places and what must be fixed, one by one.'],
     ['Keyboard','The grid is one Tab stop. Arrow keys move between day headers, rows, names and open places; Home and End go along a row, Ctrl+Home to the first heading; Enter opens one; Shift+F10 opens its menu. Tab from a heading reaches its resize grip, which ← → resize. In a fill panel, type to find a person. Esc closes the panel.'],
-    ['Names and tags',`Grid chips identify people. Small tags mark trainees (${MARKS.tr[0]}), supervisors (${MARKS.sup[0]}), ${MARKS.lead[1].toLowerCase()}s (${MARKS.lead[0]}) and overtime (${MARKS.ot[0]}). A trainee's chip follows their supervisor's, marked ↳. A red ! means a rule is broken. Grid colour follows your View setting.`],
+    ['Names and tags',`Grid chips identify people. Small tags mark trainees (${legendMark('tr').short}), supervisors (${legendMark('sup').short}), ${legendMark('lead').label.toLowerCase()}s (${legendMark('lead').short}) and overtime (${legendMark('ot').short}). A trainee's chip follows their supervisor's, marked ↳. A red ! means a rule is broken. Grid colour follows your View setting.`],
     ['Why someone can or cannot work','Open a session and choose Why: everyone, grouped as assigned, could work here, blocked by a rule, unavailable or not eligible, with the reason. A person shows one person across the sessions in view. Rules lists the rules for the session.'],
     ['Change things from here','Open session details to edit a draft. Grid and People shortcuts can add sessions, record leave or propose rules and exceptions. They use the same forms as Configuration.'],
     ['Your views',`Press ${SCHED_VIEWS.slice(0,-1).map(v=>v.letter).join(', ')} or ${SCHED_VIEWS.at(-1)!.letter} to switch views; Saved views keep a view with its filters. ‹ Today › moves through time across every rota.`]];
   const x=el('button',{type:'button',class:'icon-button bare','aria-label':'Close help','data-tip':'Close · Esc'},icon('close'));x.addEventListener('click',close);
-  const aside=el('aside',{class:'wk-panel','aria-labelledby':'wk-help-title'},el('header',{class:'wk-panel-head'},el('h2',{id:'wk-help-title'},'How to read this schedule'),x),
+  const aside=el('aside',{class:'wk-panel','aria-labelledby':'wk-help-title'},el('header',{class:'wk-panel-head'},el('h2',{id:'wk-help-title'},'How to read this schedule'),el('div',{class:'side-head-actions'},panelResizeButton(),x)),
     el('ol',{class:'wk-help'},...items.map(([t,b],i)=>el('li',{},el('span',{class:'wk-num'},String(i+1)),el('span',{},el('strong',{},t),el('span',{},b))))));
   aside.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();close();}});return sidePanel(aside,{key:'schedule',dismiss:close});
 }
@@ -1517,7 +1521,7 @@ function leadPicker(ctx:Context,data:WorkspaceData,shift:Row,hooks:WeekHooks,peo
       const why=me&&!me.can_lead?[...new Set(me.failures.map(f=>LEAD_FAILURE[f.code]||f.code))].join(' · '):'';
       const pick=me?.can_lead&&!leads&&hooks.editable&&!shift.locked?button('Make team lead',()=>void choose(pid,who,pick!,need.maximum),'primary small'):null;
       return el('li',{class:'wk-cand '+(me?.can_lead?'ok':'warn')},el('div',{class:'wk-cand-top'},avatar(who,'duty'),el('strong',{},who),
-        leads?el('abbr',{class:'wk-tag lead','data-tip':MARKS.lead[1]},MARKS.lead[0]):'',pick||''),
+        leads?markTag('lead'):'',pick||''),
         why||!me?el('p',{class:'wk-why'},why||'Not checked'):leads?el('p',{class:'wk-why'},'Leads now · does not meet who may lead'):'');});
     body.replaceChildren(
       el('p',{class:'wk-intro'},need.wholeDuty?'One person leads the whole duty.':'A lead is needed throughout the duty.',' ',need.maximum===1?'Choosing someone replaces any current lead.':''),
@@ -1873,7 +1877,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c);
       // "Add with a warning": an advisory finding only; breaking a mandatory rule is a different, armed button (SR-13).
       const assign=choose?null:button(tone==='ok'?'Assign':'Assign with warning',()=>o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
-        {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`});
+        {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
@@ -1938,7 +1942,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
  *  again while the save is on its way (a live update, the rota's check), and its new box must not offer Assign again. */
 const assigning=new Set<string>();
 export function inlineFill(o:{data:WorkspaceData;shift:Row;issue?:FillIssue;limit?:number;code:(personId:string)=>string;
-  done:(who:string)=>unknown;more:()=>void;
+  done:(who:string,resolves:boolean)=>unknown;more:()=>void;
   /** A save refused because the rota changed meanwhile (409 / STALE_*): read the rota and its Fix list again. */
   stale:()=>unknown;
   /** False: nobody asked for this session's candidates yet (the panel opened, an issue list's Open all): the box
@@ -1975,16 +1979,16 @@ export function inlineFill(o:{data:WorkspaceData;shift:Row;issue?:FillIssue;limi
     list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>{asks.forget(key);box.replaceWith(inlineFill(o));},'secondary small'));});
   function draw(result:Row){
     candidateList({result,list,search,code:o.code,replace:false,issue:o.issue,limit:o.limit??3,brief:true,
-      assign:(c,reason='')=>{if(assigning.has(flight))return;assigning.add(flight);busy(true);list.prepend(working('Saving…'));
-        void (async()=>{
-          try{await assignCandidate(w,o.shift,c,result,reason);asks.forget(key);assigning.delete(flight);await o.done(nameOf(c));}
+      assign:(c,reason='')=>{if(assigning.has(flight))return;assigning.add(flight);busy(true);
+        return (async()=>{
+          try{await assignCandidate(w,o.shift,c,result,reason);asks.forget(key);assigning.delete(flight);await o.done(nameOf(c),o.issue?c.resolves===true:c.fills===true);}
           catch(error){assigning.delete(flight);asks.forget(key);
             // The rota moved on before this save (another edit, a check, another tab): nothing was saved. A stale save is
             // said once by the app's conflict message (api.ts rota-conflict); any other 409 says the server's words. Either
             // way the rota is read again, so the box offers who can work it now.
             if(error instanceof ApiError&&(error.status===409||error.code.startsWith('STALE_'))){
               if(!error.code.startsWith('STALE_'))notify(error.message||'The rota changed before this could be saved. Nothing was assigned.','warning');await o.stale();}
-            else{busy(false);list.querySelector('.wk-loading')?.remove();if((error as Error).message)notify((error as Error).message,'error',undefined,error);}}})();},
+            else{busy(false);if((error as Error).message)notify((error as Error).message,'error',undefined,error);}}})();},
       supervisorPick:()=>button('Choose a supervisor…',o.more,'secondary small')});
   }
   return box;

@@ -25,7 +25,7 @@ def rotation_with_leave_after(h, policy):
                                          'starts_on': '2026-10-01', 'ends_on': '2026-11-01'})['record']
     # Leave after the rotation ends: no clash yet.
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-              'start': '2026-11-10T08:00:00+03:00', 'end': '2026-11-10T16:00:00+03:00', 'private_reason': REASON})
+              'start': '2026-11-10T08:00:00+02:00', 'end': '2026-11-10T16:00:00+02:00', 'private_reason': REASON})
     return rotation
 
 

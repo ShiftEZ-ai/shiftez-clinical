@@ -9,11 +9,12 @@ import pytest
 from playwright.sync_api import expect
 from apps.worker.main import process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS
+from .browser_seed import seeded
 from .test_browser import (
     auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
     open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_run_created,
 )
-from .test_browser_cp_sat import cp_server, _review, _finish, _job, _still, _apply
+from .test_browser_cp_sat import cp_server, _process_and_poll, _review, _finish, _job, _still, _apply
 from .browser_acceptance_support import shot
 from .test_browser_disclosure import no_disclosure_markers
 from .test_browser_operator_governance_actions import command_response
@@ -33,9 +34,8 @@ DESK = [pytest.param(DESKTOP, 'light', id='1440-light'), pytest.param(DESKTOP, '
 def _open(browser, server, h, w, view, scheme):
     context, page = sign_in(browser, server, 'coordinator', viewport=view)
     page.emulate_media(color_scheme=scheme)
-    navigate(page, 'planner')
-    open_scheduling(page)
     open_rota(page, w['id'])
+    open_scheduling(page)
     return context, page, page.locator('#auto-panel')
 
 
@@ -43,7 +43,7 @@ def _run(page, h, panel):
     panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(panel.get_by_role('progressbar')).to_be_visible()
     wait_run_created(page)
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
 
 
 def _name(view, scheme):
@@ -55,11 +55,16 @@ def _undo(panel):
     return panel.locator('.run-list').get_by_role('button', name=re.compile('^Undo Auto-schedule '))
 
 
+@seeded
+def _seed_sunday_and_monday(h, name):
+    h.policy({'kind': 'restriction', 'weekdays': [6]})  # nobody may work Sundays
+    w = h.shift(h.workspace(name), people=[])['workspace']  # Sunday: nobody can work it
+    return h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']  # Monday: fine
+
+
 @pytest.mark.parametrize('view,scheme', DESK)
 def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_server, h, view, scheme):
-    h.policy({'kind': 'restriction', 'weekdays': [6]})  # nobody may work Sundays
-    w = h.shift(h.workspace('FM Sunday cannot fill'), people=[])['workspace']  # Sunday: nobody can work it
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']  # Monday: fine
+    w = _seed_sunday_and_monday(h, 'FM Sunday cannot fill')
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         _run(page, h, panel)
@@ -142,9 +147,7 @@ def test_stored_partial_opened_later_applies_and_undoes(browser, cp_server, h, v
     """A run that found a place nobody can fill, opened later (this panel did not start it): it waits at the clash, the
     person chooses Fill everything else, and the stored result says what is still to fix with one primary action; Apply, then Undo,
     keep the open place open and start no other run."""
-    h.policy({'kind': 'restriction', 'weekdays': [6]})  # nobody may work Sundays
-    w = h.shift(h.workspace('FM stored partial'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']  # Monday: fine
+    w = _seed_sunday_and_monday(h, 'FM stored partial')
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
@@ -178,15 +181,21 @@ def test_stored_partial_opened_later_applies_and_undoes(browser, cp_server, h, v
         context.close()
 
 
-@pytest.mark.parametrize('view,scheme', TWO)
-def test_locked_short_session_says_unlock_or_add_by_hand(browser, cp_server, h, view, scheme):
+@seeded
+def _seed_locked_short(h):
     pair = h.configure('assignment_types', {'name': 'FM locked pair', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2}]}})['record']['id']
     w = h.shift(h.workspace('FM locked session'), typ=pair)['workspace']  # one person of two
     locked = h.detail(w)['shifts'][0]
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [locked['id']], 'action': 'lock',
                                                   'reason': 'Kept as agreed'}, revision=w['revision'])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    return w, locked
+
+
+@pytest.mark.parametrize('view,scheme', TWO)
+def test_locked_short_session_says_unlock_or_add_by_hand(browser, cp_server, h, view, scheme):
+    w, locked = _seed_locked_short(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         _run(page, h, panel)
@@ -203,10 +212,15 @@ def test_locked_short_session_says_unlock_or_add_by_hand(browser, cp_server, h, 
         context.close()
 
 
+@seeded
+def _seed_apply_and_undo(h):
+    w = h.shift(h.workspace('FM apply and undo'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
+
+
 @pytest.mark.parametrize('view,scheme', DESK)
 def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h, view, scheme):
-    w = h.shift(h.workspace('FM apply and undo'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = _seed_apply_and_undo(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         # Keep existing assignments is the department default (owner decision, 8 Oct 2026), and the run's only switch for it.
@@ -453,9 +467,14 @@ def test_apply_check_out_of_time_leaves_draft_unchanged_after_reload(browser, cp
         context.close()
 
 
+@seeded
+def _seed_already_staffed(h):
+    return h.shift(h.workspace('FM already staffed'))['workspace']  # one person on the one session: nothing to change
+
+
 @pytest.mark.parametrize('view,scheme', DESK)
 def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, view, scheme):
-    w = h.shift(h.workspace('FM already staffed'))['workspace']  # one person on the one session: nothing to change
+    w = _seed_already_staffed(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         _run(page, h, panel)
@@ -471,7 +490,7 @@ def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, vi
 
         def broken(snapshot, **options):
             raise RuntimeError('synthetic scheduler failure')
-        process_one(h.app.state.engine, scheduler=broken)
+        _process_and_poll(page, h, scheduler=broken)
         failed = panel.locator('.auto-outcome.err')
         expect(failed).to_contain_text('Auto-schedule could not finish', timeout=15000)
         expect(panel.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)
@@ -490,7 +509,7 @@ def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, vi
 
 
 def test_score_equals_insights_after_apply_and_publish(browser, cp_server, h):
-    w = h.shift(h.workspace('FM score everywhere'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FM score everywhere'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
     try:
         _review(page, h, w)
@@ -507,13 +526,18 @@ def test_score_equals_insights_after_apply_and_publish(browser, cp_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('view,scheme', TWO)
-def test_review_counts_places_numbers_and_week_ranges(browser, cp_server, h, view, scheme):
+@seeded
+def _seed_honest_counts(h):
     typ = h.configure('assignment_types', {'name': 'FM review clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 10}]}})['record']['id']
     h.policy({'kind': 'max_hours', 'hours': 2, 'window': 'week'}, severity='advisory')
     w = h.shift(h.workspace('FM honest counts'), typ=typ, people=[])['workspace']
-    w = h.shift(w, typ=typ, people=[])['workspace']  # same time: whoever works one is already working then
+    return h.shift(w, typ=typ, people=[])['workspace']  # same time: whoever works one is already working then
+
+
+@pytest.mark.parametrize('view,scheme', TWO)
+def test_review_counts_places_numbers_and_week_ranges(browser, cp_server, h, view, scheme):
+    w = _seed_honest_counts(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         review = _review(page, h, w)
@@ -543,10 +567,15 @@ def test_review_counts_places_numbers_and_week_ranges(browser, cp_server, h, vie
         context.close()
 
 
+@seeded
+def _seed_run_priorities(h):
+    flag(h, legacy=False)
+    return h.shift(h.workspace(), people=[])['workspace']
+
+
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_run_priorities_link_to_the_fair_share_rule(browser, cp_server, h, view, scheme):
-    flag(h, legacy=False)
-    w = h.shift(h.workspace(), people=[])['workspace']
+    w = _seed_run_priorities(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         priorities = panel.get_by_role('radiogroup', name='Priorities')
@@ -563,9 +592,8 @@ def test_run_priorities_are_presets_and_scoring_lives_in_configuration(browser, 
     w = h.shift(h.workspace('FM presets only'), people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'admin', viewport=DESKTOP)
     try:
-        navigate(page, 'planner')
-        open_scheduling(page)
         open_rota(page, w['id'])
+        open_scheduling(page)
         panel = page.locator('#auto-panel')
         expect(panel.get_by_role('radiogroup', name='Priorities').get_by_role('radio')).to_have_count(len(GENERATION_WEIGHT_PRESETS))
         minutes = panel.get_by_role('textbox', name='Search time', exact=True)
@@ -599,10 +627,15 @@ def test_run_priorities_are_presets_and_scoring_lives_in_configuration(browser, 
         context.close()
 
 
+@seeded
+def _seed_resolve_clean(h):
+    w = h.shift(h.workspace('FM resolve clean'), people=[])['workspace']
+    return h.lifecycle(w, 'validate')['workspace']
+
+
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_resolve_issues_has_no_repeated_reason_pills(browser, live_server, h, view, scheme):
-    w = h.shift(h.workspace('FM resolve clean'), people=[])['workspace']
-    w = h.lifecycle(w, 'validate')['workspace']
+    w = _seed_resolve_clean(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=view)
     page.emulate_media(color_scheme=scheme)
     try:
@@ -617,13 +650,18 @@ def test_resolve_issues_has_no_repeated_reason_pills(browser, live_server, h, vi
         context.close()
 
 
-@pytest.mark.parametrize('view,scheme', TWO)
-def test_advisory_is_one_line_and_undoing_an_accept_keeps_the_proposal(browser, cp_server, h, view, scheme):
+@seeded
+def _seed_advisory_accept(h):
     person = h.seed['people'][0]
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, {'person_id': person}, severity='advisory')
     w = h.shift(h.workspace('FM accept once'), people=[person])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    return h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
+
+
+@pytest.mark.parametrize('view,scheme', TWO)
+def test_advisory_is_one_line_and_undoing_an_accept_keeps_the_proposal(browser, cp_server, h, view, scheme):
+    w = _seed_advisory_accept(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         review = _review(page, h, w)
@@ -725,7 +763,7 @@ def test_department_scale_result_stays_a_few_lines(browser, cp_server, h, view, 
     one row per cause they work on, never a list of names; the Results dialog lists every change."""
     h.policy({'kind': 'restriction', 'weekdays': [6]})
     w = h.shift(h.workspace('FM department scale'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     sunday = h.detail(w)['shifts'][0]
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
@@ -820,7 +858,7 @@ def test_assignment_hover_card_leads_with_facts_and_one_rules_line(browser, live
 
 def test_basic_scheduler_proposal_says_what_it_did_not_weigh(browser, live_server, h):
     """The legacy greedy engine (ROTA_GENERATION_ENGINE unset) names the inputs it ignores, beside its proposal (audit F5)."""
-    w = h.shift(h.workspace('FM greedy note'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FM greedy note'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)
@@ -851,7 +889,7 @@ def test_basic_scheduler_proposal_says_what_it_did_not_weigh(browser, live_serve
 def test_basic_scheduler_blocking_is_the_proposals_own_not_the_saved_rotas(browser, live_server, h):
     """A basic-scheduler proposal is counted on its own Fix list, not the saved rota's: filling the one empty place
     leaves nothing to fix (0, from the saved rota's 1)."""
-    w = h.shift(h.workspace('FM greedy blocking'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FM greedy blocking'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     assert h.detail(w)['workspace']['validation']['score']['blocking_count'] >= 1  # the empty place blocks the saved rota
     context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
     try:
@@ -897,7 +935,7 @@ def test_basic_scheduler_blocking_counts_a_place_left_open(browser, live_server,
     typ = h.configure('assignment_types', {'name': 'FM crowd clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 60}]}})['record']['id']  # more people than the department has
     w = h.shift(h.workspace('FM greedy one open'), typ=typ, people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)
@@ -928,7 +966,7 @@ def test_one_press_is_one_run_row_and_a_queued_run_says_queued(browser, cp_serve
         expect(panel).to_be_visible()  # a run going opens the panel
         expect(panel.locator('.run-list li').first.locator('.badge')).to_have_text('Queued')
         expect(panel.locator('.auto-head small')).to_have_text(re.compile(r'^FM queued label( · queued)?$'))
-        process_one(h.app.state.engine)
+        _process_and_poll(page, h)
         expect(panel.get_by_role('region', name='Review')).to_be_visible(timeout=15000)
         expect(panel.locator('.auto-head small')).to_have_text('FM queued label')
     finally:
@@ -938,13 +976,13 @@ def test_one_press_is_one_run_row_and_a_queued_run_says_queued(browser, cp_serve
 def test_applied_run_says_why_undo_is_gone(browser, cp_server, h):
     """SR-27: after Apply, a later edit takes the run's Undo away; Recent runs says so on that run instead of dropping it
     silently, also when the rota check that followed Apply (BE-18) is listed above it."""
-    w = h.shift(h.workspace('Undo gone after an edit'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('Undo gone after an edit'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         expect(_undo(panel)).to_be_visible()
-        h.shift(h.detail(w)['workspace'], start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])
+        h.shift(h.detail(w)['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
         open_rota(page, w['id'])
         auto_result(page.locator('#auto-panel'))  # Recent runs
         row = page.locator('#auto-panel .run-list li').filter(has_text='Auto-schedule')
@@ -968,7 +1006,7 @@ def test_basic_scheduler_says_what_it_does_not_weigh_before_the_run(browser, liv
 def test_change_count_matches_change_rows(browser, cp_server, h):
     """LIVE-24: the changes' heading, its rows and Apply count the same thing (a person moved on one session is one
     change)."""
-    w = h.shift(h.workspace('FM change count'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FM change count'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)
@@ -984,7 +1022,7 @@ def test_change_count_matches_change_rows(browser, cp_server, h):
 
 def test_discarded_proposal_stays_discarded_after_reload(browser, cp_server, h):
     """Discard is saved with the job, and reload opens setup without the discarded proposal."""
-    w = h.shift(h.workspace('FM discard persists'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FM discard persists'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)

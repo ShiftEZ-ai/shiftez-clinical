@@ -90,8 +90,8 @@ def test_the_window_draws_the_same_open_places_and_short_days_as_the_whole_rota(
     from .test_browser_planner import needing_type
     typ = needing_type(h, 'Window cover fixture')
     w = h.shift(h.workspace('Window cover rota'))['workspace']  # staffed
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[], typ=typ)['workspace']
-    w = h.shift(w, start='2026-10-07T13:00:00+03:00', end='2026-10-07T17:00:00+03:00', people=[], typ=typ)['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[], typ=typ)['workspace']
+    w = h.shift(w, start='2026-10-07T13:00:00+02:00', end='2026-10-07T17:00:00+02:00', people=[], typ=typ)['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     held = []

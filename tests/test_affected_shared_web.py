@@ -121,3 +121,44 @@ def test_shared_fixture_helpers_require_the_full_affected_suite(tmp_path, monkey
     (tmp_path / "tests/conftest.py").write_text(sources["tests/browser_cases/conftest.py"], encoding="utf-8")
     assert selector.direct_test_owners([helper], inventory, direct_only=True) is None
     assert "FULL browser, unit (shared test fixture)" in capsys.readouterr().out
+
+
+def test_compiled_readers_follow_the_python_graph_signature(tmp_path, monkeypatch):
+    app = "apps/web/src/app.ts"
+    page = "apps/web/src/page.ts"
+    helper = "tests/compiled_reader.py"
+    owner = "tests/test_compiled_owner.py"
+    added = "tests/test_added.py"
+
+    def write(path, source):
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(source, encoding="utf-8")
+
+    write(app, "export const app = 1;")
+    write(page, "export const page = 1;")
+    write(helper, 'value = (assets / "app.js").read_text()')
+    write("tests/conftest.py", 'from tests.compiled_reader import value\nurl = (assets / "page.js").as_uri()')
+    write(owner, "from tests.compiled_reader import value")
+    write("tests/test_unrelated.py", "def test_unrelated(): pass")
+
+    def readers(source):
+        return selector.compiled_web_tests([source], root=tmp_path)
+
+    assert readers(app) == {owner}
+
+    def unexpected_walk(_tree):
+        raise AssertionError("A second compiled-module query should reuse the Python graph's reader index")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(selector.ast, "walk", unexpected_walk)
+        assert readers(page) == set()
+        assert readers(app) == {owner}
+
+    write(helper, 'value = (assets / "page.js").read_bytes()')
+    assert readers(app) == set()
+    assert readers(page) == {owner}
+    write(added, 'url = (assets / "app.js").as_uri()')
+    assert readers(app) == {added}
+    (tmp_path / added).unlink()
+    assert readers(app) == set()

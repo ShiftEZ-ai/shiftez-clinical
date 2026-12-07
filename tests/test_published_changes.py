@@ -16,22 +16,38 @@ from .governance_support import identity
 from .test_email_delivery import configuration
 from .test_pwa_push import ready
 from .test_timestamp_contract import assert_same_instant
+from .unit_seed import PgTemplatePool, fast_publish, fast_shift, fast_workspace, restore_scenario
 
 pytestmark = pytest.mark.postgres
 
 
+@pytest.fixture(scope="module")
+def _w2a_pub_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
 @pytest.fixture
-def h(pg):
-    return pg
+def h(_w2a_pub_pg_pool):
+    with _w2a_pub_pg_pool.test_harness() as harness:
+        yield harness
+
+
+def _build_issued(h):
+    identity(h, 'staff_two', ['staff'], h.seed['people'][1])
+    w = fast_shift(h, fast_workspace(h))["workspace"]
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    pub = fast_publish(h, w)['publication_id']
+    shifts = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
+    return pub, shifts
 
 
 def issued(h):
-    identity(h, 'staff_two', ['staff'], h.seed['people'][1])
-    w = h.shift(h.workspace())["workspace"]
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
-    pub = h.publish(w)['publication_id']
-    shifts = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
-    return pub, shifts
+    return restore_scenario(h, 'issued', _build_issued)
 
 
 def leave_display(h, mode):
@@ -131,8 +147,8 @@ def test_pending_change_reach_checks_email_opt_out_and_push_freshness(ready):
 
 
 def test_pending_change_reach_uses_the_net_effect_of_changes_that_must_be_sent_together(h):
-    identity(h, 'cover_fixture', ['staff'], h.seed['people'][2])
     pub, shifts = issued(h)
+    identity(h, 'cover_fixture', ['staff'], h.seed['people'][2])
     replacement = change(h, pub, shifts[0])
     before = h.get('coordinator', f'/api/publications/{pub}/pending-changes')['changes']
     assert [row['reach']['inbox_only'] for row in before] == [4]
@@ -342,8 +358,8 @@ def test_absence_document_setting_and_ownership(h):
 
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_published_commands_permissions_for_authoritative_roles(h, role):
-    identity(h, 'only_' + role, [role], h.seed['people'][0] if role == 'staff' else None)
     pub, shifts = issued(h)
+    identity(h, 'only_' + role, [role], h.seed['people'][0] if role == 'staff' else None)
     response = h.client('only_' + role).post('/api/commands', headers={'idempotency-key': m.uid()}, json={
         'kind': 'publication.change', 'target_id': pub, 'payload': {'kind': 'cancel', 'shift_id': shifts[0]['id'], 'reason': 'Explicit session cancellation'}})
     assert response.status_code == (200 if role in {'admin', 'coordinator'} else 403), response.text
@@ -386,8 +402,8 @@ def configure_urgent(h):
 
 
 def test_urgent_subset_keeps_unsent_change_for_successor_publication(h):
-    configure_urgent(h)
     pub, shifts = issued(h)
+    configure_urgent(h)
     one, two = change(h, pub, shifts[0]), change(h, pub, shifts[1])
     sent = h.command('coordinator', 'publication.changes.submit', {'change_ids': [one['change']['id']], 'urgency': 'urgent',
         'reason': 'Urgent cover for the first duty'}, target=pub, revision=two['workspace']['revision'])
@@ -463,7 +479,7 @@ def test_fill_options_counts_focus_instead_of_1054_context_duties(h, monkeypatch
     original = copy.deepcopy(source)
     peer = source['shifts'][0]
     context = [{**peer, 'id': m.uid(), 'workspace_id': m.uid(), 'participants': [],
-                'start': '2026-09-01T08:00:00+03:00', 'end': '2026-09-01T12:00:00+03:00'} for _ in range(1054)]
+                'start': '2026-09-01T08:00:00+02:00', 'end': '2026-09-01T12:00:00+02:00'} for _ in range(1054)]
     monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args: {**copy.deepcopy(original), 'shifts': copy.deepcopy(original['shifts'] + context)})
     sid, aid = peer['id'], peer['participants'][0]['id']
     result = h.client('coordinator').post('/api/planner/fill-options', json={'workspace_id': draft['id'], 'expected_revision': draft['revision'], 'shift_id': sid, 'replace_assignment_id': aid})
@@ -808,7 +824,7 @@ def test_narrowing_legacy_rule_checks_every_context_without_changing_publication
     pub, shifts = issued(h)
     pending = change(h, pub, shifts[0])['workspace']
     draft = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
-                    start='2026-10-15T08:00:00+03:00', end='2026-10-15T12:00:00+03:00')['workspace']
+                    start='2026-10-15T08:00:00+02:00', end='2026-10-15T12:00:00+02:00')['workspace']
     proposal = propose(h, rule, scope={'weekdays': [0, 1, 2, 6]}, replaces_id=source['id'])
     before_shifts = {w['id']: h.detail(w)['shifts'] for w in (draft, pending)}
     with transaction(h.app.state.engine) as db:
@@ -850,8 +866,8 @@ def test_narrowing_legacy_rule_checks_every_context_without_changing_publication
 
 
 def test_remaining_absence_rebinds_ids_checks_and_followup_cover_after_urgent_publish(h):
-    configure_urgent(h)
     pub, shifts = issued(h)
+    configure_urgent(h)
     first = change(h, pub, shifts[0])
     second = change(h, pub, shifts[1], kind='absence', person_id=None)
     sent = h.command('coordinator', 'publication.changes.submit', {'change_ids': [first['change']['id']],

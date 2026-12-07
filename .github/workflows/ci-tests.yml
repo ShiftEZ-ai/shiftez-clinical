@@ -30,16 +30,7 @@ jobs:
       CENSUS_BASE_DIR: ${{ github.workspace }}/.base-census
       CENSUS_BASE_SHA: ${{ inputs.census_base_sha }}
       MEASUREMENT: ${{ inputs.measurement }}
-    services:
-      postgres:
-        image: postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
-        env:
-          POSTGRES_DB: rota_disposable_test
-          POSTGRES_USER: rota_test
-          POSTGRES_PASSWORD: ephemeral-ci-only-password
-        ports:
-        - 5432/tcp
-        options: --tmpfs /var/lib/postgresql/data --health-cmd "pg_isready -U rota_test -d rota_disposable_test" --health-interval 5s --health-timeout 5s --health-retries 12
+      CI_POSTGRES_NAME: ci-shard-postgres
     steps:
     - name: Require GitHub-hosted execution
       env:
@@ -210,9 +201,52 @@ jobs:
         if [ "${#inputs[@]}" -gt 0 ]; then
           python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-controls "${inputs[@]}"
         fi
-    - name: Install the committed runtime pins
+    - name: Detect shard feature requirements
+      id: shard-features
+      working-directory: .
       env:
-        PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+        SUITE: ${{ inputs.suite }}
+        SHARD_INDEX: ${{ inputs.shard }}
+        CANDIDATE_SHA: ${{ steps.event-candidate.outputs.candidate }}
+        PLAN_FILE: ${{ steps.shard-inputs.outputs.plan }}
+        SHARD_PLAN: ${{ inputs.shard_plan }}
+      run: |
+        if test -f .trusted-controls/.github/scripts/shard_features.py; then
+          python3 -I .trusted-controls/.github/scripts/shard_features.py --suite "$SUITE" --shard "$SHARD_INDEX" \
+            --candidate-root candidate --candidate-sha "$CANDIDATE_SHA" --plan-file="$PLAN_FILE" --plan-encoded="$SHARD_PLAN"
+        else
+          printf '%s\n' needs_postgres=true needs_web_build=true >> "$GITHUB_OUTPUT"
+        fi
+    - name: Start the disposable shard database
+      id: postgres
+      if: inputs.suite == 'browser' || steps.shard-features.outputs.needs_postgres == 'true'
+      working-directory: .
+      env:
+        POSTGRES_DB: rota_disposable_test
+        POSTGRES_USER: rota_test
+        POSTGRES_PASSWORD: ephemeral-ci-only-password
+      run: |
+        # Manage teardown here so a stalled runner service hook cannot cancel a finished shard.
+        if ! timeout --kill-after=2s 90s bash -eu <<'POSTGRES'
+          container=$(docker run --detach --name "$CI_POSTGRES_NAME" \
+            --env POSTGRES_DB --env POSTGRES_USER --env POSTGRES_PASSWORD \
+            --tmpfs /var/lib/postgresql/data --publish 127.0.0.1::5432/tcp \
+            postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb)
+          binding=$(docker port "$container" 5432/tcp)
+          [[ "$binding" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+          port=${BASH_REMATCH[1]}
+          # The image runs its temporary initialization server on a Unix socket only.
+          until docker exec "$container" pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do
+            sleep 1
+          done
+          printf "CI_POSTGRES_CONTAINER=%s\nTEST_POSTGRES_URL=postgresql+psycopg://%s:%s@127.0.0.1:%s/%s\n" \
+            "$container" "$POSTGRES_USER" "$POSTGRES_PASSWORD" "$port" "$POSTGRES_DB" >> "$GITHUB_ENV"
+        POSTGRES
+        then
+          echo '::error::Disposable shard PostgreSQL failed to become ready'
+          exit 1
+        fi
+    - name: Install the committed runtime pins
       run: |
         python_temp="$RUNNER_TEMP"
         if [ "$SUITE" = unit ]; then
@@ -222,7 +256,6 @@ jobs:
         RUNNER_TEMP="$python_temp" python3 .github/scripts/hosted_ci.py runtime --tool python
         python3 .github/scripts/hosted_ci.py runtime --tool node
         echo "CI_PYTHON_TEMP=$python_temp" >> "$GITHUB_ENV"
-        echo "TEST_POSTGRES_URL=postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:$PG_PORT/rota_disposable_test" >> "$GITHUB_ENV"
         echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/public-ci-playwright" >> "$GITHUB_ENV"
     - name: Install hash-locked dependencies
       run: |
@@ -283,29 +316,34 @@ jobs:
         done
     - name: Check Postgres and retain runner/setup evidence
       env:
-        PG_CONTAINER: ${{ job.services.postgres.id }}
         HOSTED_KIND: ${{ runner.environment }}
+        NEEDS_POSTGRES: ${{ inputs.suite == 'browser' || steps.shard-features.outputs.needs_postgres == 'true' }}
       run: |
         mkdir -p .run/reports
         python - <<'PY'
         import json, os, platform, time
         from pathlib import Path
-        import psycopg
-        started = time.monotonic()
-        dsn = os.environ['TEST_POSTGRES_URL'].replace('postgresql+psycopg://', 'postgresql://', 1)
-        with psycopg.connect(dsn, connect_timeout=15) as db:
-            connections = db.execute('SHOW max_connections').fetchone()[0]
-            if int(connections) < 100:
-                raise SystemExit('Postgres requires max_connections >= 100')
-            if not db.execute('SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user').fetchone()[0]:
-                raise SystemExit('Postgres must allow disposable worker databases')
         evidence = {'runner_environment': os.environ['HOSTED_KIND'], 'cpu': os.cpu_count(),
-                    'platform': platform.platform(), 'postgres_connect_seconds': time.monotonic() - started,
-                    'postgres_max_connections': int(connections), 'meminfo': Path('/proc/meminfo').read_text()}
+                    'platform': platform.platform(), 'meminfo': Path('/proc/meminfo').read_text()}
+        if os.environ.get('TEST_POSTGRES_URL'):
+            import psycopg
+            started = time.monotonic()
+            dsn = os.environ['TEST_POSTGRES_URL'].replace('postgresql+psycopg://', 'postgresql://', 1)
+            with psycopg.connect(dsn, connect_timeout=15) as db:
+                connections = db.execute('SHOW max_connections').fetchone()[0]
+                if int(connections) < 100:
+                    raise SystemExit('Postgres requires max_connections >= 100')
+                if not db.execute('SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user').fetchone()[0]:
+                    raise SystemExit('Postgres must allow disposable worker databases')
+            evidence['postgres_connect_seconds'] = time.monotonic() - started
+            evidence['postgres_max_connections'] = int(connections)
+        else:
+            if os.environ.get('NEEDS_POSTGRES') == 'true':
+                raise SystemExit('Postgres was required for this shard but TEST_POSTGRES_URL is unset')
+            evidence['postgres_skipped'] = True
         Path('.run/reports/setup.json').write_text(json.dumps(evidence, indent=2) + '\n')
         PY
         ( while :; do date +%s; cat /proc/loadavg; head -1 /proc/stat; cat /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory 2>/dev/null; sleep 15; done > .run/reports/cpu-samples.txt 2>&1 & )
-        echo "CI_POSTGRES_CONTAINER=$PG_CONTAINER" >> "$GITHUB_ENV"
         python scripts/compiled_client.py
     - name: Make the unit test runtime readable to synthetic identities
       if: inputs.suite == 'unit'
@@ -326,6 +364,10 @@ jobs:
         CI_ALLOWANCE_DATE: ${{ inputs.allowance_date }}
         CI_CHECKS_PLAN: ${{ steps.shard-inputs.outputs.plan }}
         CI_PR_UNIT_ONLY: ${{ inputs.pr_unit_only }}
+        UI_COVERAGE_DIR: >-
+          ${{ inputs.suite == 'browser' && (github.event_name == 'pull_request' && format('{0}/ui-coverage', runner.temp) ||
+              (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' ||
+               github.event_name == 'push' && github.ref == 'refs/heads/main') && '.run/reports/ui-coverage') || '' }}
         CI_RECORD_TEST_IMPACT: >-
           ${{ github.run_attempt == 1 && inputs.measurement == 'false'
           && (github.event_name == 'push' || github.event_name == 'schedule')
@@ -369,6 +411,13 @@ jobs:
         if-no-files-found: error
         retention-days: 7
         overwrite: true
+    - name: Remove the disposable shard database
+      if: always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'
+      working-directory: .
+      run: |
+        if ! timeout --kill-after=2s 15s docker rm --force --volumes "$CI_POSTGRES_NAME"; then
+          echo '::warning::Disposable shard PostgreSQL cleanup failed or timed out. The hosted runner will discard the VM.'
+        fi
 'on':
   workflow_call:
     inputs:

@@ -94,7 +94,7 @@ def test_deferred_generation_reads_use_the_frozen_fingerprint_only_after_prepara
     detail, listed, status = reads(current, 'current')
     assert detail['result_stale'] is False and listed['result_stale'] is False and status['result_stale'] is False
 
-    changed = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+    changed = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
     changed_current = h.detail(changed['workspace'])['current_fingerprint']
     detail, listed, status = reads(frozen, None)
     assert changed_current != frozen and detail['input_fingerprint'] == frozen
@@ -136,7 +136,7 @@ def test_reload_keeps_generation_current_after_a_later_rota_check(request, backe
         assert rows[0]['id'] == check['id'] and rows[0]['status'] == 'succeeded'
         retained = next(row for row in rows if row['id'] == generation['id'])
         assert retained['result_stale'] is False and retained['currency'] == 'current'
-    h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+    h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
     rows = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
     retained = next(row for row in rows if row['id'] == generation['id'])
     assert retained['result_stale'] is True and retained['currency'] != 'current'
@@ -627,7 +627,7 @@ def test_canonical_mutations_preserve_frozen_preparation_until_authority_ends(bu
     with transaction(h.app.state.engine) as db:
         evidence = deepcopy(db.get(m.Job, job['id']).result)
     if mutation == 'content':
-        h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+        h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
     elif mutation == 'settings':
         me = h.get('admin', '/api/me')
         h.command('admin', 'department.settings', {**department_settings(h), 'generation_defaults': {'shortlist_width': 5}},
@@ -724,6 +724,46 @@ def test_completed_proposal_and_apply_keep_no_private_cache(budget_h):
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Job, job['id'])
         assert row.status == 'applied' and row.resume_state is None and row.resume_checkpoint is None
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('result_status,checkpoint,pruned_on_finish', [
+    pytest.param('requirements_conflict', {'key': 'retained-input'}, True, id='no-strict-conflict'),
+    pytest.param('requirements_conflict', {'key': 'retained-input', 'strict_conflict': {'strict_status': 'INFEASIBLE'}},
+                 False, id='strict-conflict'),
+    pytest.param('needs_more_time', {'hint': [1]}, False, id='resumable-result'),
+])
+def test_generation_resume_prunes_after_finish_or_expiry(h, monkeypatch, result_status, checkpoint, pruned_on_finish):
+    from apps.api.services.generation_resume import prune_generation_resume
+
+    finished_at = freeze_clock(monkeypatch)
+    workspace = h.workspace()
+    snapshot = {'generation_engine': 'cp_sat'}
+    prepared = {'model': 'disposable preparation'}
+    result = {'status': result_status}
+    retained = (prepared, checkpoint)
+    cleared = (None, None)
+    with transaction(h.app.state.engine, write=True) as db:
+        row = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='running',
+                    input_fingerprint='retained-input', input_snapshot=snapshot,
+                    resume_state=prepared, resume_checkpoint=checkpoint)
+        db.add(row)
+        db.flush()
+        assert prune_generation_resume(db, days=7) == 0
+        assert (row.resume_state, row.resume_checkpoint) == retained
+
+        row.status, row.completed_at, row.result = 'succeeded', finished_at, result
+        db.flush()
+        assert prune_generation_resume(db, days=7) == int(pruned_on_finish)
+        db.refresh(row)
+        assert (row.resume_state, row.resume_checkpoint) == (cleared if pruned_on_finish else retained)
+
+        freeze_clock(monkeypatch, finished_at + timedelta(days=8))
+        assert prune_generation_resume(db, days=7) == int(not pruned_on_finish)
+        db.refresh(row)
+        assert (row.resume_state, row.resume_checkpoint) == cleared
+        assert row.input_snapshot == snapshot and row.result == result
 
 
 @pytest.mark.postgres

@@ -715,8 +715,10 @@ def normalized_check(check):
     """Project historical findings without changing stored validation or its safety verdict."""
     if not check:
         return check
+    from .coverage import PENDING_ASSIGNMENT_COVERAGE, coverage_rows
     from .validation import INTERNAL_CHECK_KEYS
-    check = {key: value for key, value in check.items() if key not in INTERNAL_CHECK_KEYS}
+    check = {key: value for key, value in check.items()
+             if key not in INTERNAL_CHECK_KEYS and key != PENDING_ASSIGNMENT_COVERAGE}
     result = check
     score = normalized_score(check.get('score')) if not check.get('scope') else None
     if 'findings' in check:
@@ -731,7 +733,6 @@ def normalized_check(check):
             and not any(row['status'] not in {'cancelled', 'closed'} for row in check['coverage'])):
         score = None
     if 'coverage' in result:
-        from .coverage import coverage_rows
         result = {**result, 'coverage': coverage_rows(result)}
     return {**result, 'score': score} if 'score' in check else result
 

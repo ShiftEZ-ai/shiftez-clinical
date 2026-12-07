@@ -94,7 +94,9 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         if plan.get("duration_sha256") != canary_evidence.sha(durations):
             raise ValueError("Unit-only plan uses different duration weights")
         seconds = hosted.load_durations(durations)["suites"]["unit"]["files"]
-        shards = duration_shards(sorted(selected_files), seconds, counts["unit"], settings()["unit_shards"])
+        config = settings()
+        shards = duration_shards(sorted(selected_files), seconds, counts["unit"], config["unit_shards"],
+                                 workers=config["unit_workers"])
         if len(plan["suites"]["unit"]["shards"]) != len(shards):
             raise ValueError("Unit-only plan differs from the verified balanced shard count")
     elif partial:

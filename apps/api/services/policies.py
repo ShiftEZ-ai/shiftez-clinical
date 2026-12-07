@@ -15,7 +15,7 @@ from packages.domain.validation import evaluate, finding_observations
 from packages.domain.feasibility import unchanged_input_issues
 from packages.domain.solver_rules import definition_issues, COMPILER_VERSION
 from packages.domain.rule_map import numeric_limit
-from packages.domain.rule_lines import mandatory_safety_copies, weakens_safety_rules
+from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_editor_definition, weakens_safety_rules
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
 from apps.api.auth import department_person, require_catalogue_read, require_permission, require_role, person_access, current_roles
@@ -152,7 +152,8 @@ def policy_versions(db, actor, rows):
         definition = row['definition']
         stored = definition.get('severity', 'mandatory')
         severity = effective_severity(definition['rule']['kind'], stored)
-        result.append({**row, 'approved_by_name': identities.get(approval_by, (None, None))[0],
+        result.append({**row, 'definition': trainee_place_editor_definition(definition),
+                       'approved_by_name': identities.get(approval_by, (None, None))[0],
                        'approved_at': at, 'reason': reason,
                        **({'effective_severity': severity, 'severity_reason': s.SAFETY_MANDATORY_REASON}
                           if severity != stored else {})})
@@ -304,7 +305,7 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, s.SupervisionLimit):
         for category_id in definition.rule.trainee_category_ids:
             scoped(db, m.Category, category_id, actor)
-    if isinstance(definition.rule, s.BlockQuota):
+    if isinstance(definition.rule, (s.BlockQuota, s.DutyRun)):
         for type_id in definition.rule.assignment_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
     if isinstance(definition.rule, s.TravelBuffer):
@@ -557,6 +558,8 @@ def check_policy(db, actor, definition, *, preview=True):
                               'starts_on': None, 'ends_on': None, 'definition': value.model_dump(mode='json')}
             check_definition_count_budget(data, preview_record['definition'])
             data['policies'] = [preview_record]
+            # This preview contains only the proposed rule, without other rules' source bindings.
+            data['_catalogue_v2_materialized'] = True
             result['reach_details'] = reach(data, with_tags(data)['policies'], a, b, details=True)['details'].get('preview', {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)
@@ -731,6 +734,13 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
     source_hashes = {p.id: snapshot_hash(source_records[p.id] if source_records is not None else record(p)) for p in policies}
     checked_hashes = {p.id: snapshot_hash(checked_records[p.id] if checked_records is not None else {**record(p), 'status': 'active'})
                       for p in policies}
+    safety_ids = {p.id for p in policies if s.safety_rule(
+        (checked_records[p.id].get('definition', p.definition) if checked_records is not None else p.definition) or {})}
+    safety_selectors = {}
+    if safety_ids:
+        from apps.api.workspace_baselines import safety_selector_currency
+        selector_currency = safety_selector_currency(db, actor)
+        safety_selectors = dict.fromkeys(safety_ids, selector_currency)
     jobs = [scoped(db, m.Job, ident, actor, options=CHECK_RECEIPT) for ident in {i for d in decisions for i in d.check_job_ids}]
     positions = dict(db.execute(select(m.Job.id, m.Job.seq).where(m.Job.id.in_([job.id for job in jobs]))).all()) if jobs else {}
     workspaces = affected_workspaces(db, actor, policies)
@@ -763,7 +773,8 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
         valid = []
         for job in candidates:
             result = check_result(job)
-            if receipt_current(job, result, feasibility_currencies.get(workspace.id), source_hashes, checked_hashes):
+            if receipt_current(job, result, feasibility_currencies.get(workspace.id), source_hashes, checked_hashes,
+                               safety_selectors=safety_selectors):
                 valid.append(job)
         # Missing receipts are explicit unresolved evidence, never a successful or feasible check.
         if not valid and acknowledged and len(policies) == 1:

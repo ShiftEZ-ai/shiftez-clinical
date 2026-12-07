@@ -11,14 +11,18 @@ from ortools.sat.python import cp_model
 from .solver_rules import COMPILER_VERSION
 
 
-PREPARATION_FORMAT = 17
+PREPARATION_FORMAT = 19
 JSON_SCALAR_TYPES = (str, int, float, bool, type(None))
 # Private keys are transient unless they carry rule semantics or approved source provenance.
 SEMANTIC_PREPARATION_KEYS = frozenset({
-    '_allocation_strengths', '_catalogue_v2_materialized', '_catalogue_sources',
-    '_advisory_catalogue_slot', '_scoped_cover_key',
+    '_advisory_catalogue_slot', '_allocation_strengths', '_apply_quality', '_catalogue_v2_materialized', '_catalogue_sources',
+    '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
+    '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
+    '_scoped_cover_key',
     '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',
-    '_lead_count_sources', '_live_zero', '_live_zero_line_ids', '_live_mandatory_recheck',
+    '_duty_capabilities', '_duty_categories',
+    '_lead_count_sources', '_lead_source', '_live_validity_changes', '_live_zero', '_live_zero_line_ids',
+    '_live_mandatory_recheck',
     '_legacy_shadow_rows', '_legacy_own_lines',
     '_quota_line_indices', '_quota_template_people', '_zero_max_projection',
     '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
@@ -76,7 +80,7 @@ def decompress_state(state, *, check=None):
     return merged
 
 
-def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
+def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, legacy=False):
     from packages.contracts.schemas import GENERATION_RUNTIME_ALIASES, GENERATION_RUNTIME_OPTIONS
     semantic = options.model_dump(mode='json')
     runtime = GENERATION_RUNTIME_OPTIONS | GENERATION_RUNTIME_ALIASES.keys() | {'search_seconds'}
@@ -86,6 +90,20 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
               if not name.startswith('_') and name not in {
                   'generation_options', 'generation_defaults', 'generation_options_overridden', 'diagnostic_proposal',
                   'continuation', 'generation_manifest'}}
+    if not legacy:
+        # Currency hints trigger re-reading inputs. They are not inputs to the prepared model.
+        for field, hints in (
+            ('organisation', {'input_revision', 'availability_revision'}),
+            ('department', {'catalogue_revision'}),
+            ('input_manifest', {'dirty_hint'}),
+        ):
+            if field in inputs:
+                inputs[field] = {name: value for name, value in inputs[field].items() if name not in hints}
+        if 'departments' in inputs:
+            inputs['departments'] = {
+                ident: {name: value for name, value in row.items() if name != 'catalogue_revision'}
+                for ident, row in inputs['departments'].items()
+            }
     defaults = {name: value for name, value in snapshot.get('generation_defaults', {}).items() if name not in runtime}
     return hashlib.sha256(json.dumps({
         'format': PREPARATION_FORMAT, 'inputs': inputs, 'defaults': defaults,

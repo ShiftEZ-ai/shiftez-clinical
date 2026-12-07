@@ -19,7 +19,7 @@ def draft_with_late_qualifications(h):
     h.command('admin', 'membership.create', {'person_id': person, 'category_id': rank['id'], 'starts_on': '2026-10-01'})
     credential = h.command('credentialer', 'eligibility.create', {
         'person_id': person, 'service_id': clinic['id'], 'starts_on': '2026-10-01'})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     saved = h.command('coordinator', 'shift.create', {
         'workspace_id': draft['id'], 'assignment_type_id': duty['id'], 'location_id': h.seed['locations'][0],
         'service_ids': [clinic['id']], 'start': start, 'end': end,
@@ -93,7 +93,7 @@ def test_publication_coverage_accepts_slim_audit_snapshot_and_enforces_staff_dut
         publication = m.Publication(workspace_id=w.id, department_id=w.department_id, sequence=1,
             starts_on=w.starts_on, ends_on=w.ends_on, current=True, published_by=w.created_by,
             fingerprint="0" * 64, validation=validation,
-            snapshot={"timezone": "Asia/Riyadh", "shifts": [], "services": {}, "locations": {}})
+            snapshot={"timezone": "Etc/GMT-2", "shifts": [], "services": {}, "locations": {}})
         db.add(publication)
         db.flush()
         path = f"/api/publications/{publication.id}/coverage"
