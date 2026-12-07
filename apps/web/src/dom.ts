@@ -1578,6 +1578,7 @@ function showHover(content:ReturnType<typeof hoverContent>,fromFocus=false){
   },delay);
 }
 let tooltipsInstalled=false;
+let returningFocus=false;
 /** One hover/focus lifecycle for labels, compact controls and lazy cards, including elements added by later pages. */
 export function enhanceTooltips(){
   if(tooltipsInstalled)return;tooltipsInstalled=true;
@@ -1606,7 +1607,7 @@ export function enhanceTooltips(){
   // popover closed by a tap: SW3-C-16), so the last input must have been a key.
   let keyed=false;
   document.addEventListener('keydown',()=>{keyed=true;},true);document.addEventListener('pointerdown',()=>{keyed=false;},true);
-  document.addEventListener('focusin',e=>{const content=keyed&&e.target instanceof Element&&e.target.matches(':focus-visible')?hoverContent(e.target):null;if(content)showHover(content,true);else if(!interested())dropHoverCard();});
+  document.addEventListener('focusin',e=>{const content=!returningFocus&&keyed&&e.target instanceof Element&&e.target.matches(':focus-visible')?hoverContent(e.target):null;if(content)showHover(content,true);else if(!interested())dropHoverCard();});
   document.addEventListener('focusout',e=>{if(dismissedHover&&!dismissedHover.contains(e.relatedTarget as Node))dismissedHover=null;leave();});
   const dismiss=()=>{dismissedHover=hoverTarget||dismissedHover;dropHoverCard();};
   // Explanation-only buttons activate help on touch and keyboard; ordinary commands still dismiss it.
@@ -2628,7 +2629,7 @@ export function openerOf(previous:HTMLElement|null):Opener|null{
  *  row. Never another record's equally named control: without a record row, only a name nothing else shares. */
 /** Focus given back to an opener. One in an always-shown bar (top bar, status footer, sidebar) is never scrolled to:
  *  html's scroll-padding counts those bars as covering, so the browser would scroll the page under them. */
-function focusBack(n:HTMLElement){n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}
+function focusBack(n:HTMLElement){returningFocus=true;try{n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}finally{returningFocus=false;}}
 /** On the page, laid out, enabled and not inert: somewhere focus may rest. */
 const restable=(n:Element)=>n.isConnected&&!(n as HTMLButtonElement).disabled&&n.getClientRects().length>0&&!n.closest('[inert],[hidden]');
 /** No focus, focus on the page itself, or on something no longer shown (maintenance: a closed panel's select). */
