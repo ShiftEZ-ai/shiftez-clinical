@@ -1270,3 +1270,183 @@ def test_home_greeting_wraps_without_truncation_on_phone(browser, live_server, h
         no_horizontal_scroll(page)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('theme', ['light', 'dark'])
+def test_phone_home_short_staffing_rows_open_published_duties(browser, live_server, h, theme):
+    """Coordinator Home Today short rows on a 390 px phone open a single short duty directly in its published
+    session sheet (for both headcount and missing lead gaps), and open a grouped short row on that day, time and
+    service with every short duty in the group marked."""
+    a, b, c = h.seed['people']
+    today = local_today()
+    day_iso = today.isoformat()
+    at = lambda hour: f'{day_iso}T{hour:02}:00:00+02:00'
+
+    svc_names = {row['id']: row['name'] for row in h.get('coordinator', '/api/catalogues')['services']}
+    group_clinic = svc_names[h.seed['services'][0]]
+    single_clinic = svc_names[h.seed['services'][1]]
+    typ_a = h.configure('assignment_types', {'name': 'Morning cover alpha', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    typ_b = h.configure('assignment_types', {'name': 'Morning cover beta', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    typ_single = h.configure('assignment_types', {'name': 'Single gap duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    typ_lead = h.configure('assignment_types', {'name': 'Lead gap duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+
+    w = h.workspace('Phone today short rota', day_iso, (today + timedelta(days=1)).isoformat())
+    # Two sessions in service 0 at 08:00-11:00 (grouped short row) plus one filled later session in service 0.
+    w = h.shift(w, start=at(8), end=at(11), typ=typ_a, service=0, people=[a])['workspace']
+    w = h.shift(w, start=at(8), end=at(11), typ=typ_b, service=0, people=[b])['workspace']
+    w = h.shift(w, start=at(15), end=at(18), typ=typ_a, service=0, people=[b])['workspace']
+    # One single-duty headcount gap in service 1 at 11:00-14:00.
+    w = h.shift(w, start=at(11), end=at(14), typ=typ_single, service=1, people=[c])['workspace']
+    # One missing team-lead gap (headcount met) in service 1 at 15:00-18:00.
+    w = h.shift(w, start=at(15), end=at(18), typ=typ_lead, service=1, people=[a])['workspace']
+
+    shifts = h.detail(w)['shifts']
+    s_group_1, s_later = [s['id'] for s in sorted((s for s in shifts if s['assignment_type_id'] == typ_a), key=lambda s: s['start'])]
+    s_group_2 = next(s['id'] for s in shifts if s['assignment_type_id'] == typ_b)
+    s_single = next(s['id'] for s in shifts if s['assignment_type_id'] == typ_single)
+    s_lead = next(s['id'] for s in shifts if s['assignment_type_id'] == typ_lead)
+
+    h.publish(w)
+
+    extra_coverage = [
+        {'shift_id': s_group_1, 'status': 'gap', 'required': 2, 'scheduled': 1, 'available_eligible': 1, 'places_needed': 2, 'places_filled': 1, 'places_open': 1},
+        {'shift_id': s_group_2, 'status': 'gap', 'required': 2, 'scheduled': 1, 'available_eligible': 1, 'places_needed': 2, 'places_filled': 1, 'places_open': 1},
+        {'shift_id': s_single, 'status': 'gap', 'required': 2, 'scheduled': 1, 'available_eligible': 1, 'places_needed': 2, 'places_filled': 1, 'places_open': 1},
+        {'shift_id': s_lead, 'status': 'gap', 'required': 1, 'scheduled': 1, 'available_eligible': 1, 'places_needed': 1, 'places_filled': 1, 'places_open': 0},
+    ]
+    extra_findings = [
+        {
+            'code': 'COVERAGE_GAP', 'severity': 'error', 'shift_id': s_single,
+            'message': 'Minimum staffing is not met (1 of 2)', 'detail': {'required': 2, 'available': 1},
+        },
+        {
+            'code': 'LEAD_GAP', 'severity': 'error', 'shift_id': s_lead,
+            'message': 'This session needs a team lead', 'detail': {'required': 1, 'actual': 0},
+        },
+    ]
+    open_by_shift = {s_group_1: 1, s_group_2: 1, s_single: 1, s_lead: 0}
+
+    def with_gaps(route):
+        response = route_fetch(route)
+        body = response.json()
+        body['coverage'] = [row for row in (body.get('coverage') or []) if row.get('shift_id') not in open_by_shift] + extra_coverage
+        body['findings'] = list(body.get('findings') or []) + extra_findings
+        for shift in body.get('shifts') or []:
+            if shift['id'] in open_by_shift:
+                shift['staffing'] = {**(shift.get('staffing') or {}), 'places_open': open_by_shift[shift['id']]}
+        route.fulfill(response=response, body=json.dumps(body))
+
+    def with_live_gaps(route):
+        response = route_fetch(route)
+        body = response.json()
+        ev = dict(body.get('evaluation') or {})
+        ev['coverage'] = [row for row in (ev.get('coverage') or []) if row.get('shift_id') not in open_by_shift] + extra_coverage
+        ev['findings'] = list(ev.get('findings') or []) + extra_findings
+        ev['valid'] = False
+        ev['error_count'] = len(ev['findings'])
+        body['evaluation'] = ev
+        route.fulfill(response=response, body=json.dumps(body))
+
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE, phone_notice=True)
+    try:
+        page.route('**/api/schedule/sessions?**', with_gaps)
+        page.route('**/api/publications/*/coverage', with_live_gaps)
+        page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
+        page.reload()
+        expect_loaded(page, 'home')
+        today_card = page.locator('#main .home-today')
+        expect(today_card.locator('table')).to_have_count(0)
+
+        # 1. Single-duty headcount gap: tappable 44px row opens its published duty sheet directly.
+        single_row = today_card.get_by_role('button', name=re.compile(rf'Open {re.escape(single_clinic)}, 11:00–14:00, 1 open'))
+        expect(single_row).to_be_visible()
+        assert single_row.bounding_box()['height'] >= 44
+        no_horizontal_scroll(page)
+        single_row.click()
+
+        expect_loaded(page, 'schedule')
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        sheet = page.locator('aside.side-panel.dock-panel')
+        expect(sheet).to_be_visible()
+        expect(sheet.locator('h2')).to_contain_text('Single gap duty')
+        expect(sheet).to_contain_text('Fewer people than the minimum')
+        expect(sheet.get_by_role('button', name='Add a person', exact=True)).to_be_visible()
+        no_horizontal_scroll(page)
+        page.keyboard.press('Escape')
+        expect(sheet).to_have_count(0)
+        expect(page.locator(f'.ag-item[data-session="{s_single}"]')).to_be_focused()
+        expect(page.locator(f'.ag-item[data-session="{s_single}"]')).to_contain_text('1 open')
+        assert 'panel=session' not in page.evaluate('location.hash')
+
+        # 2. Grouped short row standing for two short duties: opens day/time and service with both marked.
+        navigate(page, 'home')
+        expect_loaded(page, 'home')
+        group_row = today_card.get_by_role('button', name=re.compile(rf'Open {re.escape(group_clinic)}, 08:00–11:00, 2 open, 2 short sessions'))
+        expect(group_row).to_be_visible()
+        assert group_row.bounding_box()['height'] >= 44
+        group_row.click()
+
+        expect_loaded(page, 'schedule')
+        expect(page.locator('#schedule-view[data-live-checked]')).to_have_count(1)
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        bar = page.locator('.short-focus-bar')
+        expect(bar).to_be_visible()
+        expect(bar).to_contain_text(group_clinic)
+        expect(bar).to_contain_text('08:00–11:00')
+        expect(bar).to_contain_text('2 short sessions')
+        show_all = bar.get_by_role('button', name='Show all', exact=True)
+        expect(show_all).to_be_visible()
+        assert show_all.bounding_box()['height'] >= 44
+        marked = page.locator('.ag-item.cause-ring[data-short-marked="true"]')
+        expect(marked).to_have_count(2)
+        expect(page.locator(f'.ag-item[data-session="{s_group_1}"]')).to_have_class(re.compile(r'\bcause-ring\b'))
+        expect(page.locator(f'.ag-item[data-session="{s_group_1}"]')).to_contain_text('1 open')
+        expect(page.locator(f'.ag-item[data-session="{s_group_2}"]')).to_have_class(re.compile(r'\bcause-ring\b'))
+        expect(page.locator(f'.ag-item[data-session="{s_group_2}"]')).to_contain_text('1 open')
+        # Later filled duty in the same service stays visible (not ringed); unrelated clinics are filtered out.
+        expect(page.locator(f'.ag-item[data-session="{s_later}"]')).to_have_count(1)
+        expect(page.locator(f'.ag-item[data-session="{s_later}"]')).not_to_have_class(re.compile(r'\bcause-ring\b'))
+        expect(page.locator(f'.ag-item[data-session="{s_single}"]')).to_have_count(0)
+        no_horizontal_scroll(page)
+
+        # Tapping a marked duty opens its sheet; closing returns focus and keeps both short duties marked.
+        page.locator(f'.ag-item[data-session="{s_group_1}"]').click()
+        expect(sheet).to_be_visible()
+        expect(sheet.locator('h2')).to_contain_text('Morning cover alpha')
+        page.keyboard.press('Escape')
+        expect(sheet).to_have_count(0)
+        expect(page.locator(f'.ag-item[data-session="{s_group_1}"]')).to_be_focused()
+        expect(marked).to_have_count(2)
+
+        # Show all clears the filter and marks, restoring all clinics on today's published schedule.
+        show_all.click()
+        expect(bar).to_have_count(0)
+        expect(page.locator(f'.ag-item[data-session="{s_single}"]')).to_have_count(1)
+        no_horizontal_scroll(page)
+
+        # 3. Missing team lead gap (headcount met): tappable row opens that published duty directly.
+        navigate(page, 'home')
+        expect_loaded(page, 'home')
+        lead_row = today_card.get_by_role('button', name=re.compile(rf'Open {re.escape(single_clinic)}, 15:00–18:00, This session needs a team lead'))
+        expect(lead_row).to_be_visible()
+        assert lead_row.bounding_box()['height'] >= 44
+        no_horizontal_scroll(page)
+        lead_row.click()
+
+        expect_loaded(page, 'schedule')
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        expect(sheet).to_be_visible()
+        expect(sheet.locator('h2')).to_contain_text('Lead gap duty')
+        expect(sheet).to_contain_text('This session needs a team lead')
+        expect(sheet.get_by_role('button', name='Add a person', exact=True)).to_be_visible()
+        no_horizontal_scroll(page)
+        page.keyboard.press('Escape')
+        expect(sheet).to_have_count(0)
+        expect(page.locator(f'.ag-item[data-session="{s_lead}"]')).to_be_focused()
+        expect(page.locator(f'.ag-item[data-session="{s_lead}"]')).to_contain_text('Needs a team lead')
+    finally:
+        context.close()
