@@ -67,8 +67,10 @@ def test_late_scheduling_panel_and_scroll_keep_actions_clear_of_toasts(browser, 
             route.continue_()
         run = page.get_by_role('button', name='Run auto-schedule', exact=True)
         expect(run).to_be_visible()
-        page.wait_for_function("""() => {const t=document.querySelector('#toast-tray'),f=document.querySelector('.auto-foot');
-            const r=f?.getBoundingClientRect();return r && (r.top>=innerHeight || t.getBoundingClientRect().bottom<=r.top);}""")
+        # Clear of the footer: above it, or beside it when the tray already sits left of the side panel (PR 2956).
+        page.wait_for_function("""() => {const t=document.querySelector('#toast-tray').getBoundingClientRect(),
+            r=document.querySelector('.auto-foot')?.getBoundingClientRect();
+            return r && (r.top>=innerHeight || t.bottom<=r.top || t.right<=r.left);}""")
         if width == 390:
             # A normal-flow phone footer changes position without resizing.
             page.locator('.auto-foot').evaluate("f => window.scrollBy(0,f.getBoundingClientRect().bottom-innerHeight+100)")
