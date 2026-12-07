@@ -134,3 +134,114 @@ def test_create_before_the_suggested_name_lands_clears_its_error_when_it_does(br
             expect(error).to_be_hidden()
     finally:
         context.close()
+
+
+def test_new_rota_from_schedule_starts_after_latest_rota_unless_viewing_future_empty_period(browser, live_server, h):
+    from datetime import datetime, timedelta
+    from .test_browser_home import local_today, month_start
+    from .test_browser_schedule_views import show
+
+    day = local_today()
+    this_month = month_start(day, 0)
+    next_month = month_start(day, 1)
+    after_next = month_start(day, 2)
+    future_month = month_start(day, 3)
+    after_future = month_start(day, 4)
+
+    w = h.workspace('Current month rota', this_month.isoformat(), next_month.isoformat())
+    w = h.shift(w, start=f'{this_month.isoformat()}T08:00:00+02:00', end=f'{this_month.isoformat()}T12:00:00+02:00')['workspace']
+    h.publish(w)
+
+    def dialog_span(dialog):
+        parse = lambda label: datetime.strptime(dialog.get_by_label(label, exact=True).input_value(), '%a %d %b %Y').date().isoformat()
+        return parse('First day'), parse('Last day')
+
+    expected_next = (next_month.isoformat(), (after_next - timedelta(days=1)).isoformat())
+    expected_future = (future_month.isoformat(), (after_future - timedelta(days=1)).isoformat())
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'home')
+        page.get_by_role('button', name='New rota', exact=True).first.click()
+        dialog = page.get_by_role('dialog', name='New rota', exact=True)
+        assert dialog_span(dialog) == expected_next
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+
+        show(page, f'schedule/week/{day.isoformat()}?edit=none')
+        page.locator('#main').get_by_role('button', name='New rota', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New rota', exact=True)
+        assert dialog_span(dialog) == expected_next
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+
+        show(page, f'schedule/month/{future_month.isoformat()}?edit=none')
+        page.locator('#main').get_by_role('button', name='New rota', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New rota', exact=True)
+        assert dialog_span(dialog) == expected_future
+    finally:
+        context.close()
+
+
+def test_new_rota_keeps_a_filled_or_programmatic_name_across_date_changes(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    overlaps = '**/api/schedule/overlaps?**'
+    try:
+        navigate(page, 'home')
+        page.get_by_role('button', name='New rota', exact=True).first.click()
+        dialog = page.get_by_role('dialog', name='New rota', exact=True)
+        name = dialog.get_by_label('Rota name', exact=True)
+        first = dialog.get_by_label('First day', exact=True)
+        last = dialog.get_by_label('Last day', exact=True)
+        expect(name).to_have_value(re.compile(r'^Rota '))
+
+        # An untouched suggested name continues to track date changes.
+        with page.expect_response(lambda r: '/api/schedule/overlaps?' in r.url and 'starts_on=2027-02-01' in r.url and 'ends_on=2027-03-01' in r.url):
+            first.fill('2027-02-01')
+            last.fill('2027-02-28')
+        expect(name).to_have_value(re.compile(r'Feb 2027'))
+
+        # Filling a custom name before changing dates keeps it.
+        name.fill('Custom coverage rota')
+        with page.expect_response(lambda r: '/api/schedule/overlaps?' in r.url and 'starts_on=2027-03-01' in r.url and 'ends_on=2027-04-01' in r.url):
+            first.fill('2027-03-01')
+            last.fill('2027-03-31')
+        expect(name).to_have_value('Custom coverage rota')
+
+        # Clearing the field hands it back to the suggested name on the next date change.
+        name.fill('')
+        with page.expect_response(lambda r: '/api/schedule/overlaps?' in r.url and 'starts_on=2027-04-01' in r.url and 'ends_on=2027-05-01' in r.url):
+            first.fill('2027-04-01')
+            last.fill('2027-04-30')
+        expect(name).to_have_value(re.compile(r'Apr 2027'))
+
+        # Programmatic input (autofill/paste/extension without trusted typing) is also kept across date changes.
+        name.evaluate("""el => {
+            el.value = 'Autofilled spring rota';
+            el.dispatchEvent(new Event('input', {bubbles: true}));
+        }""")
+        with page.expect_response(lambda r: '/api/schedule/overlaps?' in r.url and 'starts_on=2027-05-01' in r.url and 'ends_on=2027-06-01' in r.url):
+            first.fill('2027-05-01')
+            last.fill('2027-05-31')
+        expect(name).to_have_value('Autofilled spring rota')
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        page.get_by_role('button', name='Discard changes', exact=True).click()
+        expect(dialog).to_have_count(0)
+
+        # A programmatic name entered before the first suggestion arrives is kept when that answer lands.
+        with holding(page) as held:
+            held.hold(overlaps)
+            with page.expect_request(lambda r: '/api/schedule/overlaps?' in r.url):
+                page.get_by_role('button', name='New rota', exact=True).first.click()
+            dialog = page.get_by_role('dialog', name='New rota', exact=True)
+            name = dialog.get_by_label('Rota name', exact=True)
+            expect(name).to_have_value('')
+            name.evaluate("""el => {
+                el.value = 'Early autofilled rota';
+                el.dispatchEvent(new Event('change', {bubbles: true}));
+            }""")
+            with page.expect_response(lambda r: '/api/schedule/overlaps?' in r.url):
+                held.release(overlaps)
+            expect(name).to_have_value('Early autofilled rota')
+    finally:
+        context.close()
