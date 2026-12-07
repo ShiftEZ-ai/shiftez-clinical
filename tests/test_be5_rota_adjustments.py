@@ -86,8 +86,15 @@ def test_multiple_scopes_coexist_replace_by_scope_and_clear_only_the_selected_sc
     assert len(rota['rule_adjustments']) == 2 and original_id not in {r['id'] for r in rota['rule_adjustments']}
 
 
-@pytest.mark.parametrize('number', ['min', 'max'])
-def test_projection_retains_source_strength_precedence_and_dates_without_changing_other_slots(number):
+def test_projection_retains_source_strength_precedence_and_dates_without_changing_other_slots():
+    _assert_projection_retains_source_strength_precedence_and_dates('max')
+
+
+def test_projection_retains_source_strength_precedence_and_dates_for_minimum_slot():
+    _assert_projection_retains_source_strength_precedence_and_dates('min')
+
+
+def _assert_projection_retains_source_strength_precedence_and_dates(number):
     person_id, policy_id = str(uuid4()), str(uuid4())
     binding = line(numbers={'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 4, 'level': 'high'}},
                    starts_on='2026-10-01', ends_on='2026-11-01')
