@@ -184,7 +184,7 @@ def _with_delta(page, h, w, stale=False):
 def _open(page, w):
     navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
     chips = page.locator('.wk-grid button.pchip.draggable')
-    expect(chips).to_have_count(2)  # draggable: the whole rota is held (not only the window)
+    expect(chips).to_have_count(2)  # drawn from the window; the first session action reads the whole rota (onWholeUse)
     return chips
 
 
@@ -200,9 +200,16 @@ def test_an_edit_and_its_undo_redraw_from_the_delta_without_reading_the_rota(bro
     try:
         _with_delta(page, h, w)
         chips = _open(page, w)
-        seen = _whole_reads(page, w)
-        chips.nth(1).click(button='right')
-        page.get_by_role('menuitem', name=re.compile('^Remove')).click()
+        # The first session action reads the whole rota once, then opens its menu on the copy held whole.
+        with page.expect_response(lambda r: r.request.method == 'GET' and urlsplit(r.url).path == f"/api/workspaces/{w['id']}"):
+            chips.nth(1).click(button='right')
+        remove = page.get_by_role('menuitem', name=re.compile('^Remove'))
+        expect(remove).to_be_visible()
+        seen = _whole_reads(page, w)  # from here on, the edit and its undo patch that copy from their deltas
+        # the harness clock (context.clock) stands in for performance and keeps no entries: count the app's measures.
+        page.evaluate("""() => { window.redraws = 0; const measure = performance.measure;
+          performance.measure = (name, o) => { if (name === 'render:schedule:redraw') window.redraws++; return measure.call(performance, name, o); }; }""")
+        remove.click()
         undo = page.locator('.toast').get_by_role('button', name='Undo', exact=True)
         expect(undo).to_be_visible()
         expect(chips).to_have_count(1)
@@ -212,7 +219,7 @@ def test_an_edit_and_its_undo_redraw_from_the_delta_without_reading_the_rota(bro
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
         assert seen == [], seen
         # The redraw after a save is measured (app.ts renderPage: the PC's step 3 decision reads it).
-        assert page.evaluate("() => performance.getEntriesByName('render:schedule:redraw').length") >= 2
+        assert page.evaluate('window.redraws') >= 2
         assert sorted(len(s['participants']) for s in h.detail(w)['shifts']) == [1, 1]  # the server agrees
     finally:
         context.close()
