@@ -2,7 +2,7 @@
  *  organisation's institutional provider, or both. One environment-wide setting on /api/admin/auth-config: saving takes a
  *  reason, a same-button confirm and the revision it was read at (a change made elsewhere meanwhile is refused, never
  *  overwritten); one step can be undone; the server audits every change. The client secret is write-only. */
-import {el,button,iconButton,field,check,select,sectionHead,note,notify,badge,ruleFacts,saveBar,confirmAction,byLabel,type Child} from './dom.js';
+import {alive,el,button,iconButton,field,check,select,sectionHead,note,notify,badge,ruleFacts,saveBar,confirmAction,byLabel,type Child} from './dom.js';
 import {TERMS} from './terms.js';
 import {get,background,request,sessionChanged} from './api.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -27,7 +27,7 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
     setLeave(null);
     const conflict=el('div',{}),revision=s.revision;
     const stale=watchChangedWhileEditing({slot:conflict,what:'sign-in settings',scopes:['settings','access'],
-      reload:async()=>{setLeave(null);s=await get<AuthConfigStatus>('/api/admin/auth-config');if(host.isConnected)draw();},
+      reload:async()=>{setLeave(null);s=await get<AuthConfigStatus>('/api/admin/auth-config');if(alive(host))draw();},
       check:async()=>(await background<AuthConfigStatus>('/api/admin/auth-config')).revision!==revision});
     const enabled=check('Institutional sign-in',!!s.institutional_enabled);
     const mode=select('Sign-in method',MODES,s.mode||'password_only');

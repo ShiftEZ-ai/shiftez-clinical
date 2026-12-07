@@ -3,7 +3,7 @@
  *  and the department's defaults come from GET /api/me/push (build/contracts/PWA-BE.md); two events cannot be turned
  *  off (D28); email shows only where the department has email set up (D35); the lock-screen detail is the department's
  *  maximum and a person may choose less (D27). Shapes: build/contracts/PWA-BE.md and generated.ts. */
-import {el,select,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,historyDialog,table,formatDate,withIcon,brandEmblem,type Child,CAPABILITY,roleForCapability} from './dom.js';
+import {alive,el,select,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,historyDialog,table,formatDate,withIcon,brandEmblem,type Child,CAPABILITY,roleForCapability} from './dom.js';
 import {TERMS} from './terms.js';
 import {get,background,command,sessionChanged} from './api.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -147,7 +147,7 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
     conflict.replaceChildren();
     const pol=st.policy,email=st.email_configured,revision=st.policy_revision,ids=Object.keys(pol.events);
     const stale=watchChangedWhileEditing({slot:conflict,what:'notification settings',scopes:['settings'],
-      reload:async()=>{setLeave(null);forgetPushStatus();s=(await pushStatus(true))||s;if(target.isConnected&&s)draw(s);},
+      reload:async()=>{setLeave(null);forgetPushStatus();s=(await pushStatus(true))||s;if(alive(target)&&s)draw(s);},
       check:async()=>(await background<PushStatus>('/api/me/push')).policy_revision!==revision});
     const alertOf=(id:string)=>!on(pol.events[id].push)?'off':pol.event_defaults[id]?.urgency==='high'?'urgent':'on';
     const draft={push_enabled:pol.push_enabled,detail:pol.lock_screen_detail,
