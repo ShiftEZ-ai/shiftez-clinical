@@ -798,7 +798,8 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
         if currency_match(hint, current):
             result[workspace.id] = (feasibility_token({'input_manifest': manifest})
                                     if feasibility else manifest['token'])
-        elif confirm_catalogue_changes and not feasibility and workspace.status == 'draft':
+        elif (confirm_catalogue_changes and not feasibility and workspace.status == 'draft'
+              and not getattr(workspace, 'base_publication_id', None)):
             # Access history can move the catalogue counter while the checked inputs stay the same.
             previous_departments = hint.get('department_revisions')
             current_departments = current['department_revisions']
