@@ -1598,3 +1598,83 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
         expect(page.locator(f'.ag-item[data-session="{s_lead}"]')).to_contain_text('Needs a team lead')
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('viewport,scheme', [
+    (DESKTOP, 'light'),
+    (DESKTOP, 'dark'),
+    (PHONE, 'light'),
+    (PHONE, 'dark'),
+], ids=['desktop-light', 'desktop-dark', 'phone-light', 'phone-dark'])
+def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_opens_review(
+    browser, live_server, h, viewport, scheme
+):
+    """Issue 2411: a cold submitted rota five months ahead never reads Needs resubmitting; desktop Home's Rota card
+    lists submitted rotas outside its four months (excluding drafts/approved/published) with one status badge and Open."""
+    start = month_start(local_today(), 5)
+    at = lambda day, hour: f'{day.isoformat()}T{hour:02}:00:00+02:00'
+
+    def make_rota(name, day):
+        w = h.workspace(name, day.isoformat(), (day + timedelta(days=7)).isoformat())
+        return h.shift(w, start=at(day, 8), end=at(day, 12))['workspace']
+
+    far_submitted = h.lifecycle(make_rota('Far review rota', start), 'submit')['workspace']
+    far_approved = h.lifecycle(
+        h.lifecycle(make_rota('Far approved rota', start + timedelta(days=7)), 'submit')['workspace'],
+        'approve', 'approver')['workspace']
+    h.workspace('Far draft rota', (start + timedelta(days=14)).isoformat(), (start + timedelta(days=21)).isoformat())
+    assert far_approved['status'] == 'approved'
+
+    # Cold read after an unrelated input revision bump, before the background worker runs.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    context, page = sign_in(browser, live_server, 'approver', viewport=viewport, color_scheme=scheme, phone_notice=(viewport == PHONE))
+    try:
+        navigate(page, 'home')
+        expect_loaded(page, 'home')
+        row = needs(page, 'Rota to review')
+        expect(row).to_contain_text('Far review rota')
+        review = row.get_by_role('button', name=re.compile('^Review'))
+        expect(review).to_be_enabled()
+        expect(row).not_to_contain_text('Needs resubmitting')
+        no_horizontal_scroll(page)
+
+        card = page.locator('.home-rota')
+        if viewport == DESKTOP:
+            expect(card.locator('.home-none')).to_have_count(0)
+            expect(card.locator('.home-month')).to_have_count(4)
+            outside = card.locator('.home-review-months li')
+            expect(outside).to_have_count(1)
+            expect(card.get_by_role('button', name='Open Far draft rota')).to_have_count(0)
+            expect(card.get_by_role('button', name='Open Far approved rota')).to_have_count(0)
+            expect(outside).to_contain_text(start.strftime('%B %Y'))
+            expect(outside.locator('.badge')).to_have_count(1)
+            expect(outside.locator('.badge.warn')).to_have_text('Waiting for approval')
+            expect(outside.locator('.spinner')).to_have_count(0)
+            expect(outside).not_to_contain_text('Needs resubmitting')
+            outside.get_by_role('button', name='Open Far review rota', exact=True).click()
+            expect(page).to_have_url(re.compile('edit=' + re.escape(far_submitted['id'])))
+            navigate(page, 'home')
+            expect_loaded(page, 'home')
+        else:
+            expect(card).to_have_count(0)
+
+        needs(page, 'Rota to review').get_by_role('button', name=re.compile('^Review')).click()
+        dialog = page.get_by_role('dialog', name='Approve rota')
+        expect(dialog).to_be_visible()
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+
+        if viewport == DESKTOP:
+            # A real mandatory rule change updates the outside Rota card line to Needs resubmitting.
+            h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'})
+            navigate(page, 'home')
+            expect_loaded(page, 'home')
+            outside = page.locator('.home-rota .home-review-months li')
+            expect(outside).to_have_count(1)
+            expect(outside.locator('.badge')).to_have_count(1)
+            expect(outside.locator('.badge.warn')).to_have_text('Needs resubmitting')
+            expect(outside).not_to_contain_text('Waiting for approval')
+            expect(needs(page, 'Rota to review')).to_have_count(0)
+    finally:
+        context.close()

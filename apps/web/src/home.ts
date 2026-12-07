@@ -17,7 +17,7 @@ import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,nameText,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
-import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type RequestListPage} from './generated.js';
+import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
@@ -55,7 +55,8 @@ interface Item {key:string;count:number;classification?:string;rota_id?:string;r
   /** A draft row (home.py): false while its check is out of date or running; its fix_list is then the last check's. */checked?:boolean;sample?:Row[];link_target?:string;fix_list?:{summary?:unknown};action?:PublishedOperationalAction|null;
   /** ME-28: the first rota to review amends a published one: its changes and their reasons (Sick, Leave…). */
   amendment?:{changes:number;reasons:string[]}}
-export interface HomeData {attention:Item[];rotas:number|null;my_requests:Row[];recent_changes:Row[];review_refresh_in_ms?:number}
+type ReviewRota=Omit<HomeRotaRow,'health'|'proposal'>;
+export interface HomeData {attention:Item[];rotas:number|null;review_rotas?:ReviewRota[];my_requests:Row[];recent_changes:Row[];review_refresh_in_ms?:number}
 export const reviewAttention=(data:HomeData)=>data.attention.find(i=>i.key==='reviews');
 /** One row of Needs you: a count pill (tone and number), a title, one muted line of context and one action. */
 type Need={tone:BadgeTone;count:number;title:string;context:string;action:string;go:()=>void;to?:string;/** Shown on a phone too (a person's own published duty, a draft's blocking tasks and open places). */phone?:boolean;/** The server's key (a test and agent hook: data-need) */key?:string;
@@ -108,8 +109,9 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(duties?.hero)main.append(duties.hero);
   // Whoever watches the service keeps its health one click away, healthy or not.
   const needs=needsCard(ctx,hooks,phone,reading,!phone&&grants(me.roles,'system.operations')?link('Service health',()=>ctx.navigate('system/operations')):null,
-    text=>{if(!said)status.replaceChildren(el('span',{class:'truncate'},text));},review=>{
-      hooks.reviewCount(review?.count??0);rota?.showReviews(review?.rota_ids??[]);});
+    text=>{if(!said)status.replaceChildren(el('span',{class:'truncate'},text));},data=>{
+      const review=reviewAttention(data);
+      hooks.reviewCount(review?.count??0);rota?.showReviews(review?.rota_ids??[],data.review_rotas??[]);});
   main.append(needs.node);
   // A staff sign-in without a staff profile: say why no duties or requests show, and who links it (SCA-02); after Needs
   // you, never the page's first element (maintenance).
@@ -367,7 +369,7 @@ export const onPhone=(n:Need)=>n.to==='requests'||!!n.phone;
  *  "All clear" while one waits. Its Retry reads /api/home again, nothing else (H-13). No count in the head or the footer: the
  *  rows are there (D-021). */
 function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<HomeData|Error>,extra:HTMLElement|null,status:(text:string)=>void,
-  showReviews:(item:Item|undefined)=>void){
+  showReviews:(data:HomeData)=>void){
   const heading=el('h2',{id:'home-needs-title',tabindex:-1},'Needs you'),body=el('div',{class:'home-body'});
   const node=el('section',{class:'panel home-card home-needs','aria-labelledby':'home-needs-title'},el('div',{class:'home-head'},heading,el('span',{class:'home-aside home-links'},extra||'')),body);
   // away: items a phone leaves to a desktop; they still count, so a phone never says All clear while one waits.
@@ -398,7 +400,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
       const failed=loadFailed('what needs you',data,again,'needs');
       void put(body,[failed]);if(retried)failed.querySelector('button')?.focus();return;}
     recovered('needs');const every=needsOf(ctx,hooks,data);rows=every.filter(n=>!phone||onPhone(n));away=every.filter(n=>phone&&!onPhone(n));draw();
-    showReviews(reviewAttention(data));if(retried)heading.focus();
+    showReviews(data);if(retried)heading.focus();
     if(typeof data.review_refresh_in_ms==='number'){
       const delay=Math.min(Math.max(1,data.review_refresh_in_ms),2**31-1);
       reviewTimer=window.setTimeout(()=>{if(node.isConnected&&!lifetime.aborted)read(false,true);},delay);
@@ -425,14 +427,19 @@ const monthStart=(day:string,n:number)=>{const d=new Date(day.slice(0,7)+'-01T12
  *  live and published rotas of those months (one bounded read). */
 function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
   const coordinator=ctx.permits(CAPABILITY.COORDINATOR);
-  let rotas:Row[]|null=null,reviewIds=new Set<string>(),drawnReviews=reviewIds;
+  const first=monthStart(today,-1),after=monthStart(today,3);
+  let rotas:Row[]|null=null,reviewIds=new Set<string>(),reviewRows:ReviewRota[]=[],reviewKey='',drawnKey='';
   const node=card('rota','Rota',async()=>{
-    const first=monthStart(today,-1),after=monthStart(today,3);
     rotas=(await get<{workspaces:Row[]}>('/api/home/rotas?'+new URLSearchParams({start:first,end:after,limit:'100'}))).workspaces;
     return draw(rotas);
-  },'',body=>{if(rotas&&drawnReviews!==reviewIds)body.replaceChildren(...draw(rotas));});
+  },'',body=>{if(rotas&&drawnKey!==reviewKey)body.replaceChildren(...draw(rotas));});
+  const openMonth=(id:string,month:string,proposal='')=>()=>{ctx.setWorkspace(id);
+    ctx.navigate(`schedule/month/${month}?edit=${encodeURIComponent(id)}${proposal}`);};
   function draw(rotas:Row[]){
-    drawnReviews=reviewIds;
+    drawnKey=reviewKey;
+    const byId=new Map(reviewRows.map(w=>[w.id,w]));
+    const outdatedOf=(w:Row)=>rotaOutdated(byId.get(w.id)||w);
+    const outside=reviewRows.filter(w=>w.status==='submitted'&&(w.ends_on<=first||w.starts_on>=after));
     const gap=coordinator?missingSetupWords(ctx):'';
     const published=rotas.filter(w=>w.status==='published'),live=rotas.filter(w=>w.status!=='published').sort((a,b)=>a.starts_on.localeCompare(b.starts_on));
     const covers=(day:string)=>published.find(w=>w.starts_on<=day&&day<w.ends_on);
@@ -449,7 +456,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       if(sessions)return `${plural(sessions,'session')} with open places`;
       return s.session_count===0?'':NO_MINIMUM;};
     // No rota at all yet (a new department): one line instead of four empty months (H-25).
-    if(!rotas.length)return [emptyLine('No rota yet.',null,'home-none')];
+    if(!rotas.length&&!outside.length)return [emptyLine('No rota yet.',null,'home-none')];
     let footerDraft='',amendment='';
     const months=[0,1,2,3].map(k=>{
       const start=monthStart(today,k-1),end=monthStart(today,k),length=Math.round((Date.parse(end)-Date.parse(start))/864e5);
@@ -470,7 +477,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       if(start<=today&&today<end){const mark=el('span',{class:'home-now',title:'Today, '+shortDay(today)});mark.style.setProperty('--at',`${((Date.parse(today)-Date.parse(start))/864e5+.5)/length*100}%`);bar.append(mark);}
       let word:string,action:HTMLElement|string='',state:HTMLElement|string='';
       const pubWord=shown===length?'Published':shown?'Published '+ranges.map(([a,b])=>leaveDates({type:'',starts_on:a,ends_on:b})).join(', '):'';
-      const stateWord=(w:Row)=>w.status==='draft'?(pubWord?'draft':'Draft'):statusLabel(rotaOutdated(w)?'outdated':w.status);
+      const stateWord=(w:Row)=>w.status==='draft'?(pubWord?'draft':'Draft'):statusLabel(outdatedOf(w)?'outdated':w.status);
       if(selected){
         const otherDrafts=selected.status==='draft'?otherActions.filter(w=>w.status==='draft').length-1:0;
         const more=reviews.length>1?` · +${plural(reviews.length-1,'rota')} to review`:otherDrafts?` +${plural(otherDrafts,'draft')}`:'';
@@ -482,7 +489,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         // it on that draft (Auto-schedule › Review); the run stays the server's to check again.
         // A proposal a newer run replaced is not ready: its state (the shared badge) and Review opens the latest run.
         const replaced=selected.status==='draft'&&selected.proposal?.currency==='superseded',ready=selected.status==='draft'&&!!selected.proposal&&!replaced;
-        const open=()=>{ctx.setWorkspace(selected.id);ctx.navigate(`schedule/month/${start}?edit=${encodeURIComponent(selected.id)}${ready||replaced?'&review=proposal':''}`);};
+        const open=openMonth(selected.id,start,ready||replaced?'&review=proposal':'');
         if(ready)word+=' · proposal ready';
         if(replaced)state=badge(SUPERSEDED.state);
         action=selected.status==='submitted'?link('Review',()=>{ctx.setWorkspace(selected.id);ctx.navigate('schedule?approve='+encodeURIComponent(selected.id));},
@@ -500,7 +507,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         if(coordinator&&end>today&&!gap)action=link('Start',()=>workspaceForm(ctx,undefined,{name:`${monthName(start,'long')} rota`,starts_on:start,ends_on:end}),
           {'aria-label':`Start the ${monthName(start,'long')} rota`});}
       const shownRota=selected||inWork[0];
-      if(shownRota?.status==='submitted')state=statusBadge(rotaOutdated(shownRota)?'outdated':'submitted');
+      if(shownRota?.status==='submitted')state=statusBadge(outdatedOf(shownRota)?'outdated':'submitted');
       const parts=word?word.split(' · ').filter(Boolean):[];
       const meta=parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
       return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state);
@@ -508,12 +515,18 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
     // Only whoever plans the draft hears its status (D-099); the others read the months above. No dates in the footer
     // reviewed: the months show them.
     if(coordinator)say(footerDraft||amendment);
-    return [el('div',{class:'home-months'},...months)];
+    return [el('div',{class:'home-months'},...months),...outside.length?[el('ul',{class:'home-review-months'},...outside.map(w=>{
+      const month=monthStart(w.starts_on,0);
+      return el('li',{class:'home-month-head'},el('strong',{},`${monthName(month,'long')} ${month.slice(0,4)}`),
+        statusBadge(rotaOutdated(w)?'outdated':'submitted'),link('Open',openMonth(w.id,month),{'aria-label':`Open ${w.name}`}));
+    }))]:[]];
   }
-  return {node,showReviews(ids:string[]){
-    if(ids.length===reviewIds.size&&ids.every(id=>reviewIds.has(id)))return;
-    reviewIds=new Set(ids);
-    if(rotas&&node.querySelector('.home-months'))node.querySelector('.home-body')?.replaceChildren(...draw(rotas));
+  return {node,showReviews(ids:string[],rows:ReviewRota[]){
+    const key=JSON.stringify([ids,rows]);
+    if(key===reviewKey)return;
+    reviewKey=key;reviewIds=new Set(ids);reviewRows=rows;
+    const body=node.querySelector('.home-body');
+    if(rotas&&body?.querySelector('.home-months,.home-none'))body.replaceChildren(...draw(rotas));
   }};
 }
 
