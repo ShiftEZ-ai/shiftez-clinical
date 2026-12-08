@@ -450,7 +450,7 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(gate['name'], 'ci-gate')
         self.assertEqual(gate['if'], 'always()')
         producers = ('checks', 'static', 'unit', 'browser')
-        self.assertCountEqual(gate['needs'], ('nightly-budget', 'pr-unit', *producers))
+        self.assertCountEqual(gate['needs'], ('nightly-budget', 'pr-unit', 'browser-bundle', *producers))
         step = next(step for step in gate['steps'] if step.get('id') == 'producers')
         self.assertNotIn('if', step)
         self.assertEqual(step['shell'], 'python')
@@ -520,11 +520,16 @@ class ImporterV34Tests(unittest.TestCase):
             ('schedule', 'skipped', None, skipped, False, False),
             ('push', 'skipped', None, skipped, False, False),
             ('pull_request', 'skipped', None, dict(success, unit='failure'), False, False),
+            ('pull_request', 'skipped', None, dict(success, **{'browser-bundle': 'skipped'}), False, False),
+            ('pull_request', 'skipped', None, dict(success, **{'browser-bundle': 'failure'}), False, False),
+            ('pull_request', 'skipped', None, dict(success, **{'browser-bundle': 'cancelled'}), False, False),
             ('workflow_dispatch', 'skipped', None, dict(success, browser='cancelled'), False, False),
             ('push', 'skipped', None, dict(success, static='skipped'), False, False),
             ('push', 'skipped', None, dict(success, unit='failure'), False, False),
             ('push', 'skipped', None, {'checks': 'success'}, False, False),
             ('pull_request', 'skipped', None, affected_results, False, False, scope, True),
+            ('pull_request', 'skipped', None, dict(affected_results, **{'browser-bundle': 'success'}),
+             False, False, scope, False),
             ('pull_request', 'skipped', None, affected_results, False, False, scope, False, 'b' * 40),
             ('pull_request', 'skipped', None, affected_results, False, False, '', False),
             ('pull_request', 'skipped', None, affected_results, False, False, 'unknown', False),
@@ -565,6 +570,8 @@ class ImporterV34Tests(unittest.TestCase):
                 all_needs = dict(needs, **{
                     'nightly-budget': {'result': budget, 'outputs': budget_outputs}, 'pr-unit': {'result': 'skipped'},
                 })
+                if 'browser' in needs:
+                    all_needs.setdefault('browser-bundle', needs['browser'])
                 env, output, summary = (Path(directory) / name for name in ('env', 'output', 'summary'))
                 result = subprocess.run(
                     [sys.executable, '-I', '-c', step['run']],
@@ -597,6 +604,7 @@ class ImporterV34Tests(unittest.TestCase):
             'unit': {'result': 'skipped'},
             'pr-unit': {'result': 'success'},
             'browser': {'result': 'skipped'},
+            'browser-bundle': {'result': 'skipped'},
         }
         matrix = {
             'checks': {'result': 'success', 'outputs': {'pr_unit_only': 'true', 'unit_count': '3', 'browser_count': '0'}},
@@ -615,6 +623,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('pull_request', 'main', {'pr-unit': {'result': 'skipped'}}, False),
             ('pull_request', 'main', {'pr-unit': {'result': 'cancelled'}}, False),
             ('pull_request', 'main', {'browser': {'result': 'failure'}}, False),
+            ('pull_request', 'main', {'browser-bundle': {'result': 'success'}}, False),
             ('pull_request', 'main', {'unit': {'result': 'success'}}, False),
             ('pull_request', 'main', {'static': {'result': 'skipped'}}, False),
         )
@@ -652,6 +661,7 @@ class ImporterV34Tests(unittest.TestCase):
             'unit': {'result': 'skipped'},
             'pr-unit': {'result': 'skipped'},
             'browser': {'result': 'success'},
+            'browser-bundle': {'result': 'success'},
         }
         full = {'checks': {'result': 'success', 'outputs': plan | {'browser_sweep': 'false', 'unit_count': '34'}}}
         sweep_error = 'Main browser sweep plan differs from a default-branch push'
@@ -723,7 +733,7 @@ class ImporterV34Tests(unittest.TestCase):
         )
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         expected_jobs = {
-            'ci.yml': {'checks', 'static', 'ci-gate'},
+            'ci.yml': {'checks', 'browser-bundle', 'static', 'ci-gate'},
             'ci-tests.yml': {'tests'},
             'working-policy.yml': {'policy'},
         }
@@ -887,6 +897,9 @@ class ImporterV34Tests(unittest.TestCase):
                     elif name == 'ci.yml' and job_id == 'ci-gate':
                         # Its artifact downloads share the browser stall (issue 856). See DELIVERY.md.
                         self.assertEqual(job.get('timeout-minutes'), '10')
+                    elif name == 'ci.yml' and job_id in {'checks', 'browser-bundle'}:
+                        # The old Checks sample included browser input preparation in the same job.
+                        self.assertEqual(job.get('timeout-minutes'), '5')
                     elif job_id not in measured.get(name, {}):
                         # A new job keeps the default cap until the timing sample measures it.
                         self.assertEqual(job.get('timeout-minutes'), '10',

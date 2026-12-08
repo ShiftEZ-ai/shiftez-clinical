@@ -40,7 +40,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: python3 -I .trusted-controls/.github/scripts/nightly_budget.py
   checks:
-    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
+    environment: &pr_capacity ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Checks
     permissions:
       actions: read
@@ -51,13 +51,13 @@ jobs:
       && (github.event_name != 'schedule' || needs['nightly-budget'].result == 'success'
           && needs['nightly-budget'].outputs.admitted == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 5
     env:
       # Run as: bash -c "$CI_RETRY_INSTALL" retry_install LABEL COMMAND [ARGUMENT...]
       # Up to 3 attempts, 5 s then 10 s apart, only after a transient network failure (reset, refused, timeout, DNS,
       # HTTP 429 or 5xx). Hash, integrity, usage and not-found failures stop at once with the command's exit status.
       # Keep the pattern equal to the shard fallback's retry_install in ci-tests.yml.
-      CI_RETRY_INSTALL: |
+      CI_RETRY_INSTALL: &retry_install |
         set -uo pipefail
         label=$1
         shift
@@ -98,7 +98,8 @@ jobs:
       measurement: ${{ steps.select.outputs.measurement }}
       trusted_sha: ${{ steps.select.outputs.trusted_sha }}
     steps:
-    - name: Require GitHub-hosted execution
+    - &require_hosted
+      name: Require GitHub-hosted execution
       env:
         HOSTED_KIND: ${{ runner.environment }}
       working-directory: .
@@ -117,7 +118,8 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
-    - name: Restore the prebuilt core CI bundle
+    - &restore_core_bundle
+      name: Restore the prebuilt core CI bundle
       id: core-bundle-cache
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
@@ -266,7 +268,7 @@ jobs:
         && github.event.pull_request.base.ref == github.event.repository.default_branch
         && steps.plan.outputs.browser_count == '0'
         && steps.plan.outputs.unit_count != '0')
-      with:
+      with: &dependency_cache
         path: |-
           ${{ runner.temp }}/public-ci-wheels
           ${{ runner.temp }}/public-ci-npm/_cacache
@@ -279,7 +281,7 @@ jobs:
       env:
         CORE_BUNDLE_HIT: ${{ steps.core-bundle-cache.outputs.cache-hit }}
         BOOTSTRAP: ${{ steps.bootstrap.outputs.bootstrap }}
-      run: |
+      run: &use_core_bundle |
         if [ "$CORE_BUNDLE_HIT" != true ] || [ "$BOOTSTRAP" != false ]; then exit 0; fi
         for lock in requirements/{build,test,postgres,hosted-lint}.lock requirements/ci-runtimes.json package-lock.json; do
           cmp -s "$lock" "$GITHUB_WORKSPACE/.trusted-controls/$lock" || exit 0
@@ -293,7 +295,7 @@ jobs:
       if: *prepare_shard_inputs
       env:
         POLICY_PYTHON: ${{ steps.policy-python.outputs.python }}
-      run: |
+      run: &install_runtime_pins |
         if [ "${CI_CORE_INPUTS:-}" = true ]; then exit 0; fi
         runtime_lock=requirements/ci-runtimes.json
         policy_archives="$RUNNER_TEMP/policy-guard/runtime-archives"
@@ -310,7 +312,7 @@ jobs:
       if: *prepare_shard_inputs
       env:
         CACHE_HIT: ${{ steps.dependency-cache.outputs.cache-hit }}
-      run: |
+      run: &prepare_wheels |
         if [ "${CI_CORE_INPUTS:-}" = true ]; then exit 0; fi
         wheels="$RUNNER_TEMP/public-ci-wheels"
         if [ "$CACHE_HIT" != true ]; then
@@ -327,7 +329,7 @@ jobs:
     - name: Install hash-locked dependencies
       id: install-shard-dependencies
       if: *prepare_shard_inputs
-      run: |
+      run: &install_locked_dependencies |
         if [ "${CI_CORE_INPUTS:-}" = true ]; then exit 0; fi
         python3 -m venv "$RUNNER_TEMP/public-ci-venv"
         "$RUNNER_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock" -r requirements/hosted-lint.lock
@@ -362,24 +364,21 @@ jobs:
       with:
         path: ${{ runner.temp }}/ci-core-bundle.tar.zst
         key: ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/build.lock', 'candidate/requirements/test.lock', 'candidate/requirements/postgres.lock', 'candidate/requirements/hosted-lint.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json') }}-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}
-    - name: Prepare the locked Chromium bundle
-      if: steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'
-      env:
+    - name: Seed Chromium for the shared dependency cache
+      if: >-
+        steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'
+        && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        && steps.dependency-cache.outputs.cache-hit != 'true' && env.CI_CORE_INPUTS != 'true'
+      env: &chromium_env
         PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/public-ci-playwright
-      run: bash -c "$CI_RETRY_INSTALL" retry_install 'Chromium download' python -m playwright install --no-shell chromium
+      run: &prepare_chromium bash -c "$CI_RETRY_INSTALL" retry_install 'Chromium download' python -m playwright install --no-shell chromium
     - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
       if: >-
         (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         && steps.dependency-cache.outputs.cache-hit != 'true' && env.CI_CORE_INPUTS != 'true'
-      with:
-        path: |-
-          ${{ runner.temp }}/public-ci-wheels
-          ${{ runner.temp }}/public-ci-npm/_cacache
-          ${{ runner.temp }}/runtime-archives
-
-          ${{ runner.temp }}/public-ci-playwright
-        key: public-ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}
+      with: *dependency_cache
     - name: Reject environment and status destination URLs
       if: steps.affected-scope.outputs.scope == ''
       env:
@@ -401,22 +400,75 @@ jobs:
           test "$BROWSER_COUNT" = 0 && test -n "$UNIT_COUNT" && test "$UNIT_COUNT" != 0 || exit 1
           exit 0
         fi
-        build_web() {
-          python scripts/build_web.py && python scripts/compiled_client.py stamp
-        }
-        if [ "$BROWSER_COUNT" = 0 ]; then
-          build_web
-          exit
-        fi
-        build_web &
-        builder=$!
-        finish_setup() {
-          setup_status=$?
-          wait "$builder" || exit "$?"
-          exit "$setup_status"
-        }
-        trap finish_setup EXIT
-
+        python scripts/build_web.py
+        python scripts/compiled_client.py stamp
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: >-
+        steps.affected-scope.outputs.scope == ''
+        && !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch)
+      with:
+        name: ci-web-${{ github.run_attempt }}
+        path: candidate/apps/web/dist/
+        if-no-files-found: error
+        retention-days: 1
+  browser-bundle:
+    name: Prepare browser inputs
+    environment: *pr_capacity
+    needs: checks
+    if: >-
+      always() && !cancelled() && needs.checks.result == 'success'
+      && needs.checks.outputs.quota_scope == '' && needs.checks.outputs.browser_count != '0'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CI_RETRY_INSTALL: *retry_install
+    outputs:
+      artifact_attempt: ${{ github.run_attempt }}
+    steps:
+    - *require_hosted
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ needs.checks.outputs.trusted_sha }}
+        path: .trusted-controls
+        fetch-depth: 1
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ needs.checks.outputs.candidate_sha }}
+        path: candidate
+        fetch-depth: 1
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      id: dependency-cache
+      with: *dependency_cache
+    - *restore_core_bundle
+    - name: Unpack the prebuilt core CI bundle
+      if: steps.core-bundle-cache.outputs.cache-hit == 'true' && needs.checks.outputs.bootstrap == 'false'
+      run: tar --zstd -xf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp
+    - name: Use the core bundle for matching shard inputs
+      env:
+        CORE_BUNDLE_HIT: ${{ steps.core-bundle-cache.outputs.cache-hit }}
+        BOOTSTRAP: ${{ needs.checks.outputs.bootstrap }}
+      run: *use_core_bundle
+    - name: Install the committed runtime pins
+      run: *install_runtime_pins
+    - name: Prepare the hash-locked wheel downloads
+      env:
+        CACHE_HIT: ${{ steps.dependency-cache.outputs.cache-hit }}
+      run: *prepare_wheels
+    - name: Install hash-locked dependencies
+      run: *install_locked_dependencies
+    - name: Prepare the locked Chromium bundle
+      env: *chromium_env
+      run: *prepare_chromium
+    - name: Prepare the browser system packages
+      run: |
         apt_work=$(mktemp -d "$RUNNER_TEMP/ci-apt.XXXXXX")
         chmod 755 "$apt_work" # The APT download sandbox must be able to reach the lists and archives.
         apt_bundle="$RUNNER_TEMP/public-ci-apt"
@@ -497,22 +549,11 @@ jobs:
         debs=("$apt_work/archives/"*.deb)
         if [ "${#debs[@]}" -gt 0 ]; then cp -- "${debs[@]}" "$apt_bundle/"; fi
     - name: Archive the browser downloads
-      if: steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'
       run: tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/ci-browser.tar" public-ci-playwright public-ci-apt
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'
       with:
         name: ci-browser-${{ github.run_attempt }}
         path: ${{ runner.temp }}/ci-browser.tar
-        if-no-files-found: error
-        retention-days: 1
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: >-
-        steps.affected-scope.outputs.scope == ''
-        && !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch)
-      with:
-        name: ci-web-${{ github.run_attempt }}
-        path: candidate/apps/web/dist/
         if-no-files-found: error
         retention-days: 1
   unit:
@@ -583,12 +624,13 @@ jobs:
       bootstrap: ${{ needs.checks.outputs.bootstrap }}
   browser:
     name: Browser (${{ matrix.shard }}/${{ needs.checks.outputs.browser_count }}, run ${{ matrix.replica }})
-    needs: checks
+    needs: [checks, browser-bundle]
     permissions:
       actions: read
       contents: read
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
+      && needs.browser-bundle.result == 'success'
       && needs.checks.outputs.quota_scope == ''
       && needs.checks.outputs.pr_unit_only != 'true'
       && needs.checks.outputs.browser_count != '0'
@@ -609,6 +651,7 @@ jobs:
       shard_plan: ${{ needs.checks.outputs.shard_plan }}
       allowance_date: ${{ needs.checks.outputs.allowance_date }}
       artifact_attempt: ${{ needs.checks.outputs.artifact_attempt }}
+      browser_artifact_attempt: ${{ needs.browser-bundle.outputs.artifact_attempt }}
       replica: ${{ matrix.replica }}
       base_sha: ${{ needs.checks.outputs.base_sha }}
       census_base_sha: ${{ needs.checks.outputs.census_base_sha }}
@@ -633,6 +676,7 @@ jobs:
     - unit
     - pr-unit
     - browser
+    - browser-bundle
     if: always()
     runs-on: ubuntu-24.04
     container:
@@ -662,7 +706,7 @@ jobs:
         from pathlib import Path
 
         needs = json.loads(os.environ["NEEDS_JSON"])
-        if set(needs) != {"nightly-budget", "checks", "static", "unit", "pr-unit", "browser"}:
+        if set(needs) != {"nightly-budget", "checks", "static", "unit", "pr-unit", "browser", "browser-bundle"}:
             raise SystemExit("CI producer inventory changed")
         budget = needs.pop("nightly-budget")
         pr_unit = needs.pop("pr-unit")
@@ -710,7 +754,8 @@ jobs:
             raise SystemExit("Nightly capacity check failed or was cancelled")
 
         if scope:
-            expected = {"checks": "success", "static": "skipped", "unit": "skipped", "browser": "skipped"}
+            expected = dict.fromkeys(results, "skipped")
+            expected["checks"] = "success"
             if (os.environ["GITHUB_EVENT_NAME"] != "pull_request" or scope != "quota-unit-expectation"
                     or budget["result"] != "skipped" or results != expected
                     or not os.environ["PR_BASE"] or checks.get("trusted_sha") != os.environ["PR_BASE"]):
@@ -724,8 +769,11 @@ jobs:
             for suite in ("unit", "browser"):
                 if checks.get(f"{suite}_count") == "0":
                     expected[suite] = "skipped"
+        expected["browser-bundle"] = expected["browser"]
         if results != expected:
             raise SystemExit(f"Every selected CI producer must succeed: {results}")
+        # The protected verdict reads test producers after this step verifies the input bundle.
+        del needs["browser-bundle"]
         with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env:
             print("NEEDS_JSON=" + json.dumps(needs), file=env)
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:

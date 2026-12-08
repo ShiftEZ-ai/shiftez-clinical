@@ -41,10 +41,15 @@ jobs:
       working-directory: .
       env:
         ARTIFACT_ATTEMPT: ${{ inputs.artifact_attempt }}
+        BROWSER_ARTIFACT_ATTEMPT: ${{ inputs.browser_artifact_attempt }}
       run: |
         case "$ARTIFACT_ATTEMPT" in
           ''|*[!0-9]*) echo 'Invalid Checks artifact attempt'; exit 1 ;;
         esac
+        if [ "$SUITE" = browser ] && ! [[ "$BROWSER_ARTIFACT_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+          echo 'Invalid browser bundle artifact attempt'
+          exit 1
+        fi
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: refs/heads/${{ github.event.repository.default_branch }}
@@ -155,6 +160,7 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         ARTIFACT_ATTEMPT: ${{ inputs.artifact_attempt }}
+        BROWSER_ARTIFACT_ATTEMPT: ${{ inputs.browser_artifact_attempt }}
         SHARD_PLAN: ${{ inputs.shard_plan }}
         INCLUDE_PLAN: ${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' && (inputs.suite != 'unit' || inputs.shard != 1 || inputs.pr_unit_only) }}
       run: |
@@ -164,7 +170,7 @@ jobs:
           inputs+=(--artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
         fi
         if [ "$SUITE" = browser ]; then
-          inputs+=(--artifact "ci-browser-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-shared")
+          inputs+=(--artifact "ci-browser-$BROWSER_ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-shared")
         fi
         if [ "$INCLUDE_PLAN" = true ]; then
           if [ "$SHARD_LOCAL_WEB" = true ]; then
@@ -448,6 +454,9 @@ jobs:
       artifact_attempt:
         type: string
         required: true
+      browser_artifact_attempt:
+        type: string
+        required: false
       suite:
         type: string
         required: true

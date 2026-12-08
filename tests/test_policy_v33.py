@@ -177,7 +177,7 @@ class V33Tests(unittest.TestCase):
         self.assertEqual(doc['jobs']['unit']['if'], shard_job
                          + " && (needs.checks.outputs.pr_unit_only != 'true' || needs.checks.outputs.unit_count != '1')"
                          + " && needs.checks.outputs.unit_count != '0'")
-        self.assertEqual(doc['jobs']['browser']['if'], shard_job
+        self.assertEqual(doc['jobs']['browser']['if'], ordinary + " && needs.browser-bundle.result == 'success'" + no_scope
                          + " && needs.checks.outputs.pr_unit_only != 'true' && needs.checks.outputs.browser_count != '0'")
         self.assertEqual(doc['jobs']['ci-gate']['if'], "always()")
 

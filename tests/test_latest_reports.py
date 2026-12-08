@@ -336,6 +336,15 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         assert ci[job]["with"]["artifact_attempt"] == source
         assert ci[job]["with"]["shard_plan"] == "${{ needs.checks.outputs.shard_plan }}"
     assert ci["checks"]["outputs"]["shard_plan"] == "${{ steps.shard-plan.outputs.encoded }}"
+    bundle = ci["browser-bundle"]
+    assert bundle["outputs"]["artifact_attempt"] == "${{ github.run_attempt }}"
+    assert ci["browser"]["with"]["browser_artifact_attempt"] == "${{ needs.browser-bundle.outputs.artifact_attempt }}"
+    revisions = {step["with"]["path"]: step["with"]["ref"] for step in bundle["steps"]
+                 if step.get("uses", "").startswith("actions/checkout@")}
+    assert revisions == {
+        ".trusted-controls": "${{ needs.checks.outputs.trusted_sha }}",
+        "candidate": "${{ needs.checks.outputs.candidate_sha }}",
+    }
     local_web = ("github.event_name == 'pull_request' && "
                  "github.event.pull_request.base.ref == github.event.repository.default_branch")
     checks_steps = ci["checks"]["steps"]
@@ -346,7 +355,9 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     assert shards["env"]["SHARD_LOCAL_WEB"] == "${{ " + local_web + " }}"
     shard_inputs = next(step for step in shards["steps"] if step.get("id") == "shard-inputs")
     assert shard_inputs["env"]["ARTIFACT_ATTEMPT"] == "${{ inputs.artifact_attempt }}"
-    for name in ("ci-web-", "ci-browser-", "ci-plan-"):
+    assert shard_inputs["env"]["BROWSER_ARTIFACT_ATTEMPT"] == "${{ inputs.browser_artifact_attempt }}"
+    assert "ci-browser-$BROWSER_ARTIFACT_ATTEMPT" in shard_inputs["run"]
+    for name in ("ci-web-", "ci-plan-"):
         assert name + "$ARTIFACT_ATTEMPT" in shard_inputs["run"]
     shard_run = next(step for step in shards["steps"] if step.get("name") == "Run the exact planned shard once")
     assert shard_run["env"]["CI_CHECKS_PLAN"] == "${{ steps.shard-inputs.outputs.plan }}"
@@ -461,7 +472,7 @@ def test_unit_only_first_shard_receives_the_sealed_checks_plan():
 
 @pytest.mark.parametrize(("suite", "local_web", "include_plan", "expected"), [
     ("unit", "true", "false", []),
-    ("browser", "true", "false", ["ci-browser-1"]),
+    ("browser", "true", "false", ["ci-browser-2"]),
     ("unit", "false", "true", ["ci-web-1", "ci-plan-1"]),
 ])
 def test_shard_transport_downloads_only_the_requested_inputs(tmp_path, suite, local_web, include_plan, expected):
@@ -471,7 +482,7 @@ def test_shard_transport_downloads_only_the_requested_inputs(tmp_path, suite, lo
     transport.parent.mkdir(parents=True)
     transport.write_text("import sys\nprint('\\n'.join(sys.argv[4::3]))\n", encoding="utf-8")
     env = {**os.environ, "SHARD_LOCAL_WEB": local_web, "INCLUDE_PLAN": include_plan,
-           "SUITE": suite, "ARTIFACT_ATTEMPT": "1", "RUNNER_TEMP": str(tmp_path),
+           "SUITE": suite, "ARTIFACT_ATTEMPT": "1", "BROWSER_ARTIFACT_ATTEMPT": "2", "RUNNER_TEMP": str(tmp_path),
            "GITHUB_OUTPUT": str(tmp_path / "outputs")}
     result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True,
                             text=True, check=True)

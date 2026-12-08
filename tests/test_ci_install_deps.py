@@ -247,28 +247,29 @@ def install_script():
     return steps[0]["run"]
 
 
-def checks_steps():
+def checks_steps(job="checks"):
     jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
-    return {step["name"]: step for step in jobs["checks"]["steps"] if "name" in step}
+    return {step["name"]: step for step in jobs[job]["steps"] if "name" in step}
 
 
 def test_checks_prepares_one_image_bound_apt_bundle():
-    steps = checks_steps()
-    download = steps["Build web assets and compiled client modules"]
+    steps = checks_steps("browser-bundle")
+    download = steps["Prepare the browser system packages"]
     archive = steps["Archive the browser downloads"]
     script = download["run"]
-    prepared = "steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'"
-    assert archive["if"] == steps["Prepare the locked Chromium bundle"]["if"] == prepared
-    assert download["if"] == "steps.affected-scope.outputs.scope == ''"
-    assert download["env"]["BROWSER_COUNT"] == "${{ steps.plan.outputs.browser_count }}"
-    assert download["run"].index('if [ "$BROWSER_COUNT" = 0 ]') < download["run"].index("apt_work=")
+    document = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)
+    bundle = document["jobs"]["browser-bundle"]
+    assert "needs.checks.outputs.quota_scope == '' && needs.checks.outputs.browser_count != '0'" in bundle["if"]
+    assert "if" not in download and "if" not in archive and "if" not in steps["Prepare the locked Chromium bundle"]
+    assert bundle["steps"].index(download) < bundle["steps"].index(archive)
+    assert "apt_work=" not in checks_steps()["Build web assets and compiled client modules"]["run"]
     assert "apt_retry install --download-only -y --no-install-recommends" in script
     assert "mirror+file:" in script and script.count("https://") >= 3
     assert "arch=amd64" in script and 'Acquire::Languages "none"' in script
     assert 'Dir::Etc::sourcelist "$apt_work/ubuntu.list"' in script and 'Dir::Etc::sourceparts "-"' in script
     assert 'Acquire::Retries "0"' in script
     assert 'Acquire::http::Timeout "5"' in script and 'Acquire::https::Timeout "5"' in script
-    # 3 x 120 s fits the Checks job's 10-min limit; a failed fetch leaves the shards their logged fallback.
+    # The prefetch retains its per-mirror timeout and the shard fallback.
     assert 'timeout --kill-after=15 120 sudo apt-get -c "$APT_CONFIG"' in script
     assert "for attempt in 1 2 3; do" in script
     assert '"${ImageVersion:' in script and '> "$apt_bundle/image-version"' in script
@@ -303,6 +304,10 @@ def test_checks_and_shard_retries_share_one_transient_error_pattern():
     assert len(patterns[0]) == len(patterns[1]) == 1 and patterns[0] == patterns[1]
     assert "server returned code (429|5[0-9][0-9])" in patterns[0][0] and "socket hang up" in patterns[0][0]
     assert sum(RETRY_CALL in step.get("run", "") for step in jobs["checks"]["steps"]) == len(CHECKS_RETRY_SITES)
+    assert jobs["browser-bundle"]["env"]["CI_RETRY_INSTALL"] == jobs["checks"]["env"]["CI_RETRY_INSTALL"]
+    assert checks_steps("browser-bundle")["Prepare the locked Chromium bundle"]["run"] == (
+        checks_steps()["Seed Chromium for the shared dependency cache"]["run"]
+    )
 
 
 @pytest.mark.parametrize(("pip_failures", "npm_failures", "transient", "expected_calls"), [
@@ -433,7 +438,8 @@ CHECKS_RETRY_SITES = {
 @pytest.mark.parametrize(("failures", "transient"), [(1, True), (3, True), (1, False)])
 def test_checks_retries_only_transient_download_errors(tmp_path, site, failures, transient):
     tool, transient_line, permanent_line = CHECKS_RETRY_SITES[site]
-    step = checks_steps()[site]
+    job = "browser-bundle" if tool == "chromium" else "checks"
+    step = checks_steps(job)[site]
     assert RETRY_CALL in step["run"] and "shell" not in step
     (tmp_path / "message").write_text((transient_line if transient else permanent_line) + "\n", encoding="utf-8")
     stand_ins = checks_retry_body(tmp_path) + f"""
@@ -507,15 +513,12 @@ def test_checks_reuses_only_python_already_verified_for_the_same_runtime_lock(tm
         assert (tmp_path / "runtime-path").read_text().splitlines() == [str(tmp_path)]
 
 
-def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_update=False, build_status=0):
+def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_update=False):
     (tmp_path / "playwright-plan").write_text(plan, encoding="utf-8", newline="\n")
     stand_ins = f"""
     RUNNER_TEMP=$PWD
     ImageVersion=matching
-    BROWSER_COUNT=1
     python() {{
-      if [ "$*" = 'scripts/build_web.py' ]; then return {build_status}; fi
-      if [ "$*" = 'scripts/compiled_client.py stamp' ]; then touch "$RUNNER_TEMP"/web-stamped; return; fi
       test "$*" = '-m playwright install-deps --dry-run chromium' || return 2
       test -f "$APT_CONFIG" && test -f "$RUNNER_TEMP/indexes" || return 2
       cat "$RUNNER_TEMP/playwright-plan"
@@ -545,9 +548,8 @@ def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_updat
       esac
     }}
     """
-    script = checks_steps()["Build web assets and compiled client modules"]["run"]
-    output = run_script(tmp_path, stand_ins, script, expected=build_status)
-    assert (tmp_path / "web-stamped").is_file() == (build_status == 0)
+    script = checks_steps("browser-bundle")["Prepare the browser system packages"]["run"]
+    output = run_script(tmp_path, stand_ins, script)
     apt_bundle = tmp_path / "public-ci-apt"
     assert (apt_bundle / "image-version").read_text(encoding="utf-8") == "matching\n"
     return output, sorted(deb.name for deb in apt_bundle.glob("*.deb"))
@@ -582,7 +584,16 @@ def test_checks_keeps_only_the_image_when_every_package_is_installed(tmp_path):
 
 
 def test_a_failed_parallel_web_build_fails_checks_even_when_browser_setup_succeeds(tmp_path):
-    run_checks_download(tmp_path, "All system dependencies are installed.\n", 0, build_status=19)
+    assert run_checks_download(tmp_path, "All system dependencies are installed.\n", 0) == (["apt update"], [])
+    script = checks_steps()["Build web assets and compiled client modules"]["run"]
+    stand_ins = """
+    DEPENDENCY_SETUP=success
+    python() {
+      test "$*" = 'scripts/build_web.py' || return 2
+      return 19
+    }
+    """
+    run_script(tmp_path, stand_ins, script, expected=19)
 
 
 @pytest.mark.parametrize("plan, status", [
