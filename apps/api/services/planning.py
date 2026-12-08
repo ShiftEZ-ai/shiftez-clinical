@@ -238,6 +238,13 @@ def archive(db, actor, command):
         return {'workspace': {**record(workspace, exclude=('validation',)),
                               'allowed_actions': allowed_actions(db, actor, workspace)}}
 
+    archive_workspace(db, actor, workspace, access, command.payload['reason'])
+    return {'workspace': {**record(workspace, exclude=('validation',)),
+                          'allowed_actions': allowed_actions(db, actor, workspace)}}
+
+
+def archive_workspace(db, actor, workspace, access, reason):
+    """Archive a live rota (also a closed swap's amendment, services/swaps.py); Restore brings back its captured state."""
     require(workspace.archived_at is None, 'WORKFLOW_STATE', 'This rota is already archived', 409)
     require(_running_workspace_job(db, workspace.id) is None, 'ROTA_JOB_RUNNING',
             'A check or auto-schedule is running on this rota. Try again when it finishes.', 409)
@@ -245,16 +252,14 @@ def archive(db, actor, command):
     if workspace.status in {'submitted', 'approved'}:
         # Review withdrawal and archive are one transaction; review evidence is retained.
         from . import reviews
-        reviews.withdraw(db, actor, workspace, command.payload['reason'])
+        reviews.withdraw(db, actor, workspace, reason)
     workspace.archive_state = state
     workspace.archived_at, workspace.archived_by = m.now(), actor.identity_id
-    workspace.archive_reason = command.payload['reason']
+    workspace.archive_reason = reason
     from .generation_resume import clear_generation_resume
     clear_generation_resume(db, workspace_id=workspace.id)
     workspace.revision += 1
     db.flush()
-    return {'workspace': {**record(workspace, exclude=('validation',)),
-                          'allowed_actions': allowed_actions(db, actor, workspace)}}
 
 
 def _check_manifest(manifest):

@@ -1067,6 +1067,23 @@ def automatically_publish(db, row):
         return {}
 
 
+def archive_amendment(db, row):
+    """A closed swap takes its unpublished rota change with it (issue 2740): archived with its review withdrawn and
+    evidence kept, so it never lingers as a live draft that overlaps the next swap. Restore brings it back."""
+    from . import planning
+    from .workspace_access import access_record
+    workspace = db.get(m.Workspace, row.workspace_id) if row.workspace_id else None
+    if workspace is None or workspace.archived_at is not None or workspace.status not in {"draft", "submitted", "approved"}:
+        return
+    actor = system_actor(db, row.department_id)
+    # A fixed reason: the participants' own notes stay on the swap, never on the rota.
+    reason = f"Automatic archive: the swap this rota change carried was {row.status}"
+    planning.archive_workspace(db, actor, workspace, access_record(db, workspace), reason)
+    db.add(m.AuditEvent(department_id=row.department_id, actor_id=actor.identity_id, action="workspace.archive",
+                        target_id=workspace.id, reason=reason, detail={"swap_id": row.id, "automatic": True},
+                        correlation_id=db.info.get("correlation_id", "swap-automation")))
+
+
 def swap_command(db, actor, command):
     kind = command.kind
     if kind == "swap.offer":
@@ -1173,6 +1190,8 @@ def swap_command(db, actor, command):
             require(False, "UNKNOWN_COMMAND", "Unsupported swap command")
     if kind != "swap.prepare":
         row.revision += 1
+    if kind in {"swap.withdraw", "swap.reject"}:
+        archive_amendment(db, row)  # after the revision: the swap row's guard takes status and revision in one write
     reason = optional_swap_note(kind, value.reason) if kind in OPTIONAL_NOTE_COMMANDS else value.reason
     event(db, actor, row, kind.removeprefix("swap."), reason)
     if kind == "swap.confirm" and db.get(m.Department, actor.department_id).swap_auto_prepare:

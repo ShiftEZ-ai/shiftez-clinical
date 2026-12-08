@@ -245,7 +245,8 @@ def test_preparation_refusals_preserve_consent_and_leave_no_half_amendment(reque
         assert reopened["status"] == "counteroffered"
 
 
-@pytest.mark.parametrize("change,code", [("withdraw", "SWAP_WITHDRAWN"), ("expiry", "SWAP_EXPIRED"),
+# Withdrawal also archives the rota change (issue 2740); test_staff_swaps restores it and still gets SWAP_WITHDRAWN.
+@pytest.mark.parametrize("change,code", [("withdraw", "WORKFLOW_STATE"), ("expiry", "SWAP_EXPIRED"),
                                        ("access", "SWAP_ACCESS_REVOKED"), ("route", "STALE_REVIEW_ROUTE")])
 def test_automatic_publication_keeps_current_consent_and_route_checks(h, monkeypatch, change, code):
     dedicated = swap_route(h)
@@ -729,3 +730,46 @@ def test_refused_publication_rolls_back_partial_publication_and_can_be_published
     assert h.lifecycle(approved, "publish")["workspace"]["status"] == "published"
     assert h.get("staff", "/api/swaps/" + result["swap"]["id"])["swap"]["publish_refusal"] is None
     assert h.get("coordinator", "/api/swaps")["swaps"][0]["publish_refusal"] is None
+
+
+@pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+@pytest.mark.parametrize("closing", ["reject", "withdraw"])
+def test_leave_outdating_a_swap_review_closes_it_in_one_step_without_a_leftover_draft(request, database, closing):
+    """Issue 2740: leave approved while a swap waits for approval puts its review out of date. Declining the swap (or a
+    participant withdrawing) is the one step out: it archives the swap's rota change, so the next swap's review is
+    neither out of date nor overlapping a leftover draft."""
+    h = request.getfixturevalue(database)
+    result, source = agree(h)
+    row = result["swap"]
+    amendment = h.detail(row["workspace_id"])["workspace"]
+    assert amendment["status"] == "submitted"
+    # Leave on the day the swap hands to the proposer: the agreed change can no longer be approved as it is.
+    leave = h.command("staff", "request.create", {"person_id": h.seed["people"][0], "start": "2026-10-05T08:00:00+02:00",
+                      "end": "2026-10-05T12:00:00+02:00", "private_reason": "Synthetic leave"})["record"]
+    h.command("approver", "request.decide", {"decision": "approve", "reason": "Approve synthetic leave"},
+              target=leave["id"], revision=leave["revision"])
+    detail = h.get("approver", "/api/workspaces/" + amendment["id"])
+    assert detail["swap_id"] == row["id"] and detail["review_progress"]["stale_inputs"] is True
+    assert h.lifecycle(detail["workspace"], "approve", "approver", status=409)["error"]["code"] == "STALE_INPUTS"
+    row = h.get("coordinator", "/api/swaps/" + row["id"])["swap"]
+    closed = (transition(h, row, "reject", "approver", {"reason": "Approved leave changed this swap"}) if closing == "reject"
+              else transition(h, row, "withdraw", "staff_two"))["swap"]
+    assert closed["status"] == ("rejected" if closing == "reject" else "withdrawn")
+    left = h.detail(amendment["id"])["workspace"]
+    assert left["archived_at"] is not None and left["status"] == "draft"
+    assert left["archived_by"] not in h.seed["identities"].values() and "Synthetic leave" not in left["archive_reason"]
+    with transaction(h.app.state.engine) as db:
+        archived = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.archive",
+                                                       m.AuditEvent.target_id == amendment["id"]))
+        assert archived.detail == {"swap_id": row["id"], "automatic": True}
+    assert amendment["id"] not in {w["id"] for w in h.get("approver", "/api/workspaces")["workspaces"]}
+    # The next swap (a give-away of the other duty) goes through review on its own.
+    first = source["shifts"][0]["participants"][0]["id"]
+    nxt = transition(h, offered(h, row["publication_id"], first, kind="give"), "accept", "staff_two")["swap"]
+    nxt = transition(h, nxt, "confirm")["swap"]
+    assert nxt["status"] == "reviewing"
+    listed = next(w for w in h.get("approver", "/api/workspaces")["workspaces"] if w["id"] == nxt["workspace_id"])
+    assert listed["outdated"] is False and listed["overlap"] == {"drafts": [], "publications": []}
+    review = h.get("approver", "/api/workspaces/" + nxt["workspace_id"])
+    assert h.lifecycle(review["workspace"], "approve", "approver")["workspace"]["status"] == "published"
+    assert h.get("staff", "/api/swaps/" + nxt["id"])["swap"]["status"] == "published"

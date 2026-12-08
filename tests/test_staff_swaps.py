@@ -502,6 +502,12 @@ def test_withdrawal_during_approved_review_blocks_publication(h, kind):
     w = h.lifecycle(h.lifecycle(w, "submit")["workspace"], "approve", "approver")["workspace"]
     row = transition(h, row, "withdraw", "staff_two")["swap"]
     assert row["status"] == "withdrawn"
+    # Issue 2740: withdrawal archives the approved rota change, and restoring it cannot publish withdrawn consent.
+    w = h.detail(w["id"])["workspace"]
+    assert w["archived_at"] is not None
+    assert h.lifecycle(w, "publish", status=409)["error"]["code"] == "WORKFLOW_STATE"
+    w = h.command("coordinator", "workspace.restore", {"reason": "Restore the withdrawn swap change"}, w["id"], w["revision"])["workspace"]
+    assert w["status"] == "approved" and w["archived_at"] is None
     assert h.lifecycle(w, "publish", status=409)["error"]["code"] == "SWAP_WITHDRAWN"
     assert h.get("coordinator", "/api/publications/" + row["publication_id"])["snapshot"] == source
     assert len(h.get("coordinator", "/api/publications")["publications"]) == 1
