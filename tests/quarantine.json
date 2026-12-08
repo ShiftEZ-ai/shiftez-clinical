@@ -1160,36 +1160,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_retry_quarantine.py::test_real_pytest_reruns_only_classified_failed_non_budget_nodes[case-jpibfehbadbnmlheiaeedhphihgofkmenhckhljiondocjempmljniplfhagbogc]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-16",
-    "issue": 718,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_retry_quarantine.py::test_real_pytest_reruns_only_classified_failed_non_budget_nodes[case-kfklcnngbacokikdghgfhkggnnldlmepkjhajcmekbcjodgcagjbhdpkhaekeioj]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-16",
-    "issue": 718,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_retry_quarantine.py::test_real_quarantine_plugin_registered_failure_is_xfail_without_retry",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-16",
-    "issue": 718,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_rota_summary.py::test_list_fingerprints_hold_shared_rows_across_workspaces",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
