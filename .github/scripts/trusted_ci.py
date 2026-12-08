@@ -401,6 +401,11 @@ def pr_unit_files(changed, files, *, base, candidate, trusted_sha, labels=()):
     return unit
 
 
+def pr_browser_files(changed, files):
+    """Browser test files a default-branch pull request changes; its browser shards run exactly these."""
+    return {path for path in changed & files if Path(path).name.startswith("test_browser")}
+
+
 def test_inventory():
     files = sorted(p for p in hosted.git("ls-files", "tests").splitlines()
                    if policy.re.fullmatch(r"tests/(?:[\w-]+/)*test_[\w-]+\.py", p))
@@ -521,7 +526,7 @@ def plan(base, measurement, *, pr_unit_only=False):
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
         changed = pr_changed_files(base, candidate, policy.git)
         selected_files = pr_unit_files(changed, set(files), base=base, candidate=candidate, trusted_sha=trusted_sha,
-                                       labels=event["pull_request"]["labels"])
+                                       labels=event["pull_request"]["labels"]) | pr_browser_files(changed, set(files))
     elif sweep:
         selected_files = {path for path in files if Path(path).name.startswith("test_browser")}
     elif event is not None and not context["bootstrap"]:
@@ -556,7 +561,8 @@ def plan(base, measurement, *, pr_unit_only=False):
             seconds = seconds | {p: nightly[p]["queue_seconds"] for p in selected if p in nightly}
         count = config[suite + "_shards"]
         if pr_unit_only and suite == "browser":
-            shards = []
+            shards = duration_shards(selected, seconds, count, pr_defaults["browser_shards"],
+                                     workers=config["browser_workers"])
         elif pr_unit_only:
             shards = pr_unit_shards(selected, seconds, count, pr_defaults["unit_shards"], workers=config["unit_workers"])
         elif sweep:

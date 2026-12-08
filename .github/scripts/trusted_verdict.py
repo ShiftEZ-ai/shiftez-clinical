@@ -19,8 +19,9 @@ import node_census
 import hardening
 from impact_coverage import merge_observations
 from trusted_ci import (BUCKET_COLLECTION_SUFFIX, MAIN_BROWSER_SWEEP, PR_UNIT_ONLY, affected_files, census_files,
-                        default_branch_pr, main_browser_sweep, main_browser_sweep_shards,
-                        partition_nodes, pr_changed_files, pr_required_files, pr_scope, pr_unit_files, pr_unit_shards,
+                        default_branch_pr, duration_shards, main_browser_sweep, main_browser_sweep_shards,
+                        partition_nodes, pr_browser_files, pr_changed_files, pr_required_files, pr_scope,
+                        pr_unit_files, pr_unit_shards,
                         quarantine_policy, quarantine_revision,
                         require_plan_allowance_date, settings, verify_nightly_selection)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
@@ -78,7 +79,7 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         count_ok = 1 <= len(shards) <= counts[suite] if partial else len(shards) == counts[suite]
         files_ok = set(actual) <= set(expected) if partial else set(actual) == set(expected)
         if pr_unit_only and suite == "browser":
-            count_ok = not shards
+            count_ok = len(shards) <= counts[suite]
         elif sweep:
             count_ok = not shards if suite == "unit" else bool(shards)
         elif not pr_unit_only and partial and not shards:
@@ -90,19 +91,24 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         selected_files.update(actual)
     if pr_unit_only:
         inventory = set(selected["unit"]) | set(selected["browser"])
+        browser_files = pr_browser_files(scope or set(), inventory)
         if (plan.get("selection") != PR_UNIT_ONLY or plan["replicas"] != [1]
-                or scope is None or trusted_sha is None or selected_files != pr_unit_files(
+                or scope is None or trusted_sha is None or selected_files != browser_files | pr_unit_files(
                     scope, inventory, base=plan["base_sha"], candidate=plan["sha"], trusted_sha=trusted_sha,
                     labels=pr_labels)):
             raise ValueError("Unit-only plan differs from the verified pull request selection")
         durations = TRUSTED / "ci/hosted-durations.json"
         if plan.get("duration_sha256") != canary_evidence.sha(durations):
             raise ValueError("Unit-only plan uses different duration weights")
-        seconds = hosted.load_durations(durations)["suites"]["unit"]["files"]
+        seconds = hosted.load_durations(durations)["suites"]
         config = settings()
-        shards = pr_unit_shards(sorted(selected_files), seconds, counts["unit"], config["unit_shards"],
-                               workers=config["unit_workers"])
-        if hosted.digest(plan["suites"]["unit"]["shards"]) != hosted.digest(shards):
+        shards = {
+            "unit": pr_unit_shards(sorted(selected_files - browser_files), seconds["unit"]["files"], counts["unit"],
+                                   config["unit_shards"], workers=config["unit_workers"]),
+            "browser": duration_shards(sorted(browser_files), seconds["browser"]["files"], counts["browser"],
+                                       config["browser_shards"], workers=config["browser_workers"]),
+        }
+        if any(hosted.digest(plan["suites"][suite]["shards"]) != hosted.digest(rows) for suite, rows in shards.items()):
             raise ValueError("Unit-only plan differs from the verified balanced shards")
     elif sweep:
         durations = TRUSTED / "ci/hosted-durations.json"

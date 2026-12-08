@@ -562,7 +562,6 @@ jobs:
       && needs.checks.outputs.quota_scope == ''
       && needs.checks.outputs.pr_unit_only == 'true'
       && needs.checks.outputs.unit_count == '1'
-      && needs.checks.outputs.browser_count == '0'
     uses: ./.github/workflows/ci-tests.yml
     with:
       suite: unit
@@ -590,7 +589,6 @@ jobs:
     if: >-
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.checks.outputs.quota_scope == ''
-      && needs.checks.outputs.pr_unit_only != 'true'
       && needs.checks.outputs.browser_count != '0'
     strategy:
       fail-fast: false
@@ -676,7 +674,7 @@ jobs:
             if (os.environ["GITHUB_EVENT_NAME"] != "pull_request" or not os.environ["PR_TARGET"]
                     or os.environ["PR_TARGET"] != os.environ["DEFAULT_BRANCH"]
                     or scope or not unit_count.isdecimal() or int(unit_count) < 1
-                    or checks.get("browser_count") != "0"
+                    or not checks.get("browser_count", "").isdecimal()
                     or (needs["unit"]["result"], pr_unit["result"]) != expected_unit):
                 raise SystemExit("Unit producer results or plan counts differ from the default-branch PR")
             if single_unit:

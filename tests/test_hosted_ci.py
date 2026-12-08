@@ -296,8 +296,9 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         shards[0]["node_bucket"]["bucket"] = 0
     with pytest.raises(ValueError, match="Unit-only plan differs"):
         verify(dict(plan, replicas=[1, 2]))
+    # The selector maps the browser smoke to the change, but only changed browser files run on PR shards.
     plan["suites"]["browser"]["shards"] = [{"files": [browser]}]
-    with pytest.raises(ValueError, match="misclassifies"):
+    with pytest.raises(ValueError, match="Unit-only plan differs"):
         verify(plan)
     plan["suites"]["browser"]["shards"] = []
     with pytest.raises(ValueError, match="different duration weights"):
@@ -314,6 +315,78 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
     event["pull_request"]["base"]["ref"] = "release/v0.1.1"
     with pytest.raises(ValueError, match="default-branch pull request"):
         trusted_ci.plan(base, False, pr_unit_only=True)
+
+
+def test_default_branch_pr_runs_changed_browser_files_on_required_browser_shards(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+    import trusted_verdict
+
+    base, candidate, tree = "a" * 40, "b" * 40, "c" * 40
+    edited = ["tests/test_browser_alpha.py", "tests/test_browser_beta.py"]
+    unchanged = "tests/test_browser_gamma.py"
+    changed = set(edited)
+    unit_files = (trusted_ci.PR_SMOKE - {trusted_ci.PR_BROWSER_SMOKE}) | trusted_ci.TEST_SOURCE_GUARDS
+    files = sorted(unit_files | {trusted_ci.PR_BROWSER_SMOKE, unchanged, "tests/test_unrelated.py", *edited})
+    event = {"repository": {"default_branch": "main"}, "pull_request": {"base": {"ref": "main"}, "labels": []}}
+    browser_seconds = {edited[0]: 500, edited[1]: 400, unchanged: 30, trusted_ci.PR_BROWSER_SMOKE: 60}
+
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
+    monkeypatch.delenv("CI_ALLOWANCE_DATE", raising=False)
+    monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: {"HEAD": candidate, "HEAD^{tree}": tree}[args[-1]])
+    monkeypatch.setattr(trusted_ci.policy, "event", lambda: event)
+    monkeypatch.setattr(trusted_ci.policy, "pr_test_base", lambda *args: base)
+    monkeypatch.setattr(trusted_ci.policy, "control_inventory",
+                        lambda revision: {"helpers": set(), "product_imports": set()})
+    monkeypatch.setattr(trusted_ci.policy, "read_file", lambda revision, path: b"def test_page():\n    assert True\n")
+    monkeypatch.setattr(trusted_ci.maker, "context", lambda revision: {"bootstrap": False, "replicas": [1]})
+    monkeypatch.setattr(trusted_ci, "test_inventory", lambda: files)
+    monkeypatch.setattr(trusted_ci, "pr_changed_files", lambda *args: changed)
+    monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {
+        "direct_test_owners": lambda paths, inventory, **options: set(paths) & inventory})
+    monkeypatch.setattr(trusted_ci.hosted, "load_durations", lambda path: {
+        "suites": {"unit": {"files": dict.fromkeys(unit_files | {"tests/test_unrelated.py"}, 20)},
+                   "browser": {"files": browser_seconds}},
+    })
+
+    # A deleted browser file has nothing to run; the edited ones are the browser selection.
+    assert trusted_ci.pr_browser_files(changed | {"tests/test_browser_removed.py"}, set(files)) == set(edited)
+    plan = trusted_ci.plan(base, False, pr_unit_only=True)
+    assert plan["selection"] == trusted_ci.PR_UNIT_ONLY
+    browser_shards = plan["suites"]["browser"]["shards"]
+    assert sorted(path for row in browser_shards for path in row["files"]) == edited
+    # 900 s of browser test time across three workers fits one 360 s shard target per file.
+    assert [row["files"] for row in browser_shards] == [[edited[0]], [edited[1]]]
+
+    output = tmp_path / "output"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CI_PR_UNIT_ONLY", "true")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(sys, "argv", ["trusted_ci.py", "plan", "--base-sha", base])
+    trusted_ci.main()
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert (values["browser_count"], json.loads(values["browser_matrix"])) == ("2", [1, 2])
+    assert set(json.loads(values["affected_unit_files"])) == {
+        path for path in json.loads((tmp_path / ".run/reports/shard-plan.json").read_text())["suites"]["unit"]
+        ["shards"][0]["files"]}
+
+    inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
+
+    def verify(candidate_plan):
+        return trusted_verdict.assert_inventory(candidate_plan, inventory, {"unit": 34, "browser": 52}, changed,
+                                                exact_base=True, pr_unit_only=True, trusted_sha=base)
+
+    selected = verify(plan)
+    assert set(edited) <= selected and unchanged not in selected
+    for shards, refusal in (
+            ([], "Unit-only plan differs"),
+            ([*browser_shards, {"files": [unchanged], "expected_seconds": 30}], "Unit-only plan differs"),
+            ([{"files": edited, "expected_seconds": 900}], "verified balanced shards"),
+            ([*browser_shards, {"files": [edited[0]], "expected_seconds": 500}], "misclassifies")):
+        with pytest.raises(ValueError, match=refusal):
+            verify(dict(plan, suites=dict(plan["suites"], browser={"shards": shards, "median_files": []})))
 
 
 def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypatch, tmp_path):

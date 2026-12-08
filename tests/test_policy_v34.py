@@ -319,6 +319,9 @@ class ImporterV34Tests(unittest.TestCase):
             ('single unit pull request', 'pull_request', 'refs/pull/1/merge', True, {},
              (full - {'unit', 'browser'}) | {'pr-unit'}),
             ('full unit pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
+            ('single unit pull request with browser tests', 'pull_request', 'refs/pull/1/merge', True, {},
+             (full - {'unit'}) | {'pr-unit'}),
+            ('full unit pull request with browser tests', 'pull_request', 'refs/pull/1/merge', True, {}, full),
             ('no affected browsers', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
             ('no affected units', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'unit'}),
             ('release branch push', 'push', 'refs/heads/release/v1.2.3', True, {}, full),
@@ -359,7 +362,8 @@ class ImporterV34Tests(unittest.TestCase):
                         results[job] = 'skipped'
                         return
 
-                    unit_only = label in ('single unit pull request', 'full unit pull request')
+                    unit_only = label.startswith(('single unit pull request', 'full unit pull request'))
+                    browser_tests = not unit_only or label.endswith('with browser tests')
                     values = {
                         "github.event_name == 'schedule'": event == 'schedule',
                         "github.event_name == 'workflow_dispatch'": event == 'workflow_dispatch',
@@ -376,10 +380,10 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
                         "needs.checks.outputs.pr_unit_only == 'true'": unit_only,
                         "needs.checks.outputs.pr_unit_only != 'true'": not unit_only,
-                        "needs.checks.outputs.unit_count == '1'": label == 'single unit pull request',
-                        "needs.checks.outputs.unit_count != '1'": label != 'single unit pull request',
-                        "needs.checks.outputs.browser_count == '0'": unit_only,
-                        "needs.checks.outputs.browser_count != '0'": not unit_only and label != 'no affected browsers',
+                        "needs.checks.outputs.unit_count == '1'": label.startswith('single unit pull request'),
+                        "needs.checks.outputs.unit_count != '1'": not label.startswith('single unit pull request'),
+                        "needs.checks.outputs.browser_count == '0'": not browser_tests,
+                        "needs.checks.outputs.browser_count != '0'": browser_tests and label != 'no affected browsers',
                         "needs.checks.outputs.unit_count != '0'": label != 'no affected units',
                     }
                     for expression, value in values.items():
@@ -603,9 +607,28 @@ class ImporterV34Tests(unittest.TestCase):
             'unit': {'result': 'success'},
             'pr-unit': {'result': 'skipped'},
         }
+        # A PR that changes browser test files runs them on browser shards that the gate requires.
+        browser = {
+            'checks': {'result': 'success', 'outputs': {'pr_unit_only': 'true', 'unit_count': '1', 'browser_count': '2'}},
+            'browser': {'result': 'success'},
+        }
+        unit_browser = {
+            'checks': {'result': 'success', 'outputs': {'pr_unit_only': 'true', 'unit_count': '3', 'browser_count': '1'}},
+            'unit': {'result': 'success'},
+            'pr-unit': {'result': 'skipped'},
+            'browser': {'result': 'success'},
+        }
         cases = (
             ('pull_request', 'main', {}, True),
             ('pull_request', 'main', matrix, True),
+            ('pull_request', 'main', browser, True),
+            ('pull_request', 'main', unit_browser, True),
+            ('pull_request', 'main', browser | {'browser': {'result': 'failure'}}, False),
+            ('pull_request', 'main', browser | {'browser': {'result': 'skipped'}}, False),
+            ('pull_request', 'main', browser | {'browser': {'result': 'cancelled'}}, False),
+            ('pull_request', 'main', unit_browser | {'browser': {'result': 'failure'}}, False),
+            ('pull_request', 'main', {'checks': {'result': 'success', 'outputs': {
+                'pr_unit_only': 'true', 'unit_count': '1', 'browser_count': ''}}}, False),
             ('pull_request', 'main', matrix | {'pr-unit': {'result': 'success'}}, False),
             ('pull_request', 'main', matrix | {'unit': {'result': 'cancelled'}}, False),
             ('pull_request', 'main', {'checks': {'result': 'success'}}, False),

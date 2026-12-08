@@ -94,10 +94,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - **Tier 2, main fast guard.** Each push to `main` builds, typechecks and runs fast integration checks. A shared
   concurrency group cancels superseded guards. Target 2–4 min.
 - **Tier 3, full suite.** Run on `main` at least daily. This tier takes browser and end-to-end tests, compatibility
-  matrices and full CodeQL out of PR admission, and runs the full unit, integration and property suites. High or
-  critical code-scanning findings fail promotion. The exact main SHA that passes everything becomes the last
-  known good revision (LKGR). Only that SHA qualifies for DEV promotion or a release candidate. If the suite or
-  deployment gate fails, DEV keeps its previous good artifact. See § Deploys and § Releases.
+  matrices and full CodeQL out of PR admission (a PR still runs the browser test files it changes), and runs the
+  full unit, integration and property suites. High or critical code-scanning findings fail promotion. The exact main
+  SHA that passes everything becomes the last known good revision (LKGR). Only that SHA qualifies for DEV promotion
+  or a release candidate. If the suite or deployment gate fails, DEV keeps its previous good artifact. See § Deploys
+  and § Releases.
 - **Broken trunk.** When Tier 2 or 3 goes red, Delivery bisects the affected main range, including commits whose
   guards were cancelled. Revert the cause through a Tier 1 PR within about 15 min, file the failing test as a bug
   for the author's lead and run the affected tier to green. Fix forward with a regression test. File flaky tests
@@ -123,7 +124,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `context-increase` for context growth.
   Static runs the affected pipeline tests using the bounded `affected_unit_files` output. It runs all pipeline
   tests when the full Unit inventory is selected or the output is too large.
-- Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
+- Default-branch PRs on this route use one Unit replica. Browser shards run only the `tests/test_browser_*.py` files
+  the PR changes, balanced by committed duration, and `ci-gate` requires them. The affected-unit pilot remains
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
 - Pushes to `main` run the fast guard in `main-guard.yml`. Release-branch pushes, the nightly schedule and manual
