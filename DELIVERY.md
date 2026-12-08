@@ -118,7 +118,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `tests/quarantine-retired.json` may only append matching nodes. Invalid or unreadable changes to either list
   select the full Unit inventory.
   Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
-  committed durations, up to the protected shard cap.
+  committed durations, up to the protected shard cap. On default-branch unit-only PRs, a selection that needs
+  more shards than the Unit `max-parallel` (`unit_wave` in `.github/ci-settings.json`) fills whole waves, and no
+  shard exceeds a full-inventory shard. Other affected selections keep plain duration sharding.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
   the agent context budget, generated contracts, the migration head and the protected pipeline tests. For the default
   branch, Static checks [the tracked UTF-8 byte counts](ci/agent-context-budget.json). Every PR needs
@@ -134,7 +136,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   only today or yesterday in UTC, including when a rerun retains the original Checks output.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports from the current run. If the nightly capacity check denies the run or cannot read capacity, the gate fails.
-  The nightly capacity job records the reason and census duration in its summary.
+  The nightly capacity job records the reason and census duration in its summary. `ci-gate` also reports each
+  suite's runner pickup, from each job's creation to its start, against the 30 s cap; the report never changes
+  the verdict.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
   after evidence upload is reported as a warning, and the hosted runner discards the VM.
@@ -142,7 +146,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
   records first-attempt timings by job producer and event, using each run's slowest leg of each matrix.
-- File a bug for a red scheduled run that day and link the run. Nightly admission applies the capacity check first.
+- File a bug for a red scheduled run that day and link the run. Nightly admission applies the capacity check first:
+  the scheduled run starts only when its widest moment fits in the job pool beside this repository's running jobs.
 - Every check, build, image publish and release job runs on GitHub-hosted runners, never on a machine of ours. A
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Checks prepares the trusted plan and build inputs before static checks and the selected suites fan out.
@@ -563,6 +568,11 @@ rules and sessions before increasing slot limits or running larger rotas.
   does not pass after the cancel. Unknown mergeability, or a head with open PRs into another base, keeps the run.
   The current CI workflow groups other events by run ID.
   After cutover, only the Tier 2 guard coalesces runs among main, tag and deploy workflows. Push privacy and
-  other per-event screening use a unique run group with cancellation off. Matrix limits cap test jobs within a
-  run, and GitHub queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and
-  at least once per release. Track the job-pickup p95 against 30 s during the transition.
+  other per-event screening use a unique run group with cancellation off. Each workflow run fits the job pool,
+  `pool` in `.github/ci-settings.json`: matrix limits run test shards in waves, and `tests/test_ci_job_pool.py`
+  fails any workflow that can run more jobs at once. The pool is this project's share under the CI standard, not
+  GitHub's account limit, so it changes only with that share, never from observed peaks. Runs together exceed
+  the pool only while an unexpired `budget_increases` entry there, from a reviewed PR labelled
+  `ci-budget-increase`, records the measured burst and ends within 30 days; the check fails once it expires.
+  GitHub queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at least
+  once per release. Track the job-pickup p95 against 30 s during the transition.

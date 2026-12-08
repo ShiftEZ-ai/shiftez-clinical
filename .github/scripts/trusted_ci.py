@@ -23,6 +23,7 @@ import working_policy as policy
 import canary_evidence as canaries
 import hardening
 import impact_coverage
+from ci_settings import load_ci_settings
 import make_known_failures as maker
 from quarantine_registry import (ALLOWANCE_DATE_ENV, QUARANTINE, QUARANTINE_RETIRED, SAFE_NODE,
                                  canonical_node, decode_registry, utc_today)
@@ -39,6 +40,8 @@ UNRELATED_BASE = "the PR base is not an ancestor of the main commit running the 
 PR_UNIT_TARGET_SECONDS = 60
 PR_UNIT_HEAVY_SECONDS = 280
 PR_UNIT_NODE_BUCKETS = 2
+# The Unit matrix max-parallel in ci.yml (tests/test_hosted_ci.py keeps them equal).
+PR_UNIT_WAVE = load_ci_settings(TRUSTED)["unit_wave"]
 BUCKET_COLLECTION_SUFFIX = ".bucket-collection.json"
 AFFECTED_UNIT_OUTPUT_LIMIT = 48 * 1024
 PR_HARD_LIMIT_TESTS = (
@@ -457,12 +460,21 @@ def duration_shards(selected, seconds, count, smaller_count, *, workers=1, targe
 def pr_unit_shards(selected, seconds, count, smaller_count, *, workers):
     shards = duration_shards(selected, seconds, count, smaller_count, workers=workers,
                              target_seconds=PR_UNIT_TARGET_SECONDS)
-    if not shards or len(shards) == count:
+    if not shards:
         return shards
     median = statistics.median(seconds.values())
     weights = {file: seconds.get(file, median) for file in selected}
+    if len(shards) > PR_UNIT_WAVE:
+        # Shards beyond the PR matrix width wait for a free runner and pay setup again. Fill whole
+        # waves instead, each shard no larger than a full-inventory shard at the protected count.
+        waves = math.ceil(sum(weights.values()) * count / (PR_UNIT_WAVE * sum(seconds.values())))
+        shards = hosted.balance(selected, seconds, min(count, len(selected), PR_UNIT_WAVE * waves))
+    if len(shards) == count:
+        return shards
     ordered = sorted(selected, key=lambda file: (-weights[file], file))
-    available = min(count - len(shards), count // PR_UNIT_NODE_BUCKETS)
+    # Node buckets only use free slots in the last wave.
+    available = min(count - len(shards), count // PR_UNIT_NODE_BUCKETS,
+                    -len(shards) % PR_UNIT_WAVE, PR_UNIT_WAVE // PR_UNIT_NODE_BUCKETS)
     heavy = [file for file in ordered if weights[file] > PR_UNIT_HEAVY_SECONDS][:available]
     if not heavy:
         return shards

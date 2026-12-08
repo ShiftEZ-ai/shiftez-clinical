@@ -528,8 +528,9 @@ jobs:
       && needs.checks.outputs.unit_count != '0'
     strategy:
       fail-fast: false
-      # Limit Unit fan-out on pull requests and allow wider full-suite runs.
-      max-parallel: ${{ github.event_name == 'pull_request' && 12 || 36 }}
+      # Unit and Browser waves keep a run within the job pool in .github/ci-settings.json (tests/test_ci_job_pool.py).
+      # The Unit width equals unit_wave there, which sizes PR Unit shards in whole waves (tests/test_hosted_ci.py).
+      max-parallel: 12
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.unit_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -594,8 +595,9 @@ jobs:
       && needs.checks.outputs.browser_count != '0'
     strategy:
       fail-fast: false
-      # Limit Browser fan-out on pull requests and allow wider full-suite runs.
-      max-parallel: ${{ github.event_name == 'pull_request' && 3 || 56 }}
+      # Limit Browser fan-out on pull requests. Full suites run the shards in two waves, as any width up to 51
+      # would, and leave pool room for pull request runs.
+      max-parallel: ${{ github.event_name == 'pull_request' && 3 || 26 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -880,6 +882,16 @@ jobs:
         include-hidden-files: true
         if-no-files-found: warn
         retention-days: 7
+    - name: Report runner pickup for this run
+      # A measurement only: it never changes the verdict. Main's protected copy runs once it lands.
+      if: always() && steps.producers.outputs.run_verdict == 'true'
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if test -f .trusted-verdict/.github/scripts/job_pickup.py; then
+          python3 -I .trusted-verdict/.github/scripts/job_pickup.py
+        fi
   static:
     environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Static checks
