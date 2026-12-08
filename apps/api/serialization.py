@@ -508,7 +508,8 @@ def job_read_metadata(snapshot, result):
                                 and (snapshot[key] is not None or key in ('generation_engine', 'run_context'))},
              'result': result_value}
     currency = generation_currency_inputs(snapshot)
-    if 'generation_engine' in snapshot or currency:
+    # Every generation request freezes its engine. Other jobs and engine-less legacy rows get no stamp.
+    if snapshot.get('generation_engine') is not None or currency:
         value[JOB_GENERATION_CURRENCY] = digest(currency)
     if result is not None:
         value[JOB_RESULT_VISIBILITY] = not unvalidated_checkpoint(result)
