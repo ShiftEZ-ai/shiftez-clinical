@@ -90,8 +90,10 @@ def test_postgres_fixture_dependencies_have_selectable_marker(tmp_path):
     result = json.loads(report.read_text())
     assert result['dependent'] > 0, 'The audit must collect the real PostgreSQL-dependent tests'
     assert result['dynamic'] > 0, 'The audit must include request.getfixturevalue backend selections'
-    oracle = 'tests/test_ci_changes.py::test_pin_consistency_rejects_stale_tag_only_copies[postgres]'
-    assert result['config_only'].get(oracle) is False, 'A configuration-only PostgreSQL value stays selectable without a database'
+    oracle = 'tests/test_signin_oidc_security.py::test_provider_configuration_rejects_nonpublic_host_literals[postgres]'
+    assert result['config_only'].get(oracle) is False, (
+        'A configuration-only PostgreSQL value stays selectable without a database (oracle collected and unmarked): '
+        + oracle)
     assert result['missing'] == [], 'Tests requiring PostgreSQL need postgres and postgresql markers:\n' + '\n'.join(result['missing'])
 
     assert result['missing_core'] == [], 'Mandatory safety/work targets were not collected:\n' + '\n'.join(result['missing_core'])
