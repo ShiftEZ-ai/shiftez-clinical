@@ -11,6 +11,11 @@ def app_function(client_modules, name):
     return cut(source, rf'\n((?:async )?function {name}\([^\n]*\{{.*?\n\}})\n')
 
 
+def jobs_helpers(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    return cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;)\n')
+
+
 @pytest.mark.parametrize('boot', [False, True])
 def test_read_ahead_starts_compact_and_published_window_reads_but_never_whole(client_modules, boot):
     got = node(r"""
@@ -468,11 +473,11 @@ def test_clear_settled_check_preserves_same_revision_refused_or_explicit_stop(cl
     refused or explicit checkStop (still clearing older revisions and recovered non-refused non-explicit stops)."""
     got = node(r"""
 let autoChecking=true,autoCheckKey='w:5:pending',checkSync=true,checkExplicit=false;
-let checkJob={id:'j1',key:'w:5:pending',activity:9},checkCancelled='w:5:pending',checkUnstarted='w:5:pending',checkGone='',lastJobs={id:'w',jobs:{jobs:[{kind:'validation',status:'queued'}]}};
+let checkJob={id:'j1',key:'w:5:pending',activity:9},checkCancelled='w:5:pending',checkUnstarted='w:5:pending',checkGone='',lastJobs={id:'w',outcome:{status:'loaded',data:{jobs:[{kind:'validation',status:'queued'}]}}};
 let checkStop=null,checkDueTimer=0;
 const checksEnded=new Set(),woken=[],noted=[],adopted=[],window={clearTimeout(){}};
 const checkWake=id=>woken.push(id),noteCheckActivity=(id,a)=>noted.push([id,a]),adoptCheckActivity=id=>adopted.push(id);
-""" + app_function(client_modules, 'clearSettledCheck') + r"""
+""" + jobs_helpers(client_modules) + '\n' + app_function(client_modules, 'clearSettledCheck') + r"""
 // 1. Same-revision refused checkStop is preserved while stale job/checking state still clears.
 checkStop={rota:'w',revision:5,lead:'The check stopped',cause:'refused',refused:true,explicit:false};
 clearSettledCheck('w',5);
