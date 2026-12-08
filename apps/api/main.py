@@ -1041,6 +1041,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
 
     def pulse_state(request, workspace_id=None, changes=None, job_ids=()):
+        from .services import pwa
         with transaction(engine) as db:
             actor = actor_for(request, db)
             authorize_live_scope(db, actor, workspace_id, job_ids)
@@ -1062,6 +1063,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id)))) or 0
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
+                    "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],
                     "department_id": actor.department_id, "changes": changes, **progress}
 
     @app.get("/api/pulse", response_model=s.LivePulse, response_model_exclude_unset=True)
@@ -1773,19 +1775,17 @@ def create_app(settings: Settings | None = None, engine=None):
                 fragments['department_content'] = fragment
                 versions['department_content'] = list_version('department_content', fragment)
             if counts_only:
-                # The checker count shares the catalogue projection.  The compact
-                # response only reports the requested kinds.
+                # Requested active counts can change independently of the in-force projection.
                 from .services import rule_catalogue
+                counts = {kind: sum(row.get('active') is not False for row in json.loads(fragments[kind]))
+                          for kind in requested_lists}
                 dependency = rule_catalogue.in_force_dependency_stamp(today, timezone, input_revision, versions)
-                from .services.conditional_reads import conditional_response, revision_etag
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
-                                    sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists), active_only, versions.get('people'),
-                                    dependency)
+                                    sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists),
+                                    active_only, versions.get('people'), dependency, counts)
                 cached = conditional_response(request, tag, cache_control="private, no-cache")
                 if isinstance(cached, Response):
                     return cached
-                counts = {kind: sum(row.get('active') is not False for row in json.loads(fragments[kind]))
-                          for kind in requested_lists}
                 projection = rule_catalogue.catalogue(db, actor, day=today, _stamp=dependency,
                                                       build_wait_seconds=settings.catalogue_build_wait_seconds,
                                                       in_force_only=True)

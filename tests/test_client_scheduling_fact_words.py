@@ -99,3 +99,29 @@ def test_dates_filter_and_sort_never_act_on_the_proposed_day(client_modules):
                                     check=True, timeout=15).stdout)
     assert got == [['2026-12-20', '2026-12-21', '2026-12-20'], ['2026-12-20', '', '2026-12-20'],
                    ['', '2027-02-28', ''], ['', '', '']]
+
+
+def test_requests_empty_state_matches_role(client_modules):
+    """All requests empty copy reflects each role's scope: auditors see neutral empty-requests copy (never
+    "No person facts waiting" or "Ask for leave"), programme leads see review copy, and linked staff see New request."""
+    script = (
+        SHIM + f"const d=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
+        f"const m=await import({json.dumps((client_modules / 'requests.js').as_uri())});"
+        "const make=(roles,person_id)=>({me:{roles,person_id},permits:(...ks)=>ks.some(k=>d.hasAccess(roles,k))});"
+        "console.log(JSON.stringify({"
+        "auditor:m.requestsEmptyState(make(['auditor'],null),false),"
+        "programme_lead:m.requestsEmptyState(make(['programme_lead'],null),false),"
+        "coordinator:m.requestsEmptyState(make(['coordinator'],null),true),"
+        "approver:m.requestsEmptyState(make(['approver'],null),false),"
+        "staff:m.requestsEmptyState(make(['staff'],'p1'),true),"
+        "unlinked_staff:m.requestsEmptyState(make(['staff'],null),false),"
+        "}));"
+    )
+    got = json.loads(subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True,
+                                    check=True, timeout=15).stdout)
+    assert got['auditor'] == ['No requests yet', 'Proposed and decided scheduling facts appear here.']
+    assert got['programme_lead'] == ['Nothing to review', 'Requests from your trainees and scheduling facts appear here.']
+    assert got['coordinator'][0] == 'Nothing to review'
+    assert got['approver'][0] == 'Nothing to review'
+    assert got['staff'] == ['No requests yet', 'Ask for leave, a wish or a swap with New request.']
+    assert got['unlinked_staff'][0] == 'Your sign-in isn’t linked to a staff profile'

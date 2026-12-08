@@ -3,13 +3,13 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
 import {TERMS} from './terms.js';
 import {issueGlyph,issueList,findingIssue,SEVERITY_WORDS} from './issue_marker.js';
-import {get,command} from './api.js';
+import {get,command,onSessionReset,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {collectionToolbar} from './table_view.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
@@ -74,6 +74,8 @@ type Item={rule:MapRule;why:'named'|'applies';number:Num|null;own?:Row;binding?:
 
 // One loaded map per rota version; the request itself revalidates with the ETag, so an unchanged rota is not resent.
 let map:RuleMap|null=null,mapKey='',loading:Promise<RuleMap>|null=null,loadingKey='';
+let mapOutcome:ReadOutcome<RuleMap>|null=null,mapOutcomeKey='';
+onSessionReset(()=>{map=null;mapKey='';loading=null;loadingKey='';mapOutcome=null;mapOutcomeKey='';});
 /** The explainer's sentences by rule for the loaded rota version (rules_explained.ts): each row says its rule in them. */
 let said:Map<string,ExplainedRule>|null=null,saidKey='',conflicts:Conflict[]=[],overlaps=new Map<string,Map<string,number>>(),onSentences:(()=>void)|null=null;
 function loadSentences(onLoad?:()=>void){
@@ -147,16 +149,28 @@ export function loadRuleMap(d:WorkspaceData):Promise<RuleMap>{
   const mine:Promise<RuleMap>=Promise.resolve().then(()=>get<RuleMap>(`/api/workspaces/${d.workspace.id}/rule-map`)).then(m=>{
     // A newer rota version was asked for meanwhile: that answer wins, never this older one.
     if(loadingKey!==key)return loading&&loading!==mine?loading:m;
-    map=m;mapKey=key;loading=null;
+    map=m;mapKey=key;loading=null;mapOutcome={status:m.rules.length?'loaded':'empty',data:m};mapOutcomeKey=key;
     idx={day:new Map(m.days.map((x,i)=>[x,i])),shift:new Map(m.shifts.map((x,i)=>[x,i])),
       sessions:new Map(m.rules.map(r=>[r.id,new Set(r.sessions)])),days:new Map(m.rules.map(r=>[r.id,new Set(r.days)])),
       notHere:new Map(m.rules.filter(r=>r.not_here&&Object.keys(r.not_here).length).map(r=>[r.id,new Set(Object.entries(r.not_here!).flatMap(([p,l])=>l.map(i=>p+'|'+i)))])),
       named:new Map(m.rules.map(r=>[r.id,{people:new Set(r.named.people),services:new Set(r.named.services),locations:new Set(r.named.locations),
         types:new Set(r.named.types),lines:new Set(r.lines.map(l=>l.person_id))}])),marks:indexMarks(m.markers)};
-    return m;}).catch(e=>{if(loadingKey===key)loading=null;throw e;});
+    return m;}).catch(e=>{if(loadingKey===key){loading=null;if(!sessionChanged(e)){mapOutcome={status:'unavailable',error:e};mapOutcomeKey=key;}}throw e;});
   loading=mine;
   return loading;
 }
+/** Shared rule-map read with explicit loaded/empty/unavailable outcome across all planner entry points. */
+function readRuleMap(d:WorkspaceData,fresh=false):Promise<ReadOutcome<RuleMap>>{
+  const key=keyOf(d);
+  if(fresh&&mapOutcomeKey===key&&mapOutcome?.status==='unavailable'){mapOutcome=null;mapOutcomeKey='';}
+  if(!fresh&&mapOutcomeKey===key&&mapOutcome?.status==='unavailable')return Promise.resolve(mapOutcome);
+  return readOutcome(()=>loadRuleMap(d),m=>m.rules.length===0).then(outcome=>{
+    if(dataNow&&keyOf(dataNow)===key){mapOutcome=outcome;mapOutcomeKey=key;}
+    return outcome;
+  });
+}
+const mapFailure=():unknown|null=>dataNow&&mapOutcomeKey===keyOf(dataNow)&&mapOutcome?.status==='unavailable'?mapOutcome.error:null;
+const clearMapFailure=()=>{if(dataNow&&mapOutcomeKey===keyOf(dataNow)&&mapOutcome?.status==='unavailable'){mapOutcome=null;mapOutcomeKey='';}};
 const ready=()=>!!map&&!!dataNow&&mapKey===keyOf(dataNow);
 
 // ---- Matching (set membership only: the server already decided who and what each rule applies to) ----------------
@@ -313,7 +327,12 @@ export function markerLines(t:Target):HTMLElement[]{
 // ---- Hover summary ----------------------------------------------------------------------------------------------
 /** Lines for a hover card: the rules here (worst first, strictest marked) and anything that deviates. Summary only. */
 export function ruleSummary(t:Target):Node[]{
-  if(!ready())return [el('div',{class:'rk-hc-empty'},loading?skeleton('line','Loading the rules that apply…'):'Rules appear once the rota has loaded.')];
+  if(!ready()){
+    const err=mapFailure();
+    if(err)return [unavailableNote('the rules for this rota',err,{retry:()=>{if(!dataNow)return;clearMapFailure();refreshHoverCard();
+      void readRuleMap(dataNow,true).then(()=>{decorate();refreshHoverCard();if(pinned)drawPanel();}).catch(e=>{if(!sessionChanged(e))throw e;});},what:'rules for this rota',compact:true})];
+    return [el('div',{class:'rk-hc-empty'},loading?skeleton('line','Loading the rules that apply…'):'Rules appear once the rota has loaded.')];
+  }
   const items=itemsAt(t).filter(i=>i.state!=='replaced'),marks=markersAt(t);
   const named=items.filter(i=>i.why==='named').length;
   const head=el('div',{class:'rk-hc-head'},el('strong',{},items.length===1?'1 rule applies':items.length?`${items.length} rules apply`:'No rules apply'),
@@ -609,10 +628,18 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   if(!keep){aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!(e.target as Element).closest('.rk-num-input')){e.stopPropagation();panelGuard!.tryClose();}});host.append(aside);}
   panelOf.set(aside,state);
   if(!ready()){
-    body.append(working('Working out which rules apply…'));
+    const err=mapFailure();
+    if(err){
+      aside.removeAttribute('aria-busy');
+      body.append(unavailableNote('the rules for this rota',err,{
+        retry:()=>{clearMapFailure();drawPanel(true);},what:'rules for this rota',
+        after:openRules.size||t.kind!=='rota'?'Your selected rule and scope are kept.':undefined}));
+    }else{
+      body.append(working('Working out which rules apply…'));
+      drawWhenReady(state);
+    }
     // Its title holds the keyboard while the rules load, so Esc closes the panel rather than reaching the page behind.
     if(focus||hadMeta)placePanelFocus(aside,focus,hadMeta,fromPanel);
-    drawWhenReady(state);
     return;
   }
   loadSentences();
@@ -798,12 +825,17 @@ function drawWhenReady(state:object){
   // The rota version asked for (a string, not the data): a live refresh's newer answer owns the panel, so an older
   // request settling later, above all failing, must not draw over it.
   const asked=keyOf(dataNow),mine=()=>answerApplies(pinned,state,dataNow,asked);
-  const shown=()=>host?.querySelector<HTMLElement>(':scope>.rk-panel');
-  // The loading panel already took focus on open. A reply only restores focus that is still inside it.
-  loadRuleMap(dataNow).then(()=>{if(mine())drawPanel();})
-    .catch(e=>{const panel=mine()?shown():null;if(!panel)return;
-      panel.querySelector('.rk-body')?.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>drawPanel(),'secondary small'));
-      panel.removeAttribute('aria-busy');});
+  // The loading panel already took focus on open. A reply (loaded, empty, or unavailable) redraws the panel cleanly.
+  void readRuleMap(dataNow).then(outcome=>{
+    if(!mine())return;
+    if(outcome.status!=='unavailable'&&pending&&dataNow){
+      const r=map!.rules.find(x=>x.id===pending);
+      if(r){lock={workspace:dataNow.workspace.id,rule:pending};openRules.add(r.id);}
+      else{lock=null;notify('That rule does not apply to this rota.','info');}
+      pending='';decorate();
+    }
+    drawPanel();
+  }).catch(e=>{if(!sessionChanged(e))throw e;});
 }
 /** Whether a rule-map answer asked for rota version `asked` by the pinned panel `state` may still draw: the same pin is
  *  open and the planner still shows that version. */
@@ -1126,10 +1158,17 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   if(pendingPanel?.rota===data.workspace.id){const p=pendingPanel;pendingPanel=null;openRotaRules('rules',p.rule);}
   if(lock||pending||pinned||ready())void load();
   else{mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}
-  function load(){return loadRuleMap(data).then(()=>{if(dataNow!==data)return;
+  function load(){return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;
+    if(outcome.status==='unavailable'){
+      if(pending&&!pinned){pin({kind:'rota',label:'Rules in this rota'},'rules',pending);}
+      else if(pinned)drawPanel();
+      refreshHoverCard();
+      return;
+    }
     if(pending){lock={workspace:data.workspace.id,rule:pending};const r=map!.rules.find(x=>x.id===pending);pending='';
-      if(r){pin({kind:'rota',label:'Rules in this rota'});openRules=new Set([r.id]);}else{lock=null;notify('That rule does not apply to this rota.','info');}}
-    decorate();refreshHoverCard();if(pinned&&(!keep||panelOf.get(keep)!==pinned))drawPanel();}).catch(e=>{if(pinned)drawPanel();console.warn('Rule map unavailable',e);}).finally(adopt);}
+      if(r){pin({kind:'rota',label:'Rules in this rota'},'rules',r.id);}else{lock=null;notify('That rule does not apply to this rota.','info');}}
+    decorate();refreshHoverCard();if(pinned&&(!keep||panelOf.get(keep)!==pinned))drawPanel();})
+    .catch(e=>{if(!sessionChanged(e))console.warn('Rule map unavailable',e);}).finally(adopt);}
 }
 /** The "Why?" list for one person on one session, from the exact per-session check (shift_rules), with the same
  *  rows and change actions as the pinned panel. */
@@ -1156,7 +1195,12 @@ export function assignmentRules(result:Row,shift:Row,personId:string,redraw:()=>
 }
 /** The rules that apply to one session, as the rules panel's rows (the session panel's Rules tab): problems first. */
 export function sessionRules(t:Target,redraw:()=>void,key?:Legend):HTMLElement{
-  if(!ready()){if(dataNow)void loadRuleMap(dataNow).then(redraw).catch(()=>{});return working('Working out which rules apply…');}
+  if(!ready()){
+    const err=mapFailure();
+    if(err)return unavailableNote('the rules for this session',err,{retry:()=>{clearMapFailure();redraw();},what:'rules for this session',compact:true});
+    if(dataNow)void readRuleMap(dataNow).then(()=>redraw()).catch(e=>{if(!sessionChanged(e))throw e;});
+    return working('Working out which rules apply…');
+  }
   const items=itemsAt(t).filter(i=>i.state!=='replaced').sort((a,b)=>Number(!['breach','warning'].includes(a.state))-Number(!['breach','warning'].includes(b.state)));
   if(!items.length)return el('p',{class:'muted rk-none'},'No rule applies to this session.');
   return el('ul',{class:'rk-rules wk-rk','aria-label':'Rules for this session'},...items.map(i=>ruleRow(i,t,redraw,key)));

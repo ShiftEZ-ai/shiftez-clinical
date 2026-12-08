@@ -68,6 +68,7 @@ DIALOGS = {
     ('app.ts', "'Import source evide"),
     ('app.ts', "(result.kind==='vali"),
     ('app.ts', "'Edit the draft now?"),
+    ('app.ts', "'Pending proposal st"),  # blocking confirmation when proposal lookup failed before a draft edit
     ('app.ts', "'Refresh draft basel"),  # Editable refresh with nothing to apply.
     ('app.ts', "'Institutional sign-"),
     ('bulk.ts', "'Paste names or code"),
