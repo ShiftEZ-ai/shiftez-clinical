@@ -7,7 +7,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
+import tomllib
 
 import pytest
 import yaml
@@ -730,16 +732,129 @@ def run_with_timeout_status(script, status, tmp_path, monkeypatch):
                           capture_output=True, text=True, timeout=5)
 
 
-def test_shard_postgres_startup_refuses_a_timeout(tmp_path, monkeypatch):
-    start = next(step for step in shard_job()["steps"] if step.get("id") == "postgres")
-    assert "timeout --kill-after=2s 90s bash -eu <<'POSTGRES'" in start["run"]
-    assert "--publish 127.0.0.1::5432/tcp" in start["run"]
-    assert "pg_isready -q -h 127.0.0.1" in start["run"]
-    assert "TEST_POSTGRES_URL=" in start["run"] and "CI_POSTGRES_CONTAINER=" in start["run"]
+def shard_postgres_steps():
+    steps = shard_job()["steps"]
+    start = next(step for step in steps if step.get("id") == "postgres")
+    wait = next(step for step in steps if step.get("name") == "Wait for the disposable shard database")
+    check = next(step for step in steps if step.get("name") == "Check Postgres and retain runner/setup evidence")
+    return steps, start, wait, check
 
-    result = run_with_timeout_status(start["run"], 124, tmp_path, monkeypatch)
+
+def test_shard_postgres_startup_refuses_a_timeout(tmp_path, monkeypatch):
+    steps, start, wait, check = shard_postgres_steps()
+    # Only the readiness wait sits on the path to the tests; the setup steps between them overlap start-up.
+    assert steps.index(start) + 1 < steps.index(wait) == steps.index(check) - 1
+    assert wait["if"] == "steps.postgres.outcome == 'success'"
+    assert wait["env"] == start["env"]
+    assert "--publish 127.0.0.1::5432/tcp" in start["run"] and '"$CI_POSTGRES_IMAGE"' in start["run"]
+    assert "timeout --kill-after=2s 90s bash -eu <<'POSTGRES'" in wait["run"]
+    assert "pg_isready -q -h 127.0.0.1" in wait["run"]
+    assert "TEST_POSTGRES_URL=" in wait["run"] and "CI_POSTGRES_CONTAINER=" in wait["run"]
+
+    result = run_with_timeout_status(wait["run"], 124, tmp_path, monkeypatch)
     assert result.returncode == 1, result.stderr
     assert "::error::Disposable shard PostgreSQL failed to become ready" in result.stdout
+
+
+def test_shard_pulls_the_database_image_early_without_blocking():
+    job = shard_job()
+    steps = job["steps"]
+    pull = next(step for step in steps if step.get("name") == "Pull the disposable database image in the background")
+    assert steps.index(pull) == 1 and "if" not in pull
+    assert pull["run"].startswith('( docker pull --quiet "$CI_POSTGRES_IMAGE" < /dev/null >') and pull["run"].endswith("& )")
+    assert re.fullmatch(r"postgres@sha256:[0-9a-f]{64}", job["env"]["CI_POSTGRES_IMAGE"])
+
+
+@pytest.mark.parametrize("run_status", [0, 1])
+def test_shard_postgres_starts_in_the_background_and_is_ready_before_the_tests(tmp_path, run_status):
+    _, start, wait, _ = shard_postgres_steps()
+    job = shard_job()
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    docker = stubs / "docker"
+    docker.write_text(f"""#!/bin/bash
+case "$1" in
+  run) printf '%s\\n' "$@" > "$RUNNER_TEMP/run-args"; sleep 3
+       [ {run_status} = 0 ] || {{ echo 'synthetic pull failure' >&2; exit 1; }}; echo synthetic-container ;;
+  port) test "$2 $3" = 'synthetic-container 5432/tcp' && echo 127.0.0.1:54321 ;;
+  exec) test -f "$RUNNER_TEMP/probed" && exit 0; touch "$RUNNER_TEMP/probed"; exit 1 ;;
+  *) exit 2 ;;
+esac
+""", encoding="utf-8")
+    docker.chmod(0o755)
+    env = {**os.environ, **start["env"], "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_ENV": str(tmp_path / "env"),
+           "CI_POSTGRES_NAME": job["env"]["CI_POSTGRES_NAME"], "CI_POSTGRES_IMAGE": job["env"]["CI_POSTGRES_IMAGE"]}
+    subprocess.run(["bash", "-e", "-c", start["run"]], env=env, check=True, timeout=10)
+    # The step returns while docker run is still in progress.
+    assert not (tmp_path / "ci-postgres/status").exists()
+    result = subprocess.run(["bash", "-e", "-c", wait["run"]], env=env, capture_output=True, text=True, timeout=30)
+    args = (tmp_path / "run-args").read_text().splitlines()
+    assert args[:3] == ["run", "--detach", "--name"] and args[-1] == job["env"]["CI_POSTGRES_IMAGE"]
+    assert "127.0.0.1::5432/tcp" in args
+    if run_status:
+        assert result.returncode == 1
+        assert "synthetic pull failure" in result.stdout
+        assert "::error::Disposable shard PostgreSQL failed to become ready" in result.stdout
+        assert not (tmp_path / "env").exists()
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        credentials = f"{start['env']['POSTGRES_USER']}:{start['env']['POSTGRES_PASSWORD']}"
+        assert (tmp_path / "env").read_text().splitlines() == [
+            "CI_POSTGRES_CONTAINER=synthetic-container",
+            f"TEST_POSTGRES_URL=postgresql+psycopg://{credentials}@127.0.0.1:54321/{start['env']['POSTGRES_DB']}",
+        ]
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_the_core_bundle_unpacks_in_the_background_and_is_checked_before_first_use(tmp_path, corrupt):
+    steps = shard_job()["steps"]
+    names = [step.get("name") for step in steps]
+    restore = steps[names.index("Restore the prebuilt core CI bundle")]
+    unpack = steps[names.index("Unpack the prebuilt core CI bundle in the background")]
+    use = steps[names.index("Use the prebuilt core CI bundle")]
+    hit = "steps.core-bundle-cache.outputs.cache-hit == 'true'"
+    assert restore["id"] == "core-bundle-cache" and unpack["if"] == use["if"] == hit
+    # Steps between the unpack and its use keep the runner's own Python: the bundle joins PATH only once it is whole.
+    assert "GITHUB_PATH" not in unpack["run"] and "GITHUB_ENV" not in unpack["run"]
+    assert names.index(unpack["name"]) < names.index("Bind the census revision to the triggering event")
+    assert names.index("Install hash-locked dependencies") < names.index(use["name"])
+    assert names.index(use["name"]) < names.index("Build web inputs on the shard")
+
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    bundle = tmp_path / "bundle-source/shiftez-ci-core"
+    for tool in ("public-ci-venv/bin/python3", "node/bin/node"):
+        (bundle / tool).parent.mkdir(parents=True)
+        (bundle / tool).write_text("#!/bin/sh\n", encoding="utf-8")
+        (bundle / tool).chmod(0o755)
+    (bundle / "node_modules").mkdir()
+    archive = runner / "ci-core-bundle.tar.zst"
+    if corrupt:
+        archive.write_bytes(b"not a bundle")
+    else:
+        subprocess.run(["tar", "--zstd", "-cf", str(archive), "-C", str(bundle.parent), bundle.name], check=True)
+    # The workflow unpacks under /tmp; this harness uses its own folder.
+    root = tmp_path / "unpacked"
+    root.mkdir()
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    env = {**os.environ, "RUNNER_TEMP": str(runner), "GITHUB_PATH": str(tmp_path / "path"),
+           "GITHUB_ENV": str(tmp_path / "env")}
+    for step, cwd in ((unpack, tmp_path), (use, candidate)):
+        script = step["run"].replace("-C /tmp", f"-C {root}").replace("bundle=/tmp/", f"bundle={root}/")
+        result = subprocess.run(["bash", "-e", "-c", script], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+    unpacked = root / "shiftez-ci-core"
+    if corrupt:
+        assert result.returncode == 1
+        assert "zstd" in result.stdout or "tar" in result.stdout
+        assert not (tmp_path / "path").exists() and not (candidate / "node_modules").exists()
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (tmp_path / "path").read_text().splitlines() == [f"{unpacked}/public-ci-venv/bin", f"{unpacked}/node/bin"]
+        assert (tmp_path / "env").read_text().splitlines() == [
+            f"CI_PYTHON_TEMP={unpacked}", f"PLAYWRIGHT_BROWSERS_PATH={runner}/public-ci-playwright"]
+        assert (candidate / "node_modules").resolve() == (unpacked / "node_modules").resolve()
 
 
 @pytest.mark.parametrize("cleanup_status", [0, 124])
@@ -776,13 +891,133 @@ def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
         assert module in pattern.split("|")
 
 
-def test_an_identical_pr_census_base_reuses_the_verified_checkout():
-    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-    steps = workflow["jobs"]["tests"]["steps"]
-    checkout = next(step for step in steps if step.get("with", {}).get("path") == ".base-census")
-    reuse = next(step for step in steps if step.get("name") == "Reuse the verified commit for the PR base census")
-    assert "inputs.census_base_sha != inputs.trusted_sha" in checkout["if"]
-    assert "inputs.census_base_sha == inputs.trusted_sha" in reuse["if"]
-    assert "github.event_name == 'pull_request'" in reuse["if"]
-    assert 'test "$(git rev-parse HEAD)" = "$CENSUS_BASE_SHA"' in reuse["run"]
-    assert 'git worktree add --detach "$CENSUS_BASE_DIR" "$CENSUS_BASE_SHA"' in reuse["run"]
+def test_the_shard_clones_the_repository_once_with_the_protected_checkout_settings():
+    steps = shard_job()["steps"]
+    checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+    # The protected default-branch clone and its bootstrap replacement share one path; every other revision is a worktree.
+    assert [step.get("if") for step in checkouts] == [None, "steps.bootstrap.outputs.bootstrap == 'true'"]
+    for checkout in checkouts:
+        assert checkout["with"]["path"] == ".trusted-controls"
+        assert {key: checkout["with"][key] for key in ("fetch-depth", "persist-credentials", "submodules", "lfs")} == {
+            "fetch-depth": "0", "persist-credentials": "false", "submodules": "false", "lfs": "false"}
+    names = [step.get("name") for step in steps]
+    pin = names.index("Pin the protected Checks controls")
+    for name, bound in (("Add the candidate from the protected clone", "Bind the candidate to the triggering event"),
+                        ("Add the census revision from the protected clone", "Bind the census revision to the triggering event")):
+        assert pin < names.index(bound) < names.index(name)
+
+
+def git_fixture(tmp_path):
+    env = {**os.environ, "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Synthetic",
+           "GIT_AUTHOR_EMAIL": "synthetic@example.invalid", "GIT_COMMITTER_NAME": "Synthetic",
+           "GIT_COMMITTER_EMAIL": "synthetic@example.invalid"}
+
+    def git(*args, cwd):
+        return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git("init", "-q", "-b", "main", cwd=origin)
+    git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=origin)
+    transport = origin / ".github/scripts/ci_artifacts.py"
+    transport.parent.mkdir(parents=True)
+    commits = []
+    for version in ("base", "head"):
+        transport.write_text(f"print('{version}')\n", encoding="utf-8")
+        git("add", "-A", cwd=origin)
+        git("commit", "-q", "-m", version, cwd=origin)
+        commits.append(git("rev-parse", "HEAD", cwd=origin))
+    # A pull request merge commit lies outside every branch the protected clone fetched.
+    transport.write_text("print('merge')\n", encoding="utf-8")
+    git("add", "-A", cwd=origin)
+    tree = git("write-tree", cwd=origin)
+    merge = git("commit-tree", tree, "-p", commits[1], "-m", "merge", cwd=origin)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    git("clone", "-q", "--no-hardlinks", str(origin), ".trusted-controls", cwd=workspace)
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "sleep").write_text("#!/bin/sh\n", encoding="utf-8")
+    (stubs / "sleep").chmod(0o755)
+    env.update({"GITHUB_WORKSPACE": str(workspace), "CI_FETCH_REVISION": shard_job()["env"]["CI_FETCH_REVISION"],
+                "CENSUS_BASE_DIR": str(workspace / ".base-census"), "GITHUB_SHA": commits[1],
+                "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"})
+    return workspace, env, git, commits, merge
+
+
+def run_shard_step(name, workspace, env):
+    step = next(step for step in shard_job()["steps"] if step.get("name") == name)
+    assert step["working-directory"] == "."
+    return subprocess.run(["bash", "-e", "-c", step["run"]], cwd=workspace, env=env, capture_output=True, text=True,
+                          timeout=60)
+
+
+@pytest.mark.parametrize("census_kind", ["base", "head", "merge", "measurement"])
+def test_shard_revisions_are_exact_worktrees_of_the_protected_clone(tmp_path, census_kind):
+    workspace, env, git, (base, head), merge = git_fixture(tmp_path)
+    census = {"base": base, "head": head, "merge": merge, "measurement": ""}[census_kind]
+    env.update({"CANDIDATE": merge, "CENSUS": census, "WORKFLOW_SHA": merge})
+    for name in ("Add the candidate from the protected clone", "Add the census revision from the protected clone",
+                 "Load artifact transport from the workflow commit"):
+        result = run_shard_step(name, workspace, env)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert git("rev-parse", "HEAD", cwd=workspace / "candidate") == merge
+    assert git("status", "--porcelain", cwd=workspace / "candidate") == ""
+    # A root measurement has no census base and keeps the event commit.
+    assert git("rev-parse", "HEAD", cwd=workspace / ".base-census") == (census or head)
+    assert (workspace / ".artifact-transport/.github/scripts/ci_artifacts.py").read_text() == "print('merge')\n"
+    assert sorted(path.name for path in (workspace / ".artifact-transport").rglob("*") if path.is_file()) == [
+        "ci_artifacts.py"]
+
+
+def test_an_identical_pr_census_base_reuses_the_verified_checkout(tmp_path):
+    workspace, env, git, (base, head), _ = git_fixture(tmp_path)
+    clone = workspace / ".trusted-controls"
+    git("switch", "-q", "--detach", base, cwd=clone)
+    # Without a reachable origin, any fetch fails: the verified clone alone must provide the census base.
+    git("remote", "set-url", "origin", str(tmp_path / "missing-origin"), cwd=clone)
+    env["CENSUS"] = git("rev-parse", "HEAD", cwd=clone)
+    result = run_shard_step("Add the census revision from the protected clone", workspace, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert git("rev-parse", "HEAD", cwd=workspace / ".base-census") == base
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=workspace / ".base-census")
+    assert Path(common).resolve() == (clone / ".git").resolve()
+
+
+@pytest.mark.parametrize("revision, message", [
+    ("HEAD", "Revision is not a full commit SHA"),
+    ("main", "Revision is not a full commit SHA"),
+    ("f" * 40, "Revision fetch failed in 3 attempts"),
+])
+def test_shard_revisions_refuse_names_and_unknown_commits(tmp_path, revision, message):
+    workspace, env, git, _, _ = git_fixture(tmp_path)
+    env["CANDIDATE"] = revision
+    result = run_shard_step("Add the candidate from the protected clone", workspace, env)
+    assert result.returncode != 0
+    assert message in result.stdout
+    assert not (workspace / "candidate").exists()
+
+
+def test_impact_coverage_keeps_the_default_coverage_core(tmp_path):
+    # Measured 2026-12-08 with coverage 7.13.3 and Python 3.13.5: COVERAGE_CORE=sysmon records a line shared by several
+    # tests only under the first test's context, with no warning, so impact selection would miss the later tests.
+    for path in [*(ROOT / ".github/workflows").glob("*.yml"), ROOT / "pyproject.toml"]:
+        assert "COVERAGE_CORE" not in path.read_text(encoding="utf-8"), path
+    assert "core" not in tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["coverage"]["run"]
+    (tmp_path / "shared.py").write_text("def shared(value):\n    return value + 1\n", encoding="utf-8")
+    (tmp_path / "test_shared.py").write_text(
+        "import shared\n\ndef test_first():\n    assert shared.shared(1) == 2\n\n"
+        "def test_second():\n    assert shared.shared(2) == 3\n", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    env = {**os.environ, "COVERAGE_FILE": str(tmp_path / "coverage"), "PYTHONPATH": str(tmp_path)}
+    env.pop("PYTEST_ADDOPTS", None)
+    env.pop("PYTEST_PLUGINS", None)
+    # The same capture flags as trusted_ci.py impact recording.
+    subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-n", "0", "--cov=shared",
+                    "--cov-context=test", "--cov-report=", "test_shared.py"],
+                   cwd=tmp_path, env=env, check=True, capture_output=True, timeout=120)
+    from coverage import CoverageData
+    data = CoverageData(basename=str(tmp_path / "coverage"))
+    data.read()
+    measured, = [name for name in data.measured_files() if name.endswith("shared.py")]
+    assert sorted(data.contexts_by_lineno(measured)[2]) == ["test_shared.py::test_first|run", "test_shared.py::test_second|run"]

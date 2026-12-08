@@ -362,19 +362,22 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     )
     assert shards["permissions"] == {"actions": "read", "contents": "read"}
     steps = shards["steps"]
-    for step_id, path, revision in (("event-candidate", "candidate", "candidate"),
-                                    ("event-census", ".base-census", "census")):
+    for step_id, variable, revision in (("event-candidate", "CANDIDATE", "candidate"),
+                                        ("event-census", "CENSUS", "census")):
         bound = next(step for step in steps if step.get("id") == step_id)
-        checkout = next(step for step in steps if step.get("with", {}).get("path") == path)
-        assert steps.index(bound) < steps.index(checkout)
-        assert checkout["with"]["ref"] == f"${{{{ steps.{step_id}.outputs.{revision} }}}}"
+        worktree = next(step for step in steps if step.get("env", {}).get(variable) == f"${{{{ steps.{step_id}.outputs.{revision} }}}}")
+        assert steps.index(bound) < steps.index(worktree)
+        assert 'bash -c "$CI_FETCH_REVISION" fetch_revision' in worktree["run"]
     transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
     assert transport["if"] == "env.SHARD_LOCAL_WEB != 'true' || inputs.suite == 'browser'"
+    assert transport["env"]["WORKFLOW_SHA"] == "${{ github.workflow_sha }}"
     build = next(step for step in steps if step.get("name") == "Build web inputs on the shard")
     needs_web = ("inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true' "
                  "|| steps.shard-features.outputs.web_scan_version != '2'")
     assert build["if"] == f"({local_web}) && ({needs_web})"
-    assert build["run"].splitlines() == ["python scripts/build_web.py", "python scripts/compiled_client.py stamp"]
+    # Static checks, which ci-gate requires, run the generated-contract check once.
+    assert build["run"].splitlines() == ["python scripts/build_web.py --skip-contracts",
+                                         "python scripts/compiled_client.py stamp"]
     setup = next(step for step in steps if step.get("name") == "Check Postgres and retain runner/setup evidence")
     assert setup["env"]["NEEDS_WEB_BUILD"] == "${{ " + needs_web + " }}"
     assert 'if [ "$NEEDS_WEB_BUILD" = true ]; then\n  python scripts/compiled_client.py\nfi' in setup["run"]
