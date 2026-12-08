@@ -26,6 +26,28 @@ import workflow_privacy
 SHELL = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else shutil.which("bash")
 
 
+def required_scopes(documents):
+    """The strongest level each scope reaches in any job, as a caller must grant it to a called workflow."""
+    rank = {"none": 0, "read": 1, "write": 2}
+    scopes = {}
+    for doc in documents:
+        for job in doc["jobs"].values():
+            for scope, level in job.get("permissions", doc.get("permissions", {})).items():
+                if rank[level] > rank.get(scopes.get(scope), -1):
+                    scopes[scope] = level
+    return scopes
+
+
+def test_required_scopes_keep_the_strongest_level():
+    first = {"permissions": {"contents": "read"}, "jobs": {
+        "writer": {"permissions": {"issues": "write", "actions": "read"}},
+        "reader": {"permissions": {"issues": "read", "actions": "none"}},
+        "default": {}}}
+    second = {"jobs": {"later": {"permissions": {"issues": "read", "pull-requests": "read"}}}}
+    assert required_scopes([first, second]) == {
+        "issues": "write", "actions": "read", "contents": "read", "pull-requests": "read"}
+
+
 class WorkflowPrivacyTests(unittest.TestCase):
     def test_pr1_workflows_use_read_only_guard_events(self):
         root=HELPERS if (HELPERS/'ci.yml').is_file() else HELPERS.parent/'workflows'
@@ -280,11 +302,9 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(spacing["steps"][2]["run"], "python3 -I .github/scripts/sweep_spacing.py")
         self.assertEqual(spacing["outputs"], {"sweep": "${{ steps.spacing.outputs.sweep }}"})
         # A called workflow can only lower the caller's scopes, so the sweep grants every scope ci.yml requests.
-        called = {}
-        for name in ("ci.yml", "ci-tests.yml"):
-            doc = yaml.load((self.REPO / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
-            for job in doc["jobs"].values():
-                called.update(job.get("permissions", doc["permissions"]))
+        workflows = self.REPO / ".github/workflows"
+        called = required_scopes(yaml.load((workflows / name).read_text(), Loader=yaml.BaseLoader)
+                                 for name in ("ci.yml", "ci-tests.yml"))
         self.assertEqual(set(called.values()), {"read"})
         self.assertEqual(sweep["jobs"]["sweep"], {
             "name": "Main browser sweep", "uses": workflow_privacy.PIPELINE_WORKFLOW, "needs": "spacing",
