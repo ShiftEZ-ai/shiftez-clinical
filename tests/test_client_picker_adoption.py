@@ -628,9 +628,10 @@ const pop = document.querySelector('.popover');
 dom.buildingPage(dom.el('div', {}));
 dom.awaitAdoptionOnShow('schedule:');
 region.replaceChildren(dom.el('div', {class: 'skeleton'}));
-// A newer build replaces it (including drawPage's buildingPage(null) + await ensureCatalogues() microtask gap).
-const waitToolbar = dom.awaitAdoptionPrefix('schedule:');
+// A newer build replaces it in renderPage's order: buildingPage(null) first (abandoning the first build's wait), then
+// the toolbar wait in the same synchronous step, then drawPage's await ensureCatalogues() microtask gap.
 dom.buildingPage(null);
+const waitToolbar = dom.awaitAdoptionPrefix('schedule:');
 await Promise.resolve();
 await Promise.resolve();
 const openAcrossNullGap = pop.isConnected;
