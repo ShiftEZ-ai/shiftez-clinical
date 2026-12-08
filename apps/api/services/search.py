@@ -1,6 +1,9 @@
 """Literal text and explicit record references; never clinical applicability or graph traversal."""
 import json
-from sqlalchemy import Boolean, String, false, literal, or_, select, true
+import re
+from unicodedata import normalize
+
+from sqlalchemy import Boolean, String, false, func, literal, or_, select, true
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
 from apps.api import models as m
@@ -23,6 +26,41 @@ def _lower(element, compiler, **kw):
 @compiles(search_lower, 'sqlite')
 def _sqlite_lower(element, compiler, **kw):
     return 'fmuc_search_lower(' + compiler.process(next(iter(element.clauses)), **kw) + ')'
+
+
+# Unicode White_Space, listed explicitly so PostgreSQL regex and Python use the same set.
+_DISPLAY_SPACES = re.compile(
+    '[\t\n\v\f\r \u0085\u00a0\u1680'
+    '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
+    '\u2028\u2029\u202f\u205f\u3000]+')
+
+
+def display_name_words(value):
+    return [word for word in _DISPLAY_SPACES.split(normalize('NFC', value)) if word]
+
+
+def _display_name_key(value):
+    if value is None:
+        return None
+    collapsed = ' '.join(display_name_words(value))
+    return normalize('NFC', collapsed.lower())
+
+
+class search_name_key(FunctionElement):
+    type = String()
+    inherit_cache = True
+
+
+@compiles(search_name_key, 'postgresql')
+def _postgres_name_key(element, compiler, **kw):
+    name, = element.clauses
+    collapsed = func.regexp_replace(name, _DISPLAY_SPACES.pattern, ' ', 'g')
+    return compiler.process(func.normalize(search_lower(func.normalize(func.trim(collapsed)))), **kw)
+
+
+@compiles(search_name_key, 'sqlite')
+def _sqlite_name_key(element, compiler, **kw):
+    return 'people_search_name_key(' + compiler.process(next(iter(element.clauses)), **kw) + ')'
 
 
 class contains_literal(FunctionElement):
@@ -130,6 +168,7 @@ def _reference_overlap(document, field, values):
 
 
 def register_sqlite(connection):
+    connection.create_function('people_search_name_key', 1, _display_name_key, deterministic=True)
     connection.create_function('fmuc_search_lower', 1, lambda value: value.lower() if value is not None else None, deterministic=True)
     connection.create_function('fmuc_search_reference', 3, lambda doc, field, values:
         _reference_overlap(json.loads(doc or '{}'), field, json.loads(values)), deterministic=True)

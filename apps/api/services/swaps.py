@@ -1073,6 +1073,35 @@ def automatically_publish(db, row):
         return {}
 
 
+def archive_amendment(db, row):
+    """A closed swap takes its unpublished rota change with it (issue 2740): archived with its review withdrawn and
+    evidence kept, so it never lingers as a live draft that overlaps the next swap. Restore brings it back.
+
+    Closing the swap never depends on it: a refused archive (a check queued or running on the change, say) rolls back
+    alone and is audited; the change stays, and publication refuses it because its consent is closed."""
+    from . import planning
+    from .workspace_access import access_record
+    workspace = db.get(m.Workspace, row.workspace_id) if row.workspace_id else None
+    if workspace is None or workspace.archived_at is not None or workspace.status not in {"draft", "submitted", "approved"}:
+        return
+    actor = system_actor(db, row.department_id)
+    # A fixed reason: the participants' own notes stay on the swap, never on the rota.
+    reason = f"Automatic archive: the swap this rota change carried was {row.status}"
+    audit = dict(department_id=row.department_id, actor_id=actor.identity_id, target_id=workspace.id,
+                 correlation_id=db.info.get("correlation_id", "swap-automation"))
+    try:
+        with db.begin_nested():
+            planning.archive_workspace(db, actor, workspace, access_record(db, workspace), reason)
+            db.add(m.AuditEvent(action="workspace.archive", reason=reason, detail={"swap_id": row.id, "automatic": True},
+                                **audit))
+    except Problem as exc:
+        # The same evidence shape as a refused command (services/command_refusals.py).
+        db.add(m.AuditEvent(action="command.refused", reason="Automatic archive skipped: " + exc.message,
+                            detail={"error_code": exc.code, "command_kind": "workspace.archive", "status": exc.status,
+                                    "target_id": workspace.id, "target_kind": "workspace", "roles": [],
+                                    "swap_id": row.id, "automatic": True}, **audit))
+
+
 def swap_command(db, actor, command):
     kind = command.kind
     if kind == "swap.offer":
@@ -1179,6 +1208,8 @@ def swap_command(db, actor, command):
             require(False, "UNKNOWN_COMMAND", "Unsupported swap command")
     if kind != "swap.prepare":
         row.revision += 1
+    if kind in {"swap.withdraw", "swap.reject"}:
+        archive_amendment(db, row)  # after the revision: the swap row's guard takes status and revision in one write
     reason = optional_swap_note(kind, value.reason) if kind in OPTIONAL_NOTE_COMMANDS else value.reason
     event(db, actor, row, kind.removeprefix("swap."), reason)
     if kind == "swap.confirm" and db.get(m.Department, actor.department_id).swap_auto_prepare:

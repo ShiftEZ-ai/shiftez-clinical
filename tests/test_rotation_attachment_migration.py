@@ -8,6 +8,7 @@ from uuid import uuid4
 from alembic import command
 import pytest
 from sqlalchemy import MetaData, Table, select
+from sqlalchemy.engine import Connection
 
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
@@ -20,11 +21,13 @@ migration = import_module("migrations.versions.0100_rotation_attachments")
 
 
 def legacy_rotations(db, seed):
+    """Seed through a Session or a plain Connection; a Connection skips the current ORM's session hooks."""
     metadata = MetaData()
+    connection = db if isinstance(db, Connection) else db.connection()
 
     def insert(table_name, **values):
         # Reflect the seeded revision so later ORM columns cannot change this historical fixture.
-        table = Table(table_name, metadata, autoload_with=db.connection(), resolve_fks=False)
+        table = Table(table_name, metadata, autoload_with=connection, resolve_fks=False)
         values = {"id": str(uuid4()), "revision": 1, "created_at": m.now(), **values}
         db.execute(table.insert(), values)
         return SimpleNamespace(id=values["id"])
@@ -145,9 +148,9 @@ def test_upgrade_from_current_dev_head_converts_existing_rotation_mentors(tmp_pa
     command.upgrade(alembic_config(url), migration.down_revision)
     engine = make_engine(url)
     try:
-        with transaction(engine, write=True) as db:
+        with engine.begin() as db:  # the schema before this migration: no current-ORM session hooks
             seed = historical_seed(db)
-            services = Table("services", MetaData(), autoload_with=db.connection(), resolve_fks=False)
+            services = Table("services", MetaData(), autoload_with=db, resolve_fks=False)
             service = dict(db.execute(select(services).where(services.c.id == seed["services"][0])).mappings().one())
             second_service = str(uuid4())
             db.execute(services.insert(), {**service, "id": second_service, "name": "Other historical clinic"})

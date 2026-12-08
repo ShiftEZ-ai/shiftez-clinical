@@ -12,7 +12,8 @@ from tests.test_generation_apply_scale import completed_proposal
 def test_event_attendance_access_change_stales_only_blocking_generation(h, tmp_path, change, blocks, ended):
     if change == 'account.invite':
         with_users_file(h, tmp_path)
-    staff, person = h.seed['identities']['staff'], h.seed['people'][0]
+    staff = h.seed['identities']['staff']
+    person = h.seed['people'][1 if change == 'account.invite' else 0]
     day = '2026-10-01' if ended else '2026-10-04'
     if blocks is not None:
         event(h, event_type(h, blocks_duties=blocks, default_audience={'roles': ['approver']}),

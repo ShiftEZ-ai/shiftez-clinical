@@ -176,7 +176,7 @@ def test_flag_change_cannot_reuse_an_old_override_decision(h):
     assert h.lifecycle(result['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
 
 
-@pytest.mark.parametrize('guard', ['stale', 'authority', 'locked', 'partial'])
+@pytest.mark.parametrize('guard', ['stale', 'authority', 'read-only', 'locked', 'partial'])
 def test_identity_repair_keeps_write_guards(h, guard):
     workspace = h.shift(h.workspace())['workspace']
     shift = h.detail(workspace)['shifts'][0]
@@ -184,8 +184,8 @@ def test_identity_repair_keeps_write_guards(h, guard):
     value, role, revision, status = payload(workspace, shift), 'coordinator', workspace['revision'], 409
     if guard == 'stale':
         revision -= 1
-    elif guard == 'authority':
-        role, status = 'staff', 403
+    elif guard in ('authority', 'read-only'):
+        role, status = 'staff' if guard == 'authority' else 'auditor', 403
     elif guard == 'partial':
         status = 422
         value['participants'][0]['end'] = '2026-10-04T11:00:00+02:00'
