@@ -118,6 +118,48 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
     assert run(base, False, "browser", 1, seal) is rebuilt
 
 
+def test_unit_only_first_shard_reuses_only_a_sealed_unit_only_plan(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    base, head, tree = "a" * 40, "b" * 40, "c" * 40
+    inventory = ["tests/test_example.py"]
+    unit_only = {"sha": head, "tree": tree, "base_sha": base, "selection": trusted_ci.PR_UNIT_ONLY,
+                 "inventory_sha256": hosted_ci.digest(inventory)}
+    affected = dict(unit_only, selection={"reason": "affected"})
+    artifact = tmp_path / "shard-plan.json"
+    monkeypatch.setenv("CI_CHECKS_PLAN", str(artifact))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
+    monkeypatch.delenv("CI_ALLOWANCE_DATE", raising=False)
+    monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: f"{head}\n{tree}")
+    monkeypatch.setattr(trusted_ci.policy, "event", lambda: {
+        "repository": {"default_branch": "main"}, "pull_request": {"base": {"ref": "main"}}})
+    monkeypatch.setattr(trusted_ci, "test_inventory", lambda: inventory)
+    monkeypatch.setattr(trusted_ci.policy, "pr_test_base", lambda data, sha: base)
+    rebuilt = object()
+    monkeypatch.setattr(trusted_ci, "plan", lambda base, measurement, *, pr_unit_only=False: rebuilt)
+
+    def run(sealed, **options):
+        artifact.write_text(json.dumps(sealed), encoding="utf-8")
+        return trusted_ci.runner_plan(base, False, "unit", 1, hosted_ci.digest(sealed), **options)
+
+    # ci-gate re-derives a unit-only selection and its shards, so pr-unit skips the second planning pass.
+    assert run(unit_only, pr_unit_only=True) == unit_only
+    assert run(affected, pr_unit_only=True) is rebuilt
+    assert run(unit_only) is rebuilt
+    assert run(affected) is rebuilt
+    with pytest.raises(ValueError, match="plan identity"):
+        artifact.write_text(json.dumps(unit_only), encoding="utf-8")
+        trusted_ci.runner_plan(base, False, "unit", 1, "0" * 64, pr_unit_only=True)
+    with pytest.raises(ValueError, match="Checks plan differs"):
+        run(dict(unit_only, tree="x"), pr_unit_only=True)
+    monkeypatch.setenv("CI_CHECKS_PLAN", "")
+    assert trusted_ci.runner_plan(base, False, "unit", 1, hosted_ci.digest(unit_only), pr_unit_only=True) is rebuilt
+    monkeypatch.delenv("CI_CHECKS_PLAN")
+    assert trusted_ci.runner_plan(base, False, "unit", 1, hosted_ci.digest(unit_only), pr_unit_only=True) is rebuilt
+
+
 @pytest.mark.parametrize(("path", "labels", "full"), [
     ("apps/api/services/test_owner.py", [], False),
     (".github/workflows/ci.yml", [], True),
@@ -602,13 +644,24 @@ def test_quarantine_removal_falls_back_when_policy_refuses_the_retirement(monkey
     assert selected == files - {trusted_ci.PR_BROWSER_SMOKE}
 
 
-@pytest.mark.parametrize(("changed", "drift", "deleted", "reads_owners"), [
+def tar_of(files):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for name, text in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(text.encode())
+            archive.addfile(info, io.BytesIO(text.encode()))
+    return stream.getvalue()
+
+
+# reads_trusted: ownership comes from the trusted tree; a stale base reads its own verified tree instead.
+@pytest.mark.parametrize(("changed", "drift", "deleted", "reads_trusted"), [
     ({"apps/api/services/example.py"}, b"A\0tests/test_browser_new.py\0", False, False),
     ({"tests/test_removed.py", "tests/test_renamed.py"}, b"", True, False),
     ({"tests/shared_fixture.py"}, b"M\0apps/api/services/example.py\0", False, True),
 ])
 def test_pr_unit_ownership_widens_for_drift_deletion_and_shared_fixtures(
-        monkeypatch, changed, drift, deleted, reads_owners):
+        monkeypatch, changed, drift, deleted, reads_trusted):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
 
@@ -621,6 +674,9 @@ def test_pr_unit_ownership_widens_for_drift_deletion_and_shared_fixtures(
         if args[0] == "merge-base":
             assert args == ("merge-base", "--is-ancestor", base, trusted)
             return b""
+        if args[0] == "archive":
+            assert args == ("archive", "--format=tar", base)
+            return tar_of({"tests/test_base_only.py": "base\n"})
         assert "--name-status" in args and args[-3:] == (base, trusted, "--")
         return drift
 
@@ -633,9 +689,12 @@ def test_pr_unit_ownership_widens_for_drift_deletion_and_shared_fixtures(
         assert revision == base
         return {"helpers": set(), "product_imports": set()}
 
-    def owners(paths, inventory, *, direct_only, optional_unowned):
-        assert reads_owners and direct_only
+    roots = []
+
+    def owners(paths, inventory, *, direct_only, optional_unowned, root=None):
+        assert direct_only
         assert set(paths) == changed and inventory == files and not optional_unowned
+        roots.append(root and (root / "tests/test_base_only.py").read_text())
         return None
 
     monkeypatch.setattr(trusted_ci.policy, "git", git)
@@ -646,6 +705,74 @@ def test_pr_unit_ownership_widens_for_drift_deletion_and_shared_fixtures(
     selected = trusted_ci.pr_unit_files(changed, files, base=base, candidate=candidate,
                                         trusted_sha=trusted if drift else base)
     assert selected == files - {trusted_ci.PR_BROWSER_SMOKE}
+    assert roots == ([] if deleted else [None] if reads_trusted else ["base\n"])
+
+
+def test_pr_unit_stale_base_selects_from_its_verified_tree_and_logs_each_full_cause(monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    base, candidate, trusted = "a" * 40, "b" * 40, "c" * 40
+    owner, unrelated = "tests/test_owner.py", "tests/test_unrelated.py"
+    files = trusted_ci.PR_SMOKE | {owner, unrelated, "tests/test_organisation_isolation.py"}
+    changed = {"apps/api/services/example.py"}
+    ancestor = True
+
+    def git(*args):
+        if args[0] == "merge-base":
+            assert args == ("merge-base", "--is-ancestor", base, trusted)
+            if not ancestor:
+                raise subprocess.CalledProcessError(1, "git")
+            return b""
+        if args[0] == "archive":
+            return tar_of({owner: "from apps.api.services import example\n"})
+        return b"A\0tests/test_new_on_main.py\0"
+
+    def owners(paths, inventory, *, direct_only, optional_unowned, root=None):
+        # The trusted selector reads the PR base's tests, not main's newer ones.
+        return {path for path in inventory if (root / path).exists()}
+
+    monkeypatch.setattr(trusted_ci.policy, "git", git)
+    monkeypatch.setattr(trusted_ci.policy, "control_inventory", lambda revision: {
+        "helpers": set(), "product_imports": set()})
+    monkeypatch.setattr(trusted_ci.policy, "read_file", lambda revision, path: b"pass\n")
+    monkeypatch.setattr(trusted_ci.policy, "tier", lambda *args: (2, "product"))
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": owners})
+
+    def select(paths, labels=()):
+        selected = trusted_ci.pr_unit_files(paths, files, base=base, candidate=candidate, trusted_sha=trusted,
+                                            labels=labels)
+        return selected, capsys.readouterr().out
+
+    selected, out = select(changed)
+    assert owner in selected and unrelated not in selected
+    assert f"reading test ownership from PR base {base}; main differs first at A tests/test_new_on_main.py" in out
+    assert "FULL" not in out
+
+    ancestor = False
+    selected, out = select(changed)
+    assert unrelated in selected
+    assert f"FULL ({trusted_ci.UNRELATED_BASE}: {base})" in out
+    assert trusted not in out
+    ancestor = True
+
+    selected, out = select(changed | {"package-lock.json", "apps/web/src/generated.ts", "tests/conftest.py"},
+                           labels=[{"name": "full-ci"}])
+    assert unrelated in selected
+    assert [line for line in out.splitlines() if "FULL (" in line] == [
+        "PR unit selection: FULL (full-ci label)",
+        "PR unit selection: FULL (lockfile: package-lock.json)",
+        "PR unit selection: FULL (generated contracts (generated.ts): apps/web/src/generated.ts)",
+        "PR unit selection: FULL (pytest configuration (conftest.py): tests/conftest.py)",
+    ]
+
+    monkeypatch.setattr(trusted_ci.policy, "tier", lambda path, *args: (1, "CI helper") if "tools" in path
+                        else (2, "product"))
+    selected, out = select(changed | {"scripts/tools_helper.py"})
+    assert "FULL (test configuration or control: scripts/tools_helper.py (CI helper))" in out
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": lambda *a, **kw: None})
+    selected, out = select(changed)
+    assert "FULL (unresolved direct test ownership" in out
 
 
 @pytest.mark.parametrize("owners", [[], {"tests/test_missing.py"}])

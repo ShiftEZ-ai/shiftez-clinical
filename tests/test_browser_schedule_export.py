@@ -1,6 +1,7 @@
 """Schedule › Print or export: one dialog with a live paged preview (the pages that print), presets (built-in and saved,
 shared, defaults) and page settings; PDF through the print window on the chosen paper, PNG and CSV. Light colours in
 either theme. See docs/design/schedule-views.md (Export) and docs/design/view-defaults-and-print-presets.md."""
+from collections import Counter
 import csv
 from datetime import date, timedelta
 import io
@@ -13,16 +14,22 @@ import zipfile
 import pypdfium2
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import insert
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services.availability import AVAILABILITY_LIST_LIMIT
 from packages.contracts import schemas as s
+from packages.domain.time import local_midnight
 
 from .governance_support import identity
-from .test_browser import browser, live_server, sign_in, navigate, planner_tool, pick_view  # noqa: F401
+from .test_browser import (  # noqa: F401
+    browser, live_server, sign_in, navigate, planner_tool, pick_view, view_settings, close_popover, holding, wait_held,
+)
 from .test_browser_pairs import paired
 from .test_browser_qa_planner import checked_rota, clinic, settled
 from .test_leave_disclosure import setting
+from .test_browser_ux_audit_b2 import pin_schedule_changes
 
 pytestmark = pytest.mark.browser
 
@@ -448,6 +455,366 @@ def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browse
         context.close()
 
 
+@pytest.mark.parametrize('width,image,partial,cells', [
+    (1440, True, False, 'cards'), (390, False, False, 'cards'),
+    (1440, False, True, 'cards'), (390, True, True, 'cards'),
+    (1440, True, False, 'codes'), (390, False, False, 'codes'),
+    (390, True, False, 'counts'), (1440, False, False, 'counts'),
+], ids=['desktop-image', 'phone-print', 'desktop-print-partial', 'phone-image-partial',
+        'clinic-codes-image', 'clinic-codes-print', 'tag-counts-image', 'tag-counts-print'])
+def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, live_server, h, width, image, partial, cells):
+    person = h.seed['people'][0]
+    rota = h.shift(h.workspace(), '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
+    if cells == 'codes':
+        rota = h.shift(rota, '2026-10-06T13:00:00+02:00', '2026-10-06T15:00:00+02:00', service=1)['workspace']
+    h.publish(rota)
+    saved = 'Grouped leave ' + cells
+    if cells == 'counts':
+        for name in ('Synthetic group one', 'Synthetic group two'):
+            tag = h.configure('tags', {'name': name, 'labels': ['people']})['record']
+            h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': person}],
+                      'reason': 'Group the published duties'}, tag['id'], tag['revision'])
+    if cells != 'cards':
+        h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': saved, 'definition': {'planner': {
+            'mode': 'person' if cells == 'counts' else 'timeline', 'range': 'week', 'rows': 'person', 'columns': 'day',
+            'cells': cells, 'group_by': 'tag' if cells == 'counts' else 'service',
+            'properties': [{'key': 'leave', 'on': True, 'form': 'text'}],
+        }}})
+    zone = h.get('coordinator', '/api/me')['organisation']['timezone']
+    first, last = date(2026, 10, 5), date(2026, 10, 6)
+    private = 'Synthetic note excluded from paper'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Availability), [
+            {'department_id': h.seed['department_id'], 'person_id': person, 'kind': 'recorded_leave',
+             'start': local_midnight(first, zone), 'end': local_midnight(last, zone), 'private_reason': private,
+             'recorded_by': h.seed['identities']['coordinator']}
+            for _ in range(AVAILABILITY_LIST_LIMIT + 1 if partial else 1)
+        ])
+    path = f'/api/availability?start={first}&end={last + timedelta(days=1)}'
+    result = h.get('coordinator', path)
+    assert result['availability_partial'] is partial and result['availability']
+    warning = 'Leave may be incomplete for these days'
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    try:
+        if cells == 'cards':
+            navigate(page, 'schedule/people/2026-09-14?edit=none&range=week')
+            view_settings(page.locator('.planner-toolbar'), 'Layers').get_by_label('Leave and wishes', exact=True).check()
+            close_popover(page)
+        else:
+            navigate(page, 'schedule/week/2026-10-06?edit=none')
+            pick_view(page, saved)
+            grid = page.locator('#schedule-view .sg-grid')
+            if cells == 'counts':
+                expect(grid).to_have_class(re.compile(r'\bct-grid\b'))
+            else:
+                expect(grid.locator('.pg-chip[data-session]').first).to_be_visible()
+            rows = grid.locator(f'[data-row-person="{person}"]')
+            expect(rows).to_have_count(2)
+            groups = sorted(rows.evaluate_all('rows => rows.map(r => r.dataset.group)'))
+            assert groups[0] and groups[0] != groups[1]
+        settled(page)
+        dialog, preview = open_export(page)
+        if image:
+            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=re.compile('^Image')).click()
+            if cells != 'codes':
+                expect(dialog.get_by_role('radio', name='This view', exact=True)).to_be_checked()
+        else:
+            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=re.compile(r'^(Print \/ PDF|PDF)$')).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dialog.get_by_label('Page break', exact=True).select_option('none')
+        action = dialog.get_by_role('button', name='Save PNG' if image else 'Print…', exact=True)
+        bound = re.compile(re.escape(path) + '$')
+        page.route(bound, lambda route: route.fulfill(status=503, json={'error': {'code': 'SERVER_BUSY', 'message': 'Busy'}}))
+        dates(dialog, 'Dates', first.isoformat(), last.isoformat())
+        expect(preview.locator('.export-foot').first).to_contain_text(warning)
+        expect(dialog.get_by_role('status')).to_contain_text(warning)
+        expect(preview.locator('.pg-cell.leave')).to_have_count(0)
+        page.unroute(bound)
+
+        # Revisit the failed range. The intermediate end date makes this a new draw, in the same dialog.
+        end = dialog.get_by_role('group', name='Dates', exact=True).get_by_label('Last day', exact=True)
+        end.fill('2026-10-07')
+        end.press('Tab')
+        attr = 'data-day' if cells == 'cards' else 'data-col'
+        expect(preview.locator(f'.pg-cell[{attr}="2026-10-07"]').first).to_be_visible()
+        with holding(page) as held:
+            held.hold(bound)
+            end.fill(last.isoformat())
+            end.press('Tab')
+            wait_held(page, held[bound])
+            expect(action).to_be_disabled()
+            expect(preview).to_contain_text('Drawing…')
+            held.release(bound)
+
+        cell = f'[data-row-person="{person}"] .pg-cell.leave[{attr}="{first}"]'
+        expect(preview.locator('.export-page')).to_have_count(1)
+        marked = preview.locator(cell)
+        expect(marked).to_have_count(1 if cells == 'cards' else 2)
+        if cells != 'cards':
+            assert sorted(marked.evaluate_all("cells => cells.map(c => c.closest('[data-group]').dataset.group)")) == groups
+            for mark in marked.all():
+                expect(mark).to_have_attribute('aria-label', re.compile('On leave or away'))
+        expect(preview.locator(f'.pg-cell[{attr}="2026-10-07"]')).to_have_count(0)
+        expect(preview.locator('.export-foot').first.get_by_text(warning, exact=True)).to_have_count(int(partial))
+        if partial:
+            expect(dialog.get_by_role('status')).to_contain_text(warning)
+        else:
+            expect(dialog.get_by_role('status')).not_to_contain_text(warning)
+
+        # Capture the actual print document or the page given to the PNG renderer, after preview.
+        page.evaluate("""([cell, attr, warning, privateNote]) => {
+          const record = root => { window.savedLeave = {
+            groups: [...root.querySelectorAll(cell)].map(c => c.closest('[data-row-person]').getAttribute('data-group')).sort(),
+            days: [...new Set([...root.querySelectorAll('.pg-cell[' + attr + ']')].map(n => n.getAttribute(attr)))].sort(),
+            incomplete: [...root.querySelectorAll('.export-foot')].every(n => n.textContent.includes(warning)),
+            disclosed: root.outerHTML.includes(privateNote)
+          }; };
+          window.print = () => record(document.querySelector('#export-print'));
+          new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes)
+            if (n instanceof HTMLElement && n.isConnected && n.matches('.export-offscreen.export-png') && n.querySelector('.export-doc'))
+              record(n);
+          }).observe(document.body, {childList: true});
+        }""", [cell, attr, warning, private])
+        if image:
+            with page.expect_download() as download:
+                action.click()
+            assert Path(download.value.path()).read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
+        else:
+            action.click()
+        assert page.evaluate('window.savedLeave') == {
+            'groups': [None] if cells == 'cards' else groups, 'days': [first.isoformat(), last.isoformat()],
+            'incomplete': partial, 'disclosed': False,
+        }
+    finally:
+        context.close()
+
+
+def recorded_export_day(h, day, previous=None):
+    times = {'start': f'{day}T09:00:00+02:00', 'end': f'{day}T12:00:00+02:00'}
+    if previous:
+        return h.command('admin', 'availability.update', {**times, 'reason': 'Move the absence to the correct day'},
+                         previous['id'], previous['revision'])['record']
+    return h.command('admin', 'availability.record', {**times, 'person_id': h.seed['people'][0],
+                     'kind': 'actual_absence', 'private_reason': 'Private absence note'})['record']
+
+
+@pytest.mark.parametrize('width,cells,warm_break,new_break', [(1440, 'counts', 'week', 'none'),
+                                                             (390, 'codes', 'none', 'week')])
+def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_server, h, width, cells, warm_break, new_break):
+    person = h.seed['people'][0]
+    staff_number = 'SYN-GROUP-271'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, person).staff_number = staff_number
+    w = h.workspace('Published groups', '2026-10-04', '2026-10-18')
+    for day in ('2026-10-06', '2026-10-13'):
+        w = h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=h.seed['people'][:2])['workspace']
+    h.publish(w)
+    saved = 'Assigned member'
+    h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': saved, 'definition': {'planner': {
+        'mode': 'person' if cells == 'counts' else 'timeline', 'rows': 'person', 'columns': 'day', 'cells': cells,
+        'range': 'week', 'week_start': 0, 'filters': {'person_ids': [person]}, 'label': {'parts': ['full', 'number']},
+        'properties': [{'key': 'duty', 'on': True, 'form': 'text'}],
+    }}})
+    old, new = '2026-10-08', '2026-10-09'
+    record = recorded_export_day(h, old)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    try:
+        pin_schedule_changes(page, h.get('coordinator', '/api/pulse'))
+        navigate(page, 'schedule/week/2026-10-06?edit=none')
+        pick_view(page, saved)
+        grid = page.locator('#schedule-view .sg-grid')
+        row = grid.locator(f'[data-row-person="{person}"]').first
+        expect(row).to_be_visible()
+        expect(row).to_contain_text(staff_number)  # The coordinator's own view can show the number.
+        dialog, preview = open_export(page)
+        dialog.get_by_role('radio', name=re.compile('^Image')).click()
+        dialog.get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('button', name=re.compile('^Add group')).click()
+        page.locator('.picker').get_by_role('option', name=re.compile('^'+saved)).check()
+        page.keyboard.press('Escape')
+        if width == 390:
+            dialog.get_by_text('More settings', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        expect(dialog.get_by_role('group', name='Dates', exact=True, include_hidden=True)).to_be_attached()
+        if width == 390:
+            dialog.get_by_text('More settings', exact=True).click()
+        dialog.get_by_label('Page break', exact=True).select_option(warm_break)
+        path = '/api/availability?start=2026-10-06&end=2026-10-15'
+        with page.expect_response(lambda r: r.url.endswith(path) and r.ok) as initial:
+            dates(dialog, 'Dates', '2026-10-06', '2026-10-14')
+        assert [a['id'] for a in initial.value.json()['availability']] == [record['id']]
+        away = preview.locator('.export-body .pg-cell.leave')
+        expect(away).to_have_attribute('data-day', old)
+        expect(away).to_have_attribute('aria-label', 'Away')
+        expect(preview.locator('.export-body .person-group')).to_have_count(1)
+        name = preview.locator('.export-body .person-group .pg-name strong').inner_text()
+        assert name.strip() and staff_number not in preview.inner_html()
+        moved = recorded_export_day(h, new, record)
+        assert moved['id'] == record['id']
+        with page.expect_response(lambda r: r.url.endswith(path) and r.ok) as leave:
+            dialog.get_by_label('Page break', exact=True).select_option(new_break)
+        returned, = leave.value.json()['availability']
+        assert returned['id'] == record['id'] and returned['start'] == moved['start']
+        expect(away).to_have_attribute('data-day', new)
+        expect(preview.locator(f'.pg-cell[data-day="{old}"].leave')).to_have_count(0)
+        expect(preview.locator('.pg-chip').first).to_be_visible()
+
+        # pagePng mounts the paginated document it passes to the image renderer for each ZIP entry.
+        page.evaluate('''staffNumber => {
+          window.groupPages = [];
+          new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
+            if (!(n instanceof HTMLElement) || !n.matches('.export-offscreen.export-png') || !n.querySelector('.export-doc')) continue;
+            window.groupPages = [...n.querySelectorAll('.export-body')].map(body => ({
+              names: [...body.querySelectorAll('.person-group .pg-name strong')].map(w => w.textContent.trim()),
+              duties: [...body.querySelectorAll('.person-group .pg-chip')].map(c => [c.closest('.pg-cell').dataset.day, c.textContent.trim()]),
+              away: [...body.querySelectorAll('.pg-cell.leave')].map(c => [c.dataset.day, c.getAttribute('aria-label')]),
+              private: [staffNumber, 'Private absence note'].some(text => body.outerHTML.includes(text))
+                || !!body.querySelector('[data-session],[data-person],[data-row-person]')
+            }));
+          }}).observe(document.body, {childList:true});
+        }''', staff_number)
+        with page.expect_download() as download:
+            dialog.get_by_role('button', name='Save images', exact=True).click()
+        pages = page.evaluate('window.groupPages')
+        assert pages and all(row['names'] == [name] and not row['private'] for row in pages)
+        duties = [duty for row in pages for duty in row['duties']]
+        assert [day for day, words in duties if words] == ['2026-10-06', '2026-10-13']
+        assert [entry for row in pages for entry in row['away']] == [[new, 'Away']]
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            contents = bundle.read('00 Contents.csv').decode('utf-8-sig')
+            assert staff_number not in contents and all(staff_number not in name for name in bundle.namelist())
+            manifest = list(csv.DictReader(io.StringIO(contents)))
+            assert len(manifest) == len(pages)
+            for row in manifest:
+                assert row['Group'] == saved and bundle.read(row['File']).startswith(b'\x89PNG\r\n\x1a\n')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width', [390, 1440], ids=['phone', 'desktop'])
+def test_print_revalidates_warm_leave_from_the_published_duties(browser, live_server, h, width):
+    w = h.shift(h.workspace(), '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
+    pub = h.publish(w)['publication_id']
+    old, new = '2026-10-06', '2026-10-07'
+    record = recorded_export_day(h, old)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    try:
+        pin_schedule_changes(page, h.get('coordinator', '/api/pulse'))
+        route = 'schedule/people/2026-10-06?edit=none&range=week&leave=1'
+        navigate(page, route+'&source='+pub)
+        cell = f'[data-row-person="{h.seed["people"][0]}"] .pg-cell.leave'
+        expect(page.locator('#schedule-view '+cell)).to_have_attribute('data-day', old)
+        moved = recorded_export_day(h, new, record)
+        with page.expect_response(lambda r: '/api/schedule/sessions?' in r.url and r.ok) as duties:
+            navigate(page, route)
+        assert duties.value.json()['current_availability_revision'] == h.get('admin', '/api/me')['organisation']['availability_revision']
+        expect(page.locator('#schedule-view '+cell)).to_have_attribute('data-day', new)
+        dialog, preview = open_export(page)
+        dialog.get_by_label('Page break', exact=True).select_option('none')
+        expect(preview.locator(cell)).to_have_attribute('data-day', new)
+        page.evaluate('''cell => { window.print = () => { const doc = document.querySelector('#export-print');
+          window.printedDays = [...doc.querySelectorAll(cell)].map(c => c.dataset.day);
+          window.printedPrivate = doc.outerHTML.includes('Private absence note');
+        }; }''', cell)
+        dialog.get_by_role('button', name='Print…', exact=True).click()
+        assert page.evaluate('window.printedDays') == [new] and not page.evaluate('window.printedPrivate')
+        assert moved['id'] == record['id']
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('partial', [False, True], ids=['600_across_14_months', 'one_month_over_limit'])
+def test_people_and_group_images_draw_leave_for_their_month(browser, live_server, h, partial):
+    people = h.seed['people']
+    first_months = (date(2026, 9, 1), date(2026, 10, 1))
+    shown_months = first_months[1:] if partial else first_months
+    coordinator = h.seed['identities']['coordinator']
+    zone = h.get('coordinator', '/api/me')['organisation']['timezone']
+    leave_type = next(row['id'] for row in h.get('coordinator', '/api/leave-types')['leave_types']
+                      if row['counts_as_unavailable'])
+
+    # Publish a duty in each month before adding the historical leave dataset, just as with recorded leave
+    # after publication. The duty is outside the away days and makes the group image available.
+    for first in shown_months:
+        next_month = (first + timedelta(days=31)).replace(day=1)
+        duty_day = first.replace(day=20)
+        rota = h.workspace('Synthetic group image month', first.isoformat(), next_month.isoformat())
+        h.publish(h.shift(rota, f'{duty_day}T08:00:00+02:00', f'{duty_day}T12:00:00+02:00', people=people[:2])['workspace'])
+
+    if partial:
+        slots = [(people[0], shown_months[0] + timedelta(days=i % 15)) for i in range(AVAILABILITY_LIST_LIMIT + 1)]
+    else:
+        months = [date(2026 + offset // 12, 1 + offset % 12, 1) for offset in range(8, 22)]
+        # Thirty records in each checked month and 540 later records, enough to hide both checked months
+        # under the former order-by-start cap.
+        slots = [(person, first + timedelta(days=day)) for first in months
+                 for person in (people[:2] if first in first_months else people) for day in range(15)]
+        assert len(slots) == 600
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Availability), [
+            {'department_id': h.seed['department_id'], 'person_id': person, 'kind': 'recorded_leave',
+             'start': local_midnight(day, zone), 'end': local_midnight(day + timedelta(days=1), zone),
+             'leave_type_id': leave_type, 'recorded_by': coordinator, 'private_reason': 'Synthetic leave'}
+            for person, day in slots
+        ])
+
+    if partial:
+        body = h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')
+        assert len(body['availability']) == AVAILABILITY_LIST_LIMIT
+        assert body['availability_partial'] is True
+
+    warning = 'Leave may be incomplete for these days'
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        # Change months in one session to exercise the range key as the People view is redrawn.
+        for first in shown_months:
+            expected = {(person, day.isoformat()) for person, day in slots
+                        if day.replace(day=1) == first}
+            navigate(page, f'schedule/people/{first}?edit=none&range=month')
+            view_settings(page.locator('.planner-toolbar'), 'Layers').get_by_label('Leave and wishes', exact=True).check()
+            close_popover(page)
+            settled(page)
+            grid = page.locator('#schedule-view')
+            leave = grid.locator('.pg-cell.leave')
+            expect(leave).to_have_count(len(expected))
+            assert {tuple(cell) for cell in leave.evaluate_all(
+                "cells => cells.map(cell => [cell.closest('[data-row-person]').dataset.rowPerson, cell.dataset.day])"
+            )} == expected
+            expect(grid.get_by_text(warning, exact=True)).to_have_count(int(partial))
+
+            dialog, preview = open_export(page)
+            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+            dialog.get_by_label('Range', exact=True).select_option('view')
+            dialog.get_by_label('Page break', exact=True).select_option('none')
+            dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+            dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
+            expect(dialog.get_by_role('button', name='Save images', exact=True)).to_be_enabled()
+            summary = dialog.get_by_role('status')
+            expect(summary).to_contain_text('Published schedule')
+            if partial:
+                expect(summary).to_contain_text(warning)
+            else:
+                expect(summary).not_to_contain_text(warning)
+
+            images = dialog.get_by_label('Group and page', exact=True)
+            expect(images).to_contain_text('Everyone else')
+            away_days = []
+            for value in images.locator('option').evaluate_all('options => options.map(option => option.value)'):
+                images.select_option(value)
+                away_days.extend(preview.locator('.export-body .pg-cell.leave[aria-label="Away"]')
+                                 .evaluate_all('cells => cells.map(cell => cell.dataset.day)'))
+            assert Counter(away_days) == Counter(day for _, day in expected)
+
+            with page.expect_download() as download:
+                dialog.get_by_role('button', name='Save images', exact=True).click()
+            with zipfile.ZipFile(download.value.path()) as bundle:
+                assert any(bundle.read(name).startswith(b'\x89PNG\r\n\x1a\n')
+                           for name in bundle.namelist() if name.endswith('.png'))
+            expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+
+
 # One draw per set when pages do not break by week or month (CSV always, images with Page break None): a set longer than
 # one read of the sessions is read in pieces within the limit, and saved.
 @pytest.mark.parametrize('format_label,save,page_break', [('Data (CSV)', 'Save CSV (.zip)', None), ('Image (PNG)', 'Save images (.zip)', 'none')])
@@ -698,8 +1065,8 @@ def test_bundle_serializes_in_flight_preview_and_defers_late_presets(browser, li
     typ = clinic(h)
     a, b, _ = h.seed['people']
     w = h.workspace('Two week export', '2026-10-04', '2026-10-18')
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[a], typ=typ)['workspace']
-    w = h.shift(w, '2026-10-12T08:00:00+03:00', '2026-10-12T12:00:00+03:00', people=[b], typ=typ)['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[a], typ=typ)['workspace']
+    w = h.shift(w, '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', people=[b], typ=typ)['workspace']
     h.publish(w)
     preset_view = h.command('coordinator', 'table_view.create', {'table_key': 'schedule_print', 'name': 'Wide margins',
         'definition': {'print': {'format': 'print', 'margins': 'wide', 'orientation': 'portrait'}}})['view']

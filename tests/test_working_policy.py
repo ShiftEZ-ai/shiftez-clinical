@@ -394,6 +394,24 @@ def pytest_runtest_makereport(item, call):
             files[workflow] = b'jobs: {check: {steps: [{run: python "$CUSTOM_HELPER"}]}}'
             with self.assertRaises(ValueError): policy.control_inventory("a" * 40)
 
+    def test_repository_workflows_name_only_literal_helpers(self):
+        root = Path(__file__).resolve().parents[1]
+        skip = {".git", "node_modules", ".venv", ".run", "__pycache__", "dist"}
+        files = {}
+        for directory, names, filenames in os.walk(root):
+            names[:] = [name for name in names if name not in skip]
+            for filename in filenames:
+                path = Path(directory, filename)
+                if path.is_file() and not path.is_symlink():
+                    files[path.relative_to(root).as_posix()] = path
+        def read(_revision, name):
+            return files[name].read_bytes() if name in files else None
+        with patch.object(policy, "git", return_value=b"\0".join(k.encode() for k in files) + b"\0"), \
+             patch.object(policy, "read_file", side_effect=read):
+            inventory = policy.control_inventory("a" * 40)
+        self.assertLessEqual({".github/scripts/review_verdict.py", "scripts/check_agent_context_budget.py"},
+                             inventory["direct_helpers"])
+
     def test_inventory_only_accepts_allowlisted_python_modules(self):
         workflow = ".github/workflows/ci.yml"
         with patch.object(policy, "git", return_value=workflow.encode() + b"\0"), \
@@ -720,6 +738,29 @@ def pytest_runtest_makereport(item, call):
         self.assertEqual(standalone["jobs"]["policy"].get("permissions", standalone["permissions"]), {"contents": "read"})
         self.assertEqual(guard["run"],
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
+
+    def test_static_runs_context_budget_from_protected_controls_after_privacy(self):
+        import yaml
+        workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        static = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["static"]
+        steps = static["steps"]
+        privacy = next(i for i, s in enumerate(steps) if s.get("name") ==
+                       "Privacy check of added lines, new file names and pull-request text")
+        budget = steps[privacy + 1]
+        self.assertEqual(budget["name"], "Check agent context budget")
+        self.assertEqual(budget["env"], {
+            "EVENT_NAME": "${{ github.event_name }}", "PR_BASE": "${{ needs.checks.outputs.base_sha }}",
+            "BASE_REF": "${{ github.base_ref }}", "TARGET_REF": "${{ github.ref }}",
+            "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+        })
+        self.assertNotIn("-f ", budget["run"])
+        self.assertNotIn("agent-context-budget.json", budget["run"])
+        self.assertNotIn("if", budget)
+        self.assertNotIn("continue-on-error", budget)
+        self.assertEqual(budget.get("working-directory", static["defaults"]["run"]["working-directory"]), "candidate")
+        protected, = [s for s in steps[:privacy] if s.get("with", {}).get("path") == ".trusted-controls"
+                      and "if" not in s]
+        self.assertEqual(protected["with"]["ref"], "${{ needs.checks.outputs.trusted_sha }}")
 
     def test_generated_contract_recovery_only_uploads_the_two_files_on_pr_failure(self):
         import yaml
