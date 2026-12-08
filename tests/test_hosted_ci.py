@@ -780,7 +780,7 @@ def test_pr_unit_selection_refuses_malformed_ownership(monkeypatch, owners):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
 
-    monkeypatch.setattr(trusted_ci, "pr_test_controls", lambda *args: False)
+    monkeypatch.setattr(trusted_ci, "pr_test_controls", lambda *args: None)
     monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": lambda *a, **kw: owners})
     with pytest.raises(ValueError, match="Could not verify affected test ownership"):
         trusted_ci.pr_unit_files({"scripts/example.py"}, trusted_ci.PR_SMOKE,

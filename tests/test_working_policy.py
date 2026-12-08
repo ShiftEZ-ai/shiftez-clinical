@@ -775,7 +775,7 @@ def pytest_runtest_makereport(item, call):
             env = {key: value for key, value in os.environ.items() if key != "POLICY_YAML_PATH"}
             env["POLICY_PYTHON"] = sys.executable
             result = subprocess.run([git_bash(), "-e", "-c", script], cwd=repo, env=env, capture_output=True, text=True)
-        self.assertEqual((result.returncode, result.stdout), (0, "False\n"), result.stderr)
+        self.assertEqual((result.returncode, result.stdout), (0, "None\n"), result.stderr)
 
     def test_static_runs_context_budget_from_protected_controls_after_privacy(self):
         import yaml

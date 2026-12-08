@@ -226,6 +226,22 @@ def test_staffing_proposal_access_is_department_scoped(tenants):
     assert h.get('approver', PENDING)['proposals'][0]['proposal'] == proposal
 
 
+def test_shared_rule_map_body_stays_with_its_rota(tenants):
+    h, _, other, _ = tenants
+    a = h.seed['people'][0]
+    h.policy({'kind': 'max_hours', 'hours': 40, 'window_days': 7}, {'person_id': a})
+    w = h.workspace('Shared rule map (test)')
+    w = h.shift(w, people=[a])['workspace']
+    path = f"/api/workspaces/{w['id']}/rule-map"
+    shared = h.client('coordinator').get(path)
+    assert shared.status_code == 200 and a in shared.text
+    for role in ('admin', 'coordinator', 'approver', 'auditor'):
+        response = h.client(OTHER + role).get(path)
+        assert response.status_code == 404 and a not in body(response) and w['id'] not in body(response)
+    for role in ('staff', 'operator'):
+        assert h.client(role).get(path).status_code == 403
+
+
 def test_historical_rule_audit_does_not_resolve_out_of_department(tenants):
     h, owner, other, sibling = tenants
     name = 'Synthetic rule in another department'

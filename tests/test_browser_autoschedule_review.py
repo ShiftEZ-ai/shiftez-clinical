@@ -9,6 +9,7 @@ import pytest
 from playwright.sync_api import expect
 from apps.worker.main import process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS, WEB_KEPT_READS
+from packages.domain.finding_causes import COVERAGE_CODES
 from .browser_seed import seeded
 from .test_browser import (
     auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
@@ -547,12 +548,33 @@ def test_review_counts_places_numbers_and_week_ranges(browser, cp_server, h, vie
         places = review.get_by_role('group', name='Result').locator('.auto-stat').filter(has_text='Open places')
         expect(places).to_have_text(re.compile(rf"^Open places\s*{after['places_open']}\s*−{before['places_open'] - after['places_open']} from {before['places_open']}$"))
         assert after['places_open'] > 2  # more places than sessions: never counted as sessions
-        # The two short sessions are ONE cause (the same reason), counted once, not again as a problem each.
+        # Each short session is in exactly one must-fix cause, counted once, not again as a problem each. Sessions
+        # share a cause only when their measured headcount matches (coverage_signature): one inline repair for a
+        # 1-of-10 and a 2-of-10 shortfall would misstate one of them.
+        must = [c for c in result['fix_list_after']['causes'] if c['level'] == 'must']
+        assert len(must) == after['must']
+        sessions = sorted(s['id'] for s in h.detail(w)['shifts'])
+        assert len(sessions) == 2
+
+        def headcounts(cause):  # the (required, available) pairs coverage_signature keys a cause on
+            facts = set()
+            for e in cause['evidence']:
+                detail = e.get('detail') or {}
+                required = detail.get('required', detail.get('target'))
+                if e['code'] in COVERAGE_CODES and required is not None and detail.get('available') is not None:
+                    facts.add((required, detail['available']))
+            return facts
+        short = [c for c in must if headcounts(c)]
+        assert sorted(sid for c in short for sid in c['shift_ids']) == sessions
+        assert all(len(headcounts(c)) == 1 for c in short)  # one measured headcount per cause ...
+        assert len({frozenset(headcounts(c)) for c in short}) == len(short)  # ... and equal headcounts are one cause
         still = _still(review)
         expect(still).to_have_count(1)  # the one next step (D76); the other must-fix causes are counted, in the Fix list
         rest = after['must'] - 1
         expect(review.get_by_role('button', name=re.compile(rf'^{rest} more causes? in the Fix list$'))).to_have_count(1 if rest else 0)
-        expect(still.first).to_contain_text('2 sessions')
+        top = len(must[0]['shift_ids'])
+        expect(still.first).to_contain_text(must[0]['sentence'])
+        expect(still.first).to_contain_text(f"{top} session{'s' if top != 1 else ''} affected")
         expect(review).not_to_contain_text('problem')
         # Advisory notes never stop Apply and are not decided here: no Accept (the Fix list's All checks saves it).
         expect(review.get_by_role('button', name=re.compile('^Accept'))).to_have_count(0)

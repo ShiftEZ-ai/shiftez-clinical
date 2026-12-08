@@ -206,7 +206,8 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
         generated.click()
         coordinator.get_by_role('button', name=f'Change {available} on this session', exact=True).click()
         coordinator.get_by_role('menuitem', name='Replace…', exact=True).click()
-        change = coordinator.get_by_role('region', name=f'Replace {available}', exact=True)
+        # The step's name goes on with the session's type, place and time (its subtitle, PR 2931).
+        change = coordinator.get_by_role('region', name=re.compile(rf'^Replace {re.escape(available)}(?: |$)'))
         change.get_by_role('radio', name='Sick', exact=True).click()
         change.get_by_role('button', name=f'Assign {replacement}', exact=True).click()
         expect(change.get_by_text('Passes every check', exact=True)).to_be_visible()
