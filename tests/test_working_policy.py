@@ -1819,8 +1819,12 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                 stack.enter_context(patch.dict(sys.modules, {"make_known_failures": maker}))
                 stack.enter_context(patch.object(verifier, "git", side_effect=fake_git))
                 stack.enter_context(patch.object(policy, "git", fake_git))
-                fetched = stack.enter_context(
-                    patch.object(policy, "fetch", side_effect=lambda ref, expected=None: expected or trusted))
+                def fake_fetch(ref, expected=None):
+                    # A default-branch target has not moved past the tested merge base.
+                    if expected is None and branch == default and ref == "refs/heads/" + default:
+                        return base
+                    return expected or trusted
+                fetched = stack.enter_context(patch.object(policy, "fetch", side_effect=fake_fetch))
                 stack.enter_context(patch.object(policy, "accepted_dev_commit", return_value=base))
                 stack.enter_context(patch.object(policy, "event", return_value=payload))
                 stack.enter_context(patch.object(policy, "read_file", side_effect=object_read))
