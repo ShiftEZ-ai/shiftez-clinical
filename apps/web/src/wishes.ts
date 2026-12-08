@@ -3,12 +3,12 @@
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
 import {withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,toLocal,weekdayNames,type Tone,CAPABILITY} from './dom.js';
-import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
+import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
 import {MAX_WISH_POINTS,WISH_KINDS,PATTERN_WISH_KINDS,WISH_RANGE_MAX_DAYS,type WishTypeSettings} from './generated.js';
 import {dateRange,dateValue,setDateValue} from './date_picker.js';
-import {get,command,newest,ApiError,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
+import {get,command,newest,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {peopleChoices,type Context} from './forms.js';
 import type {Row} from './types.js';
@@ -189,48 +189,33 @@ export function wishFields(ctx:Context,form:HTMLElement,data:WishList,person:str
     // Points left in the budget period of the first day (the server sums and enforces the same periods).
     const meter=el('meter',{min:0,max:data.budget_points,low:Math.ceil(data.budget_points*0.7),high:data.budget_points,optimum:0}) as HTMLMeterElement;
     const left=el('span',{}),budget=el('div',{class:'span-2 wish-meter wish-budget'},meter,left);
-    type RangeInfo={person:string;start:string;end:string;usage:WishList['usage'];settled:NonNullable<WishList['settled']>};
-    const chosenPerson=()=>who?who.input.value:existing?.person_id||person;
-    let rangeOutcome:ReadOutcome<RangeInfo>={status:'loaded',data:{person:chosenPerson(),start:shift(day,-40),end:shift(day,40),usage:data.usage,settled:data.settled||[]}};
-    const boundInfo=():RangeInfo|null=>{
-      if(rangeOutcome.status==='unavailable')return null;
-      const info=rangeOutcome.data,pid=chosenPerson(),a=dateValue(first.input),b=dateValue(last.input);
-      if(!a||!b||info.person!==pid||a<info.start||b>=info.end)return null;
-      return info;
-    };
-    const showBudget=()=>{const info=boundInfo(),pid=chosenPerson(),firstDay=dateValue(first.input),p=pid&&info?.usage.find(u=>u.start<=firstDay&&firstDay<u.end);budget.hidden=!p;if(!p)return;
+    const showBudget=()=>{const firstDay=dateValue(first.input),p=person&&data.usage.find(u=>u.start<=firstDay&&firstDay<u.end);budget.hidden=!p;if(!p)return;
       const used=p.used-(existing&&p.start<=existing.first_day&&existing.first_day<p.end?existing.points:0),wanted=Number(points.input.value);
       meter.value=used+wanted;meter.setAttribute('aria-label',`${used+wanted} of ${data.budget_points} wish points with this wish`);
       left.textContent=`${used} of ${data.budget_points} points used in ${periodName(data.period,p.start)}${used+wanted>data.budget_points?' · not enough points left':` · ${data.budget_points-used-wanted} left after this wish`}`;};
     // SW3-C-05: the days chosen are read (the same /api/wishes): their budget period's points and any settled rota there,
     // named, are said as soon as they are picked, by the rule the server refuses with (services/wishes.py `locked`).
-    const closedBy=()=>{const info=boundInfo(),a=dateValue(first.input),b=dateValue(last.input);return info&&a&&b?info.settled.find(r=>r.starts_on<=b&&r.ends_on>a):undefined;};
+    let settled=data.settled||[];
+    const closedBy=()=>{const a=dateValue(first.input),b=dateValue(last.input);return a&&b?settled.find(r=>r.starts_on<=b&&r.ends_on>a):undefined;};
     const closed=el('div',{class:'span-2',id:'wish-closed','aria-live':'polite'});
     // data-held: the New request sheet's own relabel keeps Send off too.
-    const paintClosed=(again=true)=>{const r=closedBy();
-      closed.replaceChildren(...(r?[note(closedWords(r.name),'warning')]
-        :rangeOutcome.status==='unavailable'?[unavailableNote('wish budget and closed days',rangeOutcome.error,{retry:()=>void reread(),what:'wish budget and closed days',after:'You can still submit; the server validates points and settled rotas.',compact:true,stale:true})]:[]));
+    const paintClosed=(again=true)=>{const r=closedBy();closed.replaceChildren(...(r?[note(closedWords(r.name),'warning')]:[]));
       const b=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');if(!b){if(again)setTimeout(()=>paintClosed(false));return;}  // fields built before the sheet attaches them
       if(r){b.toggleAttribute('data-held',true);b.disabled=true;b.setAttribute('aria-describedby','wish-closed');}
       else if(b.hasAttribute('data-held')){b.removeAttribute('data-held');b.removeAttribute('aria-describedby');b.disabled=b.hasAttribute('aria-busy');}};
-    const around=newest((a:string,b:string,pid:string)=>readOutcome(()=>get<WishList>(`/api/wishes?start=${a}&end=${b}${pid?'&person_id='+pid:''}`),w=>!w.usage.length&&!(w.settled?.length)));
-    const reread=async()=>{const a=dateValue(first.input),b=dateValue(last.input),pid=chosenPerson();showBudget();paintClosed();if(!a||!b||b<a)return;
-      const end=shift(b,1)<shift(a,WISH_RANGE_MAX_DAYS)?shift(b,1):shift(a,WISH_RANGE_MAX_DAYS);
-      let fresh:ReadOutcome<WishList>|undefined;
-      try{fresh=await around(a,end,pid);}catch(err){if(sessionChanged(err))return;throw err;}
-      if(!fresh||dateValue(first.input)!==a||dateValue(last.input)!==b||chosenPerson()!==pid)return;
-      if(fresh.status==='unavailable'){rangeOutcome={status:'unavailable',error:fresh.error};showBudget();paintClosed();return;}
-      const info:RangeInfo={person:pid,start:a,end,usage:fresh.data.usage,settled:fresh.data.settled||[]};
-      rangeOutcome={status:fresh.status,data:info};data.usage=fresh.data.usage;showBudget();paintClosed();};
+    const around=newest((a:string,b:string)=>get<WishList>(`/api/wishes?start=${a}&end=${b}${person?'&person_id='+person:''}`));
+    const reread=async()=>{const a=dateValue(first.input),b=dateValue(last.input);paintClosed();if(!a||!b||b<a)return;
+      const fresh=await around(a,shift(b,1)<shift(a,WISH_RANGE_MAX_DAYS)?shift(b,1):shift(a,WISH_RANGE_MAX_DAYS)).catch(()=>undefined);
+      if(!fresh||dateValue(first.input)!==a||dateValue(last.input)!==b)return;
+      data.usage=fresh.usage;settled=fresh.settled||[];showBudget();paintClosed();};
     first.input.addEventListener('change',()=>{const a=dateValue(first.input),b=dateValue(last.input);if(a&&(!b||b<a))setDateValue(last.input,a);showBudget();void reread();});
     last.input.addEventListener('change',()=>void reread());
-    who?.input.addEventListener('change',()=>{showBudget();void reread();});
     points.input.addEventListener('change',showBudget);showBudget();paintClosed();
     text.wrap.classList.add('span-2');form.append(...(who?[who.wrap]:[]),kind.wrap,type.wrap,dateRange('Dates',first,last),closed,points.wrap,budget,text.wrap);
     return async()=>{
       const typed=kind.input.value.endsWith('shift_type'),firstDay=dateValue(first.input),lastDay=dateValue(last.input);
-      const payload={person_id:chosenPerson(),first_day:firstDay,last_day:lastDay,kind:kind.input.value,assignment_type_id:typed?type.input.value:null,points:Number(points.input.value),note:text.input.value};
-      const info=boundInfo(),p=info?.usage.find(u=>u.start<=firstDay&&firstDay<u.end);
+      const payload={person_id:who?who.input.value:existing?.person_id||person,first_day:firstDay,last_day:lastDay,kind:kind.input.value,assignment_type_id:typed?type.input.value:null,points:Number(points.input.value),note:text.input.value};
+      const p=data.usage.find(u=>u.start<=firstDay&&firstDay<u.end);
       // WISH_LOCKED: a rota for these days is already settled (submitted, approved or published); its days are said
       // the same way whichever it is, with the requests that still apply.
       const shut=closedBy();if(shut)throw new Error(closedWords(shut.name));

@@ -1,11 +1,11 @@
-import {el,badge,icon,button,toLocal,type IconName,emptyLine,unavailableNote} from './dom.js';import {openFiltered} from './table_view.js';
+import {el,badge,icon,button,toLocal,type IconName,emptyLine} from './dom.js';import {openFiltered} from './table_view.js';
 import {closeDock} from './side_panel.js';
 import {TERMS} from './terms.js';
 import {purposeOf} from './config_kinds.js';
 import type {Context} from './forms.js';
 import {seriesGroups} from './recurring_sessions.js';
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
-import {background,outcomeData,type ReadOutcome} from './api.js';
+import {background} from './api.js';
 
 /** `go` is missing when this person cannot do the step (only an admin changes configuration). `kind`: the catalogue it fills. */
 export interface SetupStep {id:string;title:string;why:string;icon:IconName;count:number;unit:string;optional?:boolean;go?:()=>void;goLabel:string;kind?:string;
@@ -85,9 +85,7 @@ export interface HealthItem {title:string;detail:string;count:number;fix?:()=>vo
 /** What is missing or inconsistent in the setup, each with where to fix it. From records already loaded. */
 /** SW3-D-11: ranks sharing a short code, as the server finds them (GET /api/catalogues/categories/duplicate-codes). */
 export type RankCodeClash={short_code:string;ranks:{id:string;name:string}[]};
-export type HealthUnavailable={what:string;error:unknown;retry?:()=>void;hasLast?:boolean};
-export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]|ReadOutcome<RankCodeClash[]>|null=[]):HealthItem[]{
-  const clashList=Array.isArray(clashes)?clashes:outcomeData(clashes)||[];
+export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]=[]):HealthItem[]{
   const all=(kind:string)=>(ctx.catalogues[kind]||[]) as {[k:string]:any}[];
   const day=toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10),current=(r:{[k:string]:any})=>r.starts_on<=day&&(!r.ends_on||r.ends_on>day)&&!r.revoked;
   const people=all('people').filter(p=>p.active!==false);
@@ -102,14 +100,14 @@ export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]
   return [
     {title:'People without a current rank',detail:names(noRank)+' · today · a current rank (department membership) is required before they can be scheduled.',count:has('categories')?noRank.length:0,fix:()=>{openFiltered('people',{rank:['No current rank'],status:['Active']});open.page('people');},fixLabel:'Show them'},
     {title:'People not eligible for any clinic',detail:names(noClinic)+' · today · add clinic eligibility where they should be assigned.',count:has('services')?noClinic.length:0,fix:()=>{openFiltered('people',{services:['No current eligibility'],status:['Active']});open.page('people');},fixLabel:'Show them'},
-    {title:'Ranks sharing a short code',detail:clashList.map(c=>`${c.short_code}: ${c.ranks.map(r=>r.name).join(', ')}`).join(' · ')+' · give each rank its own code.',
-      count:clashList.length,fix:open.can&&!open.can('categories')?undefined:()=>open.catalogue('categories'),fixLabel:'Open ranks'},
+    {title:'Ranks sharing a short code',detail:clashes.map(c=>`${c.short_code}: ${c.ranks.map(r=>r.name).join(', ')}`).join(' · ')+' · give each rank its own code.',
+      count:clashes.length,fix:open.can&&!open.can('categories')?undefined:()=>open.catalogue('categories'),fixLabel:'Open ranks'},
     {title:'Rules waiting for approval',detail:names(waiting)+' · they do not apply until an approver activates them.',count:waiting.length,fix:()=>open.page('rules'),fixLabel:'Review rules'},
   ].filter(i=>i.count>0);
 }
 
 /** The steps as a checklist beside Data health; `importStaff` adds Import spreadsheet to the People step until it is done. */
-export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:HealthItem[]=[],importStaff?:()=>void,unavailable?:HealthUnavailable|null){
+export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:HealthItem[]=[],importStaff?:()=>void){
   const required=steps.filter(s=>!s.optional),done=required.filter(stepDone).length;
   const current=steps.find(s=>!s.optional&&!stepDone(s))||null;
   // SW3-D-10: the ring counts the required steps and says so (the list also holds optional ones).
@@ -129,12 +127,9 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
           s.id==='people'&&importStaff?button('Import spreadsheet',importStaff,'ghost'):null):el('div',{class:'actions'},button('Review',s.go,'ghost',{'aria-label':'Review '+s.title})))));
   });
   const ready=done===required.length,fixes=health.length;
-  const healthNote=unavailable?unavailableNote(unavailable.what,unavailable.error,{retry:unavailable.retry,what:unavailable.what,compact:true,stale:!!unavailable.hasLast}):null;
-  const heroTitle=ready?(fixes?`Ready to plan · ${fixes} ${fixes===1?'thing':'things'} to fix${unavailable?' · check incomplete':''}`:unavailable?'Ready to plan · Data health incomplete':'Ready to plan'):'Set up your department';
   target.append(el('div',{class:'setup-layout'},
-    el('div',{},el('div',{class:'setup-hero'},ring,el('h2',{},heroTitle)),list),
+    el('div',{},el('div',{class:'setup-hero'},ring,
+      el('h2',{},ready?(fixes?`Ready to plan · ${fixes} ${fixes===1?'thing':'things'} to fix`:'Ready to plan'):'Set up your department')),list),
     el('aside',{class:'setup-aside'},el('section',{class:'panel setup-health'},el('h3',{},'Data health'),
-      ...(healthNote?[healthNote]:[]),
-      fixes?el('ul',{class:'health-list'},...health.map(i=>el('li',{},el('div',{},el('strong',{},`${i.count} · ${i.title}`),el('small',{class:'muted'},i.detail)),i.fix?button(i.fixLabel,i.fix,'secondary small'):el('small',{class:'muted'},'An admin fixes this'))))
-        :healthNote?'':emptyLine('Nothing missing today: everyone has a rank and a clinic and no rule is waiting.')))));
+        fixes?el('ul',{class:'health-list'},...health.map(i=>el('li',{},el('div',{},el('strong',{},`${i.count} · ${i.title}`),el('small',{class:'muted'},i.detail)),i.fix?button(i.fixLabel,i.fix,'secondary small'):el('small',{class:'muted'},'An admin fixes this')))):emptyLine('Nothing missing today: everyone has a rank and a clinic and no rule is waiting.')))));
 }

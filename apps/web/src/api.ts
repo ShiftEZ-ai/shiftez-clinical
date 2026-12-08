@@ -20,25 +20,6 @@ export const unexpectedError=(e:unknown)=>e instanceof ApiError?e.status>=500&&!
   :e instanceof TypeError||e instanceof ReferenceError||e instanceof RangeError||e instanceof SyntaxError;
 export const sessionChanged=(e:unknown)=>e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.code==='PAGE_LEFT');
 export const SESSION_CHANGED_MESSAGE='Your signed-in account changed; the previous action was discarded.';
-/** Explicit read result so callers never treat a failed read as empty or normal. */
-export type ReadOutcome<T>=
-  |{status:'loaded';data:T}
-  |{status:'empty';data:T}
-  |{status:'unavailable';error:unknown;last?:T};
-const defaultEmpty=(data:unknown)=>data==null||(Array.isArray(data)&&data.length===0);
-/** Runs `read` and classifies the answer as `loaded` or `empty`; genuine read failures become `unavailable` (keeping
- *  `last` when supplied). `sessionChanged(e)` (account switch or left page) is never swallowed. */
-export async function readOutcome<T>(read:()=>Promise<T>,isEmpty:(data:T)=>boolean=defaultEmpty,last?:T):Promise<ReadOutcome<T>>{
-  try{
-    const data=await read();
-    return isEmpty(data)?{status:'empty',data}:{status:'loaded',data};
-  }catch(error){
-    if(sessionChanged(error))throw error;
-    return last!==undefined?{status:'unavailable',error,last}:{status:'unavailable',error};
-  }
-}
-export const isUnavailable=<T>(outcome:ReadOutcome<T>|null|undefined):outcome is {status:'unavailable';error:unknown;last?:T}=>outcome?.status==='unavailable';
-export const outcomeData=<T>(outcome:ReadOutcome<T>|null|undefined):T|undefined=>!outcome?undefined:outcome.status==='unavailable'?outcome.last:outcome.data;
 let sessionGeneration=0,readsOk=0,readsSent=0;
 /** How many reads have come back from the server so far (the live pulse aside). */
 export const readsDone=()=>readsOk;

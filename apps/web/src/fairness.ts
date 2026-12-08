@@ -1,12 +1,12 @@
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,type Child,type Choice,CAPABILITY} from './dom.js';
+import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,type Child,type Choice,CAPABILITY} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay} from './date_picker.js';
-import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
+import {request,keptRead,keptAnswers,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsText,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {ruleConditionFields,type Context} from './forms.js';
 import {tagLabel} from './tags.js';
-import {readViews,openingView,savedViewItems,collectionToolbar,type BuiltinView,type SavedView} from './table_view.js';
+import {fetchViews,openingView,savedViewItems,collectionToolbar,type BuiltinView,type SavedView} from './table_view.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {scoreWhy,scoreTone,COMPONENT_LABELS} from './score.js';
@@ -309,20 +309,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const alike=new Map<string,Row[]>();for(const g of all)alike.set(label.get(g)!,[...(alike.get(label.get(g)!)||[]),g]);
     for(const same of alike.values())if(same.length>1)same.sort((a,b)=>Number(a.line??0)-Number(b.line??0)).forEach((g,i)=>label.set(g,`${label.get(g)} (${i+1})`));
     return label;};
-  const savedOutcome=saved===null?await readViews<Saved>('fairness'):{status:saved.length?'loaded':'empty',data:saved} as const;
-  let viewsError:unknown=savedOutcome.status==='unavailable'?savedOutcome.error:null;
-  if(savedOutcome.status!=='unavailable'){
-    saved=savedOutcome.data;
-    const open=openingView('fairness',saved);if(open!==undefined){viewId=open?.id||'';preset='';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';}
-  }
-  const retrySavedViews=()=>{void readViews<Saved>('fairness',saved||undefined).then(outcome=>{
-    if(!alive(root))return;
-    if(outcome.status==='unavailable'){viewsError=outcome.error;bar?.sync();return;}
-    viewsError=null;saved=outcome.data;
-    const open=openingView('fairness',saved);
-    if(open!==undefined&&((open?.id||'')!==viewId||!open&&!!preset)){viewId=open?.id||'';preset='';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';draw();return;}
-    bar?.sync();
-  }).catch(e=>{if(!sessionChanged(e))throw e;});};
+  if(saved===null)saved=await fetchViews<Saved>('fairness').catch(()=>[]);
+  const open=openingView('fairness',saved);if(open!==undefined){viewId=open?.id||'';preset='';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';}
 
   const root=el('div',{class:'fx-page'});
   // The collection toolbar (redrawn with the page); the Distribution list repaints on Sort without a reload.
@@ -510,12 +498,11 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
           ...(GROUPS.some(g=>g.value==='category_ids')?[{label:'Grouped by rank',on:!viewId&&preset==='Grouped by rank',apply:()=>applyPreset('Grouped by rank',{group_by:'category_ids'})}]:[]),
           {label:'Variance from fair share',on:!viewId&&preset==='Variance from fair share',apply:()=>applyPreset('Variance from fair share',{sort:'gap',group_by:'',hidden:[]})},
         ];
-        return {name:()=>(saved||[]).find(x=>x.id===viewId)?.name||preset,dirty:()=>{const a=(saved||[]).find(x=>x.id===viewId);return !!a&&JSON.stringify(normal(a.definition.fairness))!==JSON.stringify(normal(view));},
-          unavailable:()=>viewsError?{error:viewsError,retry:retrySavedViews}:null,
-          items:close=>savedViewItems<Saved>({key:'fairness',noun:'fairness charts',saved:saved||[],activeId:viewId,builtins,
+        return {name:()=>saved!.find(x=>x.id===viewId)?.name||preset,dirty:()=>{const a=saved!.find(x=>x.id===viewId);return !!a&&JSON.stringify(normal(a.definition.fairness))!==JSON.stringify(normal(view));},
+          items:close=>savedViewItems<Saved>({key:'fairness',noun:'fairness charts',saved:saved!,activeId:viewId,builtins,
             current:()=>({fairness:clone(view)}),dirty:d=>JSON.stringify(normal(d.fairness))!==JSON.stringify(normal(view)),close,
             apply:v=>{viewId=v?.id||'';preset='';view=v?normal(v.definition.fairness):{...DEFAULT};rotaMonth='';periodChosen=false;draw();},
-            done:(list,id)=>{saved=list;viewsError=null;viewId=id;if(id)preset='';draw();},
+            done:(list,id)=>{saved=list;viewId=id;if(id)preset='';draw();},
             reset:()=>{preset='';view={...DEFAULT};rotaMonth='';periodChosen=false;draw();}})};
       })()});
     bar.root.classList.add('fx-toolbar');

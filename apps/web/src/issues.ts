@@ -1,7 +1,7 @@
-import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,unavailableNote,reportError,spanLabel,type Child} from './dom.js';
+import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,reportError,spanLabel,type Child} from './dom.js';
 import {dataTable,type Column} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
-import {command,request,get,undoInPlace,takeUndo,ApiError,rotaWhole,readOutcome,sessionChanged} from './api.js';
+import {command,request,get,undoInPlace,takeUndo,ApiError,rotaWhole} from './api.js';
 import {scheduleSession} from './edit_delta.js';
 import {savingMark,savedMark,failedMark,conflict} from './loading.js';
 import {leaveDates,leavePill,issueKind,findingNumbers,alsoShort,causeText,causeHead,issueKey} from './findings.js';
@@ -62,17 +62,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   if(canEdit)checkNotice.append(button('Check rota',async()=>{await command('workspace.validate',{reason:'Refresh issues'},w.id,w.revision);
     await reload();},'secondary small'));
   target.append(checkNotice);
-  const proposalHost=el('div',{class:'issues-proposal-slot'});target.append(proposalHost);
-  if(canEdit&&h.proposal){
-    const loadProposal=async()=>{
-      const outcome=await readOutcome(()=>h.proposal!(data),n=>!n);
-      if(!proposalHost.isConnected)return;
-      if(outcome.status==='unavailable'){
-        proposalHost.replaceChildren(unavailableNote('pending auto-schedule proposals',outcome.error,{retry:()=>void loadProposal().catch(e=>{if(!sessionChanged(e))throw e;}),what:'pending auto-schedule proposals',after:'Editing may supersede an unread proposal.',compact:true,stale:true}));
-      }else proposalHost.replaceChildren(...(outcome.data?[outcome.data]:[]));
-    };
-    await loadProposal();
-  }
+  const waiting=canEdit?await h.proposal?.(data).catch(()=>null):null;if(waiting)target.append(waiting);
   const shifts=new Map(data.shifts.map(s=>[s.id,s]));
   const rows:Issue[]=[];
   // An issue in the check: a new row, or its row again (open, or Accepted while it is accepted) when a batch or Undo brings it back.

@@ -1,25 +1,18 @@
 /** Configuration › AI provider (Developers, CAPABILITIES['ai.providers']; PROPOSAL.md §2 and §4): whether rota files may be
  *  read with AI, and the provider profiles that read them. The API key is write-only: the server keeps it encrypted and
  *  answers only whether one is saved. Connection tests are queued, audited jobs. Every call goes through scoreCheckApi.ts. */
-import {el,button,duration,field,select,check,sectionHead,notify,badge,formDialog,table,formatDate,formatTime,empty,withIcon,unavailableNote} from './dom.js';
-import {pageReadSignal,sessionKey,readOutcome,sessionChanged,outcomeData,type ReadOutcome} from './api.js';
+import {el,button,duration,field,select,check,sectionHead,notify,badge,formDialog,table,formatDate,formatTime,empty,withIcon} from './dom.js';
+import {pageReadSignal,sessionKey} from './api.js';
 import * as api from './scoreCheckApi.js';
 
 export async function aiProviderPage(target:HTMLElement,zone:string){
-  let [s,callsOutcome]=await Promise.all([api.readAiSettings(),readOutcome(()=>api.readAiCalls(),c=>c.length===0)]);
-  let callsUpdatedAt:string|null=callsOutcome.status==='unavailable'?null:new Date().toISOString();
+  let [s,calls]=await Promise.all([api.readAiSettings(),api.readAiCalls()]);
   const body=el('div',{class:'ai-provider'});
   const add=withIcon(button('Add provider',()=>edit(null),'primary'),'plus');
   target.append(sectionHead('AI provider','',add),body);
   // Recent calls read again after a change or a finished Test (its call is recorded); only the newest read draws.
   let callsRead=0;
-  const reloadCalls=()=>{const mine=++callsRead,last=outcomeData(callsOutcome);
-    void readOutcome(()=>api.readAiCalls(),c=>c.length===0,last).then(outcome=>{
-      if(mine!==callsRead)return;
-      callsOutcome=outcome;
-      if(outcome.status!=='unavailable')callsUpdatedAt=new Date().toISOString();
-      if(body.isConnected)draw();
-    }).catch(e=>{if(!sessionChanged(e))throw e;});};
+  const reloadCalls=()=>{const mine=++callsRead;void api.readAiCalls().then(c=>{if(mine!==callsRead)return;calls=c;if(body.isConnected)draw();}).catch(()=>{});};
   const apply=(next:api.AiSettings)=>{s=next;if(body.isConnected)draw();reloadCalls();};
   function draw(){
     const onOff=check('Read rota files with AI',s.enabled),toggle=onOff.input;toggle.setAttribute('role','switch');
@@ -42,31 +35,15 @@ export async function aiProviderPage(target:HTMLElement,zone:string){
         },'small'),
         button('Edit',()=>edit(p),'small'),
         button('Delete',async()=>{apply(await api.deleteProfile(p));notify(p.name+' deleted.');},'ghost small'))]);
-    const calls=outcomeData(callsOutcome)||[];
-    const freshness=callsUpdatedAt?`${formatDate(callsUpdatedAt,zone)} ${formatTime(callsUpdatedAt,zone)}`:'';
-    const activityNodes:Node[]=[];
-    if(callsOutcome.status==='unavailable'||calls.length){
-      activityNodes.push(el('div',{class:'section-head ai-calls-head'},
-        el('div',{},el('h3',{class:'ai-calls-title'},'Recent AI calls'),
-          freshness?el('p',{class:'muted'},callsOutcome.status==='unavailable'?`Last updated ${freshness}`:`Updated ${freshness}`):'')));
-      if(callsOutcome.status==='unavailable'){
-        activityNodes.push(unavailableNote('recent AI calls',callsOutcome.error,{
-          retry:reloadCalls,what:'recent AI calls',stale:callsOutcome.last!==undefined,compact:true,
-          after:callsOutcome.last!==undefined&&freshness?`Showing activity from ${freshness}.`:undefined}));
-      }
-      if(calls.length){
-        activityNodes.push(table(['When','Provider','Model','Tokens in / out','Time','Result'],calls.map(c=>[
-          `${formatDate(c.created_at,zone)} ${formatTime(c.created_at,zone)}`,s.profiles.find(p=>p.id===c.profile_id)?.name||'—',el('span',{class:'mono'},c.model),
-          c.input_tokens===null||c.input_tokens===undefined?'—':`${c.input_tokens} / ${c.output_tokens??'—'}`,
-          c.duration_ms===null||c.duration_ms===undefined?'—':duration(c.duration_ms/1000),
-          badge({valid:'Valid',invalid:'Invalid reply',error:'Error',pending:'Waiting'}[c.result],c.result==='valid'?'ok':c.result==='pending'?'neutral':'err')])));
-      }
-    }
     body.replaceChildren(
       el('div',{class:'switch-group ai-switch'},onOff.wrap),
       s.profiles.length?table(['Name','Kind','Model','Data','API key',''],rows)
         :empty('No AI provider yet','Without one, CSV and Excel files in the standard layout are read without AI.',null,'sparkle'),
-      ...activityNodes);
+      ...(calls.length?[el('h3',{class:'ai-calls-title'},'Recent AI calls'),table(['When','Provider','Model','Tokens in / out','Time','Result'],calls.map(c=>[
+        `${formatDate(c.created_at,zone)} ${formatTime(c.created_at,zone)}`,s.profiles.find(p=>p.id===c.profile_id)?.name||'—',el('span',{class:'mono'},c.model),
+        c.input_tokens===null||c.input_tokens===undefined?'—':`${c.input_tokens} / ${c.output_tokens??'—'}`,
+        c.duration_ms===null||c.duration_ms===undefined?'—':duration(c.duration_ms/1000),
+        badge({valid:'Valid',invalid:'Invalid reply',error:'Error',pending:'Waiting'}[c.result],c.result==='valid'?'ok':c.result==='pending'?'neutral':'err')]))]:[]));
   }
   function edit(p:api.AiProviderProfileRecord|null){
     formDialog(p?'Edit '+p.name:'Add provider','',form=>{

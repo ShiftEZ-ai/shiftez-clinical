@@ -1,8 +1,8 @@
-import {el,button,icon,badge,plural,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
+import {el,button,icon,badge,plural,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,type Tone} from './dom.js';
 import {fixRow,mustWords,type FixCause,type FixSummary,type FixHooks} from './fix_list.js';
 import {issueList,type Issue} from './issue_marker.js';
 import {issueKey} from './findings.js';
-import {command,applyWrote,get,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
+import {command,applyWrote,get} from './api.js';
 import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
 import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type GenerationOutcome as Outcome} from './generated.js';
 import {shownScore,scoreDelta} from './score.js';
@@ -151,22 +151,17 @@ export function stageReceipt(r:Row):HTMLElement|null{
  *  The clash card relaxes inline (R4); the Fix list's adjust_rota for several people opens adjustForRotaDialog (one
  *  person: the rule line panel, rule_catalogue.ts relaxForPerson). The maintenance calls are rule_check_api.ts's. */
 export type AdjustScope={rule_id:string;line_id?:string|null;slot?:string|number|null;person_ids?:string[];starts_on?:string|null;ends_on?:string|null};
-type EffectCounts={cleared:number;added:number};
-type Preview={adjustment:Adjustment|null;effect:ReadOutcome<EffectCounts>|null;fit:RankedFit[]};
+type Preview={adjustment:Adjustment|null;effect:{cleared:number;added:number}|null;fit:RankedFit[]};
 /** The relax seed for one person (maintenance /relax: exact scope and binding number) and what raising it by one would do to
- *  this draft (adjustment-effect, nothing saved), with `fit` ranked by the server. Distinguishes loaded, empty, and read failure. */
-export async function relaxPreview(d:AdjustScope,person:string|undefined,w:{id:string;revision:number},fit:string[]=[]):Promise<ReadOutcome<Preview>>{
-  if(!d.line_id||!person)return {status:'empty',data:{adjustment:null,effect:null,fit:[]}};
-  const seedOutcome=await readOutcome(()=>readRelax({rule_id:d.rule_id,person_id:person,binding_line_id:d.line_id!,number:d.slot!=null?String(d.slot):undefined,
-    week_from:d.starts_on||undefined,week_to:d.ends_on||undefined,workspace_id:w.id}),s=>!s?.adjustment);
-  if(seedOutcome.status==='unavailable')return {status:'unavailable',error:seedOutcome.error};
-  if(seedOutcome.status==='empty')return {status:'empty',data:{adjustment:null,effect:null,fit:[]}};
-  const a=seedOutcome.data.adjustment!;
-  if(a.amount==null)return {status:'loaded',data:{adjustment:a,effect:null,fit:[]}};
+ *  this draft (adjustment-effect, nothing saved), with `fit` ranked by the server. Null when the server offers none. */
+export async function relaxPreview(d:AdjustScope,person:string|undefined,w:{id:string;revision:number},fit:string[]=[]):Promise<Preview|null>{
+  if(!d.line_id||!person)return null;
+  const seed=await readRelax({rule_id:d.rule_id,person_id:person,binding_line_id:d.line_id,number:d.slot!=null?String(d.slot):undefined,
+    week_from:d.starts_on||undefined,week_to:d.ends_on||undefined,workspace_id:w.id}).catch(()=>null);
+  const a=seed?.adjustment;if(!a)return null;
   // The preview needs a reason as the command does; it saves nothing, so a placeholder is never stored.
-  const effOutcome=await readOutcome(()=>previewAdjustment(w.id,w.revision,a,Number(a.amount)+1,'Effect preview',fit),r=>!r.effect.clears&&!r.effect.adds);
-  if(effOutcome.status==='unavailable')return {status:'loaded',data:{adjustment:a,effect:{status:'unavailable',error:effOutcome.error},fit:[]}};
-  return {status:'loaded',data:{adjustment:a,effect:{status:effOutcome.status,data:{cleared:effOutcome.data.effect.clears,added:effOutcome.data.effect.adds}},fit:effOutcome.data.ranked_fit?.candidates||[]}};
+  const r=a.amount==null?null:await previewAdjustment(w.id,w.revision,a,Number(a.amount)+1,'Effect preview',fit).catch(()=>null);
+  return {adjustment:a,effect:r?{cleared:r.effect.clears,added:r.effect.adds}:null,fit:r?.ranked_fit?.candidates||[]};
 }
 /** The one rule_adjust for a relax: the seed's exact scope when the server gave one, else the scope named by `d`. */
 export function relaxCommand(d:AdjustScope,person:string|undefined,seed:Adjustment|null,w:{id:string;revision:number},amount:number,reason:string){
@@ -178,23 +173,10 @@ export function relaxCommand(d:AdjustScope,person:string|undefined,seed:Adjustme
 export function adjustForRotaDialog(d:AdjustScope,w:{id:string;revision:number},h:{ruleName:(id:string)=>string;person:(id:string)=>string;done:()=>Promise<unknown>}){
   const person=d.person_ids?.length===1?d.person_ids[0]:undefined;
   formDialog('Allow for this rota',[person?h.person(person):'',h.ruleName(d.rule_id)].filter(Boolean).join(' · '),form=>{
-    const amount=field('New limit','number','',{required:true,min:0,step:'any'}),why=area('Reason','',2),previewSlot=el('div',{class:'span-2'});
-    why.input.required=true;why.input.minLength=3;form.append(previewSlot,amount.wrap,why.wrap);
+    const amount=field('New limit','number','',{required:true,min:0,step:'any'}),why=area('Reason','',2);
+    why.input.required=true;why.input.minLength=3;form.append(amount.wrap,why.wrap);
     let seed:Adjustment|null=null;
-    const load=()=>{previewSlot.replaceChildren();
-      void relaxPreview(d,person,w).then(outcome=>{
-        if(!form.isConnected)return;
-        if(outcome.status==='unavailable'){
-          previewSlot.replaceChildren(unavailableNote('the adjustment preview',outcome.error,{retry:load,what:'adjustment preview',after:'You can still enter a limit and submit; the server validates the change.',compact:true,stale:true}));
-          return;
-        }
-        seed=outcome.data.adjustment||null;
-        if(seed&&!amount.input.value&&seed.amount!=null)amount.input.value=String(seed.amount);
-        if(outcome.data.effect?.status==='unavailable'){
-          previewSlot.replaceChildren(unavailableNote('the adjustment effect',outcome.data.effect.error,{retry:load,what:'adjustment effect',after:'You can still submit; the server validates the change.',compact:true,stale:true}));
-        }
-      }).catch(e=>{if(!sessionChanged(e))throw e;});};
-    load();
+    void relaxPreview(d,person,w).then(r=>{seed=r?.adjustment||null;if(seed&&!amount.input.value&&seed.amount!=null)amount.input.value=String(seed.amount);});
     return async()=>{await relaxCommand(d,person,seed,w,Number(amount.input.value),why.input.value.trim());await h.done();};
   },'Allow');
 }
@@ -417,27 +399,22 @@ function relaxCard(caps:Row[],h:ClashHooks):HTMLElement{
   const go=button('Relax for this rota',()=>save(),'secondary small',{disabled:true,why:'Give an amount and a reason first.'});
   const typed=el('input',{type:'number',id:id+'-n',min:0,step:'any',required:true}) as HTMLInputElement,typedWrap=el('div',{class:'relax-number'},el('label',{for:id+'-n',class:'relax-label'},'New limit'),typed);
   const person=(d:Row)=>(d.person_ids||[])[0] as string|undefined;
-  let chosen:Row=caps[0],previewOutcome:ReadOutcome<Preview>|null=null,checking=false,turn=0;
-  const seed=()=>previewOutcome&&previewOutcome.status!=='unavailable'?previewOutcome.data:null;
-  const now=()=>seed()?.adjustment?.amount,amount=()=>now()!=null?Number(now())+1:typed.value===''?NaN:Number(typed.value);
+  let chosen:Row=caps[0],seed:Preview|null=null,checking=false,turn=0;
+  const now=()=>seed?.adjustment?.amount,amount=()=>now()!=null?Number(now())+1:typed.value===''?NaN:Number(typed.value);
   const sync=()=>{const a=now();typedWrap.hidden=checking||a!=null;
     words.textContent=[h.ruleName(first.rule_id),span(first.starts_on,first.ends_on),a!=null?`≤ ${Number(a)+1} instead of ≤ ${a} for one person`:'one person may work more'].filter(Boolean).join(' · ');
-    const eff=seed()?.effect;
+    const e=seed?.effect;
     effect.replaceChildren(...(checking?[el('span',{class:'spinner','aria-hidden':'true'}),'Checking…']
-      :previewOutcome?.status==='unavailable'?[unavailableNote('the adjustment preview',previewOutcome.error,{retry:()=>read(),what:'adjustment preview',after:'Enter a limit and reason to submit; the server validates the change.',compact:true,stale:true})]
-      :eff?.status==='unavailable'?[unavailableNote('the adjustment effect',eff.error,{retry:()=>read(),what:'adjustment effect',after:'You can still submit; the server validates the change.',compact:true,stale:true})]
-      :eff?.status==='empty'?[icon('check'),el('span',{},'No change to current checks · approved with the rota')]
-      :eff?.status==='loaded'?[icon(eff.data.added?'alert':'check'),el('span',{},el('strong',{},`Clears ${plural(eff.data.cleared,'check')}`),' · ',eff.data.added?plural(eff.data.added,'new must fix','new must fix'):'no new must fix',' · approved with the rota')]
+      :e?[icon(e.added?'alert':'check'),el('span',{},el('strong',{},`Clears ${plural(e.cleared,'check')}`),' · ',e.added?plural(e.added,'new must fix','new must fix'):'no new must fix',' · approved with the rota')]
       :[el('span',{},'Approved with the rota')]));
-    effect.classList.toggle('bad',eff?.status==='loaded'&&!!eff.data.added);
+    effect.classList.toggle('bad',!!e?.added);
     disabledWhy(go,checking?'Checking…':!(amount()>=0)?'Give an amount first.':reason.value.trim().length<3?'Give a reason (3 characters or more).':'');};
   // The first read also ranks every person in the clash (the same adjustment for each); later reads only re-check one.
-  const read=(rank=false)=>{const mine=++turn;checking=true;previewOutcome=null;sync();
+  const read=(rank=false)=>{const mine=++turn;checking=true;seed=null;sync();
     void relaxPreview({...chosen,rule_id:String(chosen.rule_id)} as AdjustScope,person(chosen),h.workspace,rank&&caps.length>1?caps.map(person).filter((x):x is string=>!!x):[])
-      .then(outcome=>{if(mine!==turn)return;previewOutcome=outcome;checking=false;if(outcome.status!=='unavailable'&&outcome.data.fit.length)ranked(outcome.data.fit);sync();})
-      .catch(e=>{if(!sessionChanged(e))throw e;});};
+      .then(r=>{if(mine!==turn)return;seed=r;checking=false;if(r?.fit.length)ranked(r.fit);sync();});};
   async function save(){if(!(amount()>=0))return;
-    await relaxCommand(chosen as unknown as AdjustScope,person(chosen),seed()?.adjustment||null,h.workspace,amount(),reason.value.trim());await h.done();}
+    await relaxCommand(chosen as unknown as AdjustScope,person(chosen),seed?.adjustment||null,h.workspace,amount(),reason.value.trim());await h.done();}
   reason.addEventListener('input',sync);typed.addEventListener('input',sync);
   const labels=caps.map((d,i)=>{
     const r=el('input',{type:'radio',name:id,value:String(i),...(i===0?{checked:true}:{})}) as HTMLInputElement;

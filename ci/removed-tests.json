@@ -128,6 +128,11 @@
       "reason": "Issue 1842: the offline browser packages install through APT, not raw dpkg. Renamed to test_browser_falls_back_when_the_offline_install_fails; it still asserts that a failed offline install warns and falls back to the online install, now naming the APT step and the offline-install warning."
     },
     {
+      "node": "tests/test_client_app_fragments.py::test_guard_draft_edits_retry_handoff_waits_for_proposal_confirmation",
+      "owner": "maintainer",
+      "reason": "Reverted with PR 2941 (issue 3225): it tested the retry handoff that PR 2941 added, which this revert removes."
+    },
+    {
       "node": "tests/test_client_dates_roles.py::test_plain_days_keep_their_calendar_day_in_every_zone[case-dhhclpopodlbpnkeiolgaihmhidgfhhpdkjeanpemjbhcalohcheanlbebaoekcg]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-npnmdogjappkfdeleookchnidlpgcddhojnklfjjipolfjljainnpincgaccelfd]."

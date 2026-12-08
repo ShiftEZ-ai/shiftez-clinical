@@ -51,7 +51,6 @@ def test_succeeded_sequence_step_has_no_standalone_review_controls(client_module
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     linked = cut(source, r'\n(const LINKED_STEP_RESULT = .*?;\nconst sequenceStepResult = .*?;)\n')
     current = cut(source, r'\n(const currentGeneration = .*?;)\n')
-    jobs_helpers = cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;)\n')
     waiting = cut(source, r'\n(function waitingJob\(data\) \{.*?\n\})\n')
     finish = cut(source, r'\n\s*(const finishLive = async \(id\) => \{.*?\n\s*\};)\n')
     panel = cut(source, r'else (if \(latestRead && sequenceStepResult\(latestRead\)\) \{.*?\}\s*)else if \(latestRead\)')
@@ -61,7 +60,7 @@ const currency=()=>'',nothingToApply=()=>false,dismissedJobs=new Set(),DONE_JOB=
 let job,lastJobs,finished,wasRunning;
 const ours=x=>x,get=async()=>({job}),liveHooks=()=>({}),scoreDelta=()=>0;
 const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
-""" + '\n'.join((linked, jobs_helpers, current, waiting, finish)) + r"""
+""" + '\n'.join((linked, current, waiting, finish)) + r"""
 function panelActions(latestRead){
   const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
   const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label,outcome=(_tone,_label,action)=>action;
@@ -72,7 +71,7 @@ function panelActions(latestRead){
 async function controls(status,bound){
   job={id:'run',kind:'generation',status,outcome:'complete',sequence_bound:bound,
     result:{status:'candidate_feasible',validation:{valid:true},additions:[{}]}};
-  lastJobs={id:'draft',outcome:{status:'loaded',data:{jobs:[job]}}};
+  lastJobs={id:'draft',jobs:{jobs:[job]}};
   await finishLive(job.id);
   return {panel:currentGeneration(job,data),panelActions:panelActions(job),proposalBadge:!!waitingJob(data),
     cardReview:!!finished?.review,cardApply:!!finished?.apply};
@@ -533,13 +532,13 @@ const job={...old,status:'applied',revision:3};
 const applyWrote=reply=>reply?.reconciliation?.status==='applied';
 let generationApplyEpoch=0;
 const seenActivity=4;
-const patched=(kind,r={})=>{let lastJobs={id:'draft',activity:4,outcome:{status:'loaded',data:{jobs:[old]}}};""" + patch_jobs + r"""return lastJobs;};
+const patched=(kind,r={})=>{let lastJobs={id:'draft',activity:4,jobs:{jobs:[old]}};""" + patch_jobs + r"""return lastJobs;};
 console.log(JSON.stringify({
   captured:panel({generation_defaults:{search_minutes:4}}),
   none:panel({generation_defaults:{}}),
   older:panel({jobs:[]}),
   drops:['workspace.baseline.capture','workspace.baseline.refresh.apply','department.settings','generation.apply','shift.update'].map(kind=>patched(kind)===null),
-  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).outcome.data.jobs[0].status}));""")
+  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).jobs.jobs[0].status}));""")
     assert got['captured'] == {'search_minutes': 4, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['none'] == {'search_minutes': 5, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['older'] == {'search_minutes': 6, 'max_search_minutes': 30, 'mode': 'fill_gaps'}
@@ -766,75 +765,6 @@ console.log(JSON.stringify({
     assert got['amendment_chosen_when_open']['chosen'] == 'amd'
     assert got['ignores_non_draft'] == {'chosen': None, 'order': [], 'reads': ['/api/workspaces?limit=50&offset=0']}
     assert got['no_permission'] == {'chosen': None, 'order': [], 'reads': []}
-
-
-def test_guard_draft_edits_retry_handoff_waits_for_proposal_confirmation(client_modules):
-    """When Pending proposal status unavailable retries and finds a waiting proposal, closing the first dialog must
-    not trigger its onClose cancellation before askProposalEdit resolves."""
-    source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    guard = cut(source, r'\n(guardDraftEdits\(async \(kind, payload, target\) => \{.*?\n\}\);)\n')
-    got = node(r"""
-let registeredGuard;
-const guardDraftEdits = fn => { registeredGuard = fn; };
-const CAPABILITY = { COORDINATOR: 'coordinator' };
-const permits = () => true;
-const view = 'schedule', workspaceId = 'draft-1', seenActivity = 1;
-const data = { workspace: { id: 'draft-1', status: 'draft', archived_at: null } };
-const scheduleCache = { drafts: new Map([['draft-1', data]]) };
-let lastJobs = null;
-const letStale = new Set();
-const waiting = { id: 'gen-1', kind: 'generation', status: 'succeeded' };
-let showProposal = true;
-const proposalShown = () => showProposal;
-const waitingJob = () => waiting;
-const el = (tag, _attrs, ...children) => ({ tag, children, replaceChildren() {} });
-const button = (label, onClick) => ({ label, onClick });
-const unavailableNote = () => ({ note: true });
-let retryCalls = 0, askCalls = 0, nextAskAnswer = true;
-const readJobs = async () => {
-  retryCalls++;
-  if (retryCalls === 1) return { status: 'unavailable', error: new Error('network down') };
-  return { status: 'loaded', data: { jobs: [waiting] } };
-};
-const askProposalEdit = async (_d, job) => { askCalls++; return nextAskAnswer && job.id === 'gen-1'; };
-let activeActions = [];
-let activeClose = () => {};
-const showDialog = (_title, _sub, build) => {
-  const closeHooks = [];
-  const close = () => { for (const fn of closeHooks) fn(); };
-  const body = { append(...nodes) { activeActions = nodes.flatMap(n => n.children || [n]).filter(x => x && typeof x.onClick === 'function'); } };
-  activeClose = close;
-  build(body, close, null, fn => closeHooks.push(fn));
-};
-""" + guard + r"""
-// Case 1: Retry finds waiting proposal -> hands off to askProposalEdit -> Edit anyway returns true
-const p1 = registeredGuard('shift.update', { workspace_id: 'draft-1' }, '');
-await new Promise(r => setImmediate(r));
-const retryBtn = activeActions.find(b => b.label === 'Retry check');
-await retryBtn.onClick();
-const allowAfterRetry = await p1;
-
-// Case 2: Dismissing the unavailable dialog without handoff returns false
-retryCalls = 0; askCalls = 0;
-const p2 = registeredGuard('shift.update', { workspace_id: 'draft-1' }, '');
-await new Promise(r => setImmediate(r));
-activeClose();
-const dismissResult = await p2;
-
-// Case 3: Retry when proposalShown is false allows edit without opening askProposalEdit
-retryCalls = 0; askCalls = 0; showProposal = false;
-const p3 = registeredGuard('shift.update', { workspace_id: 'draft-1' }, '');
-await new Promise(r => setImmediate(r));
-await activeActions.find(b => b.label === 'Retry check').onClick();
-const hiddenProposalResult = await p3;
-
-console.log(JSON.stringify({ allowAfterRetry, dismissResult, hiddenProposalResult, askCallsWhenHidden: askCalls }));""")
-    assert got == {
-        'allowAfterRetry': True,
-        'dismissResult': False,
-        'hiddenProposalResult': True,
-        'askCallsWhenHidden': 0,
-    }, got
 
 
 def test_worker_completion_pulse_does_not_advance_seen_activity_before_check_settles(client_modules):
