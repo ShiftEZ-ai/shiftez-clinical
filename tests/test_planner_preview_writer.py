@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import logging
 from threading import Event
+from time import monotonic
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import pytest
@@ -75,6 +76,99 @@ def test_preview_comparison_does_not_block_an_independent_session_save(scale_har
     assert concurrent.content == reference.content
     assert h.detail(workspace) == before
     assert saved.status_code == 200, saved.text
+
+
+@pytest.mark.parametrize('hold_through_timeout', [False, True], ids=['release', 'timeout'])
+def test_same_workspace_save_during_preview_trial(pg, monkeypatch, request, hold_through_timeout):
+    # Before issue 98 the save waited on this trial and the 'timeout' case was refused with 503.
+    # The case labels stay; 'release' holds the final comparison, 'timeout' holds the whole check.
+    workspace = pg.shift(pg.workspace(), people=[])['workspace']
+    workspace = pg.shift(workspace, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00',
+                         people=[])['workspace']
+    client = pg.client('coordinator')
+    freeze_clock(monkeypatch)
+    before = pg.detail(workspace)
+    trial_shift, save_shift = before['shifts']
+    person = pg.seed['people'][0]
+    save = _assign_command(pg, workspace, save_shift, person)
+    preview = {'kind': 'shift.action', 'expected_revision': workspace['revision'], 'payload': {
+        'workspace_id': workspace['id'], 'shift_ids': [trial_shift['id']], 'action': 'cancel', 'reason': 'Trial change'}}
+    headers = {'accept-encoding': 'identity'}
+    reference = client.post('/api/planner/preview', headers=headers, json=preview)
+    assert reference.status_code == 200, reference.text
+
+    engine = pg.app.state.engine
+    settings = engine.get_execution_options()['rota_write_settings']
+    budget_ms = 5_000
+    engine.update_execution_options(rota_write_settings=replace(settings, command_write_budget_ms=budget_ms))
+    comparing, resume = Event(), Event()
+    run_preview, difference, evaluate = planner_tools.preview, planner_tools.difference, planning.evaluate
+
+    def identify_trial(db, *args, **kwargs):
+        trial_pids.append(db.scalar(text('SELECT pg_backend_pid()')))
+        return run_preview(db, *args, **kwargs)
+
+    def pause_comparison(*args):
+        if not hold_through_timeout:
+            comparing.set()
+            assert resume.wait(15), 'Concurrent save did not finish'
+        return difference(*args)
+
+    def pause_check(*args, **kwargs):
+        if hold_through_timeout and not comparing.is_set():
+            comparing.set()
+            assert resume.wait(15), 'Concurrent save did not finish'
+        return evaluate(*args, **kwargs)
+
+    def save_session():
+        started = monotonic()
+        reply = client.post('/api/commands', headers={'idempotency-key': str(uuid4())}, json=save)
+        return reply, round((monotonic() - started) * 1000)
+
+    trial_pids = []
+    monkeypatch.setattr(planner_tools, 'preview', identify_trial)
+    monkeypatch.setattr(planner_tools, 'difference', pause_comparison)
+    monkeypatch.setattr(planning, 'evaluate', pause_check)
+    with TestClient(pg.app, base_url=pg.settings.public_origin, cookies=client.cookies,
+                    headers={**client.headers, **headers}) as preview_client, ThreadPoolExecutor(2) as pool:
+        pending_preview = pool.submit(preview_client.post, '/api/planner/preview', json=preview)
+        try:
+            assert comparing.wait(15), 'Preview did not finish its trial writes'
+            pending_save = pool.submit(save_session)
+            # Ordering, not a wall clock: the save commits within its budget while the preview stays held.
+            saved, elapsed_ms = pending_save.result(timeout=budget_ms / 1000)
+            preview_held = not pending_preview.done()
+            with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as observer:
+                waiting = observer.scalar(text("SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+                    "AND pg_blocking_pids(pid) && CAST(:trials AS integer[])"), {'trials': trial_pids})
+        finally:
+            resume.set()
+        concurrent = pending_preview.result(timeout=15)
+
+    request.node.user_properties.extend([('save_status', saved.status_code), ('save_elapsed_ms', elapsed_ms)])
+    assert preview_held
+    assert waiting == 0
+    if hold_through_timeout:
+        # The save landed during the check; the next pass reports the newer revision instead of waiting.
+        assert concurrent.status_code == 409, concurrent.text
+        assert concurrent.json()['error']['code'] == 'STALE_REVISION'
+    else:
+        # The comparison's snapshot predates the save, so its reply is unchanged.
+        assert concurrent.status_code == 200, concurrent.text
+        assert concurrent.content == reference.content
+    assert saved.status_code == 200, saved.text
+    detail = pg.detail(workspace)
+    assert detail['workspace']['revision'] == before['workspace']['revision'] + 1
+    assert detail['workspace']['content_revision'] == before['workspace']['content_revision'] + 1
+    assert detail['shifts'][0] == trial_shift
+    assert detail['shifts'][1]['revision'] == save_shift['revision'] + 1
+    assert [row['person_id'] for row in detail['shifts'][1]['participants']] == [person]
+    assert [row['id'] for row in detail['shifts']] == [trial_shift['id'], save_shift['id']]
+    with engine.connect() as observer:
+        assert observer.scalar(select(func.count()).select_from(m.ChangeSet).where(
+            m.ChangeSet.workspace_id == workspace['id'],
+            m.ChangeSet.resulting_content_revision > before['workspace']['content_revision'])) == 1
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
