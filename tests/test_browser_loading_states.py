@@ -71,13 +71,16 @@ def test_loading_shots(browser, live_server, h, width, theme):
     """Each surface shows its skeleton while loading and says the long wait; LOADING_SHOTS keeps screenshots of both."""
     size = {'width': width, 'height': 900 if width == 1440 else 844}
     target = next(p for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == h.seed['people'][0])
-    surfaces = [('planner', '**/api/workspaces?limit=*', '#schedule'), ('home', re.compile(r'.*/api/home(\?.*)?$'), '#home'),
+    # The planner waits on whichever of its first reads is slower (the rota list or its saved views): hold both.
+    surfaces = [('planner', re.compile(r'.*/api/(workspaces\?limit=|table-views\?table=planner).*'), '#schedule'),
+                ('home', re.compile(r'.*/api/home(\?.*)?$'), '#home'),
                 ('fairness', '**/api/fairness/**', '#insights/fairness')]
     for name, pattern, address in surfaces + [('panel', '**/api/people/*/card*', None)]:
         context, page = sign_in(browser, live_server, 'coordinator', size, color_scheme=theme)
         try:
             page.clock.install()
             navigate(page, 'requests')
+            without_kept_replies(page)  # else the page answers from replies an earlier page kept and waits on nothing
             if address:
                 held = open_held(page, pattern, address)
             else:

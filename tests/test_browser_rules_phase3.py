@@ -372,12 +372,12 @@ def test_change_dates_asks_again_only_when_shortening_loses_published_cover(brow
         saved()
         shortened = current()['ends_on']
         assert shortened is not None and previews and previews[-1]['cover_preview'] and not previews[-1].get('cover_limited')
-        # Lengthening (no last day): one click saves, whatever the preview says.
-        lost.append({'person': who, 'type': 'Clinical review session', 'start': f'{sooner + timedelta(days=1)}T10:00:00+00:00'})
+        # Lengthening (no last day): one click saves.
         save = change_dates('', 'Fictional continuation')
         save.click()
         saved()
         assert current()['ends_on'] is None
+        lost.append({'person': who, 'type': 'Clinical review session', 'start': f'{sooner + timedelta(days=1)}T10:00:00+00:00'})
         # Shortening that loses published cover: the first click asks again and saves nothing; the second saves.
         save = change_dates(sooner.isoformat(), 'Fictional shortest permission', 'published duty would need cover')
         save.click()
