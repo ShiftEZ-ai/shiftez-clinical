@@ -1,5 +1,6 @@
 from .clock_support import freeze_clock
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import threading
@@ -757,6 +758,87 @@ def test_ineligible_bindings_are_neither_recipients_nor_offer_targets(h, state):
     assert h.command('staff', 'swap.offer', {'publication_id': pid, 'assignment_id': first,
         'recipient_person_id': person_id, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
         'reason': 'Invalid current binding'}, status=404)['error']['code'] == 'RECIPIENT_UNAVAILABLE'
+
+
+def _date_leaving(h, person_id, inactive_from):
+    with transaction(h.app.state.engine, write=True) as db:
+        person = db.get(m.Person, person_id)
+        person.active, person.inactive_from = False, inactive_from
+
+
+def _local_today(h):
+    with transaction(h.app.state.engine) as db:
+        zone = db.get(m.Organisation, h.seed['organisation_id']).timezone
+    return m.now().astimezone(ZoneInfo(zone)).date()
+
+
+@pytest.mark.parametrize("kind", ["exchange", "give"])
+def test_dated_leavers_swap_duties_that_end_before_their_inactive_date(h, kind):
+    from apps.api.services import swaps
+    pid, first, second, _ = source_pair(h)
+    proposer, recipient = h.seed['people'][:2]
+    _date_leaving(h, proposer, date(2026, 10, 6))  # both duties are on 4 and 5 October
+    assert h.get('staff', '/api/me')['staff_swap_access'] is True
+    assert recipient in {r['id'] for r in h.get('staff', '/api/swaps/options')['recipients']}
+    row = offered(h, pid, first, kind=kind)
+    _date_leaving(h, recipient, date(2026, 10, 6))  # saved while the offer is open
+    assert h.get('coordinator', '/api/swaps/' + row['id'])['swap']['effective_status'] == 'offered'
+    with transaction(h.app.state.engine) as db:
+        assert recipient in swaps.eligible_staff(db, db.get(m.Publication, pid), first, m.now() + timedelta(days=1), kind)
+    row = (transition(h, row, "accept", "staff_two") if kind == "give" else
+           transition(h, row, "counteroffer", "staff_two", {"assignment_id": second, "reason": "I offer this exact duty"}))["swap"]
+    row = transition(h, row, "confirm")["swap"]
+    assert row["status"] == "accepted"
+    assert transition(h, row, "prepare", "coordinator")["validation"]["valid"]
+
+
+@pytest.mark.parametrize('side', ['recipient', 'proposer'])
+def test_dated_leaver_cannot_take_a_duty_on_or_after_their_inactive_date(h, side):
+    pid, first, _, _ = source_pair(h)
+    proposer, recipient = h.seed['people'][:2]
+    if side == 'recipient':
+        _date_leaving(h, recipient, date(2026, 10, 4))  # the offered duty is on 4 October
+        refusal = h.command('staff', 'swap.offer', {'publication_id': pid, 'assignment_id': first, 'kind': 'give',
+            'recipient_person_id': recipient, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
+            'reason': 'Duty after the leaving date'}, status=422)
+    else:
+        # Own duty on 4 October; the colleague's only return duty is on 5 October, the leaving date.
+        _date_leaving(h, proposer, date(2026, 10, 5))
+        refusal = h.command('staff', 'swap.offer', {'publication_id': pid, 'assignment_id': first,
+            'recipient_person_id': recipient, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
+            'reason': 'Return duty after the leaving date'}, status=422)
+    assert refusal['error']['code'] == 'SWAP_INELIGIBLE'
+    assert [f['code'] for f in refusal['error']['details']['findings']] == ['NOT_ELIGIBLE']
+    assert refusal['error']['message'].startswith('The person taking this duty is not eligible')
+
+
+@pytest.mark.parametrize('days,state', [(1, 'offered'), (0, 'access_revoked')])
+def test_swap_access_ends_at_the_local_start_of_the_inactive_date(h, days, state):
+    pid, first, _, _ = source_pair(h)
+    proposer = h.seed['people'][0]
+    row = offered(h, pid, first)
+    _date_leaving(h, proposer, _local_today(h) + timedelta(days=days))
+    active = state == 'offered'
+    assert h.get('coordinator', '/api/swaps/' + row['id'])['swap']['effective_status'] == state
+    assert h.get('staff', '/api/me')['staff_swap_access'] is active
+    assert (proposer in {r['id'] for r in h.get('staff_two', '/api/swaps/options')['recipients']}) is active
+    if active:
+        assert row['id'] in {r['id'] for r in h.get('staff', '/api/swaps')['swaps']}
+    else:
+        assert h.get('staff', '/api/swaps', status=403)['error']['code'] == 'STAFF_BINDING_REQUIRED'
+
+
+def test_joiner_cannot_take_a_duty_before_their_rank_starts(h):
+    pid, first, _, _ = source_pair(h)
+    joiner = h.seed['people'][2]
+    with transaction(h.app.state.engine, write=True) as db:
+        for membership in db.scalars(select(m.Membership).where(m.Membership.person_id == joiner)):
+            membership.starts_on = date(2026, 10, 5)  # the offered duty is on 4 October
+    refusal = h.command('staff', 'swap.offer', {'publication_id': pid, 'assignment_id': first, 'kind': 'give',
+        'recipient_person_id': joiner, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
+        'reason': 'Duty before the rank starts'}, status=422)
+    assert refusal['error']['code'] == 'SWAP_INELIGIBLE'
+    assert [f['code'] for f in refusal['error']['details']['findings']] == ['NOT_ELIGIBLE']
 
 
 def test_recipient_options_batch_eligibility_at_department_scale_and_deduplicate_people(h):
