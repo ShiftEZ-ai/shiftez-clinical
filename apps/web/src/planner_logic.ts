@@ -87,15 +87,18 @@ export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filte
 /** A session nobody works: closed by a coordinator (cancelled), or closed because every usual assignee of its recurring
  *  session is away for all of it (`closed`, derived by the server: packages/domain/recurrence.py series_state). */
 export const isClosed=(s:Row)=>!!(s.cancelled||s.closed);
-/** Who is absent from a session (SW3-C-02): leave or rotation findings on it, and the viewer's own leave approved after
- *  publication (cover being arranged). The one answer for every layout, its panel and the CSV drawn from the List.
- *  `findings`: the session's own, or any (others are skipped). */
 export const ABSENCE_CODES=['UNAVAILABLE','EXTERNAL_ROTATION'];
-export const absentFrom=(s:Row,findings:readonly object[],me?:string|null)=>{
-  const out=new Set<string>((findings as Row[]).filter(f=>f.shift_id===s.id&&ABSENCE_CODES.includes(String(f.code))).map(f=>String(f.person_id)));
-  if(s.leave_pending&&me)out.add(me);
-  // G-02: a published session's own flags: approved absence (its live conflicts) and a reported Can't make it.
-  for(const c of (s.double_booking_conflicts||[]) as Row[])if(ABSENCE_CODES.includes(String(c.code)))out.add(String(c.person_id));
+/** Live blocking conflicts belong to the duty. A supplemental leave read can confirm more about the viewer. */
+export const unavailableOnDuty=(s:Row)=>{
+  const people=new Set<string>();
+  for(const c of (s.double_booking_conflicts||[]) as Row[])if(ABSENCE_CODES.includes(String(c.code)))people.add(String(c.person_id));
+  return people;};
+/** Published attendance follows current duty conflicts and reports. A draft also uses its checked findings. */
+export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
+  const out=unavailableOnDuty(s);
+  if(status!=='published'&&!s.context){
+    for(const f of findings as Row[])if(f.shift_id===s.id&&ABSENCE_CODES.includes(String(f.code)))out.add(String(f.person_id));
+  }
   for(const r of (s.absence_reports||[]) as Row[])out.add(String(r.person_id));
   return out;};
 export type AwayPerson={person_id:string;code?:string;codes?:string[];leave?:Pick<WhyLeave,'type'>|null};

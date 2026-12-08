@@ -56,6 +56,69 @@ def test_week_redraw_budget(browser, live_server, h):
         context.close()
 
 
+# A redraw of `sessions` sessions (over 7 days and 10 duty types, as WEEK), each holding one must fix and then
+# could improves, `perSession` findings in all. Counts what a day's and a row's issue roll-up read: the view's
+# properties (showAdvisory), and a session's start and duty snapshot (a day's and a row's place words read them).
+ROLL_UP = """async ([sessions, perSession]) => {
+  const m = await window.importBundle('planner_week.js');
+  const days = Array.from({length: 7}, (_, i) => `2026-10-${String(4 + i).padStart(2, '0')}`);
+  const people = Array.from({length: 150}, (_, i) => ({id: 'p' + i, display_name: 'Person ' + i}));
+  const count = {props: 0, start: 0, snapshot: 0};
+  const shifts = Array.from({length: sessions}, (_, i) => {const d = days[i % 7];
+    const s = {id: 's' + i, workspace_id: 'w', assignment_type_id: 't' + (i % 10), location_id: 'l', service_ids: ['v'],
+      end: `${d}T12:00:00+02:00`, attributes: {},
+      participants: [{id: 'a' + i, person_id: 'p' + (i % 150)}, {id: 'b' + i, person_id: 'p' + ((i + 7) % 150)}]};
+    const start = `${d}T08:00:00+02:00`, snapshot = {name: 'Duty ' + (i % 10), definition: {fields: [], requirements: [{minimum: 1}]}};
+    Object.defineProperty(s, 'start', {enumerable: true, get: () => { count.start++; return start; }});
+    Object.defineProperty(s, 'type_snapshot', {enumerable: true, get: () => { count.snapshot++; return snapshot; }});
+    return s;});
+  const findings = Array.from({length: sessions * perSession}, (_, i) => ({shift_id: 's' + (i % sessions),
+    person_id: 'p' + (i % 150), severity: i < sessions ? 'error' : 'warning', code: 'RULE', message: 'Rule ' + i}));
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
+    catalogues: {people, services: [{id: 'v', name: 'Clinic'}], locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
+  const data = {workspace: {id: 'rollup', revision: 1, status: 'draft', starts_on: '2026-10-04', ends_on: '2026-10-11',
+    validation: {findings, coverage: []}}, shifts, wishes: []};
+  const hooks = {name: p => (p && p.display_name) || '', code: () => 'X', details: () => {}, dnd: n => n, proposal: null,
+    editable: true, fresh: true, selected: new Set(), onSelect: () => {}, refresh: async () => {}, tallies: true};
+  const period = {days, page: 0, has_previous: false, has_next: false, unit: 'week'};
+  const draw = () => m.weekGrid(ctx, data, shifts, period, () => {}, hooks);
+  draw();  // count the subsequent redraw of the same draft, as WEEK does
+  const view = m.weekView, props = Object.getOwnPropertyDescriptor(view, 'props');
+  let saved = props.value;
+  Object.defineProperty(view, 'props', {configurable: true, enumerable: true,
+    get: () => { count.props++; return saved; }, set: v => { saved = v; }});
+  count.start = count.snapshot = 0;
+  let root;
+  try { root = draw(); }
+  finally { Object.defineProperty(view, 'props', {...props, value: saved}); }
+  const marks = sel => [...root.querySelectorAll(sel + ' .iss-mark')].map(n => n.getAttribute('aria-label'));
+  return {...count, days: marks('.wk-day-top'), rows: marks('.wk-rowhead')};
+}"""
+
+
+def test_week_roll_up_reads_once_per_session(browser, live_server, h):
+    """A day's and a row's issue roll-up read the view's Rule marks setting once per roll-up and build a session's
+    place words once per session, so six findings on each of 500 sessions read no more than one finding each (issue
+    846). Every finding of a session still names that session's place."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        one = page.evaluate(ROLL_UP, [500, 1])
+        six = page.evaluate(ROLL_UP, [500, 6])
+        # 2,500 more could improves, each in a day and a row roll-up: once per finding would add thousands of reads.
+        grew = {k: six[k] - one[k] for k in ('props', 'start', 'snapshot')}
+        assert max(grew.values()) < 50, (grew, {k: one[k] for k in grew})
+        # Two sessions, each a must fix and two could improves: each of the three names its session's place.
+        few = page.evaluate(ROLL_UP, [2, 3])
+        assert len(few['days']) == len(few['rows']) == 2, few
+        places = {'days': ['Duty 0 08:00–12:00', 'Duty 1 08:00–12:00'], 'rows': ['Sun 4 Oct', 'Mon 5 Oct']}
+        for where, words in places.items():
+            for place in words:
+                assert sorted(label.count(f'({place} · ') for label in few[where]) == [0, 3], (place, few[where])
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('address', ['people', 'home'])
 def test_boot_requests_parallel(browser, live_server, h, address):
     context, page = sign_in(browser, live_server, 'coordinator')

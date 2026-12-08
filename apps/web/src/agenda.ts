@@ -1,19 +1,20 @@
-import {get,sessionChanged} from './api.js';
+import {sessionChanged} from './api.js';
 import {toLocal} from './dom.js';
 import {addDays} from './planner_logic.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
 
+export type DutyCalendar={events:Row[];pair_names?:Record<string,string>;input_revision:number;availability_revision:number};
 export type Upcoming={duties:Row[];pairs:Record<string,string>};
 
 const byStart=(a:Row,b:Row)=>Date.parse(a.start)-Date.parse(b.start);
 /** Read the next 14 days first, then up to three more 31-day windows together when the caller needs more duties.
  *  Calendar reads belong to the page. */
-export async function upcoming(ctx:Context,limit:number):Promise<Upcoming>{
+export async function upcoming(ctx:Context,limit:number,readCalendar:(path:string)=>Promise<DutyCalendar>):Promise<Upcoming>{
   const me=ctx.me.person_id!,now=Date.now(),today=toLocal(new Date(now).toISOString(),ctx.me.organisation.timezone).slice(0,10);
   const read=async(start:string,end:string):Promise<Upcoming>=>{
-    const data=await get<Row>('/api/calendar?'+new URLSearchParams({start,end,person_id:me}));
-    return {duties:(data.events as Row[]).filter(e=>e.kind==='duty'&&e.person_id===me&&!e.cancelled&&Date.parse(e.end)>now),
+    const data=await readCalendar('/api/calendar?'+new URLSearchParams({start,end,person_id:me}));
+    return {duties:data.events.filter(e=>e.kind==='duty'&&e.person_id===me&&!e.cancelled&&Date.parse(e.end)>now),
       pairs:data.pair_names||{}};
   };
   const soon=await read(today,addDays(today,14)),pairs={...soon.pairs};

@@ -545,8 +545,9 @@ class FindingCauses:
                 candidates = {pid: 1 for pid in candidates if detail['capability_id'] in capabilities_for(data, pid, peer, a, b)}
             if policy and code != 'LEAD_GAP':
                 if detail.get('supervisor_shortfalls'):
-                    candidates = {pid: 1 for pid in candidates if is_trainee(data, definition['supervision'],
-                        {'person_id': pid, 'participation': self.coverage_roles[key][pid]}, a, b)}
+                    supervision = definition.get('supervision')
+                    candidates = {pid: 1 for pid in candidates if is_trainee(data, supervision,
+                        {'person_id': pid, 'participation': self.coverage_roles[key][pid]}, a, b)} if supervision else {}
                 candidates = staffing_credit(data, policy, peer, a, b, candidates)
             if code == 'LEAD_GAP':
                 candidates = {pid: 1 for pid in candidates if leadership.coverage_qualified(data, pid, peer, a, b)}

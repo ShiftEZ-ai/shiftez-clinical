@@ -8,7 +8,7 @@ from sqlalchemy import String, and_, cast, or_, select
 from apps.api import models as m
 from apps.api.auth import can_read_rules, department_roles
 from apps.api.errors import Problem, require
-from apps.api.serialization import record
+from apps.api.serialization import bulk_result_rows, record
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from .bulk_settings import limits
@@ -126,7 +126,7 @@ def receipt_result(body):
     return result
 
 
-def receipt_reply(db, actor, body):
+def receipt_reply(db, actor, body, *, receipt):
     """Only a currently visible, unexpired stage can restore its payload for an idempotent reply."""
     result = deepcopy(body)
     for saved in [result.get("staged"), *result.get("reviews", [])]:
@@ -141,34 +141,100 @@ def receipt_reply(db, actor, body):
         if row.status not in {"active", "waiting"} or aware(row.expires_at) <= m.now():
             current["payload"] = {}
         saved.update(_project(db, actor, row, current))
-    from .availability import request_decision_reason
     from .wishes import outcome_reasons
 
-    def project_withdrawal(part, source):
-        if (part.get("status") == "withdrawn" and "decision_reason" in part
-                and {"created_by", "person_id", "decided_by"} <= source.keys()):
-            part["decision_reason"] = request_decision_reason(actor, SimpleNamespace(
-                status=part["status"], decision_reason=part["decision_reason"],
-                details=part.get("details") or source.get("details")))
-
-    def project_records(part):
+    def project_wishes(part):
         if isinstance(part, dict):
-            project_withdrawal(part, part)
-            if isinstance(source := part.get("record"), dict):
-                for delta in (part.get("before"), part.get("after")):
-                    if isinstance(delta, dict):
-                        project_withdrawal(delta, source)
             for key, value in part.items():
                 if key == "outcome_reasons":
                     part[key] = outcome_reasons(actor, value)
                 else:
-                    project_records(value)
+                    project_wishes(value)
         elif isinstance(part, list):
             for value in part:
-                project_records(value)
+                project_wishes(value)
 
-    project_records(result)
+    project_wishes(result)
+    _project_withdrawals(db, actor, receipt, result)
     return result
+
+
+def _project_withdrawals(db, actor, receipt, result):
+    from .audit_log import bulk_request_events, erased_people, project_shared_decision, shared_decision_narratives, withdrawal_inverse
+    from .availability import _request_receipt_records, legacy_bulk_request_records, request_decision_reason
+
+    if receipt is None or receipt.command_kind not in {
+        'bulk.apply', 'request.decide', 'request.decide_many', 'request.link_rota', 'request.undo',
+    }:
+        return
+    def child_records(item):
+        for reply in item.get('results', []):
+            command = reply.get('authorization_command') or {}
+            if command:
+                records = _request_receipt_records(command.get('kind'), reply)
+            else:
+                records = legacy_bulk_request_records(item, reply)
+            yield from ((command, saved) for saved in records)
+
+    rows = [(item, list(child_records(item))) for item in bulk_result_rows(result)]
+    executions = bulk_request_events(db, receipt, {saved['id'] for _, children in rows
+                                    for _, saved in children if saved.get('id')})
+    positions = [(saved, saved, saved.get('status'), saved.get('revision'))
+                 for saved in _request_receipt_records(receipt.command_kind, result)]
+    for item, children in rows:
+        before = (item.get('before') or {}).get('status')
+        for command, saved in children:
+            ident, status, kind = saved.get('id'), saved.get('status'), command.get('kind')
+            decision = (command.get('payload') or {}).get('decision')
+            withdrawal = (status == 'withdrawn' and (ident, 'request.decide') in executions and (
+                kind in {'request.decide', 'request.decide_many'} and decision == 'withdraw'
+                or kind is None and before in {None, 'submitted', 'approved'}))
+            restored = (status in {'submitted', 'approved'} and (ident, 'request.undo') in executions
+                        and (kind == 'request.undo' or kind is None and before in {None, 'approved', 'rejected', 'withdrawn'}))
+            decided = status in {'approved', 'rejected'} and (
+                kind == 'request.link_rota' or (ident, 'request.decide') in executions
+                and kind in {None, 'request.decide', 'request.decide_many'}
+                and decision in {None, 'approve' if status == 'approved' else 'reject'})
+            if not (withdrawal or restored or decided):
+                continue
+            revision = saved.get('revision')
+            positions.append((saved, saved, status, revision))
+            if ident != item.get('target_id'):
+                continue
+            echo = item.get('record') or {}
+            if echo and any(echo.get(field) != saved.get(field) for field in ('id', 'person_id', 'kind', 'revision')):
+                continue
+            if echo:
+                positions.append((echo, saved, echo.get('status'), revision))
+            prior = type(revision) is int and (restored and before in {'withdrawn', 'approved', 'rejected'}
+                                               or withdrawal and before == 'approved'
+                                               or kind == 'request.link_rota' and before == 'approved')
+            if prior and isinstance(delta := item.get('before'), dict):
+                positions.append((delta, saved, before, revision - 1))
+            if isinstance(delta := item.get('after'), dict):
+                positions.append((delta, saved, delta.get('status', status), revision))
+    ids = {saved.get('id') for _, saved, _, _ in positions} - {None}
+    if not ids:
+        return
+    request = m.RequestRecord
+    subjects = {row.id: row for row in db.execute(select(request.id, request.person_id, request.kind).where(
+        request.department_id == receipt.department_id, request.id.in_(ids)))}
+    erased = set(db.scalars(erased_people(actor.organisation_id, {row.person_id for row in subjects.values()})))
+    shared = shared_decision_narratives(db, subjects)
+    erased_targets = set()
+    for part, saved, status, revision in positions:
+        row = subjects.get(saved.get('id'))
+        if row is None or row.person_id != saved.get('person_id') or row.kind != saved.get('kind'):
+            continue
+        if row.person_id in erased:
+            erased_targets.add(row.id)
+        part.update(project_shared_decision(part, shared.get(row.id), status=status, revision=revision, source=saved))
+        if status == 'withdrawn' and 'decision_reason' in part:
+            part['decision_reason'] = request_decision_reason(db, actor, SimpleNamespace(status=status,
+                kind=row.kind, person_id=row.person_id, decision_reason=part['decision_reason'],
+                details=part.get('details') or saved.get('details')), erased=erased)
+    if erased_targets and (inverse := withdrawal_inverse(db, receipt, erased_targets)):
+        result['undo']['payload'] = inverse
 
 
 def reviewers(db, row):

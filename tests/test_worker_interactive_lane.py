@@ -13,6 +13,7 @@ from apps.api.db import DatabaseWriteDeferred, transaction
 from apps.api.settings import Settings
 from apps.api.services import planner_tools, planning, staffing
 from apps.worker import main as worker
+from packages.domain import feasibility
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from tests.clock_support import freeze_clock
 from tests.governance_support import identity
@@ -291,6 +292,8 @@ def test_check_lane_logs_frames_when_a_pass_fails(monkeypatch, caplog):
     assert [(frame['file'], frame['function']) for frame in record.error_frames] == [
         ('apps/worker/main.py', 'interactive_loop')]
     assert 'Synthetic failure details' not in caplog.text
+    # caplog.text formats only the message; the structured fields are what the log handler ships.
+    assert 'Synthetic failure details' not in json.dumps(record.__dict__, default=str)
 
 
 @both
@@ -481,18 +484,26 @@ def lane_running():
     return any(thread.name == 'interactive-lane' for thread in threading.enumerate())
 
 
-def run_main(h, monkeypatch, *, settle, lane):
-    """Run the full worker main(), lane thread included, on the test database for one completed main pass."""
-    settings = replace(h.settings, worker_poll_seconds=1)
+def run_main(h, monkeypatch, *, settle, lane=lambda worked: None, main_claims=True, **overrides):
+    """Run the full worker main(), lane threads included, on the test database for one completed main pass.
+
+    `main_claims=False` keeps the main loop busy elsewhere (as during a long solve): it starts the lanes and claims
+    nothing. Settings overrides reach the worker and its claim admission."""
+    settings = replace(h.settings, worker_poll_seconds=1, **overrides)
+    engine = h.app.state.engine.execution_options(rota_write_settings=settings) if overrides else h.app.state.engine
     monkeypatch.setattr('sys.argv', ['worker'])
     monkeypatch.setattr(worker, 'configure_logging', lambda: None)
     monkeypatch.setattr(worker.Settings, 'from_env', classmethod(lambda cls: settings))
-    monkeypatch.setattr(worker, 'make_engine', lambda *args, **kwargs: h.app.state.engine)
+    monkeypatch.setattr(worker, 'make_engine', lambda *args, **kwargs: engine)
     monkeypatch.setattr('apps.worker.score_check.run_loop', lambda *args: None)
     monkeypatch.setattr(worker, 'notification_loop', lambda *args, **kwargs: None)
     original = worker.process_one
 
     def one_pass(engine, **kwargs):
+        if kwargs.get('kinds') is None and not main_claims:
+            kwargs['recovered']()
+            settle()
+            raise SystemExit('stop')
         worked = original(engine, **kwargs)
         if kwargs.get('kinds') is not None:
             if kwargs['kinds'] == LANE:
@@ -505,7 +516,7 @@ def run_main(h, monkeypatch, *, settle, lane):
     with pytest.raises(SystemExit, match='stop'):
         worker.main()
     for thread in threading.enumerate():
-        if thread.name in {'interactive-lane', 'check-lane'}:
+        if thread.name == 'interactive-lane' or thread.name.startswith('check-lane'):
             thread.join(WAIT)
             assert not thread.is_alive()
 
@@ -557,6 +568,47 @@ def test_main_runs_the_lane_beside_a_running_check(h, rota, held_check, monkeypa
     assert check_status == 'running'  # the lane answered while the main loop's check was still running
     checked = job(h, check['id'])
     assert checked['status'] == 'succeeded' and checked['attempts'] == 1
+
+
+@both
+def test_main_runs_one_check_lane_per_check_slot_beside_a_long_solve(h, rota, monkeypatch):
+    """With three interactive slots, two drafts' rule-effect proofs run side by side while a generation holds the
+    long-solve slot, and one interactive slot stays reserved for a candidate job."""
+    assert (h.settings.worker_interactive_slots, h.settings.worker_long_solve_slots) == (2, 1)
+    first, _ = rota
+    second = h.shift(h.workspace('Interactive lane second draft'), people=[])['workspace']
+    drain(h)
+    proofs = []
+    for workspace in (first, second):
+        workspace = h.detail(workspace)['workspace']
+        proofs.append(h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility'},
+                                revision=workspace['revision'])['job'])
+    generation = running_job(h, proofs[0]['id'], 'generation', workspace_id=h.workspace('Long solve')['id'])
+    both_running, release, usage, lanes = threading.Event(), threading.Event(), [], []
+    side_by_side = threading.Barrier(2, action=both_running.set)
+    original = feasibility.check
+
+    def held(*args, **kwargs):
+        side_by_side.wait(WAIT)  # one check lane alone breaks this barrier
+        assert release.wait(WAIT)
+        return original(*args, **kwargs)
+
+    def settle():
+        assert both_running.wait(WAIT)
+        usage.append(h.get('auditor', '/api/operations')['metrics']['worker_slots'])
+        lanes.append(sorted(thread.name for thread in threading.enumerate() if thread.name.startswith('check-lane')))
+        release.set()
+
+    monkeypatch.setattr(feasibility, 'check', held)
+    run_main(h, monkeypatch, settle=settle, main_claims=False, worker_interactive_slots=3)
+    # The API reports its own configured limits; the worker here runs with one more interactive slot.
+    assert usage == [{'department_interactive_in_use': 2, 'department_long_solve_in_use': 1,
+                      'interactive_limit': 2, 'long_solve_limit': 1, 'cpu_cap': h.settings.worker_cpu_cap}]
+    assert lanes == [['check-lane-1', 'check-lane-2']]
+    for proof in proofs:
+        done = job(h, proof['id'])
+        assert done['status'] == 'succeeded' and done['attempts'] == 1
+    assert job(h, generation)['status'] == 'running'
 
 
 @pytest.fixture

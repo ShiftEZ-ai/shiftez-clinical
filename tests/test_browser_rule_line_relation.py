@@ -366,3 +366,34 @@ def test_access_and_approvals_review_shots(browser, live_server, h, width, theme
         shot(page, 'access-approvals', 'self-approval-grant', width, theme)
     finally:
         context.close()
+
+
+def test_failed_line_effect_shows_retry_and_recovers(browser, live_server, h):
+    """Issue 396: a failed effect preview says so with Retry in the Effect section (never silently dropped), and Retry
+    asks again and shows the effect."""
+    rule, broad, mine, *_ = world(h)
+    calls = []
+
+    def line_effect(route):
+        sent = json.loads(route.request.post_data)
+        calls.append(sent)
+        if len(calls) == 1:
+            route.fulfill(status=500, json={'detail': 'Effect preview failed'})
+            return
+        route.fulfill(json={'line_id': sent['line']['id'], 'preview': True, 'committed': False, 'relations': {}, 'effects': {sent['line']['id']: [
+            {'workspace_id': 'w1', 'name': 'Rota 4–10 Oct', 'revision': 1, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+             'effect': {'status': 'ready', 'clears': 1, 'adds': 0, 'effect': 'clears', 'summary': ''}, 'cleared_checks': 1, 'new_must_checks': 0}]}})
+    context, page = themed(browser, live_server, 'coordinator', 1440, 'light')
+    try:
+        page.route('**/api/rules/catalogue/workload_limit/effect', line_effect)
+        navigate(page, f"rules/workload_limit/{mine['id']}")
+        panel = page.locator('.rc-line-panel')
+        failed = panel.locator('.rc-effect-box .read-failed')
+        expect(failed).to_contain_text('Couldn’t load the effect of this change.')
+        expect(panel.locator('.rc-effect')).to_have_count(0)
+        failed.get_by_role('button', name='Retry', exact=True).click()
+        expect(panel.locator('.rc-effect li').nth(0)).to_contain_text('Clears 1 problem')
+        expect(failed).to_have_count(0)
+        assert len(calls) == 2 and calls[-1]['line']['id'] == mine['id'] and calls[-1]['expected_policy_id'] == rule['id']
+    finally:
+        context.close()

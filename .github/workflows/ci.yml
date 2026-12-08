@@ -52,6 +52,31 @@ jobs:
           && needs['nightly-budget'].outputs.admitted == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 7
+    env:
+      # Run as: bash -c "$CI_RETRY_INSTALL" retry_install LABEL COMMAND [ARGUMENT...]
+      # Up to 3 attempts, 5 s then 10 s apart, only after a transient network failure (reset, refused, timeout, DNS,
+      # HTTP 429 or 5xx). Hash, integrity, usage and not-found failures stop at once with the command's exit status.
+      # Keep the pattern equal to the shard fallback's retry_install in ci-tests.yml.
+      CI_RETRY_INSTALL: |
+        set -uo pipefail
+        label=$1
+        shift
+        log=$(mktemp "${RUNNER_TEMP:-/tmp}/ci-install.XXXXXX")
+        trap 'rm -f -- "$log"' EXIT
+        for attempt in 1 2 3; do
+          if "$@" 2>&1 | tee "$log"; then
+            exit 0
+          else
+            status=$?
+          fi
+          if [ "$attempt" = 3 ] || ! grep -Eiq \
+            '^(ERROR:|npm error|npm ERR!).*(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|connection (reset|refused|aborted)|remote end closed|socket hang up|temporary failure|timed out|HTTP (error )?(429|5[0-9][0-9])|(429|5[0-9][0-9]) (Client|Server) Error|code E(429|5[0-9][0-9])|server returned code (429|5[0-9][0-9]))' "$log"; then
+            echo "::error::$label failed after $attempt attempt(s)"
+            exit "$status"
+          fi
+          echo "::warning::$label attempt $attempt failed during download; retrying"
+          sleep $((attempt * 5))
+        done
     outputs:
       bootstrap: ${{ steps.bootstrap.outputs.bootstrap }}
       allowance_date: ${{ steps.allowances.outputs.date }}
@@ -152,7 +177,8 @@ jobs:
       if: github.event_name == 'pull_request' && (steps.core-bundle-cache.outputs.cache-hit != 'true' || steps.bootstrap.outputs.bootstrap == 'true')
       working-directory: .trusted-controls
       run: |
-        "${{ steps.policy-python.outputs.python }}" -I -m pip install --require-hashes --only-binary=:all: --target "$RUNNER_TEMP/policy-yaml" -r requirements/policy.lock
+        bash -c "$CI_RETRY_INSTALL" retry_install 'pip install' "${{ steps.policy-python.outputs.python }}" -I -m pip install \
+          --require-hashes --only-binary=:all: --target "$RUNNER_TEMP/policy-yaml" -r requirements/policy.lock
         printf 'POLICY_YAML_PATH=%s\n' "$RUNNER_TEMP/policy-yaml" >> "$GITHUB_ENV"
     - name: Enforce working policy before test fan-out
       if: github.event_name == 'pull_request'
@@ -303,7 +329,8 @@ jobs:
         python3 -m venv "$RUNNER_TEMP/public-ci-venv"
         "$RUNNER_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock" -r requirements/hosted-lint.lock
         echo "$RUNNER_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
-        npm ci --ignore-scripts
+        bash -c "$CI_RETRY_INSTALL" retry_install 'npm ci' npm ci --ignore-scripts \
+          --fetch-retries=3 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000
     - name: Pack the core CI bundle
       if: &seed_core_bundle >-
         (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -336,7 +363,7 @@ jobs:
       if: steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'
       env:
         PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/public-ci-playwright
-      run: python -m playwright install --no-shell chromium
+      run: bash -c "$CI_RETRY_INSTALL" retry_install 'Chromium download' python -m playwright install --no-shell chromium
     - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
       if: >-
         (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -498,8 +525,8 @@ jobs:
       && needs.checks.outputs.unit_count != '0'
     strategy:
       fail-fast: false
-      # Keep the Unit matrix to twelve concurrent jobs per pull request.
-      max-parallel: ${{ github.event_name == 'pull_request' && 12 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}
+      # Limit Unit fan-out on pull requests and allow wider full-suite runs.
+      max-parallel: ${{ github.event_name == 'pull_request' && 12 || 36 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.unit_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -564,7 +591,8 @@ jobs:
       && needs.checks.outputs.browser_count != '0'
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}
+      # Limit Browser fan-out on pull requests and allow wider full-suite runs.
+      max-parallel: ${{ github.event_name == 'pull_request' && 3 || 56 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}

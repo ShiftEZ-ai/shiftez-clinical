@@ -205,6 +205,8 @@ def test_historical_safety_adjustments_retain_the_original_constraint_and_can_be
     reach = rule_map(data, {policy['id']: policy})
     mapped = next(r for r in reach['rules'] if r['id'] == policy['id'])
     assert mapped['adjusted']['applied'] is False and not mapped['off']
+    assert mapped['adjusted']['unapplied_reason'] == ('A rota adjustment cannot switch off a safety rule.' if mode == 'off'
+                                                    else 'This adjustment would weaken the department safety rule.')
     assert not any(marker['kind'] == 'rota_adjustment' and marker.get('rule_id') == policy['id'] for marker in reach['markers'])
     cleared = h.command('coordinator', 'workspace.rule_adjust', {'policy_id': policy['id'], 'mode': 'clear',
                         'reason': 'Remove the invalid historical safety adjustment'}, rota['id'], rota['revision'])['workspace']

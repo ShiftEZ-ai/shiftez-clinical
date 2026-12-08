@@ -162,7 +162,7 @@ def prepare_assignment_trials(data):
             '_policy_group_tiers': data['_policy_group_tiers'] if '_policy_group_tiers' in data else policy_group_tiers(policies),
             '_person_rows': data.get('_person_rows') or index_person_rows(data),
             **{key: data.get(key, {}) for key in (
-                '_scope_interval_cache', '_line_index_cache', '_bucket_keys_cache', '_person_dates_cache',
+                '_scope_interval_cache', '_line_index_cache', '_bucket_keys_cache', '_person_dates_cache', '_cover_trigger_cache',
                 '_restriction_index_cache', '_workload_matches_cache',
                 '_workload_normalization_cache', '_distribution_cache', '_allocation_match_cache', '_policy_applies_cache')},
             '_policy_applies_people': True}
@@ -814,7 +814,21 @@ def _scope_intervals(data, scope, person_id, a, b):
         windows = restricted_intervals(data, {'definition': {'rule': rule}}, a, b)
         if cache is not None and len(cache) < 65_536:
             cache[key] = tuple(windows)
-    windows = list(windows)
+    return _selected_windows(data, scope, person_id, list(windows))
+
+
+def scope_intervals_exist(data, scope, person_id, a, b):
+    """Whether scope_intervals is non-empty. An every-day all-day clock is the whole window, so only the dated
+    programme/rotation intersection is read, once, instead of building one clock window per local day."""
+    clocks = {k: scope[k] for k in ('weekdays', 'start_time', 'end_time') if k in scope}
+    if not every_day_all_day(clocks):
+        return bool(scope_intervals(data, scope, person_id, a, b))
+    # Per-day windows tile [a, b), so their intersection with membership is non-empty exactly when [a, b)'s is.
+    return a < b and bool(_selected_windows(safety_scope_inputs(data, scope), scope, person_id, [(a, b)]))
+
+
+def _selected_windows(data, scope, person_id, windows):
+    zone = data['organisation']['timezone']
     for key, definitions, memberships in (
             ('programme_id', 'programmes', 'programme_memberships'),
             ('rotation_type_id', 'rotation_types', 'rotations')):
@@ -1422,7 +1436,7 @@ def cover_role_context(data, policies, *, grants=None, commitments=None):
     """Isolate qualification caches when comparing two versions of the same duty."""
     context = {**data, 'policies': policies, '_active_policies': policies,
                **{key: {} for key in ('_scope_interval_cache', '_scope_matches_cache', '_policy_applies_cache',
-                                      '_line_index_cache', '_person_dates_cache', '_categories_cache',
+                                      '_line_index_cache', '_person_dates_cache', '_categories_cache', '_cover_trigger_cache',
                                       '_capabilities_cache', '_qualification_cache', '_coverage_availability_cache',
                                       '_restriction_index_cache', '_bucket_keys_cache', '_resolver_clock_cache')}}
     if grants is not None:
@@ -1665,11 +1679,10 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
 
 def companion_population(data, rule, shift, a, b, available, supervision):
     """A companion pair joins a selected qualified supervisor and an eligible trainee on this duty."""
-    if not supervision:
-        return set(), set()
     triggers = cover_trigger_ids(data, rule, shift, available)
     supervisors = {pid for pid in triggers if qualified_supervisor(data, shift, available[pid], a, b)}
-    trainees = {pid for pid, p in available.items() if is_trainee(data, supervision, p, a, b)}
+    # A named supervisor still triggers cover if the duty has lost its supervision setup, but nobody can pair there.
+    trainees = {pid for pid, p in available.items() if is_trainee(data, supervision, p, a, b)} if supervision else set()
     return supervisors, trainees
 
 
@@ -2161,6 +2174,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_scope_interval_cache": data.get("_scope_interval_cache", {}),
             "_bucket_keys_cache": data.get("_bucket_keys_cache", {}), "_person_dates_cache": data.get("_person_dates_cache", {}),
             "_staffing_selection_cache": data.get("_staffing_selection_cache", {}),
+            "_cover_trigger_cache": data.get("_cover_trigger_cache", {}),
             "_restriction_index_cache": data.get("_restriction_index_cache", {}),
             # Restriction intervals can include leave-buffer availability; own them per evaluation.
             "_restriction_interval_cache": {},
@@ -2698,7 +2712,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     place_requirements.append(detail)
                 planning_demand = max(planning_demand, minimum)
                 if count < minimum:
-                    add("SCOPED_COVERAGE_GAP", policy["name"], sid, a=a, b=b,
+                    message = ('Set up supervision for this session to meet the companion requirement'
+                               if detail.get('supervisor_shortfalls') and not definition.get('supervision') else policy['name'])
+                    add("SCOPED_COVERAGE_GAP", message, sid, a=a, b=b,
                         severity="error" if policy["definition"]["severity"] == "mandatory" else "warning",
                         rule=policy, extra={**detail,
                             **({'line': policy['template_line']['line']} if policy.get('template_line') else {})})

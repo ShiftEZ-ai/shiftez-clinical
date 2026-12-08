@@ -360,7 +360,9 @@ def test_department_interactive_paths(interactive_paths_measurement, request):
     assert observations['added']['validation']['error_count'] == observations['previewed']['validation']['error_count']
     assert observations['after_undo'] == observations['before_add'], 'One Undo restores the entire recurring-session batch'
     request.node.user_properties.append(('backend_scale', json.dumps(metrics)))
-    sql_budgets = dict(apply=90, publish=160, create=115, copy=100, preview=110, add=125, first_page=180, proposal=20)
+    # Each snapshot-input load reads rule lineage metadata once before loading reachable rules (a fixed
+    # extra statement, not one per rule); add loads inputs twice, so it carries two more than before.
+    sql_budgets = dict(apply=90, publish=160, create=115, copy=100, preview=110, add=127, first_page=180, proposal=20)
     for name, measured in metrics.items():
         assert sum(measured['sql'].values()) <= sql_budgets[name], (name, measured)
 

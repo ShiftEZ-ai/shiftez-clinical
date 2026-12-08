@@ -3,6 +3,7 @@ import base64
 from datetime import date
 import gzip
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -12,6 +13,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import urllib.error
 import xml.etree.ElementTree as ET
 from fnmatch import fnmatchcase
 
@@ -233,7 +235,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         assert json.loads(affected) == sorted(expected)
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
-    counts = {"unit": 25, "browser": 28}
+    counts = {"unit": 34, "browser": 52}
 
     def verify(candidate_plan):
         return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, changed,
@@ -1058,7 +1060,7 @@ def test_bucket_runner_and_verdict_require_exact_execution_of_each_partition(tmp
     (False, (2, 2)),
     (None, (2, 2)),
     ("true", (2, 2)),
-    (True, (25, 18)),
+    (True, (34, 52)),
 ])
 def test_smoke_requires_private_visibility_and_two_shards(private, counts):
     hosted_ci.require_smoke(True, 2, 2)
@@ -1066,18 +1068,22 @@ def test_smoke_requires_private_visibility_and_two_shards(private, counts):
         hosted_ci.require_smoke(private, *counts)
 
 
-@pytest.mark.parametrize("fault", [None, "archive", "binary"])
-def test_runtime_hashes_are_checked_before_exporting_a_path(tmp_path, monkeypatch, fault):
-    content = b"synthetic executable"
+def synthetic_node_runtime(content=b"synthetic executable"):
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w") as package:
         entry = tarfile.TarInfo("tool/bin/node")
         entry.size = len(content)
         package.addfile(entry, io.BytesIO(content))
     raw = archive.getvalue()
-    pin = {"url": "https://example.org/locked.tar", "root": "tool",
-           "sha256": hashlib.sha256(raw).hexdigest(),
-           "files": {"bin/node": hashlib.sha256(content).hexdigest()}}
+    return raw, {"url": "https://example.org/locked.tar", "root": "tool",
+                 "sha256": hashlib.sha256(raw).hexdigest(),
+                 "files": {"bin/node": hashlib.sha256(content).hexdigest()}}
+
+
+@pytest.mark.parametrize("fault", [None, "archive", "binary"])
+def test_runtime_hashes_are_checked_before_exporting_a_path(tmp_path, monkeypatch, fault):
+    content = b"synthetic executable"
+    raw, pin = synthetic_node_runtime(content)
     if fault == "archive":
         pin["sha256"] = "0" * 64
     elif fault == "binary":
@@ -1089,6 +1095,58 @@ def test_runtime_hashes_are_checked_before_exporting_a_path(tmp_path, monkeypatc
     else:
         folder = hosted_ci.install_runtime("node", pin, tmp_path)
         assert (folder / "node").read_bytes() == content
+
+
+class TruncatedBody(io.BytesIO):
+    """A response that sends a few bytes, then loses the connection."""
+
+    def read(self, size=-1):
+        if self.tell():
+            raise http.client.IncompleteRead(b"")
+        return super().read(4)
+
+
+def http_error(code):
+    return urllib.error.HTTPError("https://example.org/locked.tar", code, "synthetic", None, None)
+
+
+@pytest.mark.parametrize(("failures", "error", "attempts"), [
+    ([urllib.error.URLError(ConnectionResetError("reset"))], None, 2),
+    ([http_error(503), http_error(429)], None, 3),
+    (["truncated", TimeoutError("read timed out")], None, 3),
+    ([ConnectionRefusedError("refused")] * 3, ConnectionRefusedError, 3),
+    ([http_error(502)] * 3, urllib.error.HTTPError, 3),
+    ([http_error(404)], urllib.error.HTTPError, 1),
+    ([http_error(403), http_error(503)], urllib.error.HTTPError, 1),
+    (["wrong"], ValueError, 1),
+])
+def test_runtime_download_retries_only_transient_network_failures(
+        tmp_path, monkeypatch, capsys, failures, error, attempts):
+    raw, pin = synthetic_node_runtime()
+    responses, calls, delays = list(failures), [], []
+
+    def urlopen(url, timeout):
+        calls.append((url, timeout))
+        outcome = responses.pop(0) if responses else raw
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return {"truncated": TruncatedBody(raw), "wrong": io.BytesIO(b"other bytes")}.get(outcome, io.BytesIO(raw))
+
+    monkeypatch.setattr(hosted_ci.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(hosted_ci.time, "sleep", delays.append)
+    archive = tmp_path / "runtime-archives" / (pin["sha256"] + ".tar")
+    if error:
+        with pytest.raises(error):
+            hosted_ci.install_runtime("node", pin, tmp_path)
+        assert not list(tmp_path.glob("runtime-node-*"))
+        # A failed transfer leaves no partial archive; a completed wrong one still fails its hash lock.
+        assert archive.is_file() == (error is ValueError)
+    else:
+        assert (hosted_ci.install_runtime("node", pin, tmp_path) / "node").read_bytes() == b"synthetic executable"
+        assert archive.read_bytes() == raw
+    assert calls == [(pin["url"], 60)] * attempts
+    assert delays == [5, 10][:attempts - 1]
+    assert capsys.readouterr().err.count("::warning::Runtime download attempt") == len(delays)
 
 
 @pytest.mark.parametrize("workers", ["0", "2"])

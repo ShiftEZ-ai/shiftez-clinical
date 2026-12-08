@@ -11,7 +11,7 @@ from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
-from .notification_audiences import audience_definition
+from .notification_audiences import COVER_ALERT_EVENT_ID, audience_definition
 from packages.domain.worker_contract import OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
@@ -256,6 +256,7 @@ MAX_REQUEST_DECISIONS = 500
 EVENT_HORIZON_MAX_DAYS = 3660
 EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366
 SCHEDULE_SESSIONS_MAX_DAYS = 92  # One read of the published sessions (GET /api/schedule/sessions); the client asks within it.
+AVAILABILITY_RANGE_MAX_DAYS = 366
 WISH_RANGE_MAX_DAYS = 366  # Bound one admission/usage expansion; counts and department budgets remain configurable.
 # The one list of decisions a self-approval permission may cover (see apps/api/services/independence.py).
 IndependentAction = Literal["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"]
@@ -1055,6 +1056,30 @@ class RotationRecord(Schema):
 
 class PersonRotations(Schema):
     rotations: list[RotationRecord]
+
+
+class AvailabilityListItem(Schema):
+    id: ID
+    revision: int
+    created_at: str
+    department_id: ID
+    person_id: ID
+    start: str
+    end: str
+    kind: str
+    leave_type: str
+    leave_type_id: ID | None
+    manual_type_override: bool
+    counts_as_unavailable: bool
+    recorded_by: ID
+    request_id: ID | None
+    retracted: bool
+    leave_type_name: str
+
+
+class AvailabilityList(Schema):
+    availability: list[AvailabilityListItem]
+    availability_partial: bool
 
 
 class PersonAvailability(Schema):
@@ -2340,6 +2365,10 @@ class DepartmentCreatePreview(Schema):
     expected_fingerprint: Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 
 
+COVER_ALERT_LEAD_TIMES = {'default': [24, 2], 'min_hours': 1, 'max_hours': 168, 'max_count': 8}
+CoverAlertLeadHours = Annotated[list[Annotated[int, Field(
+    ge=COVER_ALERT_LEAD_TIMES['min_hours'], le=COVER_ALERT_LEAD_TIMES['max_hours'], strict=True)]],
+    Field(min_length=1, max_length=COVER_ALERT_LEAD_TIMES['max_count'])]
 PRINT_MIN_SCALE_DEFAULT = 0.8
 PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
 
@@ -2387,7 +2416,15 @@ class DepartmentSettingsInput(Schema):
     announcement_reminder_interval_hours: int | None = Field(default=None, ge=1, le=8760, strict=True)
     event_horizon_days: int | None = Field(default=None, ge=7, le=EVENT_HORIZON_MAX_DAYS, strict=True)
     event_receipt_window_days: int | None = Field(default=None, ge=1, le=EVENT_HORIZON_MAX_DAYS, strict=True)
+    cover_alert_lead_hours: CoverAlertLeadHours = Field(default_factory=lambda: list(COVER_ALERT_LEAD_TIMES['default']))
     reason: Reason
+
+    @field_validator('cover_alert_lead_hours')
+    @classmethod
+    def distinct_cover_alert_lead_hours(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError('Use each cover alert lead time once')
+        return sorted(value, reverse=True)
 
     @model_validator(mode='after')
     def unambiguous_generation_mode(self):
@@ -3291,8 +3328,11 @@ def _companion_errors(values):
                     return [(('when_conditions',), 'value_error', 'Choose a known role')]
     if trigger and values.get('when_person_ids'):
         return [(('when_conditions',), 'value_error', 'Choose either conditions or the existing named trigger')]
-    if values.get('companion_count') == 'supervisor' and (not trigger or values.get('aggregation', 'assignment') != 'assignment'):
-        return [(('companion_count',), 'value_error', 'Counting per supervisor needs trigger conditions and per-session aggregation')]
+    if values.get('companion_count') == 'supervisor':
+        if not trigger:
+            return [(('when_conditions',), 'value_error', 'Counting per supervisor needs trigger conditions in Who triggers cover')]
+        if values.get('aggregation', 'assignment') != 'assignment':
+            return [(('companion_count',), 'value_error', 'Counting per supervisor needs per-session aggregation. Choose Each session on its own')]
     return []
 
 
@@ -4126,13 +4166,15 @@ def safety_merge_policy(kind, field):
     return direction
 
 
-def safety_rule(definition):
+def safety_rule(definition, *, catalogue_slot=None):
     """One safety classification for admission, historical projections and every override evaluator."""
     rule = definition.get('rule') or {}
     if rule.get('kind') == 'catalogue':
         from .rule_catalogue import catalogue_entry, slot_for_number
         entry = catalogue_entry(rule.get('id'), rule.get('catalogue_version', 1)) or {}
         if rule.get('catalogue_version', 1) == 2 and entry.get('mixed_safety'):
+            if catalogue_slot is not None:
+                return catalogue_slot['kind'] in NEVER_OVERRIDDEN
             return any(slot_for_number(entry, key, rule, line, line.get('numbers') or {})['kind'] in NEVER_OVERRIDDEN
                        for line in rule.get('lines') or [] for key in line.get('numbers') or {})
         return bool(entry.get('safety'))
@@ -6739,12 +6781,15 @@ class SeriesOverlapPreview(Schema):
     conflict_token: str
 
 
+PublishedAbsenceReportStatus = Literal['submitted', 'approved']
+
+
 class PublishedAbsenceReport(Schema):
     """A team-safe absence marker; the private report reason never crosses this boundary."""
     request_id: ID
     person_id: ID
     assignment_id: ID
-    status: Literal['submitted', 'approved']
+    status: PublishedAbsenceReportStatus
 
 
 class SeriesOverlapPreviewItem(Schema):
@@ -6790,6 +6835,7 @@ class ScheduleSession(InstantInterval):
     usual_assignee_unavailability: list[dict[str, Any]] = Field(default_factory=list)
     double_booking_conflicts: list[SeriesOverlapConflict] = Field(default_factory=list)
     absence_reports: list[PublishedAbsenceReport] = Field(default_factory=list)
+    own_approved_leave_ids: list[ID] = Field(default_factory=list)
 
 
 class SeriesOccurrenceCancel(Schema):
@@ -8823,6 +8869,7 @@ PWA_NOTIFICATION_EVENTS = [
     {'id': 'feedback', 'label': 'Feedback updated', 'audience': audience_definition('feedback').description, 'roles': list(ROLE_NAMES), 'required': False},
     {'id': 'generation_finished', 'label': 'Auto-schedule finished', 'audience': audience_definition('generation_finished').description, 'roles': ['coordinator'], 'required': False, 'default_push': 'off'},
     {'id': 'credential_impact', 'label': 'Eligibility review needed', 'audience': audience_definition('credential_impact').description, 'roles': ['staff', 'coordinator', 'approver', 'credentialer'], 'required': False},
+    {'id': COVER_ALERT_EVENT_ID, 'label': 'Published duty needs cover', 'audience': audience_definition(COVER_ALERT_EVENT_ID).description, 'roles': ['coordinator'], 'required': False},
     {'id': 'bulk_review', 'label': 'Bulk review needed', 'audience': audience_definition('bulk_review').description, 'roles': list(ROLE_NAMES), 'required': False},
     {'id': 'self_approval', 'label': 'Self-approval used', 'audience': audience_definition('self_approval').description, 'roles': ['coordinator', 'approver', 'auditor'], 'required': False},
 ]
@@ -11672,6 +11719,7 @@ class CalendarDuty(CalendarEvent):
     pair_ranks: dict[str, str]
     team_lead: bool
     overtime: bool
+    own_report_status: PublishedAbsenceReportStatus | None = None
 
 
 class CalendarRotation(CalendarEvent):
@@ -11814,6 +11862,7 @@ class PublishedScheduleShift(ReadRecord):
     usual_assignee_unavailability: list[dict[str, Any]] | None = None
     double_booking_conflicts: list[ScheduleReadOverlap] = Field(default_factory=list)
     absence_reports: list[PublishedAbsenceReport]
+    own_approved_leave_ids: list[ID] = Field(default_factory=list)
     staffing: PublishedScheduleStaffing | None = None
 
 
@@ -11832,6 +11881,8 @@ class ScheduleWindow(ReadProjection):
     starts_on: str
     ends_on: str
     timezone: str
+    current_input_revision: int
+    current_availability_revision: int
     sources: list[PublishedScheduleSource]
     shifts: list[PublishedScheduleShift]
     coverage: list[PublishedCoverageInterval]

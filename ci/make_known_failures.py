@@ -37,7 +37,7 @@ def listed_nodes(current):
 
 def single_replica_event():
     kind = os.getenv("GITHUB_EVENT_NAME")
-    if kind == "push" and (ref := os.getenv("GITHUB_REF")):
+    if kind in {"push", "schedule", "workflow_dispatch"} and (ref := os.getenv("GITHUB_REF")):
         import working_policy as policy
         return ref == "refs/heads/" + policy.default_branch(policy.event())
     return kind in {"pull_request", "merge_group"}

@@ -81,6 +81,8 @@ def test_companion_trigger_and_count_validate_together_after_line_inheritance():
         ({'when_conditions': {'conditions': [{'field': 'person_ids', 'values': [str(uuid.uuid4())]}]}},
          'cannot filter on: person_ids'),
         ({'when_conditions': {'conditions': [{'field': 'roles', 'values': ['unknown']}]}}, 'Choose a known role'),
+        ({'when_conditions': {'conditions': [{'conditions': [{'field': 'roles', 'values': ['unknown']}]}]}},
+         'Choose a known role'),
     ):
         invalid = {**line, 'settings': {'minimum_cover': {'when_conditions': trigger, **extra}}}
         with pytest.raises(ValidationError, match=message):

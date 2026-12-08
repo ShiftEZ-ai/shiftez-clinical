@@ -6,8 +6,9 @@ from pathlib import Path
 import subprocess
 from time import monotonic
 
-JOB_LIMIT = 480
-NIGHTLY_JOBS = 19
+JOB_LIMIT = 180
+# Static checks plus one Unit and one Browser job per shard in ci/bootstrap-settings.json.
+NIGHTLY_JOBS = 87
 CENSUS_SECONDS = 40
 CONCURRENT_READS = 8
 

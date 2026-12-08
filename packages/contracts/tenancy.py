@@ -39,6 +39,7 @@ Data split
   a composite foreign key to the grant.
 - Linked scheduling sequence inputs, step bindings and apply receipts belong to the sequence job's department.
   Each referenced draft and generation job is checked in that department.
+- Published cover checks and their alert payloads belong to the duty's department, including the outbox key.
 - Every new table, stored format, cache namespace and job payload declares its owner in this module.
 
 Placement
