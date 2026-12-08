@@ -20,6 +20,25 @@ export const unexpectedError=(e:unknown)=>e instanceof ApiError?e.status>=500&&!
   :e instanceof TypeError||e instanceof ReferenceError||e instanceof RangeError||e instanceof SyntaxError;
 export const sessionChanged=(e:unknown)=>e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.code==='PAGE_LEFT');
 export const SESSION_CHANGED_MESSAGE='Your signed-in account changed; the previous action was discarded.';
+/** Explicit read result so callers never treat a failed read as empty or normal. */
+export type ReadOutcome<T>=
+  |{status:'loaded';data:T}
+  |{status:'empty';data:T}
+  |{status:'unavailable';error:unknown;last?:T};
+const defaultEmpty=(data:unknown)=>data==null||(Array.isArray(data)&&data.length===0);
+/** Runs `read` and classifies the answer as `loaded` or `empty`; genuine read failures become `unavailable` (keeping
+ *  `last` when supplied). `sessionChanged(e)` (account switch or left page) is never swallowed. */
+export async function readOutcome<T>(read:()=>Promise<T>,isEmpty:(data:T)=>boolean=defaultEmpty,last?:T):Promise<ReadOutcome<T>>{
+  try{
+    const data=await read();
+    return isEmpty(data)?{status:'empty',data}:{status:'loaded',data};
+  }catch(error){
+    if(sessionChanged(error))throw error;
+    return last!==undefined?{status:'unavailable',error,last}:{status:'unavailable',error};
+  }
+}
+export const isUnavailable=<T>(outcome:ReadOutcome<T>|null|undefined):outcome is {status:'unavailable';error:unknown;last?:T}=>outcome?.status==='unavailable';
+export const outcomeData=<T>(outcome:ReadOutcome<T>|null|undefined):T|undefined=>!outcome?undefined:outcome.status==='unavailable'?outcome.last:outcome.data;
 let sessionGeneration=0,readsOk=0,readsSent=0;
 /** How many reads have come back from the server so far (the live pulse aside). */
 export const readsDone=()=>readsOk;
@@ -44,6 +63,12 @@ function csrf():string {
   }
 }
 const SESSION_HEADER='X-Session-Id',SESSION_LOCK='rota.session-renewal';
+/** This bundle's identity: its asset directory, the same name the server's pulse sends as `build` (stale_bundle.ts). */
+export const OWN_BUILD=new URL('.',import.meta.url).pathname.split('/').filter(Boolean).pop()||'';
+/** ponytail: every same-origin API and session call names this bundle, so the server can count signed-in requests from
+ *  bundles built before it (issue 2977, Stage C1). Limit: it only tells such bundles apart; it is not an identity or a
+ *  trust signal. Stage C2 drops it with the legacy CSRF and sign-in return cookie twins once the count holds at zero. */
+export const clientHeaders=(init?:HeadersInit)=>{const headers=new Headers(init);headers.set('X-Rota-Client',OWN_BUILD);return headers;};
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
 function sessionLock<T>(run:()=>Promise<T>,signal?:AbortSignal){
@@ -111,7 +136,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const generation=sessionGeneration,reading=question||readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
-  const headers=new Headers(options.headers);headers.set('Accept','application/json');
+  const headers=clientHeaders(options.headers);headers.set('Accept','application/json');
   if(reading&&binding)headers.set(SESSION_HEADER,binding.id);
   // A JSON command or form; a FormData body sets its own multipart boundary and a File its own type (branding images).
   if(typeof options.body==='string'&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
@@ -1019,7 +1044,7 @@ const rotatedNow=()=>{try{localStorage.setItem(ROTATED,String(Date.now()));}catc
 /** The caller holds the session lock while the server replaces the pair and the browser installs it. */
 async function refreshSession(expected:string|null,signal:AbortSignal){
   const token=csrf();if(!token||signal.aborted)return;
-  const headers=new Headers({'X-CSRF-Token':token,Accept:'application/json'});
+  const headers=clientHeaders({'X-CSRF-Token':token,Accept:'application/json'});
   if(expected)headers.set(SESSION_HEADER,expected);
   const response=await fetch('/auth/refresh',{method:'POST',signal,headers,credentials:'same-origin',cache:'no-store'});
   const id=response.headers.get(SESSION_HEADER),current=csrf();
@@ -1058,7 +1083,7 @@ async function recoverRotation(before:SessionBinding,generation:number,owner?:Ab
       if(!currentSession()||!token||token===before.csrf)return false;
       if(token===sessionBinding?.csrf)return true;
       const proof=await fetch('/auth/session',{method:'HEAD',signal,credentials:'same-origin',cache:'no-store',
-        headers:{[SESSION_HEADER]:before.id,'X-CSRF-Token':token}});
+        headers:clientHeaders({[SESSION_HEADER]:before.id,'X-CSRF-Token':token})});
       if(!proof.ok||proof.headers.get(SESSION_HEADER)!==before.id||!currentSession()||csrf()!==token)return false;
       sessionBinding={id:before.id,csrf:token};return true;
     },signal);
@@ -1126,7 +1151,7 @@ export type BinaryDownloadResult={blob:Blob;filename:string;contentType:string};
 /** Request a binary/file download (GET or JSON POST with CSRF and session rotation recovery). */
 export async function downloadBlob(path:string,options:BinaryDownloadOptions={},replayed=false):Promise<BinaryDownloadResult>{
   const generation=sessionGeneration,method=options.method||'GET',binding=path.startsWith('/api/')?sessionBinding:null;
-  const headers=new Headers();
+  const headers=clientHeaders();
   if(binding)headers.set(SESSION_HEADER,binding.id);
   let body:string|undefined;
   if(options.body!==undefined){body=JSON.stringify(options.body);headers.set('Content-Type','application/json');}

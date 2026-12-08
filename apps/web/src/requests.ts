@@ -295,9 +295,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       void load(1,q).then(p=>{if(every===asked){asked.stages=p.counts.stages||{};asked.done=true;table.refreshToolbar();}},()=>undefined);}
     return every.stages;};
   const table=dataTable<Row>({id:key,noun:['request','requests'],rows,rowId:r=>r.id,searchLabel:'Search requests',searchPlaceholder:readsOthers?'Person or type':'Request type',
-    // Read-only readers (auditor, programme lead) see only proposed person facts here, never leave: nothing to ask for.
-    empty:team?['Nothing to review','Requests from staff appear here: leave, weekly availability, wishes and swaps.']
-      :unlinkedStaff(me)?[UNLINKED_STAFF.title,UNLINKED_STAFF.text]:!canCreateRequest(ctx)?['No person facts waiting','Proposed person facts appear here while they wait for approval.']:['No requests yet',kinds.length?`Ask for leave, a wish or a swap with ${TERMS.newRequest}.`:''],
+    empty:requestsEmptyState(ctx,kinds.length>0),
     // Details, schedule impact and the swap's next step wrap by default: unwrapped, a reviewer's table (with Person and
     // the decision buttons) was wider than a 1440 screen and pushed Status out of sight under the row actions.
     defaults:{group:team?'status':'',wrap:['detail','impact','status'],filters:forMe},serverPaged:true,  // Show more
@@ -312,9 +310,11 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
     // A decider's first view is Waiting for you (counted as their queue, counts.to_decide); the others are counted on the
     // whole list, so while Waiting for you is shown their counts come from one light read without it.
     views:()=>{const mine=decides&&!!tableFilters(key)[FOR_ME]?.length,n=mine?everyStages():page.counts.stages||{},decide=person?0:page.counts.to_decide;  // the waiting-for-you count is department-wide
+      const factOnly=!team&&!decides&&!unlinkedStaff(me)&&!canCreateRequest(ctx);
       const stages=[{label:'All requests',filters:{},count:Object.values(n).reduce((a,x)=>a+x,0)},
         ...ORDER.filter(s=>n[s]||s==='waiting'||(tableFilters(key).status||[]).includes(stageWord(s))).map(s=>({label:stageWord(s),filters:{status:[stageWord(s)]},count:n[s]||0,
-          warn:s==='waiting'&&decide&&!decides?`${decide} waiting for you`:undefined}))];
+          warn:s==='waiting'&&decide&&!decides?`${decide} waiting for you`:undefined,
+          empty:factOnly&&s==='waiting'?['No person facts waiting','Proposed person facts appear here while they wait for approval.'] as [string,string]:undefined}))];
       return decides?[{label:FOR_ME_LABEL,filters:forMe,count:page.counts.to_decide,warn:decide&&!mine?`${decide} waiting for you`:undefined,empty:['Nothing waiting for you','']},...stages]:stages;},
     presets:[
       {label:'Pending approval (oldest first)',definition:{filters:{status:[stageWord('waiting')]},sort:['proposed_at','asc'] as [string,'asc']}},
@@ -401,6 +401,20 @@ export async function personRequests(ctx:Context,person:Row,hooks:RequestHooks):
 
 /** The kinds this person may ask for (or, as a coordinator, record). */
 export const canCreateRequest=(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR)||!!(ctx.me.person_id&&ctx.permits(CAPABILITY.STAFF));
+/** Role-accurate empty state for All requests: reviewers see review copy, unlinked staff see the link guide,
+ *  read-only auditors see neutral empty-requests copy (reserving "No person facts waiting" for Waiting for approval),
+ *  and staff who can submit requests see the New request prompt. */
+export function requestsEmptyState(ctx:Context,canAskKinds:boolean):[string,string]{
+  if(ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))
+    return ['Nothing to review','Requests from staff appear here: leave, weekly availability, wishes and swaps.'];
+  if(unlinkedStaff(ctx.me))return [UNLINKED_STAFF.title,UNLINKED_STAFF.text];
+  if(!canCreateRequest(ctx)){
+    if(grants(ctx.me.roles,'request.decide'))
+      return ['Nothing to review','Requests from your trainees and scheduling facts appear here.'];
+    return ['No requests yet','Proposed and decided scheduling facts appear here.'];
+  }
+  return ['No requests yet',canAskKinds?`Ask for leave, a wish or a swap with ${TERMS.newRequest}.`:''];
+}
 type KindChoice=[Kind,string,IconName];
 function creatable(ctx:Context,page:Page,overtime:boolean):KindChoice[]{
   const canAsk=canCreateRequest(ctx),coordinator=ctx.permits(CAPABILITY.COORDINATOR);

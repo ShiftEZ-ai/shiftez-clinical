@@ -5,7 +5,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
-from .governance_support import identity
+from .governance_support import DELIVERY_OFF, identity
 
 
 def linked_logins(h, alias_admin=False):
@@ -97,7 +97,7 @@ def test_own_alias_bootstrap_is_marked_audited_and_announced(h, subject, alias_a
         assert version.reason == payload["reason"]
         note, = db.scalars(select(m.Outbox).where(m.Outbox.kind == "self_approval"))
         assert note.payload == {"action": "self_approval.grant", "target_id": permission["id"],
-                                "actor_id": h.seed["identities"]["admin"]}
+                                "actor_id": h.seed["identities"]["admin"], "delivery_at_enqueue": DELIVERY_OFF}
     process_one(h.app.state.engine)
     for recipient in ("approver", "auditor"):
         note, = h.get(recipient, "/api/notifications")["notifications"]

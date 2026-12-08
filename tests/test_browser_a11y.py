@@ -717,6 +717,129 @@ def test_focus_not_obscured_by_sticky_bars(browser, live_server, h):
         context.close()
 
 
+def test_focusing_sticky_footer_control_does_not_scroll_long_page(browser, live_server, h):
+    """Issue 3131: focusing a control in the sticky .app-footer on a long phone or desktop page (with or without a
+    sticky Schedule key) keeps window scrollY stable, while tabbing to main-page controls still clears both bars."""
+    from .test_browser import open_rota
+
+    w = h.workspace('Phone footer focus scroll', '2026-10-04', '2026-11-01')
+    people = h.seed['people']
+    for day in range(4, 11):
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00',
+                    people=[people[0]], service=0, location=0)['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T13:00:00+02:00', f'2026-10-{day:02}T17:00:00+02:00',
+                    people=[], service=1, location=1)['workspace']
+
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    try:
+        # 1. Phone 390x844 on long Schedule with sticky .view-legend (--sticky-key-height > 0).
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        page.wait_for_function("""() => {
+          const s = getComputedStyle(document.documentElement);
+          return parseFloat(s.getPropertyValue('--status-footer-height')) > 0
+            && parseFloat(s.getPropertyValue('--sticky-key-height')) > 0
+            && document.documentElement.scrollHeight - innerHeight > 200;
+        }""")
+        page.evaluate("window.scrollTo(0, 40)")
+        assert page.evaluate("window.scrollY") == 40
+
+        footer_btn = page.locator('.app-footer .fix-pills button').first
+        expect(footer_btn).to_be_visible()
+        footer_btn.focus()
+        expect(footer_btn).to_be_focused()
+        assert page.evaluate("window.scrollY") == 40, 'programmatic focus on phone sticky footer scrolled the page'
+
+        # Keyboard Tab from the last focusable main-page control into the sticky footer keeps scrollY stable.
+        page.evaluate("""() => {
+          window.scrollTo(0, 40);
+          const end = document.createElement('button');
+          end.id = 'probe-before-footer';
+          end.type = 'button';
+          end.textContent = 'Before footer';
+          document.querySelector('#main').append(end);
+          end.focus({preventScroll: true});
+        }""")
+        page.keyboard.press('Tab')
+        in_footer = page.evaluate("() => ({y: window.scrollY, inFooter: !!document.activeElement?.closest('.app-footer')})")
+        assert in_footer['inFooter'], in_footer
+        assert in_footer['y'] == 40, f'Tab into phone sticky footer scrolled the page: {in_footer}'
+
+        # WCAG 2.4.11: focusing a main-page schedule control below the sticky bars still scrolls it clear of both.
+        page.evaluate("window.scrollTo(0, 0)")
+        clear = page.evaluate("""() => {
+          const key = document.querySelector('.page-planner .view-legend');
+          const keyTop = key.getBoundingClientRect().top;
+          const target = [...document.querySelectorAll('#schedule-view button:not(:disabled)')].find(b => {
+            if (b.closest('.view-legend')) return false;
+            const r = b.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.bottom > keyTop;
+          });
+          if (!target) return {missing: true};
+          target.focus();
+          return {
+            scrollY: window.scrollY,
+            focused: document.activeElement === target,
+            btn: target.getBoundingClientRect().toJSON(),
+            key: key.getBoundingClientRect().top,
+            foot: document.querySelector('.app-footer').getBoundingClientRect().top,
+            top: document.querySelector('.topbar').getBoundingClientRect().bottom,
+          };
+        }""")
+        assert clear.get('focused') and clear['scrollY'] > 0, clear
+        assert clear['btn']['bottom'] <= clear['key'] + 0.5 and clear['btn']['bottom'] <= clear['foot'] + 0.5, clear
+        assert clear['btn']['top'] >= clear['top'] - 0.5, clear
+
+        # Focusing a control inside the sticky Schedule legend also keeps scrollY stable.
+        legend_btn = page.evaluate("""() => {
+          window.scrollTo(0, 40);
+          const key = document.querySelector('.page-planner .view-legend');
+          let btn = [...key.querySelectorAll('button:not(:disabled)')].find(b => {
+            const r = b.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          });
+          if (!btn) {
+            const li = document.createElement('li');
+            btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'lg-act';
+            btn.textContent = 'Key action';
+            li.append(btn);
+            key.append(li);
+          }
+          btn.focus();
+          return {y: window.scrollY, focused: document.activeElement === btn};
+        }""")
+        assert legend_btn == {'y': 40, 'focused': True}, legend_btn
+
+        # 2. Phone 390x844 on a long page without sticky key (--sticky-key-height == 0).
+        navigate(page, 'home')
+        page.evaluate("""() => {
+          const gap = document.createElement('div');
+          gap.style.setProperty('height', '1600px');
+          document.querySelector('#main').append(gap);
+          const b = document.createElement('button');
+          b.id = 'probe-home-footer-btn';
+          b.type = 'button';
+          b.className = 'link-button';
+          b.textContent = 'Footer status';
+          document.querySelector('.app-footer .page-status').append(b);
+          window.scrollTo(0, 40);
+        }""")
+        page.locator('#probe-home-footer-btn').focus()
+        expect(page.locator('#probe-home-footer-btn')).to_be_focused()
+        assert page.evaluate("window.scrollY") == 40
+
+        # 3. Desktop 1440x900 on a long page keeps scrollY stable when focusing a footer control.
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        page.evaluate("window.scrollTo(0, 40)")
+        page.locator('#probe-home-footer-btn').focus()
+        expect(page.locator('#probe-home-footer-btn')).to_be_focused()
+        assert page.evaluate("window.scrollY") == 40
+    finally:
+        context.close()
+
+
 FOCUS_CLEAR = """([scrollerSel, headSel, footSel]) => {
   const scroller = document.querySelector(scrollerSel);
   const active = document.activeElement;
