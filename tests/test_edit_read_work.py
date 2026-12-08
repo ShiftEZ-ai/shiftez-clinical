@@ -7,6 +7,7 @@ manifest) and once as served. Bodies must match byte for byte for every reader r
 from contextlib import contextmanager
 from dataclasses import replace
 
+import pytest
 from sqlalchemy import delete, insert, select
 
 from apps.api import main as api_main
@@ -15,8 +16,10 @@ from apps.api import serialization
 from apps.api.db import transaction
 from apps.api.main import create_app
 from apps.api.services import acknowledged_gaps, leadership as lead_service, planning
+from apps.api.snapshots import fingerprints
 from packages.domain import input_manifest
 from scripts.golden_department import load_department, seed_department
+from .test_published_changes import change, issued
 
 
 ROLES = ('coordinator', 'approver', 'staff')
@@ -109,14 +112,7 @@ def test_reads_after_edit_and_undo_match_the_complete_computation(scale_harness,
     candidates = [ids[key] for key in list(spec['people'])[:12]]
 
     def lead(role, shift):
-        participants = [{key: p[key] for key in ('person_id', 'start', 'end', 'fixed', 'participation', 'overtime',
-                                                 'supervisor_person_id', 'team_lead', 'segments') if key in p}
-                        for p in shift['participants']]
-        return lambda: h.client(role).post(f'/api/workspaces/{wid}/lead-context', json={
-            'shift_id': shift['id'], 'person_ids': candidates, 'shift': {
-                'assignment_type_id': shift['assignment_type_id'], 'location_id': shift['location_id'],
-                'service_ids': shift['service_ids'], 'start': shift['start'], 'end': shift['end'],
-                'attributes': shift.get('attributes') or {}, 'participants': participants}})
+        return lambda: h.client(role).post(f'/api/workspaces/{wid}/lead-context', json=lead_body(shift, candidates))
 
     def read(role):
         return lambda: h.client(role).get(f'/api/workspaces/{wid}')
@@ -172,3 +168,54 @@ def test_reads_after_edit_and_undo_match_the_complete_computation(scale_harness,
                        revision=saved['workspace']['revision'], hydrate_validation=False)
     assert undone['workspace']['revision'] == rev + 2
     check_reads(shift)
+
+
+def lead_body(shift, person_ids):
+    participants = [{key: p[key] for key in ('person_id', 'start', 'end', 'fixed', 'participation', 'overtime',
+                                             'supervisor_person_id', 'team_lead', 'segments') if key in p}
+                    for p in shift['participants']]
+    return {'shift_id': shift['id'], 'person_ids': person_ids, 'shift': {
+        'assignment_type_id': shift['assignment_type_id'], 'location_id': shift['location_id'],
+        'service_ids': shift['service_ids'], 'start': shift['start'], 'end': shift['end'],
+        'attributes': shift.get('attributes') or {}, 'participants': participants}}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('state', ['draft', 'submitted', 'approved', 'amendment'])
+def test_lead_context_with_a_stored_fingerprint_matches_the_full_computation(h, state, monkeypatch):
+    """Every rota state, amendments included: the stored fingerprint is the one the full snapshot computes."""
+    if state == 'amendment':
+        publication, shifts = issued(h)
+        w = change(h, publication, shifts[0])['workspace']
+    else:
+        w = h.shift(h.workspace())['workspace']
+        if state in ('submitted', 'approved'):
+            w = h.lifecycle(w, 'submit')['workspace']
+        if state == 'approved':
+            w = h.command('approver', 'workspace.approve', {'note': 'Synthetic approval'}, w['id'], w['revision'])['workspace']
+    shift = h.detail(w['id'])['shifts'][0]
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, w['id'])
+        assert workspace.status == ('draft' if state == 'amendment' else state)
+        assert bool(workspace.base_publication_id) == (state == 'amendment')
+        # Store the revision-keyed fingerprint as the rota read does, whether or not the stored check is current.
+        stored = fingerprints(db, [workspace], checks={workspace.id: {}})[workspace.id]
+    P = m.WorkspaceReadProjection
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(P.value).where(P.workspace_id == w['id'], P.kind == 'fingerprint')) == stored
+
+    built = []
+    monkeypatch.setattr(input_manifest, 'manifest',
+                        lambda *args, real=input_manifest.manifest, **kwargs: built.append(1) or real(*args, **kwargs))
+    body = lead_body(shift, h.seed['people'][:3])
+    for role in ('coordinator', 'approver'):
+        def ask():
+            return h.client(role).post(f"/api/workspaces/{w['id']}/lead-context", json=body)
+        with monkeypatch.context() as patch:
+            patch.setattr(lead_service, 'fingerprints', lambda *args, **kwargs: {})
+            expected = ask()
+        built.clear()
+        served = ask()
+        assert expected.status_code == 200, expected.text
+        assert (served.status_code, served.content) == (expected.status_code, expected.content)
+        assert not built, 'the stored fingerprint replaces the input manifest'

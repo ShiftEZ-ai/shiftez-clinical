@@ -103,6 +103,7 @@ def lead_context(db, actor, workspace_id, value: s.LeadContextInput) -> s.LeadCo
     # the value a complete snapshot computes at the same input stamp, unless inputs follow the clock; with it, the
     # snapshot skips its input manifest. Otherwise the snapshot computes the fingerprint as before. Reading the stored
     # check's currency instead would cost what the manifest saves.
+    # Amendments qualify too: stamps skip them for their checks (base in-force window), which this token never reads.
     current = None if clock_projected_inputs(db, workspace) else fingerprints(
         db, [workspace], checks={workspace.id: {}}, rebuild=lambda _workspace: False).get(workspace.id)
     # domain_snapshot applies the shared live-safety overlay for draft qualification.
