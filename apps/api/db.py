@@ -45,6 +45,9 @@ request_database: ContextVar[RequestDatabase | None] = ContextVar("request_datab
 _lock_diagnostic_guard = Lock()
 _lock_diagnostic_last_at = None
 _lock_diagnostic_suppressed = 0
+# pg_locks covers every database on the server, and databases cloned from one template share relation OIDs, so
+# each lock diagnostic keeps only locks taken in the current database.
+_CURRENT_DATABASE_LOCK = "l.database = (SELECT oid FROM pg_database WHERE datname = current_database())"
 
 
 @event.listens_for(Session, 'do_orm_execute')
@@ -778,8 +781,8 @@ def _advisory_blockers(db, settings=None):
         FROM pg_locks l
         WHERE l.locktype = 'advisory' AND l.granted AND l.classid = 0
           AND l.objid = :key AND l.objsubid = 1
-          AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-    """, {"key": WRITE_LOCK_KEY}, "advisory")
+          AND {current_database}
+    """.format(current_database=_CURRENT_DATABASE_LOCK), {"key": WRITE_LOCK_KEY}, "advisory")
 
 
 def _row_lock_blockers(db, settings=None, relations=()):
@@ -789,8 +792,8 @@ def _row_lock_blockers(db, settings=None, relations=()):
         FROM pg_locks l
         JOIN pg_class c ON c.oid = l.relation
         WHERE l.granted AND l.pid <> pg_backend_pid() AND l.mode <> 'AccessShareLock'
-          AND c.relname = ANY(:relations)
-    """
+          AND c.relname = ANY(:relations) AND {current_database}
+    """.format(current_database=_CURRENT_DATABASE_LOCK)
     return _describe_blockers(db, settings, source, {"relations": list(relations)}, "row_lock")
 
 
