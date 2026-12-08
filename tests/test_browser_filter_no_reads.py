@@ -42,7 +42,7 @@ def test_a_filter_change_on_the_loaded_schedule_reads_nothing(browser, live_serv
         expect(rows).to_have_count(1)
         expect(rows.first).not_to_contain_text('G4 other clinic')
         # Three minutes on the page without firing timers: past the memo's former two-minute limit.
-        page.clock.set_system_time(page.evaluate('Date.now()') + 180_000)
+        page.clock.set_system_time(page.evaluate('new Date(Date.now() + 180_000).toISOString()'))
         # Another tab changes something the Schedule shows while the Filter popover is open: the pulse is kept, and its
         # 10 s replay (run here) must not drop what the page read.
         since = page.evaluate('window.livePulses.length')

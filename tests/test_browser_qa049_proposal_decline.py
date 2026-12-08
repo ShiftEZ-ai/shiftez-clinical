@@ -160,7 +160,7 @@ def test_a_retry_during_current_effect_release_cannot_start_a_new_check(browser,
     try:
         page.route(re.compile(rf".*/api/policies/{proposed['id']}/review$"), lambda route: held.append(route))
         navigate(page, 'rules/days_in_a_row')
-        page.clock.pause_at(page.evaluate('Date.now()') + 1000)
+        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
         # Make the busy indicator observe its full minimum hold even after the skeleton has offered Retry.
         page.evaluate("Object.defineProperty(performance, 'now', {value: () => 300, configurable: true})")
         page.locator('#main').get_by_role('button', name='Review and approve', exact=True).click()
