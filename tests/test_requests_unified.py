@@ -299,6 +299,40 @@ def test_request_decisions_can_be_undone_while_nothing_acts_on_them(both):
     assert h.command("staff", "request.undo", UNDO, mine["id"], mine["revision"])["record"]["status"] == "submitted"
 
 
+def test_retracting_an_approved_leave_record_withdraws_its_request_and_undo_approves_it_again(both):
+    """Issue 2746: the request follows its leave record, so the same dates can be asked again; Undo is symmetrical."""
+    h = both
+    r = leave(h)
+    h.command("approver", "request.decide", {"decision": "approve", "reason": "Cover arranged"}, r["id"], r["revision"])
+    item = everything(h, "coordinator", id=r["id"])["item"]
+    retract = h.command("coordinator", "availability.retract", {"reason": "Recorded in error"}, item["record_id"], item["record_revision"])
+    # Withdrawn, not Approved: the form's exact-copy check reads only waiting and approved requests.
+    mine = everything(h, "staff", id=r["id"])
+    assert mine["item"]["stage"] == "withdrawn" and mine["item"]["decision_reason"] == "Request withdrawn"
+    assert r["id"] not in {i["id"] for i in everything(h, "staff", type="leave,other", status="waiting,approved")["items"]}
+    # Staff read no more than before: the record's events stay with reviewers, who keep the retraction in the history.
+    assert [e["action"] for e in mine["history"]] == ["created", "request.decide"]
+    team = everything(h, "coordinator", id=r["id"])
+    assert [e["action"] for e in team["history"]] == ["created", "request.decide", "availability.retract"]
+    assert team["item"]["record_id"] == item["record_id"] and team["item"]["record_retracted"] is True
+    assert leave(h)["status"] == "submitted"  # asked again for the same dates
+    # Undo restores the record and the approval it carried, with its original reason.
+    undo = retract["undo"]
+    h.command("coordinator", undo["kind"], undo["payload"], undo["target_id"], undo["expected_revision"])
+    item = everything(h, "coordinator", id=r["id"])["item"]
+    assert (item["stage"], item["record_retracted"], item["decision_reason"]) == ("approved", False, "Cover arranged")
+    assert everything(h, "staff", id=r["id"])["item"]["stage"] == "approved"
+
+
+def test_restoring_a_record_the_person_withdrew_leaves_their_request_withdrawn(h):
+    r = leave(h)
+    r = h.command("approver", "request.decide", {"decision": "approve", "reason": "Cover arranged"}, r["id"], r["revision"])["record"]
+    r = h.command("staff", "request.decide", {"decision": "withdraw", "reason": "Plans changed"}, r["id"], r["revision"])["record"]
+    record = next(a for a in h.get("coordinator", "/api/availability?start=2026-10-01&end=2026-11-01")["availability"] if a["request_id"] == r["id"])
+    h.command("coordinator", "availability.restore", {"reason": "Restore"}, record["id"], record["revision"])
+    assert everything(h, "staff", id=r["id"])["item"]["stage"] == "withdrawn"
+
+
 def test_weekly_availability_decisions_can_be_undone(h):
     p = h.command("staff", "availability_pattern.propose", {"person_id": h.seed["people"][0], "weekdays": [1], "start_time": "13:00",
                                                              "end_time": "17:00", "starts_on": "2026-10-01"})["pattern"]

@@ -324,6 +324,7 @@ def retract(db, actor, command):
     require(not row.retracted, "WORKFLOW_STATE", "Entry is already retracted", 409)
     row.retracted = True
     row.revision += 1
+    _withdraw_retracted_approval(db, actor, row)
     bump_inputs(db, actor, availability=True)
     cancelled = supersede_outbox(db, actor, ["availability:" + row.id],
         prefixes=[f"availability-updated:{row.id}:", f"availability-restored:{row.id}:"])
@@ -342,6 +343,41 @@ def retract(db, actor, command):
     return {"record": leave_types.names(db, actor.department_id, [record(row, exclude=("private_reason",))])[0],
             'undo': {'kind': 'availability.restore', 'target_id': row.id, 'expected_revision': row.revision,
                      'payload': {'reason': command.payload['reason']}}}
+
+
+def _record_request(db, actor, absence):
+    request = db.get(m.RequestRecord, absence.request_id) if absence.request_id else None
+    return request if request is not None and request.department_id == actor.department_id and request.kind == "leave" else None
+
+
+def _withdraw_retracted_approval(db, actor, absence):
+    """Retracting the last current record of approved leave withdraws its request as withdrawing approved leave does, so
+    the same dates can be asked again. Restoring that record (the retraction's Undo) approves it again."""
+    request = _record_request(db, actor, absence)
+    A = m.Availability
+    if request is None or request.status != "approved" or db.scalar(select(A.id).where(
+            A.request_id == request.id, A.id != absence.id, A.retracted.is_(False)).limit(1)):
+        return
+    request.details = {**(request.details or {}), "withdrawn_by": actor.identity_id, "withdrawn_approval": {
+        "at": json_value(request.decided_at), "decision_reason": request.decision_reason, "retracted_record": absence.id,
+        "absences": [{"id": absence.id, "revision": absence.revision}]}}
+    request.status, request.decision_reason, request.decided_at = "withdrawn", REQUEST_WITHDRAWAL_REASON, m.now()
+    request.revision += 1
+
+
+def _approve_restored_record(db, actor, absence, revision):
+    """The inverse of _withdraw_retracted_approval while the record is unchanged since (a person's own withdrawal stays)."""
+    request = _record_request(db, actor, absence)
+    approval = (request.details or {}).get("withdrawn_approval") if request is not None and request.status == "withdrawn" else None
+    if not approval or approval.get("retracted_record") != absence.id or approval["absences"] != [{"id": absence.id, "revision": revision}]:
+        return
+    shared = shared_decision_narratives(db, {request.id}).get(request.id, set())
+    reason = approval["decision_reason"]
+    request.status = "approved"
+    request.decided_at = aware(approval["at"]) if approval["at"] else None
+    request.decision_reason = AMBIGUOUS_DECISION_REASON if is_shared_decision(shared, request.revision - 1, reason) else reason
+    request.details = {key: value for key, value in request.details.items() if key not in {"withdrawn_by", "withdrawn_approval"}}
+    request.revision += 1
 
 
 def visible_record_clause(cls=m.Availability):
@@ -415,6 +451,7 @@ def restore_availability(db, actor, command):
     require_rotation_leave(findings, record_kind=row.kind)
     _require_record_approval(db, row, record(row), findings)
     row.retracted = False
+    _approve_restored_record(db, actor, row, row.revision)
     row.revision += 1
     history(db, actor, command.kind, row, value.reason)
     bump_inputs(db, actor, availability=True)
@@ -1376,7 +1413,8 @@ def _links(db, team, items):
             i.pop("workspace_id", None)
     if not team:
         return
-    approved = [i["id"] for i in requests if i["stage"] == "approved"]
+    # A withdrawn approval keeps its record, so its retraction stays in the request's history.
+    approved = [i["id"] for i in requests if i["stage"] in ("approved", "withdrawn")]
     # The current record wins over one an undone approval retracted.
     absences = {r.request_id: r for r in db.scalars(select(m.Availability).where(m.Availability.request_id.in_(approved))
                 .order_by(m.Availability.retracted.desc(), m.Availability.created_at, m.Availability.seq))} if approved else {}

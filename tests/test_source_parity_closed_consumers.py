@@ -52,7 +52,9 @@ def test_request_impacts_retain_absent_occurrences_without_auto_closure(database
         item = items['coordinator']
         h.command('coordinator', 'availability.retract', {'reason': 'Synthetic retraction'},
                   item['record_id'], item['record_revision'])
-        assert h.get('staff', '/api/requests/all?id=' + request['id'])['item']['schedule_impact']['count'] == 1
+        # The request follows its retracted record (issue 2746): withdrawn, so it no longer lists an impact.
+        item = h.get('staff', '/api/requests/all?id=' + request['id'])['item']
+        assert item['stage'] == 'withdrawn' and 'schedule_impact' not in item
         with transaction(h.app.state.engine) as db:
             assert db.get(m.Publication, publication['publication_id']).snapshot == before
 
