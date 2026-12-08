@@ -275,8 +275,10 @@ def test_one_better_schedule_plays_as_a_stream_not_a_jump(browser, cp_server, h)
     a, b, c = h.seed['people'][:3]
     context, page, stream, w, (s4, s5, s6, s7) = start_run(browser, cp_server, h, [(4, 8, []), (5, 8, []), (6, 8, []), (7, 8, [])])
     try:
-        # The browser fixture already installed the clock for requestAnimationFrame and performance.now().
-        page.clock.pause_at(page.evaluate('Date.now()') + 1_000)
+        # The browser fixture already installed the clock for requestAnimationFrame and performance.now(). Pause one second
+        # ahead as a date: Playwright for Python reads a bare number as seconds, and a clock years ahead of the job's
+        # started_at would rightly read as a worker that stopped responding.
+        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
         page.evaluate(CADENCE)
         stream.progress = IMPROVING
         stream.event(adds=[(s4, a), (s5, b), (s6, c), (s7, a)])
