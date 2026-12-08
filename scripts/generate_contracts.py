@@ -40,7 +40,7 @@ CLASSES += [s.BulkRuleLine, s.BulkRuleLinesInput, s.BulkTagActionInput, s.TableV
             s.TableViewDefaultInput, s.TableViewDefaults, s.CollectionFilter]
 CLASSES += [s.ConditionResolveInput, s.ConditionDateParseInput, s.DepartmentCreateInput, s.DepartmentCreatePreview]
 CLASSES += [s.RuleCatalogueInForceEntry, s.RuleCatalogueInForce, s.RuleCatalogueCheckContext]
-CLASSES += [s.CatalogueCounts]
+CLASSES += [s.CatalogueCounts, s.PeoplePickerPage]
 CLASSES += [s.ConditionResolution, s.ConditionDateMatch, s.ConditionDateParseResult]
 CLASSES += [s.ConditionResolveBatchInput, s.ConditionResolveBatchResult, s.TimeResolveResult, s.TimeResolveBatchInput, s.TimeResolveBatchResult]
 CLASSES += [s.FairnessExposure]

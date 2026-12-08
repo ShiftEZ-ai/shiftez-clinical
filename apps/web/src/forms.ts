@@ -18,6 +18,7 @@ import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {missingSetup,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
+import {peoplePickerScope} from './people_picker.js';
 import {mayDecide} from './independence.js';
 import type {LeadContextInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete} from './contacts.js';
@@ -128,14 +129,14 @@ export function leadBlock(ctx:Context,typeId:string,personId:string,day:string){
   const kind=(f:string)=>RULE_FIELDS.find(x=>x.key===f)?.kind;
   return 'Cannot lead · who may lead: '+conditionsText(tree,(f,v)=>kind(f)?labelOf(lookup(ctx,kind(f)!,v)||{name:v}):v);
 }
-/** People as picker choices, the one place their order is set: A to Z by name, each with today's rank as its group and
+/** People as picker choices, the one place their order is set: A to Z by name, each with its rank on the requested day as its group and
  *  that rank's place in the department's rank order (the `categories` catalogue as served, Configuration › Ranks: the
  *  order the People collection groups by), No rank last. The one picker draws a single choice flat with the rank on
  *  the row and a multiple choice in rank sections in that order, so a whole rank can be picked at once (picker.ts).
  *  A person with two current ranks takes the first in that order. */
-export function peopleChoices(ctx:Context,people:ChoiceRow[]=all(ctx,'people')){
-  const day=today(ctx),ranks=all(ctx,'categories'),place=new Map(ranks.map((r,i)=>[r.id,i])),rank=new Map<string,number>();
-  for(const m of all(ctx,'memberships')){const at=place.get(m.category_id);if(activeOn(m,day)&&at!==undefined&&at<(rank.get(m.person_id)??ranks.length))rank.set(m.person_id,at);}
+export function peopleChoices(ctx:Context,people:ChoiceRow[]=all(ctx,'people'),day=today(ctx)){
+  const ranks=all(ctx,'categories'),place=new Map(ranks.map((r,i)=>[r.id,i])),rank=new Map<string,number>();
+  for(const m of all(ctx,'memberships')){const at=place.get(m.category_id);if(!m.withdrawn&&activeOn(m,day)&&at!==undefined&&at<(rank.get(m.person_id)??ranks.length))rank.set(m.person_id,at);}
   // Searchable by code, staff number, rota names and tags too.
   const person=new Map(people.map(p=>[p.id,p]));
   return options(people).map(o=>{const p=person.get(o.value),at=rank.get(o.value)??ranks.length;return {...o,group:at<ranks.length?labelOf(ranks[at]):'No rank',groupOrder:at,hint:String(p?.short_code||''),
@@ -1009,6 +1010,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const initialTimes=base?{start:moved(base.start),end:moved(base.end)}:defaultSessionTiming(day,typeTiming())||{start:`${day}T08:00`,end:`${day}T12:00`};
     const start=field('Session start','datetime-local',initialTimes.start,{required:true,step:60});
     const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60});
+    // Each finished people list, a retry included, checks the draft again (participants-changed).
+    const people=peoplePickerScope(ws.id,on=>peopleChoices(ctx,undefined,on),shift?.id,
+      ()=>{if(form.isConnected)form.dispatchEvent(new Event('participants-changed'));});
     let customTiming=Boolean(base),lastStart=dateValue(start.input),shiftingEnd=false;
     // Exact instants, with a choice on clock-change days; the end must come after the start, said on the end field.
     const times=clockRange(start,end,shift&&{start:shift.start,end:shift.end},!!shift&&sessionsHeld(data));
@@ -1108,12 +1112,14 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     function addParticipant(prior?:Row){
       // The row's own attendance as the server holds it; kept while this row is the same person (keptAttendance).
       const own=prior&&shift?{person:String(prior.person_id),times:{start:String(prior.start),end:String(prior.end),segments:((prior.segments||[]) as Row[]).map(x=>({start:String(x.start),end:String(x.end)}))},was:{start:String(shift.start),end:String(shift.end)}}:null;
-      const person=select('Participant',peopleChoices(ctx),prior?.person_id||'');
+      const saved=(id:string|undefined)=>prior?.id&&id?{value:id,label:fullNameOf(lookup(ctx,'people',id))}:undefined;
+      const person=people.picker('Participant',{value:prior?.person_id||'',saved:saved(prior?.person_id)});
       const participation=select('Participation role',[{value:'staff',label:'Staff member'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor · verified capability required'}],prior?.participation||'staff');
       const overtime=check('Overtime',prior?prior.overtime||false:Boolean(lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)),fixed=check('Keep assigned',prior?.fixed||false);
       // Two ideas named side by side (SR-15): Keep assigned holds this person; Lock (on the session) holds all of it.
       fixed.wrap.dataset.tip='Auto-schedule keeps this person here. Lock the session to keep everyone.';
-      const supervisor=select('Named supervisor',peopleChoices(ctx),prior?.supervisor_person_id||'',false);
+      const supervisor=people.picker('Named supervisor',{value:prior?.supervisor_person_id||'',
+        saved:saved(prior?.supervisor_person_id),required:false});
       const leadInput=el('input',{type:'checkbox',name:leadGroup,checked:Boolean(prior?.team_lead)}) as HTMLInputElement,leadWhy=el('span',{class:'hint'});
       const lead={wrap:el('label',{class:'checkbox'},leadInput,el('span',{class:'check-text'},el('span',{},'Team lead'),leadWhy)),input:leadInput};
       const syncLead=()=>{const pid=person.input.value,st=leadNow,local=()=>leadBlock(ctx,typ.input.value,pid,dateValue(start.input).slice(0,10));
@@ -1124,10 +1130,10 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       person.input.addEventListener('change',syncLeads);leadInput.addEventListener('change',syncLeads);leadSyncs.push(syncLead);leadInputs.push(leadInput);syncLeads();
       // The inline switches name their person for screen readers; a named supervisor matters for trainees (or one already set).
       const syncRow=()=>{const who=person.input.value?person.input.selectedOptions[0]?.textContent||'':'this participant';overtime.input.setAttribute('aria-label',`Overtime — ${who}`);fixed.input.setAttribute('aria-label',`Keep assigned — ${who}`);supervisor.wrap.hidden=participation.input.value!=='trainee'&&!supervisor.input.value;};
-      person.input.addEventListener('change',syncRow);participation.input.addEventListener('change',syncRow);syncRow();
+      person.input.addEventListener('change',syncRow);participation.input.addEventListener('change',syncRow);supervisor.input.addEventListener('change',syncRow);syncRow();
       const flags=el('div',{class:'check-grid span-2'},overtime.wrap,fixed.wrap);
       const node=el('div',{class:'nested-card'},el('div',{class:'form-grid'},person.wrap,participation.wrap,lead.wrap,supervisor.wrap,flags));
-      const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);node.remove();syncLeads();form.dispatchEvent(new Event('participants-changed'));};
+      const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);person.dispose();supervisor.dispose();node.remove();syncLeads();form.dispatchEvent(new Event('participants-changed'));};
       const row={node,person:()=>person.input.value,remove,read:(range:{start:string;end:string})=>({person_id:person.input.value,participation:participation.input.value,
         supervisor_person_id:supervisor.input.value||null,team_lead:lead.input.checked,overtime:overtime.input.checked,fixed:fixed.input.checked,
         // The times and segments only: `cut` is the form's own warning, never sent (the server refuses extra fields).
@@ -1159,12 +1165,20 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const syncWhole=()=>{const a=dateValue(start.input),b=dateValue(end.input);wholeDuty.textContent=a&&b?`Whole session for everyone · ${at(a)} – ${a.slice(0,10)===b.slice(0,10)?formatTime(b+':00Z','UTC'):at(b)}`:'';};
     start.input.addEventListener('change',syncWhole);end.input.addEventListener('change',syncWhole);syncWhole();
     form.append(el('section',{class:'form-section'},el('h3',{},'People and planned presence'),wholeDuty,el('div',{class:'form-grid'},
-      noLeadWrap,manyHint,participantBody,button('Add participant',()=>addParticipant(),'secondary'))));
+      noLeadWrap,manyHint,people.status,participantBody,button('Add participant',()=>addParticipant(),'secondary'))));
     // D-139: a new session is added to the rota as this page knows it now (knownRevision), not as it was when the form
     // opened: the person's own Undo or a check meanwhile must not refuse it "Another session changed this record".
     // An edit keeps the revision it was opened at, so a newer change to that session is never overwritten.
-    const previewReady=()=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b&&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0));};
+    const sessionDay=()=>{const on=dateValue(start.input).slice(0,10);return on>=ws.starts_on&&on<ws.ends_on?on:undefined;};
+    const loadPeople=()=>void people.load(sessionDay());
+    start.input.addEventListener('change',loadPeople);
+    loadPeople();
+    const previewReady=()=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b
+      &&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0)
+      &&(!rows.length||(people.ready(sessionDay())&&rows.every(row=>row.person()))));};
     const save=draftImpact(form,ctx,async()=>{
+      if(rows.length)people.requireReady(sessionDay());
+      if(rows.some(row=>!row.person()))throw new Error('Choose a person for each participant.');
       const duty=await shiftValues();
       return {kind:shift?'shift.update':'shift.create',expected_revision:shift?ws.revision:knownRevision(ws.id)??ws.revision,
         payload:{workspace_id:ws.id,...duty,...(shift?{shift_id:shift.id}:{})}};

@@ -754,5 +754,10 @@
     "class": "additive",
     "sha256": "ec14d540b9decd89083b4ada59330cc9ba91d7ceab65c6ce849d50054b2d56ea",
     "review": "Adds a required department setting with a constant JSON default. Existing department records are preserved without a backfill."
+  },
+  "0168_people_picker_sharing": {
+    "class": "additive",
+    "sha256": "26bf5d79f80604734747470d99091fd701ed6139257074be439ca2a16673b08f",
+    "review": "Adds a server-defaulted organisation setting with sharing disabled and preserves all existing rows."
   }
 }

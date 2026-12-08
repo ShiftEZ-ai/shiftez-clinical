@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
-from apps.api.db import make_engine, transaction
+from apps.api.db import make_engine
 from migrations import safety
 from packages.contracts.schemas import DRAFT_CONFIG_DEFAULTS
 from scripts.manage import alembic_config
@@ -27,7 +27,7 @@ def upgraded(migration_url):
         metadata = MetaData()
         workspace = Table("workspaces", metadata, autoload_with=engine)
         baseline = Table("workspace_baselines", metadata, autoload_with=engine)
-        with transaction(engine, write=True) as db:
+        with engine.begin() as db:  # the 0144 schema: no current-ORM session hooks
             seed = historical_seed(db)
             actor = seed["identities"]["coordinator"]
             base = {"revision": 1, "created_at": m.now(), "department_id": seed["department_id"]}

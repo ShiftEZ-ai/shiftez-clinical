@@ -12651,6 +12651,18 @@
         "title": "Week Start",
         "type": "integer"
       },
+      "share_people_between_departments": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Share People Between Departments"
+      },
       "weekend_days": {
         "anyOf": [
           {
@@ -66415,6 +66427,84 @@
       "rules_in_force"
     ],
     "title": "CatalogueCounts",
+    "type": "object"
+  },
+  "PeoplePickerPage": {
+    "$defs": {
+      "PeoplePickerPerson": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ambiguous": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ambiguous"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "PeoplePickerPerson",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "people": {
+        "items": {
+          "$ref": "#/$defs/PeoplePickerPerson"
+        },
+        "title": "People",
+        "type": "array"
+      },
+      "sharing": {
+        "title": "Sharing",
+        "type": "boolean"
+      },
+      "has_more": {
+        "title": "Has More",
+        "type": "boolean"
+      },
+      "saved_people": {
+        "anyOf": [
+          {
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Saved People"
+      }
+    },
+    "required": [
+      "people",
+      "sharing",
+      "has_more"
+    ],
+    "title": "PeoplePickerPage",
     "type": "object"
   },
   "ConditionResolution": {

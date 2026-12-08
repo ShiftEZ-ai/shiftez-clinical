@@ -253,10 +253,10 @@ def test_migration_adds_null_columns_without_rewriting_existing_rows(tmp_path):
     url = 'sqlite:///' + str(tmp_path / 'old-assignments.db')
     command.upgrade(alembic_config(url), '0086_swap_open')
     engine = make_engine(url)
-    with transaction(engine, write=True) as db:
+    with engine.begin() as db:  # the 0086 schema: no current-ORM session hooks
         seed = historical_seed(db)
         metadata = MetaData()
-        location_types, locations = [Table(name, metadata, autoload_with=db.connection())
+        location_types, locations = [Table(name, metadata, autoload_with=db)
                                      for name in ('location_types', 'locations')]
         effective = {'revision': 1, 'created_at': m.now(), 'department_id': seed['department_id'],
                      'starts_on': date(2020, 1, 1), 'active': True}
