@@ -6,6 +6,7 @@ from .conftest import TEST_ZONE
 from .test_browser import browser, live_server, navigate, route_fetch  # noqa: F401
 from .test_browser_schedule import at, show, sign_in
 from .test_closure_proposal import PRIVATE, REASON, away_all_week, leave_display, series
+from .test_duty_staffing_approval import PENDING, decide
 from .test_leave_types import absence, selected
 from .test_resources_calendars import update
 from .test_schedule_overlaps import published_rota, replacement
@@ -21,8 +22,11 @@ POOLED = ('The rota checks cover across the sessions left open in this group. It
 
 
 def optional_staffing(h):
+    """No minimum staff on the duty type: the admin's lower limit waits for an independent approver (PR 3062)."""
     duty = next(t for t in h.get('admin', '/api/catalogues')['assignment_types'] if t['id'] == h.seed['type'])
     update(h, 'assignment_types', duty, definition={**duty['definition'], 'requirements': [{'minimum': 0}]})
+    waiting, = h.get('approver', f"{PENDING}?duty_type_id={duty['id']}")['proposals']
+    assert decide(h, waiting['proposal'])['record']['definition']['requirements'][0]['minimum'] == 0
 
 
 def draft_with_proposals(h):

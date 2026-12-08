@@ -11,6 +11,7 @@ from packages.domain.time import now as clock_now
 import json
 import itertools
 from collections import OrderedDict, defaultdict
+from copy import deepcopy
 from datetime import date, timedelta
 from threading import Event, RLock
 from zoneinfo import ZoneInfo
@@ -52,14 +53,18 @@ def viewer(actor):
     require(sees_everyone(actor) or bool(actor.person_id), "FORBIDDEN", "Your account is not linked to a person", 403)
 
 
-def _dashboard_inputs(db, actor, workspace_id):
+def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False):
+    """Revision stamps of a dashboard read; `with_publications` adds the current publications to a named rota's."""
     viewer(actor)
     P, W, L = m.Publication, m.Workspace, m.FairnessLedger
     ledger = select(func.count(L.id), func.coalesce(func.sum(L.id), 0),
                     func.max(L.id), func.max(L.bucket)).where(L.department_id == actor.department_id).subquery()
+    published = select(func.count(P.id), func.coalesce(func.sum(P.revision), 0), func.max(P.revision),
+                       func.max(P.created_at)).where(P.department_id == actor.department_id,
+                                                     P.current.is_(True)).subquery()
     D, O = m.Department, m.Organisation
-    query = (select(*ledger.c, D.revision, O.revision, O.input_revision, O.availability_revision)
-             .select_from(D).join(O, O.id == D.organisation_id).join(ledger, true())
+    query = (select(*ledger.c, D.revision, O.revision, O.input_revision, O.availability_revision, *published.c)
+             .select_from(D).join(O, O.id == D.organisation_id).join(ledger, true()).join(published, true())
              .where(D.id == actor.department_id))
     if workspace_id:
         options = (defer(W.validation), defer(W.review_snapshot))
@@ -70,12 +75,12 @@ def _dashboard_inputs(db, actor, workspace_id):
         target = (workspace.id, workspace.revision, workspace.content_revision)
     else:
         workspace = None
-        target = db.execute(select(
-            func.count(P.id), func.coalesce(func.sum(P.revision), 0),
-            func.max(P.revision), func.max(P.created_at)
-        ).where(P.department_id == actor.department_id, P.current.is_(True))).one()
         revisions = db.execute(query).one()
-    return (tuple(target), revisions[:4], *revisions[4:8]), workspace
+        target = revisions[8:12]
+    inputs = (tuple(target), revisions[:4], *revisions[4:8])
+    if workspace_id and with_publications:
+        inputs = (*inputs, tuple(revisions[8:12]))
+    return inputs, workspace
 
 
 def _dashboard_tag(kind, actor, values, inputs):
@@ -91,12 +96,36 @@ def _dashboard_etag(db, actor, kind, *values, workspace_id=None):
 
 
 def goals_etag(db, actor, workspace_id=None, who=None, starts_on=None, ends_on=None):
-    inputs, _ = _dashboard_inputs(db, actor, workspace_id)
-    return _goals_tag(actor, workspace_id, who, starts_on, ends_on, inputs), inputs
+    inputs, _, _ = _goals_inputs(db, actor, workspace_id)
+    first, last = period(starts_on, ends_on)
+    return _goals_tag(actor, workspace_id, who, first, last, inputs), inputs
 
 
-def _goals_tag(actor, workspace_id, who, starts_on, ends_on, inputs):
-    return _dashboard_tag("fairness-goals-v3", actor, (workspace_id, who, starts_on, ends_on), inputs)
+def _organisation_today(db, department_id):
+    D, O = m.Department, m.Organisation
+    zone = db.scalar(select(O.timezone).join(D, D.organisation_id == O.id).where(D.id == department_id))
+    return clock_now().astimezone(ZoneInfo(zone)).date()
+
+
+def _goals_inputs(db, actor, workspace_id):
+    """The rota (or, unnamed, the organisation's local day that picks one), the dashboard revisions and the
+    current publications, whose scores form the trend whichever rota is read."""
+    inputs, workspace = _dashboard_inputs(db, actor, workspace_id, with_publications=True)
+    if workspace_id:
+        return inputs, workspace, None
+    today = _organisation_today(db, actor.department_id)
+    return (today.isoformat(), *inputs[1:], inputs[0]), None, today
+
+
+def _goals_scope(actor):
+    """Planners read one department-wide body; staff read only their own person's rows."""
+    return ('planner',) if sees_everyone(actor) else ('staff', actor.person_id)
+
+
+def _goals_tag(actor, workspace_id, who, first, last, inputs):
+    from .conditional_reads import revision_etag
+    return revision_etag("fairness-goals-v4", actor.department_id, *_goals_scope(actor),
+                         workspace_id, who, first, last, *inputs)
 
 
 def exposure_etag(db, actor, rows=None, cols=None, pairing='present', type_ids=None, service_ids=None,
@@ -848,15 +877,12 @@ def _goals_uncached(db, actor, workspace, who, first, last):
     return {'workspace': {'id': workspace.id, 'name': neutral_rota_name(workspace.name), 'status': workspace.status,
                           'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat()},
             'goals': result if planner else personal_goals(result, actor.person_id),
-            'schedule': schedule(db, workspace) if planner else None,
+            'schedule': schedule(db, workspace, focus_ids=data['focus_ids']) if planner else None,
             'score_trend': score_trend(db, actor.department_id, first, last) if planner else []}
 
 
-def _published_goal_workspace(db, actor, first, last):
-    """Resolve the published workspace anchoring the goals projection."""
-    department = db.get(m.Department, actor.department_id)
-    organisation = db.get(m.Organisation, department.organisation_id)
-    today = clock_now().astimezone(ZoneInfo(organisation.timezone)).date()
+def _published_goal_workspace(db, actor, first, last, today):
+    """Resolve the published workspace anchoring the goals projection on the organisation's local day."""
     P = m.Publication
     end = func.coalesce(P.effective_until, P.ends_on)
     current = (P.starts_on <= today) & (end > today)
@@ -869,35 +895,99 @@ def _published_goal_workspace(db, actor, first, last):
     return db.get(m.Workspace, latest, options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))) if latest else None
 
 
+class _GoalsBuild:
+    __slots__ = ('event', 'value', 'failed')
+
+    def __init__(self):
+        self.event, self.value, self.failed = Event(), None, False
+
+
+_goals_building = {}
+
+
 def goals(db, actor, workspace_id=None, who=None, starts_on=None, ends_on=None, *, validator=None):
-    """Read goals through the durable scoped projection; a miss uses the canonical full calculation once."""
+    """Read goals through the durable scoped projection; a miss uses the canonical full calculation once.
+
+    Planners share one body per rota and period; staff keep their own. Concurrent identical misses in this
+    process run one build and the others get their own copy of it; a waiter whose owner failed or is still
+    building after the bounded wait reads for itself, as the other fairness builds here do.
+    """
     viewer(actor)
     first, last = period(starts_on, ends_on)
     if workspace_id:
         require(sees_everyone(actor), 'FORBIDDEN', 'Drafts are visible to planners only', 403)
-    inputs, workspace = _dashboard_inputs(db, actor, workspace_id)
+    inputs, workspace, today = _goals_inputs(db, actor, workspace_id)
     if not workspace_id:
-        workspace = _published_goal_workspace(db, actor, first, last)
-    if workspace is None:
-        return {'workspace': None, 'goals': [], 'schedule': None, 'score_trend': []}
+        workspace = _published_goal_workspace(db, actor, first, last, today)
+        if workspace is None:
+            return {'workspace': None, 'goals': [], 'schedule': None, 'score_trend': []}
+        # Key the body by the rota it reads, as a named read of that rota is keyed.
+        inputs = ((workspace.id, workspace.revision, workspace.content_revision), *inputs[1:])
+        validator = None
+    from packages.domain.input_manifest import digest
     from .read_projections import cached
+    from .rule_catalogue import _cache_database
     # A concurrent commit can change the projection inputs after the HTTP check.
     stamp = validator[0] if validator is not None and validator[1] == inputs else _goals_tag(
-        actor, workspace_id, who, starts_on, ends_on, inputs)
-    return cached(db, [workspace.id], 'fairness_goals', {workspace.id: stamp},
-                  lambda _: _goals_uncached(db, actor, workspace, who, first, last))[workspace.id]
+        actor, workspace.id, who, first, last, inputs)
+    audience = digest([actor.department_id, *_goals_scope(actor), db.info.get('workspace_shared_only', False)])
+
+    def read():
+        return cached(db, [workspace.id], 'fairness_goals', {workspace.id: stamp},
+                      lambda _: _goals_uncached(db, actor, workspace, who, first, last), audience=audience)[workspace.id]
+
+    if not _read_only(db):
+        return read()
+    C = m.WorkspaceReadProjection
+    stored = db.execute(select(C.stamp, C.value).where(C.workspace_id == workspace.id, C.audience == audience,
+                                                       C.kind == 'fairness_goals')).one_or_none()
+    if stored is not None and stored.stamp == stamp:
+        return stored.value
+    key = (_cache_database(db), workspace.id, audience, stamp)
+    with _fairness_cache_lock:
+        holder = _goals_building.get(key)
+        owner = holder is None
+        if owner:
+            holder = _goals_building[key] = _GoalsBuild()
+    if owner:
+        try:
+            holder.value = read()  # re-reads the row: an earlier owner may have stored it since
+            return holder.value
+        except BaseException:
+            holder.failed = True
+            raise
+        finally:
+            with _fairness_cache_lock:
+                _goals_building.pop(key, None)
+            holder.event.set()
+    if holder.event.wait(FAIRNESS_BUILD_WAIT_SECONDS) and not holder.failed:
+        # The owner's body stays its own; each waiter serialises an independent copy.
+        return deepcopy(holder.value)
+    return read()
 
 
-def schedule(db, workspace):
-    """The rota's schedule score from its last check (None when never checked); `fresh`: nothing changed since."""
-    from apps.api.snapshots import domain_snapshot
-    from .planning import complete_check
+def schedule(db, workspace, *, focus_ids=None):
+    """The rota's schedule score from its last check (None when never checked); `fresh`: nothing changed since.
+
+    Freshness is planning.complete_check over the stored check's input currency, so the goals read does not
+    build a second snapshot; `focus_ids` are the rota's own duties as that read's snapshot found them.
+    """
+    from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints
+    from apps.api.workspace_baselines import workspace_generation_defaults
+    from .rota_summary import reusable_check
     score = (normalized_check(workspace.validation) or {}).get('score')
     if not score or score['score'] is None:
         return None
-    data = domain_snapshot(db, workspace)
-    return {**{k: score.get(k) for k in ('score', 'publishable', 'gate', 'components', 'why')},
-            'fresh': complete_check(workspace.validation, data, data['department'].get('generation_defaults'))}
+    if focus_ids is None:
+        focus_ids = domain_snapshot(db, workspace)['focus_ids']
+    checks = {workspace.id: workspace.validation}
+    current = cheap_fingerprints(db, [workspace], checks=checks).get(workspace.id)
+    if current is None:
+        current = fingerprints(db, [workspace], checks=checks)[workspace.id]
+    defaults = workspace_generation_defaults(db, workspace, db.get(m.Department, workspace.department_id))
+    fresh = (reusable_check(workspace.validation, current, defaults)
+             and {row['shift_id'] for row in workspace.validation['coverage']} == set(focus_ids))
+    return {**{k: score.get(k) for k in ('score', 'publishable', 'gate', 'components', 'why')}, 'fresh': fresh}
 
 
 def score_trend(db, department_id, first, last):

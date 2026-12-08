@@ -58,7 +58,7 @@ import {setupGuidePage,setupSteps,dataHealth,missingSetup,stepDone,setupCounts,t
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,readOutcome,outcomeData,type ReadOutcome} from './api.js';
+import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,type BulkAction,type SelectionValue} from './bulk.js';
@@ -1175,7 +1175,7 @@ async function signOut(tellTabs=true){
 window.addEventListener('pageshow',e=>{if(!e.persisted)return;if(!me){location.reload();return;}
   const who=me.identity_id,toSignIn=()=>{writeAddress(location.pathname+location.search);void showLogin();};
   if(signedOutSince()){toSignIn();return;}
-  void fetch('/api/me',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}}).then(async r=>{
+  void fetch('/api/me',{credentials:'same-origin',cache:'no-store',headers:clientHeaders({Accept:'application/json'})}).then(async r=>{
     if(me?.identity_id!==who)return;  // the page moved on meanwhile
     if(r.status===401||r.status===403||r.ok&&(await r.json()).identity_id!==who||signedOutSince())toSignIn();}).catch(()=>{/* no answer: the periodic check decides */});});
 function shortcutsDialog(){
@@ -4263,10 +4263,13 @@ const leavesOf=(n:Conditions|Condition):Condition[]=>'conditions' in n?n.conditi
  *  published: every group is empty. */
 function exportGroups(list:PlannerSession[],days:string[]):ExportGroups{
   const live=list.filter(s=>!s.cancelled),memo=new Map<string,ReturnType<ExportGroups['of']>>();
+  // The saved views as drawn: a save stores its print settings on the view, and the refresh that follows clears plannerMemo
+  // before the later groups are read.
+  const views=plannerMemo?.views||[];
   const active=catalogues.people.filter(p=>p.active!==false).map(p=>p.id);
   const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))]:[]);
   return {everyone,of:id=>{
-    if(!memo.has(id)){const v=plannerMemo?.views?.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
+    if(!memo.has(id)){const v=views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
       const members=new Set<string>(),kept=new Set<string>();
       if(v&&live.length&&!tree)for(const p of everyone)members.add(p);
       else if(v&&tree){const t=sessionTest(tree);
@@ -10602,10 +10605,11 @@ const outboxQuery=()=>{const f=tableFilters('outbox'),p=new URLSearchParams({off
 // Operations follows the worker only while it has work (a queued or running job, a notification waiting to go out);
 // an idle page waits for the pulse instead of re-reading every 10 seconds.
 let opsBusy=false;
-/** SW3-D-24: a failed or cancelled job count opens those jobs (newest first, the server's status filter), each with its
- *  run details; the count alone could not be inspected. */
+/** SW3-D-24: for a reader GET /api/jobs allows (coordinator, operator, approver), a failed or cancelled job count opens
+ *  those jobs (newest first, the server's status filter), each with Run details only where mayReadJob allows. Another
+ *  Operations reader (an auditor) gets the count as a plain status badge (a span) that opens nothing. */
 /** Who may open a run's details, as GET /api/jobs/{id} checks (main.py job_detail): a coordinator, and an approver
- *  for a feasibility or catalogue-proof run. Never offered to a reader the server refuses (operators, auditors). */
+ *  for a feasibility or catalogue-proof run. Never offered to an operator, whom the server refuses. */
 const mayReadJob=(j:Row)=>permits(CAPABILITY.COORDINATOR)||['feasibility','catalogue_proof'].includes(String(j.kind))&&permits(CAPABILITY.APPROVER);
 function jobsInState(state:string,count:number):HTMLElement{
   const b:HTMLButtonElement=el('button',{type:'button',class:'ops-state err ops-open',...popup('dialog')},el('b',{},String(count)),state.replaceAll('_',' ')) as HTMLButtonElement;

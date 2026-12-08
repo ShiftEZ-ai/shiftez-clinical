@@ -199,12 +199,14 @@ def migrate_to_catalogue(db, actor, command):
 
 # The catalogue page and its proposals ------------------------------------------------
 
-def _rows(db, actor, *, with_versions=True):
+def _rows(db, actor, data, *, with_versions=True):
     from .scoring_defaults import seeded_rows
-    from .policies import policy_versions
-    # Retired versions connect converted source bindings to their current replacement.
+    from .policies import policy_versions, reads_retired_policies
+    # Retired versions connect converted source bindings to their current replacement. Without a binding or fact
+    # source reference no reader uses them, and a long edit history would otherwise dominate this read.
     query = select(m.Policy).where(m.Policy.department_id == actor.department_id,
-        *([] if can_read_rules(actor) else [m.Policy.status != 'proposed']))
+        *([] if can_read_rules(actor) else [m.Policy.status != 'proposed']),
+        *([] if reads_retired_policies(data) else [m.Policy.status != 'retired']))
     rows = [record(p) for p in db.scalars(query)]
     rows = seeded_rows(db, rows)
     for row in rows:
@@ -1185,10 +1187,10 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     from packages.domain.rule_lines import attention, inherited, tier, line_validity
     from . import independence
     require_catalogue_read(actor, None if in_force_only else 'policies')
-    rows = _rows(db, actor, with_versions=not in_force_only) if capture is None else capture.policies
     day = day or independence.today(db, actor.department_id)
     people = people or _in_force_inputs(db, actor, day, for_reach=not in_force_only)
     data, a, b = people
+    rows = _rows(db, actor, data, with_versions=not in_force_only) if capture is None else capture.policies
     if capture is not None:
         data.update(capture.inputs)
     data, in_force = _in_force(data, rows, a, b)
@@ -1558,7 +1560,7 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
     people = people_data(db, actor, day)
     [entry] = catalogue(db, actor, version, include_hidden=True, day=day, catalogue_id=catalogue_id, people=people)['entries']
     data, a, b = people
-    _, policies = _in_force(data, _rows(db, actor), a, b)
+    _, policies = _in_force(data, _rows(db, actor, data), a, b)
     in_force_ids = {policy['id'] for policy in policies}
     choices = [policy for policy in (entry['rule'], entry['proposed']) if policy is not None]
     if policy_id in {row['id'] for row in entry['also_in_force']}:

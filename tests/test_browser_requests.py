@@ -1511,7 +1511,9 @@ def test_new_request_is_names_only_and_a_phone_keeps_the_fields_at_the_top(brows
         navigate(page, 'requests')
         page.get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
-        expect(dialog.get_by_text('Choose what you need', exact=False)).to_have_count(0)
+        # Only the disabled Send says why (PR 2876); no subtitle says it again.
+        expect(dialog.get_by_text('Choose what you need', exact=False)).to_have_text(['Choose what you need first.'])
+        expect(dialog.get_by_text('Choose what you need', exact=False).and_(dialog.locator('.why-unavailable'))).to_have_count(1)
         expect(dialog.get_by_text('An approver decides', exact=False)).to_have_count(0)
         swap = dialog.get_by_role('radio', name='Swap a duty')
         expect(swap).to_be_disabled()

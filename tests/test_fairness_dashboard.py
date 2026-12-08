@@ -118,7 +118,7 @@ def test_draft_schedule_currency_discards_legacy_cached_verdict(h, monkeypatch):
     with monkeypatch.context() as legacy:
         legacy.setattr(fairness_service, '_goals_tag', legacy_tag)
         legacy.setattr(fairness_service, 'schedule',
-                       lambda db, row: {**current_schedule(db, row), 'fresh': False})
+                       lambda db, row, **options: {**current_schedule(db, row, **options), 'fresh': False})
         cached = client.get(url)
         assert cached.status_code == 200 and cached.json()['schedule']['fresh'] is False
 
