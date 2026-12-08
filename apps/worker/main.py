@@ -2965,8 +2965,9 @@ def main():
                     raise
             except SQLAlchemyError as exc:
                 # PostgreSQL can briefly reject every connection while it recovers. Keep the worker alive so
-                # the lease/recovery path can resume jobs instead of creating a restart storm.
-                if not is_transient_database_error(exc):
+                # the lease/recovery path can resume jobs instead of creating a restart storm. A read cancelled
+                # by the read statement timeout (57014) is retried on the next pass like a write timeout.
+                if not (is_transient_database_error(exc) or getattr(getattr(exc, 'orig', None), 'sqlstate', None) == '57014'):
                     raise
                 log.warning('worker_pass_database_error', extra={
                     'error_code': getattr(getattr(exc, 'orig', None), 'sqlstate', None) or type(exc).__name__})

@@ -805,10 +805,12 @@ def log_row_lock_diagnostic(db, settings, context, *, savepoint=None):
     log.warning("password_login_row_lock_diagnostic", extra={**context, "blockers": blockers})
 
 
-def make_engine(url: str, *, settings: Settings | None = None):
+def make_engine(url: str, *, settings: Settings | None = None, long_statements: bool = False):
+    """Create the pooled engine; long_statements drops the PostgreSQL read statement default for that engine only."""
     settings = settings or Settings(sqlite_synchronous=os.getenv("ROTA_SQLITE_SYNCHRONOUS", Settings.sqlite_synchronous),
         **{name: int(os.getenv("ROTA_" + name.upper(), getattr(Settings, name)))
-        for name in ("db_idle_tx_timeout_minutes", "db_pool_size", "db_max_overflow")})
+        for name in ("db_idle_tx_timeout_minutes", "read_statement_timeout_ms", "db_pool_size", "db_max_overflow")})
+    read_statement_timeout_ms = 0 if long_statements else settings.read_statement_timeout_ms
     if url.startswith("sqlite"):
         settings.check_sqlite_synchronous()
     if url.startswith("sqlite:///"):
@@ -839,9 +841,13 @@ def make_engine(url: str, *, settings: Settings | None = None):
     else:
         @event.listens_for(engine, "connect")
         def postgres_timeouts(connection, _record):
-            # Also bounds session activity and rate-limit writes outside the command transaction.
+            # Also bounds session activity and rate-limit writes outside the command transaction. The statement
+            # default bounds reads; write transactions replace both locally (_write_timeouts) before each statement.
+            # Zero leaves the server's own statement_timeout in place.
             with connection.cursor() as cursor:
                 cursor.execute("SELECT set_config('lock_timeout', %s, false)", (str(settings.command_lock_timeout_ms) + "ms",))
+                if read_statement_timeout_ms:
+                    cursor.execute("SELECT set_config('statement_timeout', %s, false)", (str(int(read_statement_timeout_ms)) + "ms",))
                 cursor.execute(f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'")
             connection.commit()
 

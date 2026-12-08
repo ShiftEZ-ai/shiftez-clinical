@@ -235,7 +235,9 @@ def test_worker_loop_backs_off_repeated_write_timeouts(monkeypatch, caplog):
     assert sum(record.message == 'worker_pass_write_timeout' for record in caplog.records) == 2
 
 
-def test_worker_loop_survives_transient_database_recovery(monkeypatch, caplog):
+@pytest.mark.parametrize('failure', [Exception('database system is in recovery mode'),
+                                     SimpleNamespace(sqlstate='57014')], ids=['recovery', 'read-timeout'])
+def test_worker_loop_survives_transient_database_recovery(monkeypatch, caplog, failure):
     monkeypatch.setenv('ROTA_ENV', 'test')
     monkeypatch.setattr(sys, 'argv', ['worker'])
     monkeypatch.setattr(worker, 'configure_logging', lambda: None)
@@ -248,7 +250,7 @@ def test_worker_loop_survives_transient_database_recovery(monkeypatch, caplog):
         attempts.append(actual)
         if len(attempts) == 1:
             from sqlalchemy.exc import OperationalError
-            raise OperationalError('SELECT 1', {}, Exception('database system is in recovery mode'))
+            raise OperationalError('SELECT 1', {}, failure)
 
     def pause(seconds):
         sleeps.append(seconds)
