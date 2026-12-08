@@ -308,7 +308,8 @@ def test_change_a_waiting_request_and_undo(browser, live_server, h, viewport):
 @pytest.mark.parametrize('zone,start,end,from_time,until_time,other', [
     pytest.param('Europe/London', '2026-10-25T01:15:07.123456+01:00', '2026-10-25T01:30:09.654321+01:00',
                  '01:15', '01:30', ('2026-10-25T01:15:00+00:00', '2026-10-25T01:30:00+00:00'), id='repeated-hour'),
-    pytest.param('America/Havana', '2026-11-01T00:00:00-04:00', '2026-11-01T00:00:00-05:00',
+    # A past repeated midnight: tz data releases can move a forecast one (tzdata 2026f moved Cuba's 2026 fall-back).
+    pytest.param('America/Havana', '2025-11-02T00:00:00-04:00', '2025-11-02T00:00:00-05:00',
                  '00:00', '00:00', None, id='repeated-midnight'),
 ])
 def test_reason_edit_keeps_precise_times_in_repeated_hour(browser, live_server, h, zone, start, end, from_time, until_time, other):
