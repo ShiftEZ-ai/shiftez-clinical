@@ -5,6 +5,9 @@ from itertools import accumulate
 from zoneinfo import ZoneInfo
 from .time import aware
 
+# The session fields an assignment-only edit may change; any other difference is a session edit.
+ASSIGNMENT_FIELDS = frozenset({'participants', 'revision', 'series_modified'})
+
 
 def affected_sessions(shifts, changed, *, spans=None):
     """Include simultaneous peers on either side of an edit (cover, supervision and resources)."""
@@ -35,17 +38,17 @@ def assignment_scope(data, before, after):
     return {'shifts': shifts, 'people': people, 'dates': dates, 'include_resources': True}
 
 
-def bounded_assignment_scope(data, before, after):
+def bounded_assignment_scope(data, before, after, *, masks=None):
     """Close an assignment edit over the canonical rule-map reach.
 
     An unscoped map row is unknown by design.  Returning ``None`` lets the
     caller use its full or asynchronous preview path instead of guessing at
-    a safe subset.
+    a safe subset. `masks`: the rota's per-person rule mask store (rule_map).
     """
     scope = assignment_scope(data, before, after)
     try:
         from .rule_map import rule_map
-        mapped = rule_map(data, reach_only=True)
+        mapped = rule_map(data, reach_only=True, masks=masks)
         rows = data['shifts']
         focused = set(data.get('focus_ids') or ())
         by_index = {index: row['id'] for index, row in enumerate(rows)
