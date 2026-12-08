@@ -51,6 +51,7 @@ def test_succeeded_sequence_step_has_no_standalone_review_controls(client_module
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     linked = cut(source, r'\n(const LINKED_STEP_RESULT = .*?;\nconst sequenceStepResult = .*?;)\n')
     current = cut(source, r'\n(const currentGeneration = .*?;)\n')
+    jobs_helpers = cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;)\n')
     waiting = cut(source, r'\n(function waitingJob\(data\) \{.*?\n\})\n')
     finish = cut(source, r'\n\s*(const finishLive = async \(id\) => \{.*?\n\s*\};)\n')
     panel = cut(source, r'else (if \(latestRead && sequenceStepResult\(latestRead\)\) \{.*?\}\s*)else if \(latestRead\)')
@@ -60,7 +61,7 @@ const currency=()=>'',nothingToApply=()=>false,dismissedJobs=new Set(),DONE_JOB=
 let job,lastJobs,finished,wasRunning;
 const ours=x=>x,get=async()=>({job}),liveHooks=()=>({}),scoreDelta=()=>0;
 const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
-""" + '\n'.join((linked, current, waiting, finish)) + r"""
+""" + '\n'.join((linked, jobs_helpers, current, waiting, finish)) + r"""
 function panelActions(latestRead){
   const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
   const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label,outcome=(_tone,_label,action)=>action;
@@ -71,7 +72,7 @@ function panelActions(latestRead){
 async function controls(status,bound){
   job={id:'run',kind:'generation',status,outcome:'complete',sequence_bound:bound,
     result:{status:'candidate_feasible',validation:{valid:true},additions:[{}]}};
-  lastJobs={id:'draft',jobs:{jobs:[job]}};
+  lastJobs={id:'draft',outcome:{status:'loaded',data:{jobs:[job]}}};
   await finishLive(job.id);
   return {panel:currentGeneration(job,data),panelActions:panelActions(job),proposalBadge:!!waitingJob(data),
     cardReview:!!finished?.review,cardApply:!!finished?.apply};
@@ -86,6 +87,63 @@ console.log(JSON.stringify({
         'linked': {**hidden, 'panelActions': ['View run details']},
         'applied': {**hidden, 'panelActions': []},
     }
+
+
+def test_tab_alert_and_app_badge_follow_push_switches(client_modules):
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    pwa = (client_modules / 'pwa.js').read_text(encoding='utf-8')
+    show_unread = cut(app, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
+    inbox_pulse = cut(app, r'\n(async function inboxPulse\(unread, pushEnabled\) \{.*?\n\})\n')
+    tab_alerts = cut(pwa, r'\nexport (const tabAlertsOn = .*?;)\n')
+    set_badge = cut(pwa, r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
+    apply_pulse = cut(app, r'\n\s*(if \(typeof pulse.unread === .number.\)\s+void inboxPulse\(pulse.unread, pulse.push_enabled === true\)'
+                           r'\.catch\(.*?\}\);)')
+    got = node(
+        "globalThis.document={cookie:'',hidden:false};"
+        "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
+        f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
+        r"""
+const {freshInboxAlerts,beginInboxRise,takeInboxArrivals,failInboxRise}=n;
+let inboxAlerts=freshInboxAlerts(),seenUnread=null,tabPushEnabled=false,wanted=true,pushOnDevice=false,release,reads=0;
+let session=0;const sessionKey=()=>session;
+const navBadges={},unreadCount=n=>n,applyNavBadges=()=>{},badges=[],alerts=[],view='inbox';
+const document={hidden:true},Notification={permission:'granted'},window={Notification};
+const tabAlertsWanted=()=>wanted,pushOnHere=()=>pushOnDevice;
+// Each read names a new message, so only the switches (not repeat suppression) can hold an alert back.
+const freshBackground=async()=>({notifications:[{title:'Update',id:String(++reads)}]});
+const sessionChanged=()=>false,reportError=e=>{throw e;};  // An unexpected failure fails the check.
+const worker={showNotification:async title=>alerts.push(title)};
+let getRegistration=async()=>worker;
+const navigator={setAppBadge:async n=>badges.push(n),clearAppBadge:async()=>badges.push(0),
+  serviceWorker:{getRegistration:()=>getRegistration()}};
+""" + '\n'.join([show_unread, inbox_pulse, tab_alerts, set_badge]) + r"""
+function applyPulse(pulse){""" + apply_pulse + r"""}
+applyPulse({unread:0});                       // A mixed-version server omits the switch.
+await inboxPulse(1,false);                     // The inbox count still rises.
+const off={bell:navBadges.inbox,alerts:alerts.length};
+await inboxPulse(1,true);                      // Re-enabling does not replay the muted rise.
+await inboxPulse(2,true);
+wanted=false;
+await inboxPulse(3,true);
+wanted=true;pushOnDevice=true;
+await inboxPulse(4,true);
+pushOnDevice=false;
+const waiting=new Promise(ready=>{getRegistration=()=>new Promise(resolve=>{release=resolve;ready();});});
+const pending=inboxPulse(5,true);
+await waiting;
+await inboxPulse(5,false);                     // The shutdown arrives before the browser call.
+release(worker);
+await pending;
+const changing=new Promise(ready=>{getRegistration=()=>new Promise(resolve=>{release=resolve;ready();});});
+const previousAccount=inboxPulse(6,true);
+await changing;
+session++;                                     // Sign-in moved the session before the account's state was reset.
+await inboxPulse(5,true);                      // The new account also allows alerts.
+release(worker);
+await previousAccount;
+console.log(JSON.stringify({off,bell:navBadges.inbox,badges,alerts,reads}));""")
+    assert got == {'off': {'bell': 1, 'alerts': 0}, 'bell': 5, 'badges': [0, 0, 1, 2, 3, 4, 5, 0, 6, 5],
+                   'alerts': ['Update'], 'reads': 6}
 
 
 def test_model_proven_stop_hides_continue_search(client_modules):
@@ -415,13 +473,13 @@ const job={...old,status:'applied',revision:3};
 const applyWrote=reply=>reply?.reconciliation?.status==='applied';
 let generationApplyEpoch=0;
 const seenActivity=4;
-const patched=(kind,r={})=>{let lastJobs={id:'draft',activity:4,jobs:{jobs:[old]}};""" + patch_jobs + r"""return lastJobs;};
+const patched=(kind,r={})=>{let lastJobs={id:'draft',activity:4,outcome:{status:'loaded',data:{jobs:[old]}}};""" + patch_jobs + r"""return lastJobs;};
 console.log(JSON.stringify({
   captured:panel({generation_defaults:{search_minutes:4}}),
   none:panel({generation_defaults:{}}),
   older:panel({jobs:[]}),
   drops:['workspace.baseline.capture','workspace.baseline.refresh.apply','department.settings','generation.apply','shift.update'].map(kind=>patched(kind)===null),
-  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).jobs.jobs[0].status}));""")
+  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).outcome.data.jobs[0].status}));""")
     assert got['captured'] == {'search_minutes': 4, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['none'] == {'search_minutes': 5, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['older'] == {'search_minutes': 6, 'max_search_minutes': 30, 'mode': 'fill_gaps'}
@@ -650,6 +708,75 @@ console.log(JSON.stringify({
     assert got['no_permission'] == {'chosen': None, 'order': [], 'reads': []}
 
 
+def test_guard_draft_edits_retry_handoff_waits_for_proposal_confirmation(client_modules):
+    """When Pending proposal status unavailable retries and finds a waiting proposal, closing the first dialog must
+    not trigger its onClose cancellation before askProposalEdit resolves."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    guard = cut(source, r'\n(guardDraftEdits\(async \(kind, payload, target\) => \{.*?\n\}\);)\n')
+    got = node(r"""
+let registeredGuard;
+const guardDraftEdits = fn => { registeredGuard = fn; };
+const CAPABILITY = { COORDINATOR: 'coordinator' };
+const permits = () => true;
+const view = 'schedule', workspaceId = 'draft-1', seenActivity = 1;
+const data = { workspace: { id: 'draft-1', status: 'draft', archived_at: null } };
+const scheduleCache = { drafts: new Map([['draft-1', data]]) };
+let lastJobs = null;
+const letStale = new Set();
+const waiting = { id: 'gen-1', kind: 'generation', status: 'succeeded' };
+let showProposal = true;
+const proposalShown = () => showProposal;
+const waitingJob = () => waiting;
+const el = (tag, _attrs, ...children) => ({ tag, children, replaceChildren() {} });
+const button = (label, onClick) => ({ label, onClick });
+const unavailableNote = () => ({ note: true });
+let retryCalls = 0, askCalls = 0, nextAskAnswer = true;
+const readJobs = async () => {
+  retryCalls++;
+  if (retryCalls === 1) return { status: 'unavailable', error: new Error('network down') };
+  return { status: 'loaded', data: { jobs: [waiting] } };
+};
+const askProposalEdit = async (_d, job) => { askCalls++; return nextAskAnswer && job.id === 'gen-1'; };
+let activeActions = [];
+let activeClose = () => {};
+const showDialog = (_title, _sub, build) => {
+  const closeHooks = [];
+  const close = () => { for (const fn of closeHooks) fn(); };
+  const body = { append(...nodes) { activeActions = nodes.flatMap(n => n.children || [n]).filter(x => x && typeof x.onClick === 'function'); } };
+  activeClose = close;
+  build(body, close, null, fn => closeHooks.push(fn));
+};
+""" + guard + r"""
+// Case 1: Retry finds waiting proposal -> hands off to askProposalEdit -> Edit anyway returns true
+const p1 = registeredGuard('shift.update', { workspace_id: 'draft-1' }, '');
+await new Promise(r => setImmediate(r));
+const retryBtn = activeActions.find(b => b.label === 'Retry check');
+await retryBtn.onClick();
+const allowAfterRetry = await p1;
+
+// Case 2: Dismissing the unavailable dialog without handoff returns false
+retryCalls = 0; askCalls = 0;
+const p2 = registeredGuard('shift.update', { workspace_id: 'draft-1' }, '');
+await new Promise(r => setImmediate(r));
+activeClose();
+const dismissResult = await p2;
+
+// Case 3: Retry when proposalShown is false allows edit without opening askProposalEdit
+retryCalls = 0; askCalls = 0; showProposal = false;
+const p3 = registeredGuard('shift.update', { workspace_id: 'draft-1' }, '');
+await new Promise(r => setImmediate(r));
+await activeActions.find(b => b.label === 'Retry check').onClick();
+const hiddenProposalResult = await p3;
+
+console.log(JSON.stringify({ allowAfterRetry, dismissResult, hiddenProposalResult, askCallsWhenHidden: askCalls }));""")
+    assert got == {
+        'allowAfterRetry': True,
+        'dismissResult': False,
+        'hiddenProposalResult': True,
+        'askCallsWhenHidden': 0,
+    }, got
+
+
 def test_worker_completion_pulse_does_not_advance_seen_activity_before_check_settles(client_modules):
     """Issue 3092: when onPulse skips a worker completion pulse because autoChecking is still waiting on that job, it
     must not prematurely advance seenActivity before settle() succeeds; otherwise a dropped status read or redraw leaves
@@ -744,14 +871,15 @@ def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(cli
     assert 'setUnreadBaseline(p.unread)' in boot_src and 'showUnread(p.unread)' in boot_src
     assert "'notification.ack', 'notification.acknowledge', 'notification.ack_all', 'notification.unack'" in source
     assert "'notification.read'" not in source
-    inbox_pulse = cut(source, r'\n(async function inboxPulse\(unread\) \{.*?\n\})\n')
+    inbox_pulse = cut(source, r'\n(async function inboxPulse\(unread, pushEnabled\) \{.*?\n\})\n')
     got = node(
         "globalThis.document={cookie:'',hidden:false};"
         "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
         f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
         r"""
 const {freshInboxAlerts, setInboxBaseline, beginInboxRise, takeInboxArrivals, failInboxRise} = n;
-let inboxAlerts = freshInboxAlerts(), seenUnread = null;
+let inboxAlerts = freshInboxAlerts(), seenUnread = null, tabPushEnabled = false;
+const sessionKey = () => 0;
 const view = 'home', shownCounts = [], toasts = [], calls = [];
 const showUnread = count => shownCounts.push(count);
 const tabAlertsOn = () => false, runShown = () => false, navigate = () => {};
@@ -761,8 +889,8 @@ const freshBackground = path => new Promise(resolve => calls.push({path, resolve
 // Start-up baseline recorded at 0, then two rises arrive before the first /api/notifications read resolves.
 setInboxBaseline(inboxAlerts, 0);
 seenUnread = inboxAlerts.seen;
-const p1 = inboxPulse(1);
-const p2 = inboxPulse(2);
+const p1 = inboxPulse(1, true);
+const p2 = inboxPulse(2, true);
 const sentWhilePending = calls.map(({path}) => path);
 calls[0].resolve({notifications: [{id: '1', title: 'First'}], unread_total: 1});
 calls[1].resolve({notifications: [{id: '2', title: 'Second'}, {id: '1', title: 'First'}], unread_total: 2});

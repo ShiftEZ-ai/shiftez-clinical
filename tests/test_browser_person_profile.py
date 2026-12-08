@@ -350,7 +350,10 @@ def test_published_credential_impact_is_a_warning_with_undo(browser, live_server
         context.close()
 
 
-def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_server, h):
+@pytest.mark.parametrize('timing', ['settled', 'saving'])
+def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_server, h, timing):
+    """`saving`: the message's View affected duties is pressed while the Revoke dialog still waits for its refresh, so
+    the panel opens under the modal; focus enters the panel once the dialog closes, never left on the page."""
     from .test_published_operational import _role_amendment
 
     _role_amendment(h, 'supervisor')
@@ -364,14 +367,29 @@ def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_serv
         confirm = page.get_by_role('dialog', name=f"Revoke {skill['name']}")
         confirm.get_by_label('Reason').fill('Withdraw synthetic supervision evidence')
         expect(confirm).to_contain_text('This preview can only show duties on your schedule.')
+        held = []
+        if timing == 'saving':
+            page.route('**/api/catalogues?**', lambda route: held.append(route))
         confirm.get_by_role('button', name='Revoke', exact=True).click()
         expect(page.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+        if timing == 'saving':
+            wait_held(page, held)
+        else:
+            expect(confirm).to_have_count(0)
         page.get_by_role('button', name='View affected duties').click()
         impact = page.get_by_role('region', name='Affected published duties')
         duties = impact.locator('.impact-list li')
         expect(duties).to_have_count(1)
         expect(duties.first).to_contain_text('Dated cover qualification')
         expect(duties.first).to_contain_text('6 Oct 2026')
+        if timing == 'saving':
+            expect(confirm).to_be_visible()
+            while held:
+                held.pop().continue_()
+            page.unroute('**/api/catalogues?**')
+            expect(confirm).to_have_count(0)
+            # Focus comes in on the dialog's close event, a task after the dialog has gone.
+            expect(impact.locator(':focus')).to_have_count(1)
         assert impact.evaluate('n => n.contains(document.activeElement)')
         page.keyboard.press('Escape')
         expect(impact).to_have_count(0)

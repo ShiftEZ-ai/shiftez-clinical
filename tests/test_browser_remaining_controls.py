@@ -228,7 +228,7 @@ def test_desktop_alert_permission_and_preference_survive_reload(browser, live_se
         else:
             expect(control).to_have_text('Turn on')
             control.click()
-            expect(page.get_by_text('Desktop alerts are on: new inbox items show even when this tab is in the background.', exact=True)).to_be_visible()
+            expect(page.get_by_text('Desktop alerts are on when push delivery is enabled.', exact=True)).to_be_visible()
             assert page.evaluate("localStorage.getItem('rota.alerts')") == 'on'
             page.reload()
             expect_loaded(page, 'home')
