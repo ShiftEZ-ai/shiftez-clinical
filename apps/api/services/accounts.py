@@ -318,11 +318,22 @@ def audit(db, department_id, identity_id, action, reason, correlation_id, **deta
                         reason=reason, detail=detail, correlation_id=correlation_id))
 
 
-def accept_link(db, token, password, settings, correlation_id):
-    link, identity, account = find_link(db, token, for_update=True)
+def link_password_checks(account, password, settings):
     problems = password_problems(password, account)
     require(not problems, "PASSWORD_WEAK", "; ".join(problems), 422)
-    users = store(settings)
+    return store(settings)
+
+
+def check_link_password(db, token, password, settings):
+    """Run acceptance's checks without the account lock, so the caller can hash the password (Argon2 is slow on
+    purpose) before acceptance takes that lock. Access changes queued behind it then wait only for the users-file write."""
+    link_password_checks(find_link(db, token)[2], password, settings)
+
+
+def accept_link(db, token, password, settings, correlation_id, *, password_hash):
+    """password_hash is hash_password(password), made outside this transaction once check_link_password passed."""
+    link, identity, account = find_link(db, token, for_update=True)
+    users = link_password_checks(account, password, settings)  # again: the link or account may have changed
     moment = m.now()
     link.used_at, link.revision = moment, link.revision + 1
     for other in open_links(db, identity.id):
@@ -336,7 +347,7 @@ def accept_link(db, token, password, settings, correlation_id):
           "Invitation accepted; password set" if first else "Password reset with a one-time link",
           correlation_id, link_id=link.id, sessions_ended=ended)
     db.flush()
-    written(lambda: users.set_password(account.username, password))  # last: a failure rolls the link back
+    written(lambda: users.set_password_hash(account.username, password_hash))  # last: a failure rolls the link back
     return {"accepted": True, "sign_in": "/"}
 
 
