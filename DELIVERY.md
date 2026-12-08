@@ -119,8 +119,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `tests/quarantine-retired.json` may only append matching nodes. Invalid or unreadable changes to either list
   select the full Unit inventory.
   Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
-  committed durations, up to the protected shard cap. A selection that needs more shards than the PR Unit
-  `max-parallel` fills whole waves, and no shard exceeds a full-inventory shard.
+  committed durations, up to the protected shard cap. On default-branch unit-only PRs, a selection that needs
+  more shards than the PR Unit `max-parallel` fills whole waves, and no shard exceeds a full-inventory shard.
+  Other affected selections keep plain duration sharding.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
   the agent context budget, generated contracts, the migration head and the protected pipeline tests. For the default
   branch, Static checks [the tracked UTF-8 byte counts](ci/agent-context-budget.json). Every PR needs

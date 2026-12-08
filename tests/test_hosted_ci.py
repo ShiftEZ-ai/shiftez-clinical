@@ -483,16 +483,18 @@ def test_heavy_pr_unit_files_use_only_available_shards(monkeypatch):
         {"files": ["threshold.py"], "expected_seconds": 280}]
 
 
-@pytest.mark.parametrize(("selected", "expected"), [(60, 12), (150, 24), (340, 34)])
-def test_pr_unit_shards_fill_whole_matrix_waves(monkeypatch, selected, expected):
+@pytest.mark.parametrize(("selected", "expected", "sizes"),
+                         [(60, 12, [500]), (150, 24, [600, 700]), (340, 34, [1000])])
+def test_pr_unit_shards_fill_whole_matrix_waves(monkeypatch, selected, expected, sizes):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     from trusted_ci import PR_UNIT_WAVE, pr_unit_shards
 
     seconds = {f"test_{index:03}.py": 100 for index in range(340)}
     shards = pr_unit_shards(sorted(seconds)[:selected], seconds, 34, 34, workers=4)
-    # A 60-second target would ask for 25 or more shards; whole waves need fewer.
+    # A 60-second target would ask for 25 or more shards; whole waves need fewer, and no shard
+    # outgrows a full-inventory shard of 1,000 planned seconds.
     assert len(shards) == expected and (expected == 34 or expected % PR_UNIT_WAVE == 0)
-    assert max(row["expected_seconds"] for row in shards) <= sum(seconds.values()) / 34
+    assert sorted({row["expected_seconds"] for row in shards}) == sizes
     assert sorted(path for row in shards for path in row["files"]) == sorted(seconds)[:selected]
 
 
@@ -510,8 +512,8 @@ def test_pr_unit_node_buckets_stay_in_the_last_wave(monkeypatch):
     assert len(heavy) == 6 and all("node_bucket" in row for row in heavy)
 
 
-def test_pr_unit_wave_matches_the_unit_matrix_limit():
-    sys.path.insert(0, str(Path(hosted_ci.__file__).parent))
+def test_pr_unit_wave_matches_the_unit_matrix_limit(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     from trusted_ci import PR_UNIT_WAVE
 
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
