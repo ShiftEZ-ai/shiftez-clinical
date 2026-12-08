@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
+from hashlib import sha256
 import logging
 import os
 from pathlib import Path
@@ -342,6 +343,7 @@ def isolated_publication(session, workspace, inputs):
     from packages.contracts.schemas import BLOCK_QUOTA_MAX_DAYS
     from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS
     from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
+    from packages.domain.quotas import stored_quota_reach_days
 
     if workspace.base_publication_id or workspace.replaces_publication_id or inputs['wishes']:
         return False
@@ -357,16 +359,28 @@ def isolated_publication(session, workspace, inputs):
         first, last = overlap_dates(lo, hi, organisation.timezone)
         return workspace.starts_on < last and first < workspace.ends_on
 
-    quota_reach = timedelta(days=BLOCK_QUOTA_MAX_DAYS)
-    # A reader's frozen rules can extend its window beyond the standard padding.
-    padding = max(SNAPSHOT_WINDOW_PADDING, timedelta(days=MAX_CONTEXT_PADDING_DAYS))
-    # Round the elapsed-time envelope out to dates and allow up to two days for the change in UTC offset.
-    reach = timedelta(days=(padding + quota_reach + MAX_DUTY_DURATION).days + 3)
+    P, H, F = (model.__table__.c for model in (m.Policy, m.DefinitionHistory, m.SchedulingFact))
+    department_ids = snapshot_department_ids(session, organisation.id)
+    # Authoring bounds a quota's period, but a direct quota rule is read at its stored width.
+    direct = [*session.scalars(select(P.definition).where(
+                  P.department_id.in_(department_ids), P.definition['rule']['kind'].as_string() == 'block_quota')),
+              *(snapshot.get('definition') if isinstance(snapshot, dict) else None
+                for snapshot in session.scalars(select(H.snapshot).where(
+                    H.department_id.in_(department_ids), H.kind == 'policy',
+                    H.snapshot['definition']['rule']['kind'].as_string() == 'block_quota')))]
+    widths = [stored_quota_reach_days(definition) for definition in direct]
+    if None in widths:
+        return False  # A stored quota without a provable finite period can read any publication.
     quota_readers = set()
     try:
+        quota_reach = timedelta(days=max([BLOCK_QUOTA_MAX_DAYS, *widths]))
+        # A reader's frozen rules can extend its window beyond the standard padding.
+        padding = max(SNAPSHOT_WINDOW_PADDING, timedelta(days=MAX_CONTEXT_PADDING_DAYS))
+        # Round the elapsed-time envelope out to dates and allow up to two days for the change in UTC offset.
+        reach = timedelta(days=(padding + quota_reach + MAX_DUTY_DURATION).days + 3)
         # The access-filtered workspace view omits private and archived readers.
         readers = session.execute(select(W.department_id, W.starts_on, W.ends_on).where(
-            W.department_id.in_(snapshot_department_ids(session, organisation.id)), W.id != workspace.id,
+            W.department_id.in_(department_ids), W.id != workspace.id,
             W.starts_on < workspace.ends_on + reach, W.ends_on > workspace.starts_on - reach)).all()
         if not readers:
             return True
@@ -383,7 +397,6 @@ def isolated_publication(session, workspace, inputs):
     if not quota_readers:
         return True
 
-    P, H, F = (model.__table__.c for model in (m.Policy, m.DefinitionHistory, m.SchedulingFact))
     quota_entries = {entry['id'] for registry in CATALOGUE_REGISTRIES.values() for entry in registry.values()
                      if 'block_quota' in entry_kinds(entry)}
     ordinary_entries = sorted(set().union(*CATALOGUE_REGISTRIES.values()) - quota_entries)
@@ -818,6 +831,8 @@ def make_engine(url: str, *, settings: Settings | None = None):
             from .session_activity import initialize_sqlite
             from .services.search import register_sqlite
             register_sqlite(connection)
+            connection.create_function('sha256_hex', 1, lambda value: sha256(value.encode()).hexdigest(),
+                                       deterministic=True)
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute(f"PRAGMA busy_timeout={settings.command_lock_timeout_ms}")
             connection.execute("PRAGMA journal_mode=WAL")

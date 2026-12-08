@@ -468,3 +468,38 @@ def test_native_v2_rule_map_decodes_version_and_uses_actual_primitive_safety(h):
     assert entry(result, 'off')['safety']
     assert entry(result, 'rest')['catalogue_id'] == 'duty_spacing' and entry(result, 'rest')['safety']
     assert not entry(result, 'avoid')['safety']
+
+
+WIDE_SETTINGS = {'window': {'window_days': 500, 'repeat': True, 'ends_on': None},
+                 'block': {'starts_on': '2026-10-01', 'ends_on': '2028-03-01'}}  # each past the 366-day authoring bound
+
+
+@pytest.mark.parametrize('wide', WIDE_SETTINGS)
+@pytest.mark.parametrize('edited', ['default', 'person', 'listed'])
+def test_a_bound_quota_line_stored_past_its_authoring_bounds_is_never_read(edited, wide):
+    """A converted quota with person rows checks its destinations only as a private carrier, so an unedited line was
+    read as stored: a 500-day window or a 517-day block became a mandatory quota no 366-day reach accounts for."""
+    from packages.domain.quotas import applicable_policies
+    from pydantic import ValidationError
+    repeat = wide == 'window'
+    shape = {'window_days': 28, 'repeat': True} if repeat else {}
+    dates = {} if repeat else {'starts_on': '2026-09-06', 'ends_on': '2026-10-04'}
+    source = rule('Block', quota('2026-08-23', '2026-11-01', 6, 'maximum', 'duties', **shape),
+                  per_person=[{'person_id': PERSON['Kopofiku'], 'amount': 2, **dates},
+                              {'person_id': PERSON['Badr'], 'amount': 3, **dates}], listed_only=edited == 'listed')
+    source['definition'] = PolicyDefinition.model_validate(source['definition'], context={'historical': True}).model_dump(mode='json')
+    before, after, _ = converted([source])
+    assert effective(before) == effective(after)
+    workspace = {'department_id': 'd', 'starts_on': '2026-09-01', 'ends_on': '2026-10-01'}
+    assert applicable_policies({**after, 'workspace': workspace})
+    if edited == 'default':
+        [policy] = [p for p in after['policies'] if p['definition']['rule']['kind'] == 'catalogue']
+        line = policy['definition']['rule']['lines'][0]
+    else:
+        line = after['scheduling_facts'][0]['data']['line']
+    line['settings']['block_quota'].update(WIDE_SETTINGS[wide])
+    stored = copy.deepcopy(after)
+    for read in (effective, lambda data: applicable_policies({**data, 'workspace': workspace})):
+        with pytest.raises(ValidationError, match='366'):
+            read(after)
+    assert after == stored

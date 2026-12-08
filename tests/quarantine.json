@@ -1,15 +1,5 @@
 [
   {
-    "nodeid": "tests/test_assignment_override_reason.py::test_changing_existing_participation_into_a_zero_maximum_needs_reason[case-oljdfbfgdfngppiehdemoiladdmnfnjddmphkpcghgboddhgeenobloamgmaocpe]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 804,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_assignment_source.py::test_migration_adds_null_columns_without_rewriting_existing_rows",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
@@ -370,38 +360,8 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_autoschedule_review.py::test_review_counts_places_numbers_and_week_ranges[case-ciepcdmlhfmbohaigngdfndddigllkgoliaeblelplecnjfhedceoghjadbkpngn]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-10",
-    "issue": 802,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_autoschedule_review.py::test_review_counts_places_numbers_and_week_ranges[case-enbloijbadnkcecgmakmdfggjijbpdjihkjpfgegjcedhpjomaiianlgpcijmonh]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-10",
-    "issue": 802,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_be18_check.py::test_a_check_refused_for_the_persons_own_access_only_says_so",
     "reason": "unstable: Red in only some observations of runs 44114266718 and 44131154009; see ci/bootstrap-union-evidence.json.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-10",
-    "issue": 967,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_be18_check.py::test_a_take_over_that_fails_too_says_the_check_has_not_started",
-    "reason": "unstable: Different measured outcomes between replicas in run 44114266718, attempt 1.",
     "owner": "maintainers",
     "added": "2026-11-19",
     "expires": "2026-12-10",
@@ -460,32 +420,12 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_edit_delta.py::test_an_edit_and_its_undo_redraw_from_the_delta_without_reading_the_rota",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-10",
-    "issue": 832,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_edit_requests.py::test_another_persons_assign_reaches_the_watcher_from_its_pulse_with_no_rota_read",
     "reason": "unstable: Red in only some observations of runs 44114266718 and 44131154009; see ci/bootstrap-union-evidence.json.",
     "owner": "maintainers",
     "added": "2026-11-19",
     "expires": "2026-12-14",
     "issue": 971,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_fe_c12.py::test_operations_never_offers_run_details_the_server_refuses[case-mnnanfkigcdpfabkjacapdhhbampobljmmgojnkmnpknaejckgekciginockalng]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-10",
-    "issue": 817,
     "milestone": "v0.2.0",
     "blocker": false
   },
@@ -577,16 +517,6 @@
     "expires": "2026-12-17",
     "issue": 89,
     "milestone": "v0.1.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_loading.py::test_schedule_forward_action_applies_in_place_with_two_requests[case-kjikidfnckdbaocffgpkkajibcfedbkmkipgbjdabafmmajfckdjkiikbgiicfgp]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-10",
-    "issue": 952,
-    "milestone": "v0.2.0",
     "blocker": false
   },
   {
@@ -1160,16 +1090,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_lifecycle_read_performance.py::test_lifecycle_and_fairness_at_department_scale",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-13",
-    "issue": 820,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_lock_diagnostics.py::test_gone_row_lock_blocker_is_an_empty_diagnostic",
     "reason": "unstable: Red in only some observations of runs 44114266718 and 44131154009; see ci/bootstrap-union-evidence.json.",
     "owner": "maintainers",
@@ -1227,46 +1147,6 @@
     "expires": "2026-12-15",
     "issue": 72,
     "milestone": "v0.1.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_person_workload_proration.py::test_person_workload_and_fairness_keep_shared_partial_week_amounts[case-anfnieognijlecdpdponfnobjkbiknkacggnkckhncmmbjgnpnlepnnchdahinij]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-13",
-    "issue": 775,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_person_workload_proration.py::test_person_workload_and_fairness_keep_shared_partial_week_amounts[case-hlmahekeddflngmbimfphkkakecilkhpfaamnbgckeplifdlnaghfefmkglbncap]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-13",
-    "issue": 775,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_person_workload_proration.py::test_person_workload_and_fairness_keep_shared_partial_week_amounts[case-lbnpjafjkmgnfaphapkapmogbdbeelhhdalfmdkmhodhkbgmlbeojoahaipiammn]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-13",
-    "issue": 775,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_person_workload_proration.py::test_person_workload_and_fairness_keep_shared_partial_week_amounts[case-nicefpebmamaplmbclaeednabbeanlmoafgnbpgpkokikkepabehbfnbnhnbjljg]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-13",
-    "issue": 775,
-    "milestone": "v0.2.0",
     "blocker": false
   },
   {
@@ -1390,72 +1270,12 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_schedule_score_scale.py::test_check_only_visits_named_overtime_people_and_caches_session_sides",
-    "reason": "baseline-error: Measured product setup error in run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 729,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_schedule_score_scale.py::test_realistic_check_receipt_is_byte_identical_to_before_optimization",
-    "reason": "baseline-error: Measured product setup error in run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 729,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_schedule_views_review.py::test_hidden_card_property_defaults_are_exported_from_the_contract",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
     "added": "2026-11-19",
     "expires": "2026-12-14",
     "issue": 731,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_schedule_views_review.py::test_postgres_department_row_lock_serializes_shared_view_capacity_without_global_lock[case-degoeldlbhbjiefbhdlkhieampilmbpdfnajpdnaoakpfelllfnimjogmohoaadi]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 714,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_schedule_views_review.py::test_postgres_department_row_lock_serializes_shared_view_capacity_without_global_lock[case-gnapkknbgibjonjbbbojeajdofaneojjlmjnkgdlgmbkpidiglbnoofdlpdfacma]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 714,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_schedule_views_review.py::test_postgres_department_row_lock_serializes_shared_view_capacity_without_global_lock[case-hlcjabonaglckfhoileofnjpcchlkfmmffbaapnkhghdnjkdkeejelabbohppbgp]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 714,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_schedule_views_review.py::test_postgres_department_row_lock_serializes_shared_view_capacity_without_global_lock[case-nmpmlilijbgfkjhlkfjhpcofkclnheophbfnhaclnooddlldecbdcejcojfncjpl]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 714,
     "milestone": "v0.2.0",
     "blocker": false
   },
@@ -1520,16 +1340,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_scoring_c2_equivalence.py::test_admin_edited_migrated_lead_cap_participates_in_score[case-dpjnneecklgebackpndfabmgnmckmapbijbioadfgilhnpbdiimfcgidhniohkol]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 849,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_scoring_c2_seed_version.py::test_native_seed_defaults_convert_with_later_legacy_rules_and_undo_exactly[case-iaeolpfojahmepedhjlkkdhgfmmmgieohjbpphjckfmkcgclihcnahkbpfeimpdo]",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
@@ -1547,16 +1357,6 @@
     "expires": "2026-12-17",
     "issue": 719,
     "milestone": "v0.1.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_series_overlap_boundaries.py::test_series_preview_preserves_issued_closure_when_current_absence_changes[case-iaeolpfojahmepedhjlkkdhgfmmmgieohjbpphjckfmkcgclihcnahkbpfeimpdo]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 834,
-    "milestone": "v0.2.0",
     "blocker": false
   },
   {

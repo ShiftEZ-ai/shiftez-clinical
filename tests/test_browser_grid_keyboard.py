@@ -170,7 +170,8 @@ def test_schedule_names_its_places_published_panel_list_table_and_new_range(brow
         place = chip.get_attribute('aria-label').split(', ')[2]
         assert place and place != '12 Oct 2026'
         chip.click()
-        expect(page.get_by_role('region', name='Mon 12 Oct · Clinical review session', exact=True)).to_be_visible()
+        # The panel's name goes on with the session's time and place (its subtitle, PR 2931).
+        expect(page.get_by_role('region', name=re.compile(r'^Mon 12 Oct · Clinical review session(?: |$)'))).to_be_visible()
         page.keyboard.press('Escape')
         page.get_by_role('button', name='Next week', exact=True).click()
         expect(page.locator('#sr-live-polite')).to_have_text(re.compile(r'^Week of \d{1,2} Oct 2026$'))

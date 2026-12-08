@@ -21,7 +21,7 @@ from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
 from .services import duty_staffing, staff_import
 from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
-from .services.common import scoped, expected, PROGRAMME_CATALOGUES
+from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
 
 
 log = logging.getLogger(__name__)
@@ -176,7 +176,8 @@ def command_roles(command):
 
 
 def require_workspace_command(db, actor, command):
-    if command.kind.startswith("publication.change") or command.kind == "absence_report.settings":
+    if (command.kind.startswith("publication.change") or command.kind == "absence_report.settings"
+            or is_department_content_write(command.kind, command.payload)):
         return
     if command.kind in {'workspace.archive', 'workspace.restore', 'workspace.delete_draft'}:
         # Lifecycle commands are the one supported path for change-list
@@ -593,6 +594,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         event = scoped(db, m.Outbox, command.target_id, actor)
         expected(event, command.expected_revision)
         require(event.state == "failed", "OUTBOX_STATE", "Only a failed event can be retried", 409)
+        from .services.published_cover_alerts import UNCONFIRMED
+        require(event.last_error != UNCONFIRMED, 'OUTBOX_STATE',
+                'The provider may have accepted this cover alert. Retrying could send it twice', 409)
         if event.kind == 'email' and event.last_error == 'GRAPH_THROTTLED':
             from packages.domain.time import aware
             require(aware(event.next_attempt_at) <= m.now(), 'EMAIL_THROTTLED',
@@ -1266,7 +1270,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if (command.kind.startswith("catalogue.") or command.kind in {"request.decide", "job.create"}
                 or duty_staffing.handles(command.kind, command.payload)):
             result["authorization_commands"] = [authorization_command(command)]
-        authorization_kinds = [value["kind"] for value in result.get("authorization_commands", [])]
+        authorizations = result.get("authorization_commands", [])
+        authorization_kinds = [value["kind"] for value in authorizations]
         if any(kind.startswith(('identity.', 'role.')) or kind == 'person.anonymise'
                for kind in [command.kind, *authorization_kinds]):
             from .services import mailboxes
@@ -1290,7 +1295,11 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                           sequence_step_index=generation_step.binding['step_index'],
                           sequence_job_id=command.payload['job_id'])
             generation_step.advance(db, actor, settings, result)
-        result["activity"] = live.activity(db, actor.department_id)  # the pulse value this change leads to
+        # Content writes leave the rota/request pulse unchanged. Their scoped notification still goes out above.
+        if not (is_department_content_write(command.kind, command.payload) or
+                command.kind == "bulk.apply" and authorizations and all(
+                    is_department_content_write(**value) for value in authorizations)):
+            result["activity"] = live.activity(db, actor.department_id)
         if activation_command:
             timings = dict(policies.activation_phase_timings(db))
             timings['serialized_writer'] = time.monotonic() - writer_started

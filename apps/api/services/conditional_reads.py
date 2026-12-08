@@ -4,8 +4,27 @@ import json
 
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
+from sqlalchemy import Text, cast, func, select
 
 from apps.api.schema import supported_revision
+
+
+EMPTY_ROW_REVISION_STAMP = hashlib.sha256(b'').hexdigest()
+
+
+def row_revision_stamp(db, query):
+    """Digest an ordered stream of (ID, revision) pairs in the database."""
+    if db.get_bind().dialect.name == 'sqlite':
+        # The ordered subquery also supports SQLite versions before ORDER BY in aggregates.
+        rows = query.order_by(query.selected_columns.id).subquery()
+        pairs = func.group_concat(func.json_array(rows.c.id, rows.c.revision), '')
+        digest = func.sha256_hex(func.coalesce(pairs, ''))
+    else:
+        rows = query.subquery()
+        item = cast(func.json_build_array(rows.c.id, rows.c.revision), Text)
+        pairs = func.aggregate_strings(item, '').aggregate_order_by(rows.c.id)
+        digest = func.encode(func.sha256(func.convert_to(func.coalesce(pairs, ''), 'UTF8')), 'hex')
+    return select(digest).scalar_subquery()
 
 
 def revision_etag(kind, *values):

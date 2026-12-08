@@ -10,8 +10,10 @@ from packages.domain.recurrence import inactive
 from packages.domain.time import now as clock_now
 import json
 import itertools
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
+from copy import deepcopy
 from datetime import date, timedelta
+from threading import Event, RLock
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, delete, func, literal, select, true, union_all
@@ -21,7 +23,7 @@ from sqlalchemy.exc import DBAPIError
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import record, records_many
 from packages.contracts import schemas as s
 from packages.domain import fairness as f
 from packages.domain import leadership
@@ -29,7 +31,8 @@ from packages.domain.conditions import PERSON_SCOPE_KEYS, SESSION_FIELDS, condit
 from packages.domain.rota_summary import normalized_check
 from packages.domain.rule_lines import bound_policies
 from packages.domain.time import aware, local_midnight
-from apps.api.snapshots import FAIRNESS_QUALIFICATION_KEYS, DomainSnapshot, scheduling_inputs, tag_data
+from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHEDULING_ORDER, DomainSnapshot,
+                                _snapshot_policy_where, scheduling_inputs, scheduling_sources, tag_data)
 from .common import scoped
 from .date_sets import data as date_set_data
 from .people import period_records
@@ -50,14 +53,18 @@ def viewer(actor):
     require(sees_everyone(actor) or bool(actor.person_id), "FORBIDDEN", "Your account is not linked to a person", 403)
 
 
-def _dashboard_inputs(db, actor, workspace_id):
+def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False):
+    """Revision stamps of a dashboard read; `with_publications` adds the current publications to a named rota's."""
     viewer(actor)
     P, W, L = m.Publication, m.Workspace, m.FairnessLedger
     ledger = select(func.count(L.id), func.coalesce(func.sum(L.id), 0),
                     func.max(L.id), func.max(L.bucket)).where(L.department_id == actor.department_id).subquery()
+    published = select(func.count(P.id), func.coalesce(func.sum(P.revision), 0), func.max(P.revision),
+                       func.max(P.created_at)).where(P.department_id == actor.department_id,
+                                                     P.current.is_(True)).subquery()
     D, O = m.Department, m.Organisation
-    query = (select(*ledger.c, D.revision, O.revision, O.input_revision, O.availability_revision)
-             .select_from(D).join(O, O.id == D.organisation_id).join(ledger, true())
+    query = (select(*ledger.c, D.revision, O.revision, O.input_revision, O.availability_revision, *published.c)
+             .select_from(D).join(O, O.id == D.organisation_id).join(ledger, true()).join(published, true())
              .where(D.id == actor.department_id))
     if workspace_id:
         options = (defer(W.validation), defer(W.review_snapshot))
@@ -68,12 +75,12 @@ def _dashboard_inputs(db, actor, workspace_id):
         target = (workspace.id, workspace.revision, workspace.content_revision)
     else:
         workspace = None
-        target = db.execute(select(
-            func.count(P.id), func.coalesce(func.sum(P.revision), 0),
-            func.max(P.revision), func.max(P.created_at)
-        ).where(P.department_id == actor.department_id, P.current.is_(True))).one()
         revisions = db.execute(query).one()
-    return (tuple(target), revisions[:4], *revisions[4:8]), workspace
+        target = revisions[8:12]
+    inputs = (tuple(target), revisions[:4], *revisions[4:8])
+    if workspace_id and with_publications:
+        inputs = (*inputs, tuple(revisions[8:12]))
+    return inputs, workspace
 
 
 def _dashboard_tag(kind, actor, values, inputs):
@@ -89,12 +96,36 @@ def _dashboard_etag(db, actor, kind, *values, workspace_id=None):
 
 
 def goals_etag(db, actor, workspace_id=None, who=None, starts_on=None, ends_on=None):
-    inputs, _ = _dashboard_inputs(db, actor, workspace_id)
-    return _goals_tag(actor, workspace_id, who, starts_on, ends_on, inputs), inputs
+    inputs, _, _ = _goals_inputs(db, actor, workspace_id)
+    first, last = period(starts_on, ends_on)
+    return _goals_tag(actor, workspace_id, who, first, last, inputs), inputs
 
 
-def _goals_tag(actor, workspace_id, who, starts_on, ends_on, inputs):
-    return _dashboard_tag("fairness-goals-v3", actor, (workspace_id, who, starts_on, ends_on), inputs)
+def _organisation_today(db, department_id):
+    D, O = m.Department, m.Organisation
+    zone = db.scalar(select(O.timezone).join(D, D.organisation_id == O.id).where(D.id == department_id))
+    return clock_now().astimezone(ZoneInfo(zone)).date()
+
+
+def _goals_inputs(db, actor, workspace_id):
+    """The rota (or, unnamed, the organisation's local day that picks one), the dashboard revisions and the
+    current publications, whose scores form the trend whichever rota is read."""
+    inputs, workspace = _dashboard_inputs(db, actor, workspace_id, with_publications=True)
+    if workspace_id:
+        return inputs, workspace, None
+    today = _organisation_today(db, actor.department_id)
+    return (today.isoformat(), *inputs[1:], inputs[0]), None, today
+
+
+def _goals_scope(actor):
+    """Planners read one department-wide body; staff read only their own person's rows."""
+    return ('planner',) if sees_everyone(actor) else ('staff', actor.person_id)
+
+
+def _goals_tag(actor, workspace_id, who, first, last, inputs):
+    from .conditional_reads import revision_etag
+    return revision_etag("fairness-goals-v4", actor.department_id, *_goals_scope(actor),
+                         workspace_id, who, first, last, *inputs)
 
 
 def exposure_etag(db, actor, rows=None, cols=None, pairing='present', type_ids=None, service_ids=None,
@@ -660,35 +691,113 @@ def _legacy_history(db, data, policies):
 
 # ---- dashboard reads -----------------------------------------------------------------------------------------
 
+DEPARTMENT_CATALOGUES = {'categories': m.Category, 'capabilities': m.Capability, 'programmes': m.Programme,
+                         'rotation_types': m.RotationType, 'cohorts': m.Cohort, 'services': m.Service,
+                         'types': m.AssignmentType, 'locations': m.Location, 'operating_calendars': m.OperatingCalendar}
+# Process-local reuse of read-only dashboard inputs, keyed by the snapshot input revisions every writer advances.
+# ponytail: fixed bounds (16 builds, 30 s wait); move them to Settings beside catalogue_cache_entries if one needs tuning.
+FAIRNESS_CACHE_ENTRIES = 16
+FAIRNESS_BUILD_WAIT_SECONDS = 30
+_fairness_cache_lock = RLock()
+_department_data_cache, _department_data_building = OrderedDict(), {}
+_eligibility_cache, _eligibility_building = OrderedDict(), {}
+
+
+def _read_only(db):
+    return not (db.connection().info.get('rota_write') or db.new or db.dirty or db.deleted)
+
+
+def _single_flight(cache, building, key, build):
+    """One build per key across this process's request threads; a waiter whose owner failed or stalled builds its own."""
+    with _fairness_cache_lock:
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+        event = building.get(key)
+        owner = event is None
+        if owner:
+            event = building[key] = Event()
+    if not owner:
+        event.wait(FAIRNESS_BUILD_WAIT_SECONDS)
+        with _fairness_cache_lock:
+            if key in cache:
+                cache.move_to_end(key)
+                return cache[key]
+        return build()
+    try:
+        value = build()
+        with _fairness_cache_lock:
+            cache[key] = value
+            while len(cache) > FAIRNESS_CACHE_ENTRIES:
+                cache.popitem(last=False)
+        return value
+    finally:
+        with _fairness_cache_lock:
+            building.pop(key, None)
+        event.set()
+
+
 def department_data(db, actor, first, last, *, include_offers=False, workspace_id=None, include_period_facts=True):
-    """The records the condition evaluator needs, for conditions over [first, last) without a rota."""
-    department = db.get(m.Department, actor.department_id)
+    """The records the condition evaluator needs, for conditions over [first, last) without a rota.
+
+    Read-only requests share one build per department, period, variant and input revision; each caller gets its own
+    top level and workspace (callers replace keys there), while the nested records stay shared and are never mutated.
+    """
+    if not _read_only(db):
+        return _department_data(db, actor.department_id, first, last, include_offers, workspace_id, include_period_facts)
+    from .rule_catalogue import _cache_database
+    D, O = m.Department, m.Organisation
+    # Read before the build: a commit in between can only file newer records under an older stamp.
+    revisions = tuple(db.execute(select(O.revision, O.input_revision, O.availability_revision, D.revision,
+                                        D.catalogue_revision).select_from(D).join(O, O.id == D.organisation_id)
+                                 .where(D.id == actor.department_id)).one())
+    key = (_cache_database(db), actor.department_id, first, last, include_offers, workspace_id, include_period_facts,
+           revisions)
+    shared = _single_flight(_department_data_cache, _department_data_building, key, lambda: _department_data(
+        db, actor.department_id, first, last, include_offers, workspace_id, include_period_facts))
+    data = DomainSnapshot(shared, read_quality=dict(shared.read_quality))
+    data['workspace'] = dict(shared['workspace'])
+    return data
+
+
+def _department_data(db, department_id, first, last, include_offers, workspace_id, include_period_facts):
+    department = db.get(m.Department, department_id)
     org = db.get(m.Organisation, department.organisation_id)
+    sources = {'people': (m.Person, m.Person.organisation_id == org.id),
+               **{name: (cls, cls.department_id == department.id) for name, cls in DEPARTMENT_CATALOGUES.items()},
+               'tags': (m.Tag, m.Tag.department_id == department.id),
+               'tag_members': (m.TagMember, m.TagMember.department_id == department.id),
+               'date_sets': (m.DateSet, m.DateSet.department_id == department.id)}
+    lo, hi = local_midnight(first, org.timezone), local_midnight(last, org.timezone)
+    if include_offers:
+        sources.update(scheduling_sources([department.id]))
+        # Current rules and only the retired rows their lineage or a frozen binding still reaches.
+        sources['policies'] = (m.Policy, _snapshot_policy_where(db, [department.id], sources['source_bindings'][1]))
+        A = m.Availability
+        sources['availability'] = (A, A.person_id.in_(select(m.Person.id).where(m.Person.organisation_id == org.id))
+                                   & (A.start < hi) & (A.end > lo) & A.retracted.is_(False)
+                                   & A.counts_as_unavailable.is_(True))
+    acquired = records_many(db, sources, exclude={'availability': ('private_reason',)},
+                            order_by={**SCHEDULING_ORDER, 'policies': POLICY_ORDER})
     data = DomainSnapshot({'organisation': record(org), 'department': record(department),
             'workspace': {'department_id': department.id, 'starts_on': first.isoformat(), 'ends_on': last.isoformat()},
-            'people': {r.id: record(r) for r in db.scalars(select(m.Person).where(m.Person.organisation_id == org.id))},
+            'people': {r['id']: r for r in acquired['people']},
             'policies': [], 'shifts': [], 'focus_ids': [], 'availability': []})
-    for name, cls in {'categories': m.Category, 'capabilities': m.Capability, 'programmes': m.Programme,
-                      'rotation_types': m.RotationType, 'cohorts': m.Cohort, 'services': m.Service, 'types': m.AssignmentType,
-                      'locations': m.Location, 'operating_calendars': m.OperatingCalendar}.items():
-        data[name] = {r.id: record(r) for r in db.scalars(select(cls).where(cls.department_id == department.id))}
+    data.update({name: {r['id']: r for r in acquired[name]} for name in DEPARTMENT_CATALOGUES})
     if include_period_facts:
+        # Separate ORM reads: rotations resolve their mentor through the attachment relationship.
         data.update(period_records(db, department.id, first, last))
-    data['tags'] = tag_data(db, [department.id])
-    data['date_sets'] = date_set_data(db, [department.id])
+    data['tags'] = tag_data(db, [department.id], acquired=acquired)
+    data['date_sets'] = date_set_data(db, [department.id], acquired=acquired['date_sets'])
     if include_offers:
-        data.update(scheduling_inputs(db, [department.id], include_offer_history=True))
-        data['policies'] = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == department.id))]
+        data.update(scheduling_inputs(db, [department.id], include_offer_history=True, acquired=acquired))
         from packages.domain.rule_lines import read_quality_for
-        data['policies'] = bound_policies(data['policies'], data, read_quality=read_quality_for(data))
+        data['policies'] = bound_policies(acquired['policies'], data, read_quality=read_quality_for(data))
         data['_catalogue_v2_materialized'] = True
         data['policies'] = [p for p in data['policies'] if p['definition'].get('workspace_id') in (None, workspace_id)]
-        lo, hi = local_midnight(first, org.timezone), local_midnight(last, org.timezone)
-        data['availability'] = [record(r, exclude=('private_reason',)) for r in db.scalars(select(m.Availability).where(
-            m.Availability.person_id.in_(data['people']), m.Availability.start < hi, m.Availability.end > lo,
-            m.Availability.retracted.is_(False), m.Availability.counts_as_unavailable.is_(True)))]
         from .availability_patterns import expand
-        data['availability'] += expand(db, [department.id], list(data['people']), lo, hi, org.timezone)
+        data['availability'] = acquired['availability'] + expand(db, [department.id], list(data['people']), lo, hi,
+                                                                 org.timezone)
     from packages.domain.validation import index_person_rows
     data['_person_rows'] = index_person_rows(data)
     return with_tags(data)
@@ -768,15 +877,12 @@ def _goals_uncached(db, actor, workspace, who, first, last):
     return {'workspace': {'id': workspace.id, 'name': neutral_rota_name(workspace.name), 'status': workspace.status,
                           'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat()},
             'goals': result if planner else personal_goals(result, actor.person_id),
-            'schedule': schedule(db, workspace) if planner else None,
+            'schedule': schedule(db, workspace, focus_ids=data['focus_ids']) if planner else None,
             'score_trend': score_trend(db, actor.department_id, first, last) if planner else []}
 
 
-def _published_goal_workspace(db, actor, first, last):
-    """Resolve the published workspace anchoring the goals projection."""
-    department = db.get(m.Department, actor.department_id)
-    organisation = db.get(m.Organisation, department.organisation_id)
-    today = clock_now().astimezone(ZoneInfo(organisation.timezone)).date()
+def _published_goal_workspace(db, actor, first, last, today):
+    """Resolve the published workspace anchoring the goals projection on the organisation's local day."""
     P = m.Publication
     end = func.coalesce(P.effective_until, P.ends_on)
     current = (P.starts_on <= today) & (end > today)
@@ -789,35 +895,99 @@ def _published_goal_workspace(db, actor, first, last):
     return db.get(m.Workspace, latest, options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))) if latest else None
 
 
+class _GoalsBuild:
+    __slots__ = ('event', 'value', 'failed')
+
+    def __init__(self):
+        self.event, self.value, self.failed = Event(), None, False
+
+
+_goals_building = {}
+
+
 def goals(db, actor, workspace_id=None, who=None, starts_on=None, ends_on=None, *, validator=None):
-    """Read goals through the durable scoped projection; a miss uses the canonical full calculation once."""
+    """Read goals through the durable scoped projection; a miss uses the canonical full calculation once.
+
+    Planners share one body per rota and period; staff keep their own. Concurrent identical misses in this
+    process run one build and the others get their own copy of it; a waiter whose owner failed or is still
+    building after the bounded wait reads for itself, as the other fairness builds here do.
+    """
     viewer(actor)
     first, last = period(starts_on, ends_on)
     if workspace_id:
         require(sees_everyone(actor), 'FORBIDDEN', 'Drafts are visible to planners only', 403)
-    inputs, workspace = _dashboard_inputs(db, actor, workspace_id)
+    inputs, workspace, today = _goals_inputs(db, actor, workspace_id)
     if not workspace_id:
-        workspace = _published_goal_workspace(db, actor, first, last)
-    if workspace is None:
-        return {'workspace': None, 'goals': [], 'schedule': None, 'score_trend': []}
+        workspace = _published_goal_workspace(db, actor, first, last, today)
+        if workspace is None:
+            return {'workspace': None, 'goals': [], 'schedule': None, 'score_trend': []}
+        # Key the body by the rota it reads, as a named read of that rota is keyed.
+        inputs = ((workspace.id, workspace.revision, workspace.content_revision), *inputs[1:])
+        validator = None
+    from packages.domain.input_manifest import digest
     from .read_projections import cached
+    from .rule_catalogue import _cache_database
     # A concurrent commit can change the projection inputs after the HTTP check.
     stamp = validator[0] if validator is not None and validator[1] == inputs else _goals_tag(
-        actor, workspace_id, who, starts_on, ends_on, inputs)
-    return cached(db, [workspace.id], 'fairness_goals', {workspace.id: stamp},
-                  lambda _: _goals_uncached(db, actor, workspace, who, first, last))[workspace.id]
+        actor, workspace.id, who, first, last, inputs)
+    audience = digest([actor.department_id, *_goals_scope(actor), db.info.get('workspace_shared_only', False)])
+
+    def read():
+        return cached(db, [workspace.id], 'fairness_goals', {workspace.id: stamp},
+                      lambda _: _goals_uncached(db, actor, workspace, who, first, last), audience=audience)[workspace.id]
+
+    if not _read_only(db):
+        return read()
+    C = m.WorkspaceReadProjection
+    stored = db.execute(select(C.stamp, C.value).where(C.workspace_id == workspace.id, C.audience == audience,
+                                                       C.kind == 'fairness_goals')).one_or_none()
+    if stored is not None and stored.stamp == stamp:
+        return stored.value
+    key = (_cache_database(db), workspace.id, audience, stamp)
+    with _fairness_cache_lock:
+        holder = _goals_building.get(key)
+        owner = holder is None
+        if owner:
+            holder = _goals_building[key] = _GoalsBuild()
+    if owner:
+        try:
+            holder.value = read()  # re-reads the row: an earlier owner may have stored it since
+            return holder.value
+        except BaseException:
+            holder.failed = True
+            raise
+        finally:
+            with _fairness_cache_lock:
+                _goals_building.pop(key, None)
+            holder.event.set()
+    if holder.event.wait(FAIRNESS_BUILD_WAIT_SECONDS) and not holder.failed:
+        # The owner's body stays its own; each waiter serialises an independent copy.
+        return deepcopy(holder.value)
+    return read()
 
 
-def schedule(db, workspace):
-    """The rota's schedule score from its last check (None when never checked); `fresh`: nothing changed since."""
-    from apps.api.snapshots import domain_snapshot
-    from .planning import complete_check
+def schedule(db, workspace, *, focus_ids=None):
+    """The rota's schedule score from its last check (None when never checked); `fresh`: nothing changed since.
+
+    Freshness is planning.complete_check over the stored check's input currency, so the goals read does not
+    build a second snapshot; `focus_ids` are the rota's own duties as that read's snapshot found them.
+    """
+    from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints
+    from apps.api.workspace_baselines import workspace_generation_defaults
+    from .rota_summary import reusable_check
     score = (normalized_check(workspace.validation) or {}).get('score')
     if not score or score['score'] is None:
         return None
-    data = domain_snapshot(db, workspace)
-    return {**{k: score.get(k) for k in ('score', 'publishable', 'gate', 'components', 'why')},
-            'fresh': complete_check(workspace.validation, data, data['department'].get('generation_defaults'))}
+    if focus_ids is None:
+        focus_ids = domain_snapshot(db, workspace)['focus_ids']
+    checks = {workspace.id: workspace.validation}
+    current = cheap_fingerprints(db, [workspace], checks=checks).get(workspace.id)
+    if current is None:
+        current = fingerprints(db, [workspace], checks=checks)[workspace.id]
+    defaults = workspace_generation_defaults(db, workspace, db.get(m.Department, workspace.department_id))
+    fresh = (reusable_check(workspace.validation, current, defaults)
+             and {row['shift_id'] for row in workspace.validation['coverage']} == set(focus_ids))
+    return {**{k: score.get(k) for k in ('score', 'publishable', 'gate', 'components', 'why')}, 'fresh': fresh}
 
 
 def score_trend(db, department_id, first, last):
@@ -917,6 +1087,11 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
     require(not group_by or group_by in GROUPS or group_by in SESSION_GROUPS, 'VALUE_INVALID',
             'Group by rank, skill, programme, rotation type, cohort, tag, clinic, duty type or place')
     first, last = period(starts_on, ends_on)
+    # Work-dimension groups report what was done, so their rows have no expected
+    # audience.  Eligibility is only needed for the people-facing comparison.
+    audience = metric not in f.WISH_METRICS and group_by not in SESSION_GROUPS
+    # The shared audience's stamp is read before its inputs (see department_data).
+    inputs = _dashboard_inputs(db, actor, None)[0] if audience else None
     data = department_data(db, actor, first, last, include_offers=metric not in f.WISH_METRICS)
     rule = metric_rule(metric, type_ids, service_ids, location_ids=places(data['locations'], location_ids, within))
     group_keys = {}  # ledger key -> group id, when grouping by what the work was
@@ -929,11 +1104,9 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
         group_keys = {f'{base}|{name}:{gid}': gid for gid in (rule[group_by] or data[catalogue])}
     who_filter = parse_tree(who)
     people = matching(data, who_filter, first, last)
-    # Work-dimension groups report what was done, so their rows have no expected
-    # audience.  Eligibility is only needed for the people-facing comparison.
-    if metric not in f.WISH_METRICS and group_by not in SESSION_GROUPS:
-        people = sorted(_eligible_distribution_people(db, actor, data, rule, first, last, people,
-                                                       filtered=who_filter is not None))
+    if audience:
+        people = sorted(_distribution_audience(db, actor, data, rule, first, last, people, inputs,
+                                               filtered=who_filter is not None))
     L = m.FairnessLedger
     monthly = defaultdict(lambda: defaultdict(float))
     per_group = defaultdict(float)  # (group id, person) -> value
@@ -1008,9 +1181,65 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
             'groups': groups(data, rows, group_by, first, last, per_group) if group_by and sees_everyone(actor) else []}
 
 
-def _eligible_distribution_people(db, actor, data, rule, first, last, people, *, filtered=False):
-    """Use the solver's candidate eligibility for the duties being measured."""
-    snapshots = published_snapshots(db, actor.department_id, first, last)
+def _department_members(data):
+    """Every department member in the period: a superset of any `matching` audience over the same data."""
+    department = data['workspace']['department_id']
+    return {r['person_id'] for r in data.get('memberships', []) if r['department_id'] == department}
+
+
+def _distribution_audience(db, actor, data, rule, first, last, people, inputs, *, filtered):
+    """The people a reference distribution compares: shared department-wide eligibility when publications fix the
+    measured duties, else this request's own evaluation (offered intervals then depend on the requested people)."""
+    shared = None
+    if set(people) <= _department_members(data):
+        shared = _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs)
+    if shared is None or not shared['published']:
+        return _eligible_distribution_people(db, actor, data, rule, first, last, people, filtered=filtered)
+    if not shared['has_shifts']:
+        return set(people) if filtered else set()
+    return set(people) & set(shared['eligible_ids'])
+
+
+def _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs_stamp):
+    """Solver eligibility of every department member for one duty filter, shared by each measure and reader.
+
+    With publications fixed, a person's eligibility depends only on the measured duties (type, clinic and place
+    filters; supervision also on authority), never on who else is asked, so one department-wide set answers every
+    audience as an intersection. It stores only person ids, under the dashboard's input stamp, and is rebuilt per
+    request inside writes.
+    """
+    from packages.domain.input_manifest import digest
+    from packages.domain.validation import ENGINE_VERSION
+    from .read_projections import cached_department, department_audience
+    from .rule_catalogue import _cache_database
+
+    def build():
+        snapshots = published_snapshots(db, actor.department_id, first, last)
+        if not snapshots:
+            return {'published': False, 'has_shifts': False, 'eligible_ids': []}
+        shifts = _measured_shifts(data, rule, first, last, None, snapshots)
+        eligible = (_eligible_candidates(actor, data, rule, shifts, snapshots, sorted(_department_members(data)))
+                    if shifts else ())
+        return {'published': True, 'has_shifts': bool(shifts), 'eligible_ids': sorted(eligible)}
+
+    if not _read_only(db):
+        return build()
+    filters = ('fairness-eligible-v1', first.isoformat(), last.isoformat(),
+               *(sorted(rule.get(field) or []) for field in ('assignment_type_ids', 'service_ids', 'location_ids')),
+               rule['metric'] == 'supervision')
+    stamp = digest([f.VERSION, ENGINE_VERSION, inputs_stamp])
+    key = (_cache_database(db), actor.department_id, digest(filters), stamp)
+
+    def durable():
+        # Ids only (no names or contacts), so the body is shared by readers with the same rights.
+        return cached_department(db, actor, 'fairness_eligible', stamp, build,
+                                 audience=department_audience(db, actor, filters, shared_body=True))
+
+    return _single_flight(_eligibility_cache, _eligibility_building, key, durable)
+
+
+def _measured_shifts(data, rule, first, last, people, snapshots):
+    """Duties the distribution measures: published ones, or before any publication the rota's and offered ones."""
     lo, hi = (local_midnight(day, data['organisation']['timezone']) for day in (first, last))
     shifts = []
     for _, snapshot in snapshots:
@@ -1034,9 +1263,20 @@ def _eligible_distribution_people(db, actor, data, rule, first, last, people, *,
                              'participants': []}
                     if f.counts(rule, shift):
                         shifts.append(shift)
+    return shifts
+
+
+def _eligible_distribution_people(db, actor, data, rule, first, last, people, *, filtered=False):
+    """Use the solver's candidate eligibility for the duties being measured."""
+    snapshots = published_snapshots(db, actor.department_id, first, last)
+    shifts = _measured_shifts(data, rule, first, last, people, snapshots)
     if not shifts:
         # An explicit audience still has a zero count when there are no duties to measure.
         return set(people) if filtered else set()
+    return _eligible_candidates(actor, data, rule, shifts, snapshots, people)
+
+
+def _eligible_candidates(actor, data, rule, shifts, snapshots, people):
     policy = {'id': 'distribution-audience', 'name': 'Distribution audience', 'status': 'active', 'active': True,
               'department_id': actor.department_id, 'definition': {'scope': {}, 'rule': rule}}
     # Issued participation is historical eligibility, even after an absence is reported.

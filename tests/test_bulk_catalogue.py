@@ -73,8 +73,14 @@ def test_services_and_locations_take_an_optional_short_code_by_the_duty_type_rul
     items = [{'id': p['id'], 'revision': p['revision']} for p in places]
     h.command('admin', 'catalogue.bulk_update', {'catalogue': 'locations', 'items': items, 'set': {'short_code': 'w2'},
                                                   'reason': 'Codes for print'}, status=422)
-    result = h.command('admin', 'catalogue.bulk_update', {'catalogue': 'locations', 'items': items, 'set': {'short_code': 'W2'},
-                                                           'reason': 'Codes for print'})
+    duplicate = {'catalogue': 'locations', 'items': items, 'set': {'short_code': 'W2'}, 'reason': 'Codes for print'}
+    refused = h.command('admin', 'catalogue.bulk_update', duplicate, status=422)
+    assert refused['error']['code'] == 'LOCATION_CODE_TAKEN'
+    assert [p['short_code'] for p in rows(h, 'locations', [p['id'] for p in places])] == ['', '']
+    department = h.get('admin', '/api/me')['department']
+    h.command('admin', 'department.display', {**department['display_settings'], 'avoid_duplicate_codes': False,
+              'reason': 'Allow duplicate codes'}, department['id'], department['revision'])
+    result = h.command('admin', 'catalogue.bulk_update', duplicate)
     assert sorted(r['short_code'] for r in result['records']) == ['W2', 'W2']
     assert [p['short_code'] for p in result['previous_values']] == ['', '']
     first = result['records'][0]

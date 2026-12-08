@@ -13,6 +13,9 @@ HOSTED_STEP={"name":"Require GitHub-hosted execution","env":{"HOSTED_KIND":"${{ 
 ALLOWED_TRIGGERS = {"push", "pull_request", "merge_group", "schedule", "workflow_dispatch", "workflow_call"}
 LOCAL_ACTIONS = "./.github/actions/"
 REUSABLE_WORKFLOW = "./.github/workflows/ci-tests.yml"
+# Only the coalesced main browser sweep may call the whole CI pipeline.
+PIPELINE_WORKFLOW = "./.github/workflows/ci.yml"
+PIPELINE_CALLER = ".github/workflows/main-browser-sweep.yml"
 CONTAINER_IMAGE = re.compile(r"ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}")
 
 class WorkflowLoader(yaml.BaseLoader):
@@ -43,7 +46,7 @@ def local_action(reference):
 SHELLS = {"bash", "sh", "pwsh", "python"}
 
 
-def check(text):
+def check(text, path=None):
     if re.search(r"environment\.url|\b(?:environment_url|target_url)\b",text,re.I):
         raise ValueError("Environment/deployment/commit-status destination URLs are forbidden")
     document = load(text)
@@ -80,7 +83,7 @@ def check(text):
                 if key=="runs-on" and item!="ubuntu-24.04":
                     raise ValueError("Only the reviewed GitHub-hosted ubuntu-24.04 label is allowed")
                 if key == "uses":
-                    local = local_action(item) or (item == REUSABLE_WORKFLOW and id(value) in job_ids)
+                    local = local_action(item) or (item in {REUSABLE_WORKFLOW, PIPELINE_WORKFLOW} and id(value) in job_ids)
                     pinned = isinstance(item, str) and re.fullmatch(
                         r"[\w.-]+/[\w.-]+(?:/[\w.-]+)*@[0-9a-fA-F]{40}", item, re.ASCII
                     )
@@ -93,7 +96,7 @@ def check(text):
     for name,job in jobs.items():
         if not isinstance(job,dict):raise ValueError('Workflow job must be a mapping')
         if 'uses' in job:
-            if job['uses'] != REUSABLE_WORKFLOW:
+            if job['uses'] != REUSABLE_WORKFLOW and (job['uses'] != PIPELINE_WORKFLOW or path != PIPELINE_CALLER):
                 raise ValueError('External/unreviewed reusable workflow is forbidden: '+str(name))
             continue
         if job.get('runs-on')!='ubuntu-24.04':raise ValueError('Runnable job needs reviewed hosted label: '+str(name))
@@ -112,6 +115,7 @@ def check(text):
 
 def main():
     folder=Path(sys.argv[1])
-    for path in sorted([*folder.glob('*.yml'),*folder.glob('*.yaml')]):check(path.read_text(encoding='utf-8'))
+    for path in sorted([*folder.glob('*.yml'),*folder.glob('*.yaml')]):
+        check(path.read_text(encoding='utf-8'),'.github/workflows/'+path.name)
 
 if __name__=='__main__':main()

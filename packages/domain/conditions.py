@@ -1357,7 +1357,7 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, ext
     Reach readers may add transitive rule boundaries without preparing the same scope again per segment.
     """
     from .validation import (categories_for, category_scope_ids, every_day_all_day, person_scope_ids,
-                             scope_intervals, session_matches)
+                             scope_intervals, scope_intervals_exist, session_matches)
     data = safety_scope_inputs(data, scope)
     tree = {'match': 'all', 'conditions': _requirements(scope)} if rotation_at is not None else scope_tree(scope)
     if a is not None and b is not None and a >= b:
@@ -1379,7 +1379,7 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, ext
                 or not conditions_match(data, tree, person_id, shift, lo, hi)):
             return False
         if shift is None or shift.get('_date_projection'):
-            return all(scope_intervals(data, {k: scope[k]}, person_id, lo, hi)
+            return all(scope_intervals_exist(data, {k: scope[k]}, person_id, lo, hi)
                        for k in ('programme_id', 'rotation_type_id') if scope.get(k))
         return session_matches(data, scope, shift) and (
             lo < hi if every_day_all_day(scope) else bool(scope_intervals(data, scope, person_id, lo, hi)))

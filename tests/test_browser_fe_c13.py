@@ -66,8 +66,8 @@ def test_a_phone_month_of_my_duties_fits_with_codes_and_the_day_grid_says_each_f
         row = day.locator('.wk-rowhead').first
         expect(row).to_contain_text('13:00–16:00')
         expect(row).to_contain_text('North consulting room')
-        # The chip's time-and-place label stays whatever the row shows (S-12, C4-F03 in test_browser_schedule_views).
-        expect(day.locator('.pchip-name')).to_have_text(['13:00–16:00 · North consulting room'])
+        # The row already says the time, so the chip says only the place (S-12, C4-F03 in test_browser_schedule_views).
+        expect(day.locator('.pchip-name')).to_have_text(['North consulting room'])
         # Exercise the shared builder: extra entries must remain usable through +N on one line below the content.
         key = page.locator('.view-legend:visible').last
         with legend_entries(page, '.view-legend', index=-1):
@@ -93,13 +93,14 @@ def test_a_phone_month_of_my_duties_fits_with_codes_and_the_day_grid_says_each_f
 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_a_desktop_grid_of_my_duties_says_when_and_where_only_where_the_row_does_not(browser, live_server, h, scheme):
-    """SW3-C-17 (desktop): my own duty's chip says when and where on a Week and a Month (its label, S-12: row details
-    add information beside it, never remove it; C4-F03 in test_browser_schedule_views)."""
+    """SW3-C-17 (desktop): my own duty's chip says when and where on a Month; on a Week its row says the time, so the
+    chip says only the place (S-12; C4-F03 in test_browser_schedule_views)."""
     me, days, ids = my_duties(h)
     context, page = sign_in(browser, live_server, 'staff', DESKTOP, color_scheme=scheme)
     try:
         week = grid(page, 'week', days[0].isoformat())
-        expect(week.locator('.pchip-name').first).to_have_text('13:00–16:00 · North consulting room')
+        expect(week.locator('.wk-rowhead').first).to_contain_text('13:00–16:00')
+        expect(week.locator('.pchip-name').first).to_have_text('North consulting room')
         month = grid(page, 'month', days[0].isoformat())
         expect(month.locator('.pchip-name').first).to_have_text('13:00–16:00 · North consulting room')
     finally:

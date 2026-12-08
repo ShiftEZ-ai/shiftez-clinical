@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
 import {readFailed,refused,failedNote,couldntLoad,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
@@ -26,7 +26,7 @@ import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSour
 import {conversions,readsSimplify} from './rule_simplify.js';
 import {rangeParts,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
-import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext} from './generated.js';
+import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {goalMeasure,METRIC_WORDS} from './balance_goal.js';
@@ -322,10 +322,14 @@ export function ruleCounts(lines:readonly RuleLine[],names:Namer,day:string,on:b
 /** A rule's strength, said once on its row: its one level when every number shares it, else Mandatory and Advisory. A
  *  blank strength reads as the live read applies it (`applied`: each level it applies at, Strength couldn’t be read for null);
  *  one the server does not list (a captured source, a changed draft) as the rule's fallback level. `defining`: a number
- *  that varies also adds Strength varies (the pack's Definitions, for the words its lines use). */
-export function ruleLevels(e:RuleCatalogueEntry,lines:readonly RuleLine[],applied?:Applied,defining=false):string[]{
+ *  that varies also adds Strength varies (the pack's Definitions, for the words its lines use). `hideBlank`: lines whose
+ *  blank strength is hidden in the list (reaches no active person today) are skipped so the rule summary matches its lines. */
+export function ruleLevels(e:RuleCatalogueEntry,lines:readonly RuleLine[],applied?:Applied,defining=false,hideBlank?:(line:RuleLine)=>boolean):string[]{
   const all=[...new Set(lines.flatMap((l:RuleLine&LineNumbers)=>Object.entries(l.numbers||{}).flatMap(([k,n]):string[]=>{const cell=applied?.[l.id]?.[k],own=n?.level;
-    return l.mandatory_reasons?.[k]?['mandatory']:own!=null?[own]:cell===undefined?[fallbackLevel(e,k)]:!cell?.length?[UNRESOLVED]:[...cell,...(defining&&cell.length>1?[VARIES]:[])];})))].filter(v=>v!=='off');
+    if(l.mandatory_reasons?.[k])return ['mandatory'];
+    if(own!=null)return [own];
+    if(applied&&hideBlank?.(l))return [];
+    return cell===undefined?[fallbackLevel(e,k)]:!cell?.length?[UNRESOLVED]:[...cell,...(defining&&cell.length>1?[VARIES]:[])];})))].filter(v=>v!=='off');
   return all.length<=1?all:[...new Set(all.map(v=>v==='mandatory'||v===VARIES||v===UNRESOLVED?v:'advisory'))];
 }
 /** Captures show the stored strength, including blank values that inherit from broader lines. */
@@ -511,7 +515,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   const source=o.source||{workspace:''};
   const sourceLabel=(option:RulesSourceOption)=>option.workspace_id
     ? `${option.label}, as captured${option.captured_at?' '+formatDate(option.captured_at.slice(0,10)):''}` : 'Live rules';
-  const chooseSource=(id:string)=>{if(id!==source.workspace){source.workspace=id;void draw().catch(err=>{if(!sessionChanged(err))reportError(err);});}};
+  const chooseSource=(id:string)=>{if(id!==source.workspace){closePopover();source.workspace=id;void draw().catch(err=>{if(!sessionChanged(err))reportError(err);});}};
   const sourceControl=()=>{
     const sources=data.source_options||[];
     if(sources.length<2)return source.workspace?button('Live rules',()=>chooseSource(''),'secondary'):'';
@@ -1026,12 +1030,38 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         // on the drafts its dates overlap, from the server's check of the lines as edited (the same request reach makes).
         const saysBox=el('div',{class:'rc-says',role:'status','aria-live':'polite'},el('span',{class:'rc-says-label'},'This line says'),says);
         const relation=el('p',{class:'rc-relation'});relation.hidden=true;saysBox.append(relation);
-        const effectList=el('ul',{class:'rc-lp-list rc-effect'}),effectSec=section(el('span',{},'Effect',effectHelp(w)),effectList);  // in the panel only once the check has an effect
+        const effectList=el('ul',{class:'rc-lp-list rc-effect'});
+        const effectBox=el('div',{class:'rc-effect-box'}),effectSec=section(el('span',{},'Effect',effectHelp(w)),effectBox);  // in the panel once the check has an effect or fails
         const withW=()=>fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l);
-        let relTimer=0,relAsked=0;
+        let relTimer=0,relAsked=0,effectAsked=0;
         const relSession=sessionKey();
         const offRelReset=onSessionReset(()=>{window.clearTimeout(relTimer);relTimer=0;});
         stopRelate=()=>{window.clearTimeout(relTimer);relTimer=0;offRelReset();};
+        const fetchEffect=async(retry=false)=>{
+          if(relSession!==sessionKey()||!d.body.isConnected)return;
+          if(retry){window.clearTimeout(relTimer);relTimer=0;}
+          // F-R7: a line without a number yet has no effect to ask for (the server would refuse it with a 422).
+          for(const x of numberRead)x();
+          const complete=s.relax?.rota?w.numbers[s.relax.rota.adjustment.number]?.value!=null:Object.values(w.numbers||{}).some(x=>x?.value!=null&&String(x.value)!=='');
+          if(!complete){++effectAsked;effectSec.remove();return;}
+          const seq=++effectAsked,key=JSON.stringify(w);
+          if(retry){if(!effectSec.isConnected)saysBox.after(effectSec);effectBox.replaceChildren(skeleton('lines','Checking the effect…',{retry:()=>void fetchEffect(true)}));}
+          try{
+            const rows=s.relax?.rota?await rotaEffect():await lineEffect(e.id,{expected_policy_id:e.rule?.id??null,expected_revision:e.rule?.revision??null,
+              catalogue_version:e.catalogue_version as 1|2,line:wire([w],linesOf(e))[0]});
+            if(seq!==effectAsked||relSession!==sessionKey()||!d.body.isConnected||key!==JSON.stringify(w))return;
+            if(!rows?.length){effectSec.remove();if(retry&&(!document.activeElement||document.activeElement===document.body)){saysBox.tabIndex=-1;saysBox.focus({preventScroll:true});}return;}
+            effectList.replaceChildren(...effectRows(rows));
+            effectBox.replaceChildren(effectList);
+            if(!effectSec.isConnected)saysBox.after(effectSec);
+            if(rows.some(effectRunning))relate(true);
+          }catch(err){
+            if(seq!==effectAsked||relSession!==sessionKey()||!d.body.isConnected||key!==JSON.stringify(w))return;
+            if(sessionChanged(err)){d.close();return;}
+            effectBox.replaceChildren(failedNote(couldntLoad('the effect of this change'),err,()=>void fetchEffect(true)));
+            if(!effectSec.isConnected)saysBox.after(effectSec);
+          }
+        };
         const relate=(again=false)=>{if(!s.editable||!canCheck||relSession!==sessionKey())return;window.clearTimeout(relTimer);
           relTimer=window.setTimeout(()=>{if(relSession!==sessionKey()||!d.body.isConnected)return;const n=++relAsked,key=JSON.stringify(w);
             // A line not edited here is the draft the page has checked (a link's detail read): no second check.
@@ -1049,17 +1079,13 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
               ...c.warnings.filter(x=>x.line_id===w.id||x.kind==='both'&&x.other_id===w.id).map(x=>checkWords(e,withW,names).warn(x))]};
             refreshStrengths();paint();
             paintRelation(relationOf(c,w.id));
-            // F-R7: a line without a number yet has no effect to ask for (the server would refuse it with a 422).
-            for(const x of numberRead)x();const complete=Object.values(w.numbers||{}).some(x=>x?.value!=null&&String(x.value)!=='');
-            const rows=s.relax?.rota?await rotaEffect():!complete?null:await lineEffect(e.id,{expected_policy_id:e.rule?.id??null,expected_revision:e.rule?.revision??null,
-              catalogue_version:e.catalogue_version as 1|2,line:wire([w],linesOf(e))[0]}).catch(()=>null);if(n!==relAsked||!d.body.isConnected)return;if(!rows?.length)effectSec.remove();else if(!effectSec.isConnected)saysBox.after(effectSec);effectList.replaceChildren(...effectRows(rows||[]));
-            if(rows?.some(effectRunning))relate(true);}).catch(()=>undefined);},again?3000:300);};  // a running effect is asked again until it is known
+            await fetchEffect();}).catch(()=>undefined);},again?3000:300);};  // a running effect is asked again until it is known
         /** D16: the adjustment's effect on this rota (nothing saved), once it has a number; the justification typed so far
          *  is part of the request, as the command takes it. */
         async function rotaEffect(){const r=s.relax!.rota!,a=r.adjustment;for(const x of numberRead)x();const amount=w.numbers[a.number]?.value;
           if(amount==null)return null;
           return adjustmentEffect(r.workspace_id,r.name||'This rota',r.revision??await workspaceRevision(r.workspace_id),
-            {...a,...(w.starts_on&&w.ends_on?{starts_on:w.starts_on,ends_on:w.ends_on}:{})},Number(amount),why?.input.value.trim().length!>=3?why!.input.value.trim():'Effect preview').catch(()=>null);}
+            {...a,...(w.starts_on&&w.ends_on?{starts_on:w.starts_on,ends_on:w.ends_on}:{})},Number(amount),why?.input.value.trim().length!>=3?why!.input.value.trim():'Effect preview');}
         function paintRelation(r:Relation|null){
           const other=r&&draft.lines.find(l=>l.id===r.line_id);
           relation.hidden=!r||!other;saysBox.classList.toggle('is-warn',!!r&&!!other&&!r.overrides);s.point?.(other?other.id:null);
@@ -2410,6 +2436,18 @@ async function checkedChange(groups:Chosen,change:(g:Chosen[number])=>RuleLine[]
   for(const x of next){x.g.draft.lines=x.lines;keepDraft(x.g.e,x.g.draft);}
   return '';
 }
+/** Bulk Numbers strength choice: Keep preserves each number's level; Advisory preserves any existing advisory strength
+ *  (critical, high, medium, low) and falls back to medium for mandatory, inherited or off levels. A safety number
+ *  (hardSafetyNumber, the server's ALWAYS_MANDATORY_KINDS) is always mandatory, as the cell editor pins it. */
+export type BulkStrengthChoice=''|'mandatory'|'medium'|'inherit';
+export function bulkNumberLevel(e:Pick<RuleCatalogueEntry,'levels'|'numbers'>,k:string,current:LineNumber['level'],choice:BulkStrengthChoice,line?:RuleLine):LineNumber['level']{
+  if(!choice)return current;
+  if(hardSafetyNumber(e as RuleCatalogueEntry,k,line))return 'mandatory';
+  if(choice==='inherit')return null;
+  const advisory=():NonNullable<LineNumber['level']>=>current&&current!=='mandatory'&&current!=='off'?current:'medium';
+  if(choice==='medium')return advisory();
+  return mandatoryNumber(e as RuleCatalogueEntry,k)?'mandatory':advisory();
+}
 /** Numbers… for the selected lines: Min, Max, Target (blank keeps each line's own; None removes it; Inherit leaves it
  *  blank, taken from a broader line), Keep / Mandatory / Advisory / Inherit, checked before it is applied. */
 export function numbersPopover(anchor:HTMLElement,groups:Chosen,done:()=>void){
@@ -2421,18 +2459,18 @@ export function numbersPopover(anchor:HTMLElement,groups:Chosen,done:()=>void){
         b.addEventListener('click',()=>{mode=mode===label?'':label;for(const c of chips)c.setAttribute('aria-pressed',String(c.textContent===mode));f.input.disabled=!!mode;if(mode)f.input.value='';});return b;});
       f.wrap.append(el('span',{class:'rc-chips'},...chips));
       return {k,f,mode:()=>mode};});
-    let level='';
-    const levels=segmented('Mandatory, advisory or inherited',[['','Keep'],['mandatory','Mandatory'],['medium','Advisory'],['inherit','Inherit']],level,v=>{level=v;});
+    let level:BulkStrengthChoice='';
+    const levels=segmented<BulkStrengthChoice>('Mandatory, advisory or inherited',[['','Keep'],['mandatory','Mandatory'],['medium','Advisory'],['inherit','Inherit']],level,v=>{level=v;});
     const said=el('p',{class:'muted rc-numbers-said',role:'status'},`${chosenWords(groups)} · checked before applying`);
     const apply=button('Apply',async()=>{
       apply.disabled=true;said.textContent='Checking…';
       try{
         const why=await checkedChange(groups,g=>g.draft.lines.map(l=>{if(!g.ids.has(l.id))return l;const c=clone(l);
           for(const x of inputs){if(!(x.k in g.e.numbers))continue;const was=c.numbers[x.k];
-            if(x.mode()==='None')c.numbers[x.k]={value:null,level:(was?was.level:defaultNumberLevel(g.e,x.k)) as 'mandatory'};
+            if(x.mode()==='None')c.numbers[x.k]={value:null,level:(was?was.level:defaultNumberLevel(g.e,x.k)) as LineNumber['level']};
             else if(x.mode()==='Inherit')delete c.numbers[x.k];
-            else if(x.f.input.value!=='')c.numbers[x.k]={value:Number(x.f.input.value),level:(was?was.level:defaultNumberLevel(g.e,x.k)) as 'mandatory'};}
-          if(level)for(const [k,n] of Object.entries(c.numbers))n.level=(level==='inherit'?null:level==='mandatory'&&!mandatoryNumber(g.e,k)?(n.level&&n.level!=='mandatory'?n.level:'medium'):level) as 'mandatory';
+            else if(x.f.input.value!=='')c.numbers[x.k]={value:Number(x.f.input.value),level:(was?was.level:defaultNumberLevel(g.e,x.k)) as LineNumber['level']};}
+          if(level)for(const [k,n] of Object.entries(c.numbers))n.level=bulkNumberLevel(g.e,k,n.level,level,c);
           return c;}));
         if(why){said.textContent='⚠ '+why;said.classList.add('warn-text');return;}
         close();done();

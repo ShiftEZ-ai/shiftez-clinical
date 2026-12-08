@@ -67,8 +67,10 @@ def test_late_scheduling_panel_and_scroll_keep_actions_clear_of_toasts(browser, 
             route.continue_()
         run = page.get_by_role('button', name='Run auto-schedule', exact=True)
         expect(run).to_be_visible()
-        page.wait_for_function("""() => {const t=document.querySelector('#toast-tray'),f=document.querySelector('.auto-foot');
-            const r=f?.getBoundingClientRect();return r && (r.top>=innerHeight || t.getBoundingClientRect().bottom<=r.top);}""")
+        # Clear of the footer: above it, or beside it when the tray already sits left of the side panel (PR 2956).
+        page.wait_for_function("""() => {const t=document.querySelector('#toast-tray').getBoundingClientRect(),
+            r=document.querySelector('.auto-foot')?.getBoundingClientRect();
+            return r && (r.top>=innerHeight || t.bottom<=r.top || t.right<=r.left);}""")
         if width == 390:
             # A normal-flow phone footer changes position without resizing.
             page.locator('.auto-foot').evaluate("f => window.scrollBy(0,f.getBoundingClientRect().bottom-innerHeight+100)")
@@ -805,7 +807,9 @@ def test_shortage_review_keeps_interval_and_does_not_claim_zero_blockers(browser
     review.get_by_role('button', name='Who and why', exact=True).click()
     evidence = page.get_by_role('dialog', name='Candidates considered', exact=True)
     expect(evidence.get_by_role('cell', name='See the selected duty', exact=True)).to_have_count(0)
-    expect(evidence.get_by_text('4 Oct 2026 · 08:00–12:00', exact=True)).to_be_visible()  # the session's time, said once
+    session_time = evidence.get_by_text('4 Oct 2026 08:00–12:00', exact=True)
+    expect(session_time).to_have_count(1)  # the session's time, said once
+    expect(session_time).to_be_visible()
     # The reason names its rule in one visible line: no disclosure, ids or revisions.
     rule_name = restriction['name']
     expect(evidence.get_by_text('Active scheduling restriction · ' + rule_name, exact=True).first).to_be_visible()
