@@ -47,6 +47,34 @@ class WorkflowPrivacyTests(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 workflow_privacy.check(path.read_text(encoding="utf-8"))
 
+    def test_review_verdict_uses_read_only_permissions_and_protected_controls(self):
+        root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        jobs = workflow_privacy.load((root / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+        gate = jobs["ci-gate"]
+        self.assertEqual(gate["permissions"], {
+            "actions": "read", "contents": "read", "pull-requests": "read", "issues": "read",
+        })
+        self.assertFalse(any("issues" in job.get("permissions", {}) for job in jobs.values() if job is not gate))
+        review, = [s for s in gate["steps"] if s.get("name") == "Verify independent critical review verdict"]
+        self.assertEqual(review["env"], {"GITHUB_TOKEN": "${{ github.token }}"})
+        protected_command = (
+            'python3 -I .trusted-verdict/.github/scripts/review_verdict.py '
+            '--fetch-event "$GITHUB_EVENT_PATH" --repo candidate'
+        )
+        self.assertEqual(review["run"].splitlines()[-1], protected_command)
+        mock_python = 'python3() { printf "%s\n" "$*"; }\n'
+        for bootstrap, status in (("false", 0), ("true", 1)):
+            with self.subTest(bootstrap=bootstrap):
+                result = subprocess.run(
+                    [SHELL, "-ec", mock_python + review["run"]], capture_output=True, text=True, timeout=5,
+                    env={**os.environ, "TRUSTED_BOOTSTRAP": bootstrap, "GITHUB_EVENT_PATH": "pr-event.json"},
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                if status:
+                    self.assertEqual(result.stdout.strip(), "Protected review verdict controls are required")
+                else:
+                    self.assertIn(".trusted-verdict/.github/scripts/review_verdict.py", result.stdout)
+
     def test_pr_web_build_moves_off_checks_only_when_browser_inputs_are_unused(self):
         root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
         jobs = workflow_privacy.load((root / "ci.yml").read_text(encoding="utf-8"))["jobs"]
