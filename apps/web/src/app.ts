@@ -11075,19 +11075,21 @@ async function onPulse(given?:Row){
     let drawn=false;
     const remote=others&&moved&&!savingNow()&&!readerBusy()?others.filter(c=>{if(heldAlready(c))return true;const r=remoteEdit(c);return !!r&&applyRemoteEdit(r);}):[];
     const changes=remote.length?others!.filter(c=>!remote.includes(c)):others;
-    // The next schedule view reads afresh; a pulse kept for later (a popover, dialog or field open) forgets when it is
-    // applied, not now: the 10 s replay of a kept pulse wiped the cache and every filter change read the rota again (maintenance).
-    const forget=moved&&(!changes||changes.some(c=>paths.schedule.live.includes(c.scope))),busy=readerBusy();let held=false;
-    // So are the replies kept for opening pages (api.ts forgetReads: all of them, whatever this page shows); the
-    // kept answers of each consumer by the scopes it names (naming none: all).
-    const keptScopes=rawChanges?.length?new Set(others!.map(c=>c.scope)):null;
-    const forgetting=()=>{applyDriftInputs();if(moved)forgetReads(keptScopes,keptScopes&&others);if(forget)forgetSchedule();};
-    const hold=(p:Row)=>{held=true;deferPulse(p);};
-    if(!busy)forgetting();
     // A change this page's own write made (its command, api.ts ownChange), in whatever order or merge it arrives: drawn
     // already, so it reads and redraws nothing (a redraw under the person rebuilt open menus and moved focus, once the
     // stream opened at boot; issue 2435). A worker's completion (job_id) is still read, as is activity the reply did not name.
     const own=(c:LiveChange)=>!moved&&!c.job_id&&ownChange(c),ownPulse=!!changes?.length&&changes.every(own);
+    const foreign=others?.filter(c=>!own(c))??null;
+    // The next schedule view reads afresh; a pulse kept for later (a popover, dialog or field open) forgets when it is
+    // applied, not now: the 10 s replay of a kept pulse wiped the cache and every filter change read the rota again (maintenance).
+    const forget=moved&&(!changes||changes.some(c=>paths.schedule.live.includes(c.scope))),busy=readerBusy();let held=false;
+    // So are the replies kept for opening pages (api.ts forgetReads: all of them, whatever this page shows); the
+    // kept answers of each consumer by the scopes it names (naming none: all). Any non-own named change (including
+    // people-only updates that leave pulse.activity unchanged) forgets kept replies when the pulse is applied.
+    const keptScopes=rawChanges?.length?new Set(foreign!.map(c=>c.scope)):null;
+    const forgetting=()=>{applyDriftInputs();if(moved||foreign?.length)forgetReads(keptScopes,keptScopes&&foreign);if(forget)forgetSchedule();};
+    const hold=(p:Row)=>{held=true;deferPulse(p);};
+    if(!busy)forgetting();
     const needed=changes?.filter(c=>!own(c)&&liveNeeds(c));
     const loadedKey=JSON.stringify([me.organisation.input_revision,me.organisation.availability_revision,[...me.roles].sort()]);
     const editing=editingNow();

@@ -530,16 +530,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_kept_replies_live.py::test_a_people_change_on_home_forgets_every_kept_reply",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-11",
-    "issue": 803,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_legends.py::test_empty_planner_has_no_legend",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
