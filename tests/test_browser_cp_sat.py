@@ -805,7 +805,9 @@ def test_shortage_review_keeps_interval_and_does_not_claim_zero_blockers(browser
     review.get_by_role('button', name='Who and why', exact=True).click()
     evidence = page.get_by_role('dialog', name='Candidates considered', exact=True)
     expect(evidence.get_by_role('cell', name='See the selected duty', exact=True)).to_have_count(0)
-    expect(evidence.get_by_text('4 Oct 2026 · 08:00–12:00', exact=True)).to_be_visible()  # the session's time, said once
+    session_time = evidence.get_by_text('4 Oct 2026 08:00–12:00', exact=True)
+    expect(session_time).to_have_count(1)  # the session's time, said once
+    expect(session_time).to_be_visible()
     # The reason names its rule in one visible line: no disclosure, ids or revisions.
     rule_name = restriction['name']
     expect(evidence.get_by_text('Active scheduling restriction · ' + rule_name, exact=True).first).to_be_visible()

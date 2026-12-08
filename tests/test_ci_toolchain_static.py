@@ -1,9 +1,11 @@
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -334,6 +336,85 @@ def test_required_static_installs_and_has_no_dependency_on_proof_workflow():
         'node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json '
         '--incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/web.tsbuildinfo"'
     )
+
+
+def run_static_context_budget(tmp_path, event, *, label="", bootstrap="false", budget_tracked=True,
+                              base_ref="main", target_ref="refs/heads/main", default_branch="main"):
+    jobs = workflow(".github/workflows/ci.yml")["jobs"]
+    budget, = [s for s in jobs["static"]["steps"] if s.get("name") == "Check agent context budget"]
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    consumer.git(candidate, "init", "-q")
+    agents = candidate / "AGENTS.md"
+    agents.write_bytes(b"Base\n")
+    base = commit(candidate)
+    agents.write_bytes(b"Candidate with more context\n")
+    if budget_tracked:
+        budget_file = candidate / "ci/agent-context-budget.json"
+        budget_file.parent.mkdir()
+        size = agents.stat().st_size
+        budget_file.write_text(json.dumps({"files": {"AGENTS.md": size}, "total_bytes": size}), encoding="utf-8")
+    checker = "scripts/check_agent_context_budget.py"
+    trusted_checker = tmp_path / ".trusted-controls" / checker
+    trusted_checker.parent.mkdir(parents=True)
+    trusted_checker.write_bytes((ROOT / checker).read_bytes())
+    (candidate / checker).parent.mkdir()
+    (candidate / checker).write_text("raise AssertionError('candidate checker executed')\n", encoding="utf-8")
+    commit(candidate)
+    payload = tmp_path / "event.json"
+    payload.write_text(json.dumps({"pull_request": {"labels": [{"name": label}] if label else []},
+                                   "repository": {"default_branch": "main"}}), encoding="utf-8")
+    calls = tmp_path / "checker-calls"
+    env = {**os.environ, "GITHUB_WORKSPACE": str(tmp_path), "PR_BASE": base, "EVENT_NAME": event,
+           "GITHUB_EVENT_PATH": str(payload), "TRUSTED_BOOTSTRAP": bootstrap,
+           "BASE_REF": base_ref, "TARGET_REF": target_ref, "DEFAULT_BRANCH": default_branch,
+           "PINNED_TEST_PYTHON": sys.executable, "CHECKER_CALLS": str(calls)}
+    run = 'python() { printf "%s\\n" "${3:-}" >> "$CHECKER_CALLS"; "$PINNED_TEST_PYTHON" "$@"; }\n' + budget["run"]
+    result = subprocess.run(["bash", "-ec", run], cwd=candidate, env=env, capture_output=True, text=True, timeout=10)
+    modes = calls.read_text(encoding="utf-8").split() if calls.exists() else []
+    return result, modes
+
+
+@pytest.mark.parametrize(("event", "label", "bootstrap", "status", "evidence"), [
+    ("schedule", "", "false", 0, "budget matches"),
+    ("pull_request", "", "false", 1, "context-increase"),
+    ("pull_request", "context-increase", "false", 0, "Agent context changed"),
+    ("pull_request", "context-increase", "true", 1, "Protected agent context budget controls are required"),
+])
+def test_static_context_budget_runs_with_the_preinstalled_python(tmp_path, event, label, bootstrap, status, evidence):
+    result, _ = run_static_context_budget(tmp_path, event, label=label, bootstrap=bootstrap)
+    assert result.returncode == status, result.stderr
+    assert evidence in result.stdout + result.stderr
+    assert "candidate checker executed" not in result.stderr
+
+
+@pytest.mark.parametrize(("case", "event", "base_ref", "target_ref", "budget_tracked", "status", "modes"), [
+    ("default-branch PR", "pull_request", "main", "refs/pull/1/merge", True, 0, ["--check", "--base"]),
+    ("default-branch schedule", "schedule", "", "refs/heads/main", True, 0, ["--check"]),
+    ("default-branch dispatch", "workflow_dispatch", "", "refs/heads/main", True, 0, ["--check"]),
+    ("release PR", "pull_request", "release/v0.1.1", "refs/pull/2/merge", False, 0, ["--base"]),
+    ("release push", "push", "", "refs/heads/release/v0.1.1", False, 0, []),
+    ("default-branch PR deleting the budget", "pull_request", "main", "refs/pull/3/merge", False, 1, ["--check"]),
+    ("PR head named like the default branch", "pull_request", "release/v0.1.1", "refs/heads/main", False, 0,
+     ["--base"]),
+])
+def test_static_context_budget_checks_the_tracked_file_only_for_the_default_branch(
+        tmp_path, case, event, base_ref, target_ref, budget_tracked, status, modes):
+    result, actual = run_static_context_budget(
+        tmp_path, event, label="context-increase", budget_tracked=budget_tracked,
+        base_ref=base_ref, target_ref=target_ref,
+    )
+    assert result.returncode == status, (case, result.stderr)
+    assert actual == modes, case
+    if not budget_tracked and "--check" in modes:
+        assert "ci/agent-context-budget.json" in result.stderr
+
+
+def test_static_context_budget_fails_closed_without_the_default_branch(tmp_path):
+    result, modes = run_static_context_budget(tmp_path, "pull_request", default_branch="")
+    assert result.returncode == 1
+    assert "The default branch is required for the agent context budget" in result.stdout
+    assert modes == []
 
 
 def test_proof_is_first_attempt_only_on_a_protected_main_push_and_scopes_the_token():
