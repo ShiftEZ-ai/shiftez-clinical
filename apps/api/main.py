@@ -1775,19 +1775,17 @@ def create_app(settings: Settings | None = None, engine=None):
                 fragments['department_content'] = fragment
                 versions['department_content'] = list_version('department_content', fragment)
             if counts_only:
-                # The checker count shares the catalogue projection.  The compact
-                # response only reports the requested kinds.
+                # Requested active counts can change independently of the in-force projection.
                 from .services import rule_catalogue
+                counts = {kind: sum(row.get('active') is not False for row in json.loads(fragments[kind]))
+                          for kind in requested_lists}
                 dependency = rule_catalogue.in_force_dependency_stamp(today, timezone, input_revision, versions)
-                from .services.conditional_reads import conditional_response, revision_etag
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
-                                    sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists), active_only, versions.get('people'),
-                                    dependency)
+                                    sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists),
+                                    active_only, versions.get('people'), dependency, counts)
                 cached = conditional_response(request, tag, cache_control="private, no-cache")
                 if isinstance(cached, Response):
                     return cached
-                counts = {kind: sum(row.get('active') is not False for row in json.loads(fragments[kind]))
-                          for kind in requested_lists}
                 projection = rule_catalogue.catalogue(db, actor, day=today, _stamp=dependency,
                                                       build_wait_seconds=settings.catalogue_build_wait_seconds,
                                                       in_force_only=True)
