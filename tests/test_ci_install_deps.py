@@ -261,7 +261,12 @@ def test_checks_prepares_one_image_bound_apt_bundle():
     bundle = document["jobs"]["browser-bundle"]
     assert "needs.checks.outputs.quota_scope == '' && needs.checks.outputs.browser_count != '0'" in bundle["if"]
     assert "if" not in download and "if" not in archive and "if" not in steps["Prepare the locked Chromium bundle"]
+    assert bundle["steps"][1]["id"] == "package-deadline"
+    assert download["env"]["PACKAGE_DEADLINE"] == "${{ steps.package-deadline.outputs.epoch }}"
     assert bundle["steps"].index(download) < bundle["steps"].index(archive)
+    upload = next(step for step in bundle["steps"]
+                  if step.get("with", {}).get("name") == "ci-browser-${{ github.run_attempt }}")
+    assert bundle["steps"].index(archive) < bundle["steps"].index(upload) and "if" not in upload
     assert "apt_work=" not in checks_steps()["Build web assets and compiled client modules"]["run"]
     assert "apt_retry install --download-only -y --no-install-recommends" in script
     assert "mirror+file:" in script and script.count("https://") >= 3
@@ -269,8 +274,7 @@ def test_checks_prepares_one_image_bound_apt_bundle():
     assert 'Dir::Etc::sourcelist "$apt_work/ubuntu.list"' in script and 'Dir::Etc::sourceparts "-"' in script
     assert 'Acquire::Retries "0"' in script
     assert 'Acquire::http::Timeout "5"' in script and 'Acquire::https::Timeout "5"' in script
-    # The prefetch retains its per-mirror timeout and the shard fallback.
-    assert 'timeout --kill-after=15 120 sudo apt-get -c "$APT_CONFIG"' in script
+    assert 'run_before_package_deadline "$limit" sudo apt-get -c "$APT_CONFIG"' in script
     assert "for attempt in 1 2 3; do" in script
     assert '"${ImageVersion:' in script and '> "$apt_bundle/image-version"' in script
     assert 'ci-browser.tar" public-ci-playwright public-ci-apt' in archive["run"]
@@ -513,11 +517,15 @@ def test_checks_reuses_only_python_already_verified_for_the_same_runtime_lock(tm
         assert (tmp_path / "runtime-path").read_text().splitlines() == [str(tmp_path)]
 
 
-def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_update=False):
+def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_update=False,
+                        stall_updates=False, package_seconds=240):
     (tmp_path / "playwright-plan").write_text(plan, encoding="utf-8", newline="\n")
     stand_ins = f"""
     RUNNER_TEMP=$PWD
     ImageVersion=matching
+    unset EPOCHSECONDS
+    EPOCHSECONDS=1000
+    PACKAGE_DEADLINE=$((EPOCHSECONDS + {package_seconds}))
     python() {{
       test "$*" = '-m playwright install-deps --dry-run chromium' || return 2
       test -f "$APT_CONFIG" && test -f "$RUNNER_TEMP/indexes" || return 2
@@ -525,8 +533,21 @@ def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_updat
       return {status}
     }}
     timeout() {{
-      test "$1 $2 $3 $4 $5" = '--kill-after=15 120 sudo apt-get -c' && test "$6" = "$APT_CONFIG" || return 2
-      shift 6
+      test "$1" = '--kill-after=2s' || return 2
+      local duration=${{2%s}}
+      shift 2
+      if [ "$1" = python ]; then
+        test "$duration" = 12 || return 2
+        "$@"
+        return
+      fi
+      test "$1 $2 $3" = 'sudo apt-get -c' && test "$4" = "$APT_CONFIG" || return 2
+      shift 4
+      printf '%s %s\n' "$1" "$duration" >> "$RUNNER_TEMP/apt-attempts"
+      if [ '{int(stall_updates)}' = 1 ] && [ "$1" = update ]; then
+        EPOCHSECONDS=$((EPOCHSECONDS + duration))
+        return 124
+      fi
       test "$1" = '{failing}' && return 1
       if [ '{int(stall_first_update)}' = 1 ]; then
         read -r _ _ _ mirror_uri _ < "$apt_work/ubuntu.list"
@@ -577,6 +598,22 @@ def test_checks_uses_the_next_single_mirror_after_a_stalled_update(tmp_path):
         "download browser-fonts",
     ]
     assert debs == ["browser-fonts.deb"]
+
+
+def test_browser_package_deadline_preserves_upload_for_shard_fallback(tmp_path):
+    output, debs = run_checks_download(tmp_path, "Missing system dependencies (1):\n  browser-fonts\n", 1,
+                                      stall_updates=True, package_seconds=13)
+    assert (tmp_path / "apt-attempts").read_text().splitlines() == ["update 9", "update 2"]
+    assert output[-1] == "::warning::Browser APT index refresh failed; browser shards will use fallback"
+    assert debs == []
+    chromium = tmp_path / "public-ci-playwright"
+    chromium.mkdir()
+    (chromium / "chromium").touch()
+    archive = checks_steps("browser-bundle")["Archive the browser downloads"]
+    run_script(tmp_path, "RUNNER_TEMP=$PWD", archive["run"])
+    with tarfile.open(tmp_path / "ci-browser.tar") as bundle:
+        assert "public-ci-playwright/chromium" in bundle.getnames()
+        assert bundle.extractfile("public-ci-apt/image-version").read() == b"matching\n"
 
 
 def test_checks_keeps_only_the_image_when_every_package_is_installed(tmp_path):

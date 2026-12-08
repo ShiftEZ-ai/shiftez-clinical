@@ -124,6 +124,8 @@ class V33Tests(unittest.TestCase):
         self.assertEqual(set(caches), {
             ('ci.yml', 'checks', 'restore', 'public-ci-'), ('ci.yml', 'checks', 'save', 'public-ci-'),
             ('ci.yml', 'checks', 'restore', 'ci-core-bundle-v1-'), ('ci.yml', 'checks', 'save', 'ci-core-bundle-v1-'),
+            ('ci.yml', 'browser-bundle', 'restore', 'public-ci-'),
+            ('ci.yml', 'browser-bundle', 'restore', 'ci-core-bundle-v1-'),
             ('ci-tests.yml', 'tests', 'restore', 'ci-core-bundle-v1-'),
             ('ci.yml', 'static', 'restore', 'tsbuildinfo-v1-'), ('ci.yml', 'static', 'save', 'tsbuildinfo-v1-'),
         })
@@ -137,6 +139,7 @@ class V33Tests(unittest.TestCase):
                      "'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}")
         self.assertEqual(wheel_restore['with']['key'], wheel_key)
         self.assertEqual(wheel_save['with'], wheel_restore['with'])
+        self.assertEqual(caches['ci.yml', 'browser-bundle', 'restore', 'public-ci-']['with'], wheel_restore['with'])
         self.assertEqual(wheel_restore['if'], "steps.affected-scope.outputs.scope == ''"
                          " && !(github.event_name == 'pull_request'"
                          " && github.event.pull_request.base.ref == github.event.repository.default_branch"
@@ -145,6 +148,7 @@ class V33Tests(unittest.TestCase):
         self.assertEqual(wheel_save['if'], protected_save
                          + " && steps.dependency-cache.outputs.cache-hit != 'true' && env.CI_CORE_INPUTS != 'true'")
         core_restore = caches['ci.yml', 'checks', 'restore', 'ci-core-bundle-v1-']
+        self.assertEqual(caches['ci.yml', 'browser-bundle', 'restore', 'ci-core-bundle-v1-'], core_restore)
         core_save = caches['ci.yml', 'checks', 'save', 'ci-core-bundle-v1-']
         shard_restore = caches['ci-tests.yml', 'tests', 'restore', 'ci-core-bundle-v1-']
         lock_paths = ('requirements/build.lock', 'requirements/test.lock', 'requirements/postgres.lock',

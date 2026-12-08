@@ -21,6 +21,7 @@ if not (HELPERS/'hosted_ci.py').is_file():sys.path.insert(0,str(HELPERS.parents[
 import cut_root_measurements as importer
 import affected_unit_pilot as pilot
 import working_policy as policy
+import job_pool
 import nightly_budget
 import merge_group_liveness as liveness
 
@@ -185,14 +186,30 @@ class ImporterV34Tests(unittest.TestCase):
             self.assertFalse(policy.removal_only(json.dumps(old).encode(),json.dumps(changed).encode()))
 
     def test_nightly_requires_19_free_jobs(self):
-        for running, admitted in ((0, True), (93, True), (94, False), (180, False)):
+        last_fit = nightly_budget.JOB_LIMIT - nightly_budget.NIGHTLY_JOBS
+        self.assertGreaterEqual(last_fit, 0)
+        for running, admitted in ((0, True), (last_fit, True), (last_fit + 1, False),
+                                  (nightly_budget.JOB_LIMIT, False)):
             with self.subTest(running=running):
                 self.assertEqual(nightly_budget.can_start(running), admitted)
 
+    def test_nightly_limit_is_the_project_job_pool(self):
+        settings = json.loads((Path(__file__).resolve().parents[1] / '.github/ci-settings.json').read_text(encoding='utf-8'))
+        self.assertEqual(nightly_budget.JOB_LIMIT, settings['pool'])
+        self.assertEqual(nightly_budget.JOB_LIMIT, job_pool.pool())
+        self.assertLessEqual(nightly_budget.NIGHTLY_JOBS, nightly_budget.JOB_LIMIT)
+
     def test_nightly_reserve_matches_the_single_wave_tier3_fan_out(self):
+        # The reserve is the scheduled run's peak jobs at once, not its job count: Static, each suite's shards up
+        # to its max-parallel, and the pull request Unit job that the width check counts beside them.
         settings = json.loads((Path(__file__).resolve().parents[1] / 'ci/bootstrap-settings.json').read_text(encoding='utf-8'))
-        self.assertEqual(nightly_budget.JOB_LIMIT, 180)
-        self.assertEqual(nightly_budget.NIGHTLY_JOBS, 1 + settings['unit_shards'] + settings['browser_shards'])
+        ci = job_pool.WORKFLOWS / 'ci.yml'
+        jobs = job_pool.load(ci)['jobs']
+        waves = sum(min(settings[suite + '_shards'],
+                        job_pool.parallel_limit(jobs[suite]['strategy']['max-parallel'], 'schedule'))
+                    for suite in ('unit', 'browser'))
+        self.assertEqual(nightly_budget.NIGHTLY_JOBS, 1 + waves + 1)
+        self.assertEqual(nightly_budget.NIGHTLY_JOBS, job_pool.workflow_width(ci, 'schedule'))
 
     def test_nightly_reads_running_jobs_concurrently_against_one_deadline(self):
         parallel = Barrier(2, timeout=5)
@@ -240,7 +257,9 @@ class ImporterV34Tests(unittest.TestCase):
 
     def test_nightly_admission_records_a_reason_for_capacity_and_read_failures(self):
         for options, reason in (
-            ({"return_value": 94}, "Nightly skipped: 94 running jobs, 87 free slots required."),
+            ({"return_value": nightly_budget.JOB_LIMIT - nightly_budget.NIGHTLY_JOBS + 1},
+             f"Nightly skipped: {nightly_budget.JOB_LIMIT - nightly_budget.NIGHTLY_JOBS + 1} running jobs, "
+             f"{nightly_budget.NIGHTLY_JOBS} free slots required."),
             ({"side_effect": OSError}, "Nightly capacity check failed: could not read the current job budget."),
         ):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory(dir=self.folder) as directory:
@@ -313,18 +332,21 @@ class ImporterV34Tests(unittest.TestCase):
     def test_ci_jobs_run_by_event_with_skipped_budget(self):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         jobs = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
-        full = {'checks', 'static', 'unit', 'browser', 'ci-gate'}
+        full = {'checks', 'static', 'unit', 'browser', 'browser-bundle', 'ci-gate'}
+        without_browser = full - {'browser', 'browser-bundle'}
         cases = (
             ('pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full),
             ('single unit pull request', 'pull_request', 'refs/pull/1/merge', True, {},
-             (full - {'unit', 'browser'}) | {'pr-unit'}),
-            ('full unit pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
-            ('no affected browsers', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
+             (without_browser - {'unit'}) | {'pr-unit'}),
+            ('full unit pull request', 'pull_request', 'refs/pull/1/merge', True, {}, without_browser),
+            ('no affected browsers', 'pull_request', 'refs/pull/1/merge', True, {}, without_browser),
             ('no affected units', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'unit'}),
             ('release branch push', 'push', 'refs/heads/release/v1.2.3', True, {}, full),
             ('failed browser', 'workflow_dispatch', 'refs/heads/dev', True, {'browser': 'failure'}, full),
             ('skipped browser', 'workflow_dispatch', 'refs/heads/dev', True,
              {'browser': 'skipped'}, full - {'browser'}),
+            ('failed browser bundle', 'workflow_dispatch', 'refs/heads/dev', True,
+             {'browser-bundle': 'failure'}, full - {'browser'}),
             ('dispatch on default', 'workflow_dispatch', 'refs/heads/dev', True, {}, full),
             ('dispatch on release', 'workflow_dispatch', 'refs/heads/release/v1.2.3', True, {}, full),
             ('schedule on default', 'schedule', 'refs/heads/dev', True, {}, full | {'nightly-budget'}),
@@ -334,10 +356,13 @@ class ImporterV34Tests(unittest.TestCase):
             ('failed checks', 'pull_request', 'refs/pull/1/merge', True,
              {'checks': 'failure'}, {'checks', 'ci-gate'}),
             ('qualified affected unit', 'pull_request', 'refs/pull/1/merge', True, {}, {'checks', 'ci-gate'}),
+            ('failed lane', 'pull_request', 'refs/pull/1/merge', True, {'pr-lane': 'failure'}, {'ci-gate'}),
         )
         for default, (label, event, ref, admitted, overrides, expected) in (
                 (default, case) for default in ('dev', 'main') for case in cases):
             ref = ref.replace('refs/heads/dev', 'refs/heads/' + default)
+            if event == 'pull_request':
+                expected = expected | {'pr-lane'}
             if default == 'main' and label in {'dispatch on default', 'schedule on default'}:
                 expected = expected | {'browser-coverage'}
             with self.subTest(case=label, default=default):
@@ -365,14 +390,18 @@ class ImporterV34Tests(unittest.TestCase):
                         "github.event_name == 'workflow_dispatch'": event == 'workflow_dispatch',
                         "github.ref == 'refs/heads/main'": ref == 'refs/heads/main',
                         "github.event_name != 'schedule'": event != 'schedule',
+                        "github.event_name == 'pull_request'": event == 'pull_request',
+                        "github.event_name != 'pull_request'": event != 'pull_request',
                         "vars.HOSTED_CI_ENABLED == 'true'": True,
                         "github.event.repository.private": False,
                         "always()": True,
                         "cancelled()": False,
                         "needs['nightly-budget'].result == 'success'": results.get('nightly-budget') == 'success',
                         "needs['nightly-budget'].outputs.admitted == 'true'": admitted,
+                        "needs['pr-lane'].result == 'success'": results.get('pr-lane') == 'success',
                         "needs.checks.result == 'success'": results.get('checks') == 'success',
                         "needs.browser.result == 'success'": results.get('browser') == 'success',
+                        "needs.browser-bundle.result == 'success'": results.get('browser-bundle') == 'success',
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
                         "needs.checks.outputs.pr_unit_only == 'true'": unit_only,
                         "needs.checks.outputs.pr_unit_only != 'true'": not unit_only,
@@ -450,7 +479,7 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(gate['name'], 'ci-gate')
         self.assertEqual(gate['if'], 'always()')
         producers = ('checks', 'static', 'unit', 'browser')
-        self.assertCountEqual(gate['needs'], ('nightly-budget', 'pr-unit', 'browser-bundle', *producers))
+        self.assertCountEqual(gate['needs'], ('nightly-budget', 'pr-lane', 'pr-unit', 'browser-bundle', *producers))
         step = next(step for step in gate['steps'] if step.get('id') == 'producers')
         self.assertNotIn('if', step)
         self.assertEqual(step['shell'], 'python')
@@ -569,6 +598,7 @@ class ImporterV34Tests(unittest.TestCase):
                 budget_outputs = {} if admitted is None else {'admitted': admitted, 'reason': budget_reason}
                 all_needs = dict(needs, **{
                     'nightly-budget': {'result': budget, 'outputs': budget_outputs}, 'pr-unit': {'result': 'skipped'},
+                    'pr-lane': {'result': 'success' if event == 'pull_request' else 'skipped'},
                 })
                 if 'browser' in needs:
                     all_needs.setdefault('browser-bundle', needs['browser'])
@@ -599,6 +629,7 @@ class ImporterV34Tests(unittest.TestCase):
         step = next(s for s in gate['steps'] if s.get('id') == 'producers')
         valid = {
             'nightly-budget': {'result': 'skipped'},
+            'pr-lane': {'result': 'success'},
             'checks': {'result': 'success', 'outputs': {'pr_unit_only': 'true', 'unit_count': '1', 'browser_count': '0'}},
             'static': {'result': 'success'},
             'unit': {'result': 'skipped'},
@@ -626,6 +657,9 @@ class ImporterV34Tests(unittest.TestCase):
             ('pull_request', 'main', {'browser-bundle': {'result': 'success'}}, False),
             ('pull_request', 'main', {'unit': {'result': 'success'}}, False),
             ('pull_request', 'main', {'static': {'result': 'skipped'}}, False),
+            ('pull_request', 'main', {'pr-lane': {'result': 'failure'}}, False),
+            ('pull_request', 'main', {'pr-lane': {'result': 'cancelled'}}, False),
+            ('pull_request', 'main', {'pr-lane': {'result': 'skipped'}}, False),
         )
         for event, target, override, passes in cases:
             with self.subTest(event=event, target=target, override=override), \
@@ -694,7 +728,9 @@ class ImporterV34Tests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, '-I', '-c', step['run']],
                     env={**os.environ, 'GITHUB_EVENT_NAME': event, 'GITHUB_REF': ref, 'PR_TARGET': '',
-                         'DEFAULT_BRANCH': 'main', 'NEEDS_JSON': json.dumps(valid | override),
+                         'DEFAULT_BRANCH': 'main', 'NEEDS_JSON': json.dumps(valid | {
+                             'pr-lane': {'result': 'success' if event == 'pull_request' else 'skipped'},
+                         } | override),
                          'GITHUB_ENV': str(environment), 'GITHUB_OUTPUT': str(output)},
                     capture_output=True, text=True, timeout=10,
                 )
@@ -733,7 +769,7 @@ class ImporterV34Tests(unittest.TestCase):
         )
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         expected_jobs = {
-            'ci.yml': {'checks', 'browser-bundle', 'static', 'ci-gate'},
+            'ci.yml': {'pr-lane', 'checks', 'browser-bundle', 'static', 'ci-gate'},
             'ci-tests.yml': {'tests'},
             'working-policy.yml': {'policy'},
         }
@@ -759,8 +795,8 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertIn('["head"] == os.environ["CANDIDATE_SHA"]', match['run'])
                 runner_jobs.remove('browser-coverage')
                 limits = {
-                    'unit': "${{ github.event_name == 'pull_request' && 12 || 36 }}",
-                    'browser': "${{ github.event_name == 'pull_request' && 3 || 56 }}",
+                    'unit': '12',
+                    'browser': "${{ github.event_name == 'pull_request' && 3 || 26 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard]['strategy'].get('max-parallel'), limit)
@@ -848,13 +884,12 @@ class ImporterV34Tests(unittest.TestCase):
                     setup['run'].splitlines(),
                 )
             if name == 'ci.yml':
-                # A label added by a person must not start a new run and cancel the running one, and marking a
-                # draft ready must not run the same head again (drafts already run CI on opened and synchronize).
-                # Edits must recheck the pull request body.
+                # Label changes recheck lane admission. Edits recheck the PR body.
+                # Drafts already run CI on opened and synchronize.
                 self.assertEqual(doc['on']['pull_request']['types'],
-                                 ['opened', 'synchronize', 'reopened', 'edited'])
+                                 ['opened', 'synchronize', 'reopened', 'edited', 'labeled', 'unlabeled'])
                 self.assertEqual(jobs['nightly-budget']['permissions'], {'actions': 'read', 'contents': 'read'})
-                self.assertEqual(jobs['checks']['needs'], 'nightly-budget')
+                self.assertEqual(jobs['checks']['needs'], ['nightly-budget', 'pr-lane'])
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')
                 self.assertIn('.trusted-controls/.github/scripts/trusted_ci.py" plan', plan['run'])
                 unit = jobs['pr-unit']
@@ -865,8 +900,8 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertEqual(jobs['unit']['with']['pr_unit_only'],
                                  "${{ needs.checks.outputs.pr_unit_only == 'true' }}")
                 limits = {
-                    'unit': "${{ github.event_name == 'pull_request' && 12 || 36 }}",
-                    'browser': "${{ github.event_name == 'pull_request' && 3 || 56 }}",
+                    'unit': '12',
+                    'browser': "${{ github.event_name == 'pull_request' && 3 || 26 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')
@@ -900,6 +935,9 @@ class ImporterV34Tests(unittest.TestCase):
                     elif name == 'ci.yml' and job_id in {'checks', 'browser-bundle'}:
                         # The old Checks sample included browser input preparation in the same job.
                         self.assertEqual(job.get('timeout-minutes'), '5')
+                    elif name == 'ci.yml' and job_id == 'pr-lane' and job_id not in measured[name]:
+                        # The new lane check has a two-minute cap before its first hosted sample.
+                        self.assertEqual(job.get('timeout-minutes'), '2')
                     elif job_id not in measured.get(name, {}):
                         # A new job keeps the default cap until the timing sample measures it.
                         self.assertEqual(job.get('timeout-minutes'), '10',
