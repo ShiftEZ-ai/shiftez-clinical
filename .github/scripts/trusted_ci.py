@@ -32,6 +32,9 @@ PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
 PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE,
             "tests/test_legacy_prefix_guard.py"}
 PR_UNIT_ONLY = {"reason": "pr-unit-only"}
+MAIN_BROWSER_SWEEP = {"reason": "main-browser-sweep"}
+MAIN_BROWSER_SWEEP_SHARDS = 36
+MAIN_BROWSER_SWEEP_WORKFLOW = ".github/workflows/main-browser-sweep.yml"
 UNRELATED_BASE = "the PR base is not an ancestor of the main commit running the selector"
 PR_UNIT_TARGET_SECONDS = 60
 PR_UNIT_HEAVY_SECONDS = 280
@@ -99,6 +102,23 @@ def default_branch_pr(data, kind):
     return kind == "pull_request" and data["pull_request"]["base"]["ref"] == policy.default_branch(data)
 
 
+def main_browser_sweep(data, kind):
+    """A default-branch push from the main browser sweep workflow; any other caller keeps the full plan."""
+    if kind != "push":
+        return False
+    default = policy.default_branch(data)
+    # A called workflow sees the caller's workflow ref.
+    caller = f"{data['repository'].get('full_name')}/{MAIN_BROWSER_SWEEP_WORKFLOW}@refs/heads/{default}"
+    return os.environ["GITHUB_REF"] == "refs/heads/" + default and os.getenv("GITHUB_WORKFLOW_REF") == caller
+
+
+def main_browser_sweep_shards(selected, seconds, count):
+    """The sweep runs every browser file as whole files in one wave of duration-balanced shards."""
+    if not selected:
+        return []
+    return hosted.balance(selected, seconds, min(MAIN_BROWSER_SWEEP_SHARDS, count, len(selected)))
+
+
 def select():
     data = policy.decode(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     kind = os.environ["GITHUB_EVENT_NAME"]
@@ -118,6 +138,7 @@ def select():
     output({"candidate_sha": candidate, "measurement": str(measurement).lower(),
             "trusted_sha": trusted_sha,
             "pr_unit_only": str(default_branch_pr(data, kind) and os.getenv("TRUSTED_BOOTSTRAP") != "true").lower(),
+            "browser_sweep": str(main_browser_sweep(data, kind)).lower(),
             "unit_count": config["unit_shards"], "browser_count": config["browser_shards"]})
 
 
@@ -492,6 +513,8 @@ def plan(base, measurement, *, pr_unit_only=False):
     if ALLOWANCE_DATE_ENV in os.environ:
         result["allowance_date"] = utc_today().isoformat()
     selected_files = None
+    sweep = (not measurement and os.getenv("GITHUB_EVENT_NAME") == "push"
+             and main_browser_sweep(policy.event(), "push"))
     if pr_unit_only:
         if event is None or not default_branch_pr(event, "pull_request") or replicas != [1]:
             raise ValueError("Unit-only planning requires a qualified default-branch pull request")
@@ -499,6 +522,8 @@ def plan(base, measurement, *, pr_unit_only=False):
         changed = pr_changed_files(base, candidate, policy.git)
         selected_files = pr_unit_files(changed, set(files), base=base, candidate=candidate, trusted_sha=trusted_sha,
                                        labels=event["pull_request"]["labels"])
+    elif sweep:
+        selected_files = {path for path in files if Path(path).name.startswith("test_browser")}
     elif event is not None and not context["bootstrap"]:
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
         try:
@@ -513,7 +538,8 @@ def plan(base, measurement, *, pr_unit_only=False):
         if selected_files is not None:
             print(f"PR test selection: {len(selected_files)} of {len(files)} test files")
     if selected_files is not None:
-        result["selection"] = PR_UNIT_ONLY if pr_unit_only else {"reason": "affected"}
+        result["selection"] = (PR_UNIT_ONLY if pr_unit_only else MAIN_BROWSER_SWEEP if sweep
+                               else {"reason": "affected"})
         files = sorted(selected_files)
     nightly = nightly_selection() if os.getenv("GITHUB_EVENT_NAME") == "merge_group" and not measurement else {}
     if nightly:
@@ -533,6 +559,8 @@ def plan(base, measurement, *, pr_unit_only=False):
             shards = []
         elif pr_unit_only:
             shards = pr_unit_shards(selected, seconds, count, pr_defaults["unit_shards"], workers=config["unit_workers"])
+        elif sweep:
+            shards = main_browser_sweep_shards(selected, seconds, count)
         elif selected_files is not None:
             shards = duration_shards(selected, seconds, count, pr_defaults[suite + "_shards"])
         else:
