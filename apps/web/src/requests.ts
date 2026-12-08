@@ -921,7 +921,12 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
   setQuery(q=>q.set('open',id));
   // The leave balances are read once per panel: the detail's redraw keeps them unless the stage they project from changed.
   let balances:{waiting:boolean;node:HTMLElement}|null=null;
+  // A save made in this panel redraws it wherever it was opened (issue 2743): the Requests list's reload already reads it
+  // again, a person's Leave & requests does not, and a stale draw would send the pre-save revision with the next action.
+  let reads=0;
+  const here:Context=Object.assign(Object.create(ctx),{refresh:async()=>{const before=reads;await ctx.refresh();if(panel===self&&reads===before)await fill();}});
   const fill=async()=>{
+    reads++;
     let data:RequestListDetail;
     try{data=await get(`/api/requests/all?id=${encodeURIComponent(id)}`);}
     catch(e){if(panel!==self)return;const failed=readFailed('the request',e,fill);
@@ -937,7 +942,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     draw(item,data.history);
   };
   const draw=(r:Row,history?:RequestListDetail['history'])=>{
-    const {buttons,menu}=actions(ctx,r,hooks),own=ownRequest(ctx,r);
+    const {buttons,menu}=actions(here,r,hooks),own=ownRequest(ctx,r);
     d.setHead(title(r),panelSub(r,own));
     // Your own request does not name you again; a reviewer sees whose it is.
     const facts:[string,Node|string][]=[...(own?[]:[[r.source==='swap'?'People':'Person',requestPeople(ctx,r)] as [string,Node]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(detail(r,zone,ctx)?[['Details',detail(r,zone,ctx)] as [string,string]]:[]),

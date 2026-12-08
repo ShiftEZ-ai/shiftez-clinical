@@ -2069,6 +2069,50 @@ def test_edit_leave_record_without_reason_shows_visible_error_and_focuses_reason
         context.close()
 
 
+@pytest.mark.parametrize('opened', ['requests', 'profile'])
+@pytest.mark.parametrize('elsewhere', [False, True], ids=['own-change', 'other-session'])
+def test_leave_record_panel_retracts_after_its_own_change(browser, live_server, h, elsewhere, opened):
+    """Issue 2743: the panel follows its own save, so Retract right after Change in the same panel sends the revision
+    that save returned, wherever the panel was opened (Requests, or a person's Leave & requests). A change made by
+    another session in between is still refused."""
+    record = record_annual(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        if opened == 'requests':
+            navigate(page, 'requests')
+            whole_list(page)  # opened from its row in the whole list, as a coordinator does
+            row(page, 'Annual').locator('td[data-col=type]').click()
+        else:
+            navigate(page, f"people?open={h.seed['people'][0]}")
+            page.get_by_role('tab', name='Leave & requests', exact=True).click()
+            page.locator(f'.pr-requests [data-row="{record["id"]}"]').get_by_role('button').first.click()
+        panel = page.locator('.request-panel')
+        panel.get_by_role('button', name='Change leave record', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Change leave record', exact=True)
+        dialog.get_by_label('Record as', exact=True).select_option('off_duty')
+        dialog.get_by_label('Reason', exact=True).fill('Recorded as a day off')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog).to_have_count(0)
+        expect(page.locator('#toast-tray .toast', has_text='Leave record changed.')).to_be_visible()
+        assert h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']['revision'] == 2
+        if elsewhere:
+            h.command('coordinator', 'availability.update', {'end': f'{day(3)}T12:00:00+02:00', 'reason': 'Changed elsewhere'},
+                      record['id'], 2)
+        panel.get_by_role('button', name='Retract leave record', exact=True).click()
+        confirm = page.get_by_role('dialog', name='Retract leave record')
+        confirm.get_by_role('button', name='Retract', exact=True).click()
+        item = h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']
+        if elsewhere:
+            expect(page.get_by_text('Another session changed this record', exact=False).first).to_be_visible()
+            assert item['stage'] == 'approved' and item['revision'] == 3
+        else:
+            expect(page.locator('#toast-tray .toast', has_text='Record retracted.')).to_be_visible()
+            expect(page.get_by_text('Another session changed this record', exact=False)).to_have_count(0)
+            assert h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']['stage'] == 'withdrawn'
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role,width', [('coordinator', 1440), ('coordinator', 1024), ('staff', 1440), ('staff', 1024)])
 def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server, h, role, width):
     """S-07: at desktop widths the Wish calendar group stays on the toolbar's main row instead of wrapping alone."""
