@@ -10,6 +10,7 @@ from apps.worker.main import process_one
 from .test_browser import auto_setup, auto_result, wait_run_created, browser, live_server, navigate, open_rota, open_scheduling, pick_view, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser import holding
 from .test_browser_cp_sat import cp_server, _apply, _joins  # noqa: F401
+from .test_browser_autoschedule_liveness import Worker
 
 pytestmark = pytest.mark.browser
 
@@ -574,9 +575,28 @@ def test_an_idle_open_panel_sees_another_coordinators_new_run_without_a_reload(b
         context.close()
 
 
+def _api_callers(page):
+    """Each API request's caller in the page, by path: Chromium's request initiator, innermost function first."""
+    callers = {}
+
+    def note(event):
+        url, stack, frames = event['request']['url'], event['initiator'].get('stack'), []
+        while stack:
+            frames += [f['functionName'] or '(anonymous)' for f in stack['callFrames']]
+            stack = stack.get('parent')
+        if '/api/' in url:
+            callers.setdefault(url.split('/api/')[-1].split('?')[0], []).append(' < '.join(frames) or event['initiator']['type'])
+    cdp = page.context.new_cdp_session(page)
+    cdp.on('Network.requestWillBeSent', note)
+    cdp.send('Network.enable')
+    return callers
+
+
 def test_apply_patches_the_draft_without_reading_the_whole_app(browser, cp_server, h):
     """G-45: Apply is one command whose reply patches the draft; the session, lists and leave types are not read again,
-    and the rota is not read before the command (the page holds its revision)."""
+    and the rota is not read before the command (the page holds its revision). The live pulse's fallback check (a
+    timer, never Apply) is held meanwhile: one landing before the stream names the check's change would see the state
+    move with no change list and read everything again (issue 3230)."""
     w = h.shift(h.shift(h.workspace('Apply in place'), people=[])['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
@@ -584,18 +604,20 @@ def test_apply_patches_the_draft_without_reading_the_whole_app(browser, cp_serve
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         _proposal(page, h, panel)
-        reads = []
+        reads, callers = [], _api_callers(page)
         page.on('request', lambda r: reads.append((r.method, r.url.split('/api/')[-1].split('?')[0])) if '/api/' in r.url else None)
-        _apply(page, h, panel, 'Apply 2 changes')
-        expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
-        # Applied: the run reads Applied with its Undo, under the complete check that followed it (BE-18).
-        expect(panel.locator('.run-list').get_by_role('button', name=re.compile('^Undo Auto-schedule '))).to_be_visible()
-        expect(panel.locator('.run-list li').filter(has_text='Auto-schedule')).to_contain_text('Applied')
-        paths = [p for _, p in reads]
-        for whole in ('me', 'catalogues', 'leave-types'):
-            assert whole not in paths, reads
-        first = reads.index(('POST', 'commands'))
-        assert not [p for _, p in reads[:first] if p.startswith('workspaces')], reads  # no read of the rota before Apply
+        with holding(page) as held:
+            held.hold('**/api/pulse')
+            _apply(page, h, panel, 'Apply 2 changes')
+            expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
+            # Applied: the run reads Applied with its Undo, under the complete check that followed it (BE-18).
+            expect(panel.locator('.run-list').get_by_role('button', name=re.compile('^Undo Auto-schedule '))).to_be_visible()
+            expect(panel.locator('.run-list li').filter(has_text='Auto-schedule')).to_contain_text('Applied')
+            paths = [p for _, p in reads]
+            for whole in ('me', 'catalogues', 'leave-types'):
+                assert whole not in paths, f'{whole} read again, by {callers.get(whole)}; every request: {reads}'
+            first = reads.index(('POST', 'commands'))
+            assert not [p for _, p in reads[:first] if p.startswith('workspaces')], reads  # no read of the rota before Apply
     finally:
         context.close()
 
@@ -842,10 +864,12 @@ def test_a_queued_run_found_before_the_page_is_shown_opens_the_panel(browser, cp
     """A rota opened on its window (Week, desktop) finds a queued run with one job-list read. When that reply lands while
     the page is still built off screen (its skeleton showed, so it stays its 400 ms), the run opens the panel once the
     page is shown; it was dropped as a page no longer on screen (issues 2069 and 1999). The page clock orders it: the
-    reply is handled, a frame passes, and only then may the skeleton give way."""
+    reply is handled, a frame passes, and only then may the skeleton give way. The run waits for a live worker: this
+    server runs none, so the rota summary says the liveness one would give (with none, the head says so, issue 3232)."""
     w = h.shift(h.workspace('Run found early'), people=[])['workspace']
     h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    Worker(page, cp_server, w['id']).liveness = {'worker_liveness': 'running'}  # the server's own heartbeat limit
     panel = page.locator('#auto-panel')
     parts, jobs = re.compile(r'/api/workspaces/[^/?]+/parts'), re.compile(r'/api/jobs\?workspace_id=')
     try:
