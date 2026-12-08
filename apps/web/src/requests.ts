@@ -870,7 +870,7 @@ const EVENTS:Record<string,string>={'request.link_rota':'Rota linked','request.c
   'swap.offered':'Offered','swap.accept':'Accepted','swap.counteroffer':'Offered a duty in return','swap.confirm':'Confirmed','swap.prepare':'Rota change prepared',
   'swap.prepare_refused':'Not prepared automatically · needs a coordinator','swap.publish_refused':'Not published automatically · needs a coordinator','swap.published':'Published',
   'swap.withdraw':'Withdrawn','swap.withdrawn':'Withdrawn','swap.reject':'Declined','swap.rejected':'Declined',
-  'request.undo':'Decision undone','availability_pattern.undo':'Decision undone','swap.undo':'Step undone','swap.reopened':'Open again'};
+  'request.undo':'Decision undone','request.restore':'Restored','availability_pattern.undo':'Decision undone','swap.undo':'Step undone','swap.reopened':'Open again'};
 /** A decision's own word comes from where the request now stands; once a decision was undone, that is no longer known. */
 const FACT_EVENTS:Record<string,string>={propose:'Proposed',activate:'Approved',decline:'Declined',undo:'Undone',retire:'Retired'};
 export function eventWord(r:Row,action:string,undone=false,event?:SwapHistoryEvent,history?:readonly SwapHistoryEvent[]){

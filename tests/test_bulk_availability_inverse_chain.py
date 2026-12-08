@@ -135,9 +135,12 @@ def test_request_inverse_refuses_independently_changed_absence_atomically(reques
     applied = h.command("request_inverse_decider", "bulk.apply", {"items": [item], "reason": REASON})
     with transaction(h.app.state.engine) as db:
         current = record(db.get(m.Availability, absence["id"]))
-    for action in ("restore", "retract"):
-        current = h.command("coordinator", "availability." + action, {"reason": "Outside absence transition"},
-                            current["id"], current["revision"])["record"]
+    # A record undone with its request is no longer restored under it (issue 2746), so another writer's change is
+    # simulated by its revision alone.
+    assert h.command("coordinator", "availability.restore", {"reason": "Outside absence transition"},
+                     current["id"], current["revision"], status=409)["error"]["code"] == "WORKFLOW_STATE"
+    with transaction(h.app.state.engine) as db:
+        db.get(m.Availability, absence["id"]).revision += 2
     before = state(h, absence["id"])
     checked = preview(h, "request_inverse_decider", applied["undo"]["payload"])
     assert checked["items"][0]["issues"][0]["code"] == "STALE_REVISION"
