@@ -610,3 +610,138 @@ console.log(JSON.stringify({directFocusTransferred, adopted, escapeReturnedToRep
     }
     assert result['escapeReturnedToReplacement'] is True
     assert result['orphanClosed'] is True
+
+
+def test_awaited_popover_adoption_survives_async_reload_and_cleans_up_on_abort(client_modules):
+    result = run_node(client_modules, r"""
+const key = 'rotation-board:View settings';
+const host = dom.el('div', {});
+const btn1 = dom.el('button', {type: 'button', 'aria-label': 'View settings'}, 'Settings');
+btn1._rect = {left: 100, top: 40, right: 140, bottom: 72, width: 40, height: 32};
+host.append(btn1);
+document.body.append(host);
+
+// Case 1: async reload detaches old button while awaited; replacement adopts cleanly.
+dom.popover(btn1, p => p.append(dom.el('button', {type: 'button'}, '6 months')), {label: 'View settings', key});
+const pop = document.querySelector('.popover');
+const release1 = dom.awaitAdoption(key);
+host.replaceChildren();
+dom.closeOrphanPopover();
+for (const fn of rafQueue.splice(0)) fn();
+const openWhileReloading = !!pop?.isConnected;
+
+const btn2 = dom.el('button', {type: 'button', 'aria-label': 'View settings'}, 'Settings');
+btn2._rect = {left: 200, top: 40, right: 240, bottom: 72, width: 40, height: 32};
+dom.adoptPopover(key, btn2);
+host.append(btn2);
+release1();
+dom.closeOrphanPopover();
+await Promise.resolve();
+const adoptedAfterReload = {
+  open: !!pop?.isConnected,
+  oldExpanded: btn1.getAttribute('aria-expanded'),
+  newExpanded: btn2.getAttribute('aria-expanded'),
+};
+
+// Case 2: failed or cancelled reload releases adoption without a replacement; popover closes cleanly.
+const release2 = dom.awaitAdoption(key);
+host.replaceChildren();
+dom.closeOrphanPopover();
+const openBeforeAbort = !!pop?.isConnected;
+release2();
+await Promise.resolve();
+const closedAfterAbort = !document.querySelector('.popover');
+
+console.log(JSON.stringify({openWhileReloading, adoptedAfterReload, openBeforeAbort, closedAfterAbort}));
+process.exit(0);
+""")
+    assert result == {
+        'openWhileReloading': True,
+        'adoptedAfterReload': {'open': True, 'oldExpanded': 'false', 'newExpanded': 'true'},
+        'openBeforeAbort': True,
+        'closedAfterAbort': True,
+    }
+
+
+def test_page_side_panel_redraw_preserves_hover_while_fresh_open_suppresses_it(client_modules):
+    side_panel_uri = (client_modules / 'side_panel.js').as_uri()
+    result = run_node(client_modules, f"""
+const observers = [];
+globalThis.MutationObserver = class {{
+  constructor(cb) {{ this.cb = cb; this.target = null; this.opts = null; }}
+  observe(target, opts) {{ this.target = target; this.opts = opts || {{}}; observers.push(this); }}
+  disconnect() {{ const i = observers.indexOf(this); if (i >= 0) observers.splice(i, 1); }}
+}};
+const notifyChildList = parent => queueMicrotask(() => {{
+  for (const obs of [...observers]) if (obs.target === parent && obs.opts.childList) obs.cb([{{type: 'childList', target: parent}}]);
+}});
+const origRemove = FakeNode.prototype.remove;
+FakeNode.prototype.remove = function() {{
+  const p = this.parentNode;
+  origRemove.call(this);
+  if (p) notifyChildList(p);
+}};
+FakeElement.prototype.prepend = function(...nodes) {{
+  for (const raw of nodes.reverse()) {{
+    const n = raw instanceof FakeNode ? raw : new FakeText(raw);
+    n.remove();
+    n.parentNode = this;
+    this.childNodes.unshift(n);
+  }}
+}};
+document.elementFromPoint = () => null;
+const sp = await import({json.dumps(side_panel_uri)});
+
+const chip = dom.el('button', {{type: 'button', class: 'pg-chip'}}, 'Duty');
+chip._rect = {{left: 20, top: 20, right: 80, bottom: 44, width: 60, height: 24}};
+dom.hoverCard(chip, () => [dom.el('div', {{}}, 'Card')], 0);
+const stage = dom.el('div', {{}});
+document.body.append(chip, stage);
+
+const openCard = async () => {{
+  dom.showHoverOn(chip);
+  await new Promise(r => setTimeout(r, 15));
+  return dom.openCardTarget() === chip;
+}};
+
+// 1. Fresh open of a page side panel suppresses the active hover card.
+const hadBeforeFresh = await openCard();
+const aside1 = sp.sidePanel(dom.el('aside', {{'aria-label': 'Rules in this rota'}}), {{key: 'rules-in-context'}});
+stage.append(aside1);
+await Promise.resolve();
+const suppressedOnFreshOpen = dom.openCardTarget() === null;
+
+// 2. Live off-screen redraw of the already-visible page panel preserves the active hover card.
+const hadBeforeRedraw = await openCard();
+const nextPage = dom.el('div', {{}});
+dom.buildingPage(nextPage);
+const aside2 = sp.sidePanel(dom.el('aside', {{'aria-label': 'Rules in this rota'}}), {{key: 'rules-in-context'}});
+nextPage.append(aside2);
+stage.replaceChildren(nextPage);
+dom.buildingPage(null);
+await Promise.resolve();
+const preservedOnRedraw = dom.openCardTarget() === chip;
+
+// 3. Closing the panel and opening it again suppresses the active hover card.
+aside2.remove();
+await Promise.resolve();
+const hadBeforeReopen = await openCard();
+const aside3 = sp.sidePanel(dom.el('aside', {{'aria-label': 'Rules in this rota'}}), {{key: 'rules-in-context'}});
+stage.append(aside3);
+await Promise.resolve();
+const suppressedOnReopen = dom.openCardTarget() === null;
+
+console.log(JSON.stringify({{
+  hadBeforeFresh, suppressedOnFreshOpen,
+  hadBeforeRedraw, preservedOnRedraw,
+  hadBeforeReopen, suppressedOnReopen,
+}}));
+""")
+    assert result == {
+        'hadBeforeFresh': True,
+        'suppressedOnFreshOpen': True,
+        'hadBeforeRedraw': True,
+        'preservedOnRedraw': True,
+        'hadBeforeReopen': True,
+        'suppressedOnReopen': True,
+    }
