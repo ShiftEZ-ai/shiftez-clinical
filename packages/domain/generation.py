@@ -22,7 +22,7 @@ from .validation import attached_to, evaluate, finding_observations, index_perso
 from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
-from .conditions import scope_segments
+from .conditions import safety_scope_inputs, scope_segments
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
 from .supervision_levelling import levelled_order, session_spread_policies
 from .participation import presence_intervals
@@ -587,11 +587,26 @@ def combination_met(validation, shift_id):
                    for f in finding_observations(validation))
 
 
+def overflow_rows(data, rule, pid, a, b):
+    """The person's rows in a participant limit's overflow categories that can hold inside [a, b), with dates outside
+    it dropped. A dated check of any part of the session reads only these to permit the overflow places."""
+    data = safety_scope_inputs(data, rule)
+    zone, ranks = data['organisation']['timezone'], set(rule['overflow_category_ids'])
+
+    def midnight(day):
+        return local_midnight(date.fromisoformat(str(day)), zone)
+    return tuple(sorted((r['category_id'], str(r['starts_on']) if r.get('starts_on') and a < midnight(r['starts_on']) else '',
+                         str(r['ends_on']) if r.get('ends_on') and midnight(r['ends_on']) < b else '')
+                        for r in person_rows(data, 'memberships', pid)
+                        if r['category_id'] in ranks and within_dates(r, a, b, zone)))
+
+
 def combination_profile(data, rules, limits, shift, pid, a, b):
     """What a candidate gives one session's staffing combinations: where each preference credits them, where they
     match each of its groups, where each participant limit counts them (person-dated changes inside the session split
-    the segments), and how they take part. Two candidates with the same profile change that session's combination
-    findings, and meet its limits, in the same way. None: they match no group of a preference that applies here."""
+    the segments) and which of its overflow places they may use, and how they take part. Two candidates with the same
+    profile change that session's combination findings, and meet its limits, in the same way. None: they match no
+    group of a preference that applies here."""
     profile, useful = [], False
     for scope, groups in rules:
         grouped = tuple(tuple(scope_segments(data, group, pid, shift, a, b)) for group in groups)
@@ -602,7 +617,9 @@ def combination_profile(data, rules, limits, shift, pid, a, b):
     if not useful:
         return None
     return (participation_for(data, pid, shift, a, b), tuple(profile),
-            tuple(tuple(scope_segments(data, scope, pid, shift, a, b)) for scope in limits))
+            tuple((tuple(scope_segments(data, scope, pid, shift, a, b)),
+                   overflow_rows(data, rule, pid, a, b) if rule.get('overflow_maximum', 0) else ())
+                  for scope, rule in limits))
 
 
 def _sweep_modes(baseline):
@@ -1261,7 +1278,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     for policy in data['_counted_policies']:
         if policy['status'] == 'active' and policy['definition']['rule']['kind'] == 'maximum_participants':
             scope = policy['definition']['scope']
-            participant_limits[policy['department_id']].append((scope, session_scope(scope)))
+            participant_limits[policy['department_id']].append((scope, session_scope(scope), policy['definition']['rule']))
     def retain_cover_policy(finding, policy, _):
         finding['_scoped_cover_policy'] = policy
 
@@ -1477,7 +1494,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         department = data['types'][shift['assignment_type_id']]['department_id']
         shift_combinations = [(scope, groups) for scope, selector, groups in combination_rules.get(department, ())
                               if any(m for *_, m in scope_segments(recheck.prepared, selector, None, shift, a, b))]
-        shift_limits = [scope for scope, selector in participant_limits.get(department, ())
+        shift_limits = [(scope, rule) for scope, selector, rule in participant_limits.get(department, ())
                         if shift_combinations and any(m for *_, m in scope_segments(recheck.prepared, selector, None, shift, a, b))]
         profiles, full_profiles = {}, set()
         for _seat in range(100):
@@ -1628,10 +1645,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 # Reuse the exact scoped-cover selector; retain broader trials
                 # for other cover kinds and for matching personal quotas.
                 fills_cover = pid in quota_need or any(can_fill_cover(f, shift, pid) for f in coverage_needed)
-                # Someone tried only for the combinations repeats a trial already made with their profile.
-                if not fills_cover and (profile in spent_profiles or profile in full_profiles):
-                    continue
-                fills_demand = profile is not None or fills_cover
+                # A trial made for the combinations alone would repeat one already made with this profile: try the
+                # candidate only as without combinations (cover, quotas or an open first place).
+                fills_demand = fills_cover or (profile is not None and profile not in spent_profiles
+                                               and profile not in full_profiles)
                 if not fills_demand and not open_first_places:
                     continue
                 if interrupted():

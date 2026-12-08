@@ -162,3 +162,85 @@ def test_greedy_tries_each_combination_profile_once_at_department_scale(h, monke
     # Ordering by the preference never leaves the sessions further from it than a rota that ignores it.
     assert ranks(result['validation']) <= ranks(evaluate(apply(preferred, plain)))
     assert (ranks(result['validation']) == 0) is met
+
+
+def advisory_combination(department_id, people, combinations, name=2153):
+    """One active advisory preference: a single group naming `people`."""
+    group = {'conditions': [{'field': 'person_ids', 'op': 'any', 'values': people}]}
+    definition = PolicyDefinition.model_validate({
+        'rule': {'kind': 'staffing_combinations', 'groups': [group], 'combinations': combinations},
+        'scope': {}, 'severity': 'advisory'}, context={'resolved_catalogue_line': True}).model_dump(mode='json')
+    return {'id': str(uuid.UUID(int=name)), 'revision': 1, 'name': 'Synthetic staffing combinations',
+            'kind': 'staffing_combinations', 'status': 'active', 'active': True, 'department_id': department_id,
+            'starts_on': '2020-01-01', 'ends_on': None, 'definition': definition}
+
+
+def greedy_additions(snapshot, names):
+    original = deepcopy(snapshot)
+    result = generation.generate(snapshot, 60, deterministic=True)
+    assert snapshot == original
+    return result, sorted((names.get(r['participant']['shift_id']), names.get(r['participant']['person_id']))
+                          for r in result['additions'])
+
+
+def first_place_beside_a_combination(data, ids, spec):
+    """Trainee X is ordered first and holds no first place; Y holds the open first place with the supervisor. Both
+    sit in one group whose combination needs two places, more than the session has left."""
+    from tests.golden_checks import disabled, place, shift
+    from tests.golden_safety import policy
+
+    trial = data
+    for key in ('spread', 'weekly', 'prefer_second'):
+        trial = disabled(trial, ids[key])
+    first, second, supervisor = (ids[key] for key in ('one', 'two', 'p0'))
+    x, y = sorted([ids['p2'], ids['p3']])
+    policy(trial, ids['prefer_first'])['definition']['scope'].update(weekdays=list(range(7)), person_ids=[x])
+    trial['organisation']['week_start'] = 0
+    trial['generation_options']['allocation_order'] = 'tiered'
+    trial['types'][ids['duty_type']]['definition']['requirements'][0].update(minimum=1, maximum=2)
+    for sid in (first, second):
+        shift(trial, sid)['type_snapshot']['definition']['requirements'][0].update(minimum=1, maximum=2)
+        place(trial, sid, [{'person_id': supervisor, 'participation': 'supervisor', 'fixed': True}])
+    lines = policy(trial, ids['order'])['definition']['rule']['lines']
+    line, = lines
+    line['who'] = {'conditions': [{'field': 'person_ids', 'values': [y]}]}
+    line['settings']['allocation_preference'].update(supervisor_ids=[supervisor])
+    other = deepcopy(line)
+    other['id'] = str(uuid.UUID(int=21531))
+    other['who'] = {'conditions': [{'field': 'person_ids', 'values': [x]}]}
+    other['settings']['allocation_preference'].update(first_trainee_places=False)
+    lines.append(other)
+    preference = advisory_combination(trial['workspace']['department_id'], [x, y], [[2]])
+    names = {first: 'one', second: 'two', x: 'X', y: 'Y'}
+    outcomes = {}
+    for label, snapshot in (('without', trial), ('with', {**trial, 'policies': [*trial['policies'], preference]})):
+        result, outcomes[label] = greedy_additions(snapshot, names)
+        if label == 'with':
+            assert {f['shift_id'] for f in result['validation']['findings'] if f['code'] == CODE} == {first, second}
+    return outcomes
+
+
+def test_greedy_still_fills_an_open_first_place_on_a_session_short_of_its_combination(golden_case):
+    """A candidate with the same combination profile as one already tried keeps the trial it had without the
+    preference: here, the open first trainee place."""
+    outcomes = golden_case('A-SPREAD-01', first_place_beside_a_combination)
+    assert outcomes['without'] == outcomes['with'] == [('one', 'Y'), ('two', 'Y')]
+
+
+def test_greedy_uses_an_overflow_place_for_a_combination_after_a_candidate_without_one(h):
+    """X and Y meet the combination alike, but only Y may take the limit's overflow place."""
+    incumbent, *others = h.seed['people']
+    x, y = sorted(others)
+    rank = h.configure('categories', {'name': 'Overflow rank (test)', 'starts_on': '2020-01-01'})['record']['id']
+    h.command('coordinator', 'membership.create', {'person_id': y, 'category_id': rank, 'starts_on': '2020-01-01'})
+    h.policy({'kind': 'maximum_participants', 'maximum': 1, 'overflow_maximum': 1, 'overflow_category_ids': [rank]})
+    data = h.snapshot(h.shift(h.workspace(), people=[incumbent])['workspace'])
+    [sid] = data['focus_ids']
+    names = {sid: 'session', x: 'X', y: 'Y'}
+    preference = advisory_combination(data['workspace']['department_id'], [x, y], [[1]])
+    assert greedy_additions(data, names)[1] == []
+    result, additions = greedy_additions({**data, 'policies': [*data['policies'], preference]}, names)
+    assert additions == [('session', 'Y')]
+    assert result['validation']['valid']
+    assert [f['severity'] for f in result['validation']['findings'] if f['code'] == 'CAPACITY_OVERFLOW'] == ['warning']
+    assert not any(f['code'] == CODE for f in result['validation']['findings'])

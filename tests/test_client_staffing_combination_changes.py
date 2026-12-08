@@ -26,11 +26,23 @@ BEFORE = [
     line('grow', ['Senior grade'], [[1], [2]]),
     # The middle group removed with its column: the last group becomes Group B.
     line('shrink', ['Senior grade', 'Nurse grade', 'Theatre grade'], [[1, 1, 0], [1, 0, 1], [2, 0, 0]]),
+    # Group A's people changed and Group B removed: by words alone, either A or B could be the removed one.
+    line('edit-then-remove', ['Senior grade', 'Nurse grade', 'Theatre grade'], [[1, 1, 0], [1, 0, 1]]),
+    # Group A removed and Group B's people changed: the old Group B is now Group A.
+    line('remove-then-edit', ['Senior grade', 'Nurse grade', 'Theatre grade'], [[1, 1, 0], [1, 0, 1]]),
+    # Only the order of the combinations changed.
+    line('reorder-only', ['Senior grade', 'Junior grade'], [[2, 0], [1, 1]]),
+    # Group B removed and a new group added at the end in one change.
+    line('replace', ['Senior grade', 'Nurse grade', 'Theatre grade'], [[1, 1, 0], [1, 0, 1]]),
 ]
 AFTER = [
     line('reorder', ['Senior grade', 'Registrar grade'], [[1, 1], [2, 0], [1, 0]]),
     line('grow', ['Senior grade', 'Nurse grade'], [[1, 0], [1, 1], [2, 0]]),
     line('shrink', ['Senior grade', 'Theatre grade'], [[2, 0], [1, 1]]),
+    line('edit-then-remove', ['Senior2 grade', 'Theatre grade'], [[1, 0], [1, 1]]),
+    line('remove-then-edit', ['Nurse2 grade', 'Theatre grade'], [[1, 0], [0, 1]]),
+    line('reorder-only', ['Senior grade', 'Junior grade'], [[1, 1], [2, 0]]),
+    line('replace', ['Senior grade', 'Theatre grade', 'Porter grade'], [[1, 0, 0], [1, 1, 0]]),
 ]
 SAID = {
     'reorder': ['Group B changed: Junior grade → Registrar grade',
@@ -39,6 +51,15 @@ SAID = {
     'grow': ['Added Group B (Nurse grade)', 'Added combination 2 (1 A + 1 B)', 'Combination 2 (2 A) moved to 3rd'],
     # The old Group C is now Group B; combination 2 keeps its place, so only the moved one is said.
     'shrink': ['Removed Group B (Nurse grade)', 'Combination 3 (2 A) moved to 1st', 'Removed combination 1 (1 A + 1 B)'],
+    # Removing B dropped its count from combination 1; combination 2 (Senior + Theatre) is unchanged.
+    'edit-then-remove': ['Group A changed: Senior grade → Senior2 grade', 'Removed Group B (Nurse grade)',
+                         'Added combination 1 (1 A)', 'Removed combination 1 (1 A + 1 B)'],
+    'remove-then-edit': ['Removed Group A (Senior grade)', 'Group B (now Group A) changed: Nurse grade → Nurse2 grade',
+                         'Added combination 1 (1 A)', 'Added combination 2 (1 B)',
+                         'Removed combination 1 (1 A + 1 B)', 'Removed combination 2 (1 A + 1 C)'],
+    'reorder-only': ['Combination 2 (1 A + 1 B) moved to 1st', 'Combination 1 (2 A) moved to 2nd'],
+    'replace': ['Removed Group B (Nurse grade)', 'Added Group C (Porter grade)', 'Added combination 1 (1 A)',
+                'Removed combination 1 (1 A + 1 B)'],
 }
 
 

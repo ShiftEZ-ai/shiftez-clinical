@@ -12,16 +12,31 @@ function preference(line?:RuleLine):Preference|undefined{
   return line?.numbers.apply?line.settings?.[kind] as Preference|undefined:undefined;
 }
 
-/** Where each saved group sits now (undefined: removed). Add group appends and Remove group takes one out, so a
- *  removal is found by its words and any other group keeps its place (changed in place when its words differ). */
-function groupPlaces(was:string[],now:string[]):(number|undefined)[]{
-  let removals=Math.max(0,was.length-now.length),next=0;
-  return was.map(words=>removals&&words!==now[next]?(removals--,undefined):next++);
+/** Where each saved group sits now (undefined: removed). Add group appends a group with a 0 in every combination and
+ *  Remove group drops a group with its column, so the others keep their order. Words alone cannot tell which group
+ *  went when another was also edited: of every set of removals, take the one under which most saved combinations
+ *  reappear with the same counts, then most kept groups have the same words, then the fewest removals. */
+function groupPlaces(was:string[],now:string[],oldRows:number[][],newRows:number[][]):(number|undefined)[]{
+  let best:(number|undefined)[]=[],bestScore:number[]=[];
+  for(let removed=0;removed<1<<was.length;removed++){
+    let next=0;
+    const places=was.map((_,i)=>removed>>i&1?undefined:next++);
+    if(next>now.length)continue;
+    const unmatched=newRows.map(row=>row.join());
+    const rows=oldRows.filter(row=>{
+      const at=unmatched.indexOf(now.map((_,j)=>row[places.indexOf(j)]??0).join());
+      return at>=0&&!!unmatched.splice(at,1);
+    }).length;
+    const score=[rows,was.filter((words,i)=>places[i]!==undefined&&words===now[places[i]!]).length,next];
+    const differs=score.findIndex((value,i)=>value!==bestScore[i]);
+    if(!bestScore.length||differs>=0&&score[differs]>bestScore[differs])[best,bestScore]=[places,score];
+  }
+  return best;
 }
 
 export function staffingCombinationChanges(before:RuleLine|undefined,after:RuleLine|undefined,text:GroupText):string[]{
   const was=preference(before),now=preference(after),oldGroups=(was?.groups||[]).map(text),newGroups=(now?.groups||[]).map(text);
-  const oldRows=was?.combinations||[],newRows=now?.combinations||[],places=groupPlaces(oldGroups,newGroups);
+  const oldRows=was?.combinations||[],newRows=now?.combinations||[],places=groupPlaces(oldGroups,newGroups,oldRows,newRows);
   // A combination is the same when it asks the same counts of the same groups, wherever their columns moved.
   const key=(row:number[],place:(i:number)=>number|undefined)=>row.flatMap((count,i)=>count?[`${place(i)??'gone'}:${count}`]:[]).join(',');
   const composition=(row:number[])=>row.flatMap((count,i)=>count?[`${count} ${groupName(i)}`]:[]).join(' + ');
@@ -29,7 +44,7 @@ export function staffingCombinationChanges(before:RuleLine|undefined,after:RuleL
   const placed=new Set(places);
   const groupChanges=[...oldGroups.flatMap((words,i)=>{const at=places[i];
       return at===undefined?[`Removed Group ${groupName(i)} (${words})`]
-        :words!==newGroups[at]?[`Group ${groupName(at)} changed: ${words} → ${newGroups[at]}`]:[];}),
+        :words!==newGroups[at]?[`Group ${groupName(i)}${at===i?'':` (now Group ${groupName(at)})`} changed: ${words} → ${newGroups[at]}`]:[];}),
     ...newGroups.flatMap((words,i)=>placed.has(i)?[]:[`Added Group ${groupName(i)} (${words})`])];
   return [...groupChanges,...newRows.flatMap((row,i)=>{
     const old=oldKeys.indexOf(newKeys[i]);
