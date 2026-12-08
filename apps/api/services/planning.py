@@ -15,6 +15,7 @@ from packages.domain.resources import date_set_closes, resource_intervals
 from packages.domain.date_sets import DateSetRangeError, prepare_date_sets
 from packages.domain.rule_map import NUMBERS, adjustable, rule_number, weakens_safety
 from packages.domain.rule_serialization import stored_definition
+from packages.domain.validation_scope import ASSIGNMENT_FIELDS
 from packages.domain.assignment_override import assignment_reason_allowed, ZERO_LIMIT_FINDING_CODES
 
 from apps.api import models as m, snapshots
@@ -28,6 +29,7 @@ from .common import scoped, expected, bump_inputs, outbox
 from . import reviews, swaps, schedule
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
 from .planning_groups import require_change_authority
+from .rule_masks import rule_masks
 from .wishes import SETTLED, require_no_override_overlap
 
 MANUAL_PLACEMENT_BLOCKERS = frozenset({'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
@@ -238,6 +240,13 @@ def archive(db, actor, command):
         return {'workspace': {**record(workspace, exclude=('validation',)),
                               'allowed_actions': allowed_actions(db, actor, workspace)}}
 
+    archive_workspace(db, actor, workspace, access, command.payload['reason'])
+    return {'workspace': {**record(workspace, exclude=('validation',)),
+                          'allowed_actions': allowed_actions(db, actor, workspace)}}
+
+
+def archive_workspace(db, actor, workspace, access, reason):
+    """Archive a live rota (also a closed swap's amendment, services/swaps.py); Restore brings back its captured state."""
     require(workspace.archived_at is None, 'WORKFLOW_STATE', 'This rota is already archived', 409)
     require(_running_workspace_job(db, workspace.id) is None, 'ROTA_JOB_RUNNING',
             'A check or auto-schedule is running on this rota. Try again when it finishes.', 409)
@@ -245,16 +254,14 @@ def archive(db, actor, command):
     if workspace.status in {'submitted', 'approved'}:
         # Review withdrawal and archive are one transaction; review evidence is retained.
         from . import reviews
-        reviews.withdraw(db, actor, workspace, command.payload['reason'])
+        reviews.withdraw(db, actor, workspace, reason)
     workspace.archive_state = state
     workspace.archived_at, workspace.archived_by = m.now(), actor.identity_id
-    workspace.archive_reason = command.payload['reason']
+    workspace.archive_reason = reason
     from .generation_resume import clear_generation_resume
     clear_generation_resume(db, workspace_id=workspace.id)
     workspace.revision += 1
     db.flush()
-    return {'workspace': {**record(workspace, exclude=('validation',)),
-                          'allowed_actions': allowed_actions(db, actor, workspace)}}
 
 
 def _check_manifest(manifest):
@@ -488,8 +495,9 @@ def pending_assignment_check(db, workspace, before, *, admission=None):
     changed = [row for row in current if row['participants'] != old[row['id']]['participants']]
     scope = admission[0].get('_assignment_settle_scope') if admission is not None else None
     if scope is None:
-        scope_for = bounded_assignment_scope if admission is not None else assignment_scope
-        scope = scope_for(data, [old[row['id']] for row in changed], changed)
+        before_rows = [old[row['id']] for row in changed]
+        scope = (bounded_assignment_scope(data, before_rows, changed, masks=rule_masks(db, workspace))
+                 if admission is not None else assignment_scope(data, before_rows, changed))
     if scope is None:
         return None
     # Names decorate conflicts only; no rule, scoring or diagnostic graph is needed.
@@ -524,7 +532,7 @@ def assignment_check(db, workspace, before, *, shared_inputs=None):
     current = [row for row in data['shifts'] if row['id'] in focus]
     old = {row['id']: row for row in before['shifts']}
     changed = [row for row in current if row['participants'] != old[row['id']]['participants']]
-    scope = bounded_assignment_scope(data, [old[row['id']] for row in changed], changed)
+    scope = bounded_assignment_scope(data, [old[row['id']] for row in changed], changed, masks=rule_masks(db, workspace))
     if scope is None:
         return None
     def compute():
@@ -609,9 +617,8 @@ def assignment_check_scope(data, before):
     changed = []
     for row in old:
         current = now[row['id']]
-        ignored = {'participants', 'revision', 'series_modified'}
-        if ({key: value for key, value in row.items() if key not in ignored}
-                != {key: value for key, value in current.items() if key not in ignored}):
+        if ({key: value for key, value in row.items() if key not in ASSIGNMENT_FIELDS}
+                != {key: value for key, value in current.items() if key not in ASSIGNMENT_FIELDS}):
             return None
         if row['participants'] != current['participants']:
             changed.append(current)
@@ -1996,7 +2003,8 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
     def check_admission():
         if draft_assignment_save and assignment_check_scope(data, before):
             changed_rows = [row for row in touched if row['participants'] != old[row['id']]['participants']]
-            settle_scope = bounded_assignment_scope(data, [old[row['id']] for row in changed_rows], changed_rows)
+            settle_scope = bounded_assignment_scope(data, [old[row['id']] for row in changed_rows], changed_rows,
+                                                    masks=rule_masks(db, workspace) if db is not None else None)
             if settle_scope is not None:
                 comparison, result = compare(defer_limits=True)
                 if comparison['comparison_complete'] and not blocking_findings(comparison['new_or_worse_findings']):

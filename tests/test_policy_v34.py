@@ -826,7 +826,8 @@ class ImporterV34Tests(unittest.TestCase):
             return math.ceil(p95_seconds * 1.25 / 60), max(event['max_seconds'] for event in events.values())
 
         deviations = (Path(__file__).resolve().parents[1] / 'DELIVERY.md').read_text(encoding='utf-8')
-        for name in ('ci.yml', 'ci-tests.yml', 'working-policy.yml', 'dependency-graph.yml', 'main-browser-sweep.yml'):
+        for name in ('ci.yml', 'ci-tests.yml', 'working-policy.yml', 'dependency-graph.yml', 'conflict-cancel.yml',
+                     'main-browser-sweep.yml'):
             doc=yaml.load((root/name).read_text(),Loader=yaml.BaseLoader)
             jobs = doc['jobs']
             if name == 'working-policy.yml':
