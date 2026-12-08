@@ -1,6 +1,7 @@
 /** Sign-in accounts: the public invitation / password-reset page, changing your own password, and the admin's
  *  invitation, one-time link and session-limit dialogs (Access & roles). Passwords only ever go to the API. */
 import {brandRow,el,field,area,check,select,multi,button,note,formDialog,showDialog,notify,formatDate,sectionHead,withIcon,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save} from './dom.js';
+import {documentTitle} from './brand.js';
 import {request,command,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {dockPanel} from './side_panel.js';
@@ -36,6 +37,7 @@ function newPassword(username:string,email=''){
 
 /** The page behind /invite/<token> and /reset/<token>: no session needed; the link itself is the credential. */
 export async function accountLinkPage(root:Element,token:string){
+  documentTitle('Account link');
   const box=el('div',{class:'login-form'},brandRow());
   root.replaceChildren(el('main',{id:'main',class:'login-layout'},el('section',{class:'login-form-wrap'},box)));
   const toSignIn=el('a',{class:'button secondary',href:'/'},'Go to sign-in');
@@ -43,6 +45,7 @@ export async function accountLinkPage(root:Element,token:string){
   try{info=await request(`/api/account-links/${encodeURIComponent(token)}`);}
   catch(e){box.append(el('h1',{},'This link cannot be used'),note((e as Error).message,'error',e),toSignIn);return;}
   const invite=info.purpose==='invite';
+  documentTitle(invite?'Set up account':'Choose a new password');
   box.append(el('h1',{},invite?`Welcome, ${info.display_name}`:'Choose a new password'),
     el('p',{},invite?'Set a password to finish setting up your account.':`For ${info.display_name}.`),
     el('p',{class:'muted'},'Your sign-in name is ',el('strong',{},info.username),`. This link works once and expires ${formatDate(info.expires_at)}.`));

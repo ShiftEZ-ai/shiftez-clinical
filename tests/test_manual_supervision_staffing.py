@@ -1,6 +1,8 @@
 """Manual plans name the exact supervisor the ordinary write will validate."""
 import copy
+import sys
 import uuid
+from unittest.mock import ANY
 
 import pytest
 from sqlalchemy import event, select
@@ -9,7 +11,7 @@ from apps.api.db import transaction
 from apps.api import models as m
 from apps.api.services import staffing, issues
 from packages.contracts import schemas as s
-from packages.domain.validation import evaluate
+from packages.domain.validation import evaluate, index_person_rows
 from packages.domain.time import aware
 from .test_fill_options import options
 from .test_planner_why import why
@@ -81,6 +83,102 @@ def test_missing_association_blocks_but_manual_plan_and_exact_write_pass(h):
     saved = h.detail(done.json()['workspace'])['shifts'][0]['participants']
     assert next(p for p in saved if p['person_id'] == trainee)['supervisor_person_id'] == supervisor
     assert next(p for p in saved if p['person_id'] == supervisor) == original['shifts'][0]['participants'][0]
+
+
+def test_replace_prepared_trials_match_fresh_verdicts_and_leave_the_snapshot_intact(h, monkeypatch):
+    w, _, shift, trainee, supervisor, old = world(h)
+    h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 1})
+    quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 0,
+                      'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': trainee})
+    data = h.snapshot(w)
+    shift = data['shifts'][0]
+    seat = {**shift['participants'][0], 'person_id': old, 'id': m.uid()}
+    shift['participants'].append(seat)
+    alternate = m.uid()
+    data['people'][alternate] = {**data['people'][old], 'id': alternate, 'display_name': 'Synthetic candidate'}
+    for name in ('memberships', 'eligibilities'):
+        data[name].extend([{**row, 'id': m.uid(), 'person_id': alternate}
+                           for row in data[name] if row['person_id'] == old])
+    original = copy.deepcopy(data)
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args, **kwargs: data)
+    request = {'replace_assignment_id': seat['id']}
+    prepared = options(h, w, shift['id'], **request)['candidates']
+    assert data == original
+
+    def fresh(view, **kwargs):
+        view = {key: value for key, value in view.items() if key not in {
+            '_trial_boundary_inputs', '_participation_cache', '_assignment_presence_cache',
+            '_reuse_supervision_commitments'}}
+        if '_partial' in view:
+            view['_partial'] = {key: value for key, value in view['_partial'].items() if key != 'setup_cache'}
+        return evaluate(view, **{key: value for key, value in kwargs.items() if key not in {'trial_cache', 'session_cache'}})
+
+    monkeypatch.setattr(staffing, 'evaluate', fresh)
+    assert options(h, w, shift['id'], **request)['candidates'] == prepared
+    assert data == original
+    assert [row['person_id'] for row in prepared] == [alternate, trainee]
+    preferred, blocked = prepared
+    assert preferred['status'] == 'ok'
+    assert blocked['status'] == 'blocked' and not blocked['fills']
+    proposal = blocked['supervision']['proposal']
+    assert proposal['supervisor_person_id'] == supervisor
+    removal = {**data, 'shifts': [{**shift, 'participants': [p for p in shift['participants'] if p is not seat]}]}
+    checked = evaluate(trial(removal, removal['shifts'][0], proposal))
+    assert not checked['valid'] and any(f['rule_id'] == quota['id'] for f in checked['findings'])
+
+
+@pytest.mark.parametrize('staff_on_peer', [True, False], ids=['peer-retained', 'peer-omitted'])
+def test_weekly_cover_on_fixed_supervised_duties_matches_fresh_replacement_trials(h, monkeypatch, staff_on_peer):
+    from packages.domain.feasibility import compare_findings
+    from packages.domain.validation import participation_for
+    from .test_source_parity_staffing import policy, tree
+
+    w, _, target, trainee, supervisor, staff = world(h)
+    result = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00',
+                     people=[staff] if staff_on_peer else [], typ=target['assignment_type_id'])
+    data = h.snapshot(result['workspace'])
+    target, peer = data['shifts']
+    data['organisation']['week_start'] = 6
+    substitute, outgoing = m.uid(), m.uid()
+    for pid, original, name in ((substitute, trainee, 'Candidate B'), (outgoing, staff, 'Outgoing')):
+        data['people'][pid] = {**data['people'][original], 'id': pid, 'display_name': name}
+        for key in ('memberships', 'eligibilities'):
+            data[key].extend([{**row, 'id': m.uid(), 'person_id': pid}
+                              for row in data[key] if row['person_id'] == original])
+    data['people'][staff]['display_name'] = 'Candidate A'
+    seat = {**target['participants'][0], 'id': m.uid(), 'person_id': outgoing}
+    target['participants'].append(seat)
+    for shift in (target, peer):
+        shift['series_snapshot'] = {'definition': {
+            'usual_assignees_fixed': True, 'default_person_ids': [supervisor, staff, outgoing]}}
+    # The higher tier has a structural opening on the peer duty only. Neither replacement fills it.
+    data['availability'].append({'id': m.uid(), 'person_id': trainee, 'kind': 'actual_absence',
+                                 'start': target['start'], 'end': target['end']})
+    rule = policy(data, {'kind': 'minimum_cover', 'minimum': 1, 'when_person_ids': [staff, substitute],
+                         'selection_period': 'week', 'selection_order': [tree('person_ids', trainee),
+                                                                         tree('person_ids', supervisor)]})
+    data['policies'] = [rule]
+    before = copy.deepcopy(data)
+    index = staffing.people_index(data)
+    monkeypatch.setattr(staffing, 'people_index', lambda _: index)
+    rows, slot = staffing.check_people(data, target, seat, {staff, substitute})
+    assert [row['person_id'] for row in rows] == [staff, substitute]
+
+    a, b = aware(peer['start']), aware(peer['end'])
+    assert index['fast']['_participation_cache'][(trainee, peer['id'], a, b)] == 'trainee'
+    assert participation_for(index['fast'], trainee, peer, a, b) == participation_for(data, trainee, peer, a, b)
+    baseline = evaluate(data, explain_findings=False)
+    removal = {**data, 'shifts': [{**target, 'participants': target['participants'][:1]}, peer]}
+    for row in rows:
+        proposal = (row.get('supervision') or {}).get('proposal') or {**slot, 'person_id': row['person_id']}
+        evaluated = evaluate(trial(removal, target, proposal), explain_findings=False)
+        expected = compare_findings(baseline, evaluated, severities=('error', 'warning'))['new_or_worse_findings']
+        assert [(f['code'], f['shift_id']) for f in expected] == [('SCOPED_COVERAGE_GAP', target['id'])]
+        assert row['status'] == 'blocked' and not row['fills'], row
+        fields = ('code', 'severity', 'rule_id', 'detail', 'start', 'end')
+        assert [{k: f[k] for k in fields} for f in row['findings']] == [{k: f[k] for k in fields} for f in expected]
+    assert rows[1]['supervision']['proposal']['supervisor_person_id'] == supervisor
+    assert data == before
 
 
 @pytest.mark.parametrize('pairing_only', [True, False], ids=['choices', 'whole-rota'])
@@ -400,3 +498,243 @@ def test_supervision_trial_work_counts(h, monkeypatch):
     assert counts['full'] <= 1 + len(candidates)
     assert counts['quota_only'] == 0
     assert counts['partial'] > 0
+
+
+def test_streaming_checks_unblocked_people_before_supervision_plans_and_keeps_rows(h, monkeypatch):
+    """Issue 1381: a page checks a likely choice first; every row and the name order stay the full scan's."""
+    _, data, shift, trainee, supervisor, other = world(h)
+    absent = str(uuid.uuid4())  # sorts first by name, and is away: a factual blocker with a visible plan
+    data['people'][absent] = {**data['people'][trainee], 'id': absent, 'display_name': 'AAA synthetic trainee'}
+    for name in ('memberships', 'eligibilities', 'grants'):
+        data[name] += [{**r, 'id': str(uuid.uuid4()), 'person_id': absent}
+                       for r in list(data[name]) if r['person_id'] == trainee]
+    data['availability'].append({'id': 'absent-trainee', 'person_id': absent, 'start': START, 'end': END,
+                                 'kind': 'actual_absence'})
+    original = copy.deepcopy(data)
+    full, _ = staffing.check_people(data, shift, None, {absent, trainee, other}, include_reason_short=True)
+    assert data == original
+    checked_order, pages = [], []
+    plan = staffing.supervision_plan
+
+    def recorded(index, target, kept, candidate, info, **kwargs):
+        checked_order.append(candidate['person_id'])
+        return plan(index, target, kept, candidate, info, **kwargs)
+
+    monkeypatch.setattr(staffing, 'supervision_plan', recorded)
+    streamed, _ = staffing.check_people(data, shift, None, {absent, trainee, other}, include_reason_short=True,
+                                        progress=lambda rows, total: pages.append([r['person_id'] for r in rows]))
+    assert data == original
+    assert streamed == full and [r['person_id'] for r in streamed][0] == absent
+    # The unblocked non-trainee is the first choice; the absent trainee's plan is checked last.
+    assert pages[0] == [other] and checked_order == [other, trainee, absent]
+    rows = {r['person_id']: r for r in streamed}
+    assert rows[other]['status'] != 'blocked' and 'supervision' not in rows[other]
+    assert rows[absent]['status'] == 'blocked' and rows[absent]['supervision']['proposal']['supervisor_person_id'] == supervisor
+    assert rows[trainee]['supervision']['proposal']['supervisor_person_id'] == supervisor
+
+
+def test_supervision_choices_reuse_the_prepared_commitment_index(h, monkeypatch):
+    """The supervisor pool updates only this session in the prepared commitments, never rescans the rota."""
+    from packages.domain import validation
+    _, data, shift, trainee, supervisor, other = world(h)
+    shift['participants'].append({**shift['participants'][0], 'id': 'second-supervisor', 'person_id': other})
+    kept = list(shift['participants'])
+    context = {**data, 'shifts': [dict(r, participants=kept) if r['id'] == shift['id'] else r for r in data['shifts']]}
+    rescan = validation.supervision_commitments
+    expected = {pid: sorted(rows) for pid, rows in rescan(context).items()}
+    index = staffing.people_index(data)
+    pool_scans = []
+
+    def scanned(view):
+        if sys._getframe(1).f_code is staffing.supervision_plan.__code__:
+            pool_scans.append(view)
+        return rescan(view)
+
+    monkeypatch.setattr(validation, 'supervision_commitments', scanned)
+    [row], _ = staffing.check_people(data, shift, None, {trainee}, index=index)
+    assert {c['supervisor_person_id'] for c in row['supervision']['choices']} == {supervisor, other}
+    assert list(index['supervision_pool'].values()) == [{supervisor, other}]
+    assert pool_scans == []
+    reused = staffing._trial_supervision_commitments(index['fast'], shift, kept)
+    assert {pid: sorted(rows) for pid, rows in reused.items() if rows} == expected
+
+
+def clone_person(data, source, name, *, without_capability=None):
+    """A synthetic copy of `source`'s facts, less any grant of `without_capability`."""
+    pid = str(uuid.uuid4())
+    data['people'][pid] = {**data['people'][source], 'id': pid, 'display_name': name}
+    for key in ('memberships', 'eligibilities', 'grants'):
+        data[key] += [{**row, 'id': str(uuid.uuid4()), 'person_id': pid} for row in list(data[key])
+                      if row['person_id'] == source and not (key == 'grants' and row['capability_id'] == without_capability)]
+    data['_person_rows'] = index_person_rows(data)
+    return pid
+
+
+def add_session(data, template, start, end, seats):
+    """A copy of `template` at start-end. `seats`: person ids, or (person id, named supervisor, team lead)."""
+    row = copy.deepcopy(template)
+    row['id'] = str(uuid.uuid4())
+    seat = template['participants'][0]
+    row.update(start=start, end=end, participants=[])
+    for entry in seats:
+        pid, named, lead = entry if isinstance(entry, tuple) else (entry, None, False)
+        row['participants'].append({**seat, 'id': str(uuid.uuid4()), 'shift_id': row['id'], 'person_id': pid,
+                                    'start': start, 'end': end, 'supervisor_person_id': named, 'team_lead': lead})
+    data['shifts'].append(row)
+    data['focus_ids'].append(row['id'])
+    return row
+
+
+def assert_streamed_matches_full(monkeypatch, data, shift, candidates, *, first, second):
+    """The full scan checks `first` before `second` and streaming checks `second` first; check_people and
+    fill_options return the same rows and verdicts either way, and neither changes the caller's snapshot."""
+    from tests.test_fill_options_async import run_fill_options
+    original = copy.deepcopy(data)
+    plan, order = staffing.supervision_plan, []
+
+    def recorded(index, target, kept, candidate, info, **kwargs):
+        order.append(candidate['person_id'])
+        return plan(index, target, kept, candidate, info, **kwargs)
+
+    monkeypatch.setattr(staffing, 'supervision_plan', recorded)
+    full, _ = staffing.check_people(data, shift, None, candidates, include_reason_short=True)
+    assert order.index(first) < order.index(second)
+    order.clear()
+    streamed, _ = staffing.check_people(data, shift, None, candidates, include_reason_short=True,
+                                        progress=lambda rows, total: None)
+    assert order.index(second) < order.index(first)
+    assert streamed == full and data == original
+    options = run_fill_options(monkeypatch, data, shift, None)
+    pages = []
+    assert run_fill_options(monkeypatch, data, shift, None, progress=pages.append) == {**options, 'evaluated_at': ANY}
+    assert pages and data == original
+    rows = {row['person_id']: row for row in full}
+    assert {pid: (row['status'], row['fills'], row['findings']) for pid, row in rows.items()} == {
+        pid: (row['status'], row['fills'], row['findings']) for pid, row in
+        ((row['person_id'], row) for row in options['candidates']) if pid in candidates}
+    return rows
+
+
+def codes(row):
+    return [(f['code'], f['severity']) for f in row['findings']]
+
+
+def test_weekly_supervision_spread_on_another_duty_is_existing_in_any_check_order(h, monkeypatch):
+    """Issue 1381 review: a week's mandatory supervisor imbalance over a candidate's other duty is not theirs."""
+    h.policy({'kind': 'spread_evenly', 'holder': 'supervisors', 'within': 'calendar_week', 'mode': 'levelled',
+              'maximum_gap': 1})
+    w, *_ = world(h)
+    data = h.snapshot(w)
+    first, trainee, supervisor, other = data['shifts'][0], *h.seed['people']
+    capability = h.seed['supervisor_capability']
+    second = clone_person(data, supervisor, 'Second synthetic supervisor')
+    paired = [clone_person(data, trainee, f'Paired synthetic trainee {n}') for n in (1, 2)]
+    ordinary = clone_person(data, other, 'ZZZ synthetic candidate', without_capability=capability)
+    data['people'][trainee]['display_name'] = 'AAA synthetic trainee'
+    data['shifts'].remove(first)
+    data['focus_ids'].remove(first['id'])
+    monday = add_session(data, first, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
+                         [supervisor, second, (paired[0], supervisor, False), ordinary])
+    target = add_session(data, first, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+                         [supervisor, second, (paired[1], supervisor, False)])
+    week = [f for f in evaluate(data)['findings'] if f['code'] == 'SUPERVISION_LEVEL']
+    assert week and {*week[0]['detail']['affected_shift_ids']} == {monday['id'], target['id']}
+    rows = assert_streamed_matches_full(monkeypatch, data, target, {trainee, ordinary}, first=trainee, second=ordinary)
+    # The extra seat's own surplus-cover warning is new; the week's existing imbalance is not.
+    assert rows[ordinary]['status'] == 'warn' and codes(rows[ordinary]) == [('SURPLUS_COVER', 'warning')]
+    # Mandatory spread still binds: pairing with the busier supervisor would widen the gap, so it is not offered.
+    assert [c['supervisor_person_id'] for c in rows[trainee]['supervision']['choices']] == [second]
+
+
+def test_pooled_cover_gap_is_compared_on_the_same_anchor_in_any_check_order(h, monkeypatch):
+    """Issue 1381 review: a mandatory service-group gap that the candidate narrows never blocks them."""
+    h.policy({'kind': 'minimum_cover', 'minimum': 5, 'aggregation': 'service_group'},
+             {'service_ids': [h.seed['services'][0]]})
+    w, _, _, trainee, supervisor, other = world(h)
+    data = h.snapshot(w)
+    first = data['shifts'][0]
+    second = clone_person(data, supervisor, 'Second synthetic supervisor')
+    ordinary = clone_person(data, other, 'ZZZ synthetic candidate', without_capability=h.seed['supervisor_capability'])
+    data['people'][trainee]['display_name'] = 'AAA synthetic trainee'
+    target = add_session(data, first, START, END, [second])
+    gaps = [f for f in evaluate(data)['findings'] if f['code'] == 'SCOPED_COVERAGE_GAP' and f['severity'] == 'error']
+    assert gaps and all(f['rule_id'] for f in gaps)
+    rows = assert_streamed_matches_full(monkeypatch, data, target, {trainee, ordinary}, first=trainee, second=ordinary)
+    assert (rows[ordinary]['status'], rows[ordinary]['findings']) == ('ok', [])
+
+
+def apart_world(h):
+    """Morning and afternoon on one day: the morning colleague must work apart from the afternoon supervisor."""
+    trainee, supervisor, other = h.seed['people']
+    h.policy({'kind': 'together_apart', 'person_ids': [other, supervisor], 'mode': 'apart', 'level': 'day'},
+             severity='advisory')
+    w, *_ = world(h)
+    data = h.snapshot(w)
+    morning = data['shifts'][0]
+    ordinary = clone_person(data, other, 'ZZZ synthetic candidate', without_capability=h.seed['supervisor_capability'])
+    morning['participants'] = [{**morning['participants'][0], 'person_id': pid, 'id': str(uuid.uuid4())}
+                               for pid in (other, ordinary)]
+    target = add_session(data, morning, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00', [supervisor])
+    apart = [f for f in evaluate(data)['findings'] if f['code'] == 'WORK_APART']
+    assert apart and all(f['severity'] == 'warning' for f in apart)
+    return data, target, trainee, ordinary
+
+
+def test_existing_work_apart_across_a_candidate_duty_is_not_theirs_in_any_check_order(h, monkeypatch):
+    """Issue 1381 review: an advisory apart finding between two colleagues is not the unrelated candidate's."""
+    data, target, trainee, ordinary = apart_world(h)
+    data['people'][trainee]['display_name'] = 'AAA synthetic trainee'
+    rows = assert_streamed_matches_full(monkeypatch, data, target, {trainee, ordinary}, first=trainee, second=ordinary)
+    assert (rows[ordinary]['status'], rows[ordinary]['findings']) == ('ok', [])
+
+
+def test_early_blocker_cleared_on_a_supervised_duty_checks_the_same_in_any_order(h, monkeypatch):
+    """A candidate whose absence is kept for the final trial is checked after trainees while streaming; same row."""
+    data, target, trainee, ordinary = apart_world(h)
+    data['people'][ordinary]['display_name'] = 'AAA synthetic candidate'
+    data['people'][trainee]['display_name'] = 'ZZZ synthetic trainee'
+    data['availability'].append({'id': 'absent-candidate', 'person_id': ordinary, 'start': target['start'],
+                                 'end': target['end'], 'kind': 'actual_absence'})
+    rows = assert_streamed_matches_full(monkeypatch, data, target, {trainee, ordinary}, first=ordinary, second=trainee)
+    assert rows[ordinary]['status'] == 'blocked' and 'WORK_APART' not in {c for c, _ in codes(rows[ordinary])}
+    assert rows[ordinary]['findings'][0]['code'] == 'UNAVAILABLE'
+
+
+def propose(h, catalogue_id, lines):
+    current = next((e['rule'] for e in h.get('coordinator', '/api/rules/catalogue')['entries']
+                    if e['id'] == catalogue_id), None)
+    record = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': catalogue_id, 'reason': 'Synthetic rule', 'lines': [
+            *(current['definition']['rule']['lines'] if current else []),
+            *({'id': str(uuid.uuid4()), **line} for line in lines)],
+        'expected_policy_id': current['id'] if current else None,
+        'expected_revision': current['revision'] if current else None})['record']
+    return h.command('approver', 'policy.activate', {'reason': 'Independent synthetic review'},
+                     record['id'], record['revision'])['record']
+
+
+def test_existing_lead_turn_preference_is_compared_with_the_same_lead_checks(h, monkeypatch):
+    """Lead-turn preferences are checked on both sides of the candidate comparison, so an existing one stays."""
+    trainee, supervisor, other = h.seed['people']
+    leads = {'conditions': [{'field': 'person_ids', 'values': [supervisor, other]}]}
+    w, data, first, *_ = world(h)
+    duty = {'conditions': [{'field': 'assignment_type_ids', 'values': [first['assignment_type_id']]}]}
+    propose(h, 'team_leads', [{'where': duty, 'who': leads, 'numbers': {
+        'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 1, 'level': 'mandatory'}}}])
+    # The goal names no one, so each candidate's own reduced check reads it too.
+    propose(h, 'fair_share', [{'where': duty, 'who': None, 'numbers': {'apply': {'value': None, 'level': 'medium'}},
+                               'settings': {'balance_goal': {'metric': 'lead_turns', 'period': 'rota',
+                                                             'aim': 'least_used_lead'}}}])
+    data = h.snapshot(w)
+    first = data['shifts'][0]
+    ordinary = clone_person(data, other, 'ZZZ synthetic candidate', without_capability=h.seed['supervisor_capability'])
+    data['people'][trainee]['display_name'] = 'AAA synthetic trainee'
+    # The candidate's own earlier duty is the supervisor's earlier lead turn, so their reduced check counts it.
+    first['participants'] = [{**first['participants'][0], 'person_id': pid, 'team_lead': pid == supervisor,
+                              'id': str(uuid.uuid4())} for pid in (supervisor, other, ordinary)]
+    target = add_session(data, first, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
+                         [(supervisor, None, True), other])
+    assert any(f['code'] == 'LEAD_TURNS_PREFERENCE' and f['shift_id'] == target['id']
+               for f in evaluate(data)['findings'])
+    rows = assert_streamed_matches_full(monkeypatch, data, target, {trainee, ordinary}, first=trainee, second=ordinary)
+    assert rows[ordinary]['status'] == 'warn' and codes(rows[ordinary]) == [('SURPLUS_COVER', 'warning')]

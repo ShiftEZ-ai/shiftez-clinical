@@ -15,6 +15,7 @@ pytestmark = pytest.mark.browser
 
 APPLY = """async ([held, reply]) => (await window.importBundle('edit_delta.js')).applyEditDelta(held, reply)"""
 APPLY_CHECK = """async ([held, reply]) => (await window.importBundle('edit_delta.js')).applyCheckDelta(held, reply)"""
+KEEP_NEWER = """async ([held, incoming]) => (await window.importBundle('edit_delta.js')).keepNewerDraft(held, incoming)"""
 
 
 def held(**workspace):
@@ -62,6 +63,50 @@ def test_complete_check_delta_patches_the_held_validation_and_falls_back_on_unce
         late = check_reply()
         late['delta']['validation']['evaluated_at'] = '2026-10-04T08:00:01+00:00'
         assert page.evaluate(APPLY_CHECK, [checked, late]) is None
+        newer = check_reply()
+        newer['delta']['validation']['evaluated_at'] = '2026-10-04T08:00:03+00:00'
+        newer['delta']['validation']['findings'] = [{'code': 'NEWER'}]
+        newer['delta']['health'] = {'summary': {'fix_list': {'summary': {'must': 0}}}}
+        accepted = page.evaluate(APPLY_CHECK, [checked, newer])
+        assert accepted['workspace']['validation']['findings'] == [{'code': 'NEWER'}]
+        assert accepted['workspace']['validation']['evaluated_at'] == '2026-10-04T08:00:03+00:00'
+        assert accepted['health']['summary']['fix_list']['summary']['must'] == 0
+    finally:
+        context.close()
+
+
+def test_keep_newer_draft_preserves_a_newer_check_for_the_same_revision(browser, live_server):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        def snap(*, revision=4, inputs=1, avail=1, fp='checked', current=True, scope='full', evaluated_at='2026-10-04T08:00:02+00:00', code='CURRENT'):
+            base = held(revision=revision, validation_current=current)
+            base['current_fingerprint'] = fp
+            base['current_input_revision'] = inputs
+            base['current_availability_revision'] = avail
+            base['workspace']['validation'] = {
+                'fingerprint': fp if current else 'old', 'scope': scope,
+                'evaluated_at': evaluated_at, 'findings': [{'code': code}], 'coverage': [],
+            }
+            return base
+
+        current = snap()
+        provisional = snap(current=False, scope='command_changes', evaluated_at='2026-10-04T08:00:02+00:00', code='PROVISIONAL')
+        older = snap(evaluated_at='2026-10-04T08:00:01+00:00', code='OLDER')
+        newer = snap(evaluated_at='2026-10-04T08:00:03+00:00', code='NEWER')
+        newer_rev = snap(revision=5, current=False, scope='command_changes', evaluated_at='2026-10-04T08:00:01+00:00', code='REV5')
+        newer_inputs = snap(inputs=2, fp='fp2', current=False, scope='full', evaluated_at='2026-10-04T08:00:01+00:00', code='INPUT2')
+
+        # Same revision: keep a completed check over a delayed pre-check or older check reply.
+        assert page.evaluate(KEEP_NEWER, [current, provisional])['workspace']['validation']['findings'] == [{'code': 'CURRENT'}]
+        assert page.evaluate(KEEP_NEWER, [current, older])['workspace']['validation']['findings'] == [{'code': 'CURRENT'}]
+        # Same revision: accept a completed check over a provisional copy and a newer check over an older one.
+        assert page.evaluate(KEEP_NEWER, [provisional, current])['workspace']['validation']['findings'] == [{'code': 'CURRENT'}]
+        assert page.evaluate(KEEP_NEWER, [current, newer])['workspace']['validation']['findings'] == [{'code': 'NEWER'}]
+        # Higher revision or newer department inputs always win.
+        assert page.evaluate(KEEP_NEWER, [newer_rev, current])['workspace']['revision'] == 5
+        assert page.evaluate(KEEP_NEWER, [current, newer_rev])['workspace']['revision'] == 5
+        assert page.evaluate(KEEP_NEWER, [current, newer_inputs])['current_input_revision'] == 2
+        assert page.evaluate(KEEP_NEWER, [newer_inputs, current])['current_input_revision'] == 2
     finally:
         context.close()
 
@@ -139,7 +184,7 @@ def _with_delta(page, h, w, stale=False):
 def _open(page, w):
     navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
     chips = page.locator('.wk-grid button.pchip.draggable')
-    expect(chips).to_have_count(2)  # draggable: the whole rota is held (not only the window)
+    expect(chips).to_have_count(2)  # drawn from the window; the first session action reads the whole rota (onWholeUse)
     return chips
 
 
@@ -155,9 +200,16 @@ def test_an_edit_and_its_undo_redraw_from_the_delta_without_reading_the_rota(bro
     try:
         _with_delta(page, h, w)
         chips = _open(page, w)
-        seen = _whole_reads(page, w)
-        chips.nth(1).click(button='right')
-        page.get_by_role('menuitem', name=re.compile('^Remove')).click()
+        # The first session action reads the whole rota once, then opens its menu on the copy held whole.
+        with page.expect_response(lambda r: r.request.method == 'GET' and urlsplit(r.url).path == f"/api/workspaces/{w['id']}"):
+            chips.nth(1).click(button='right')
+        remove = page.get_by_role('menuitem', name=re.compile('^Remove'))
+        expect(remove).to_be_visible()
+        seen = _whole_reads(page, w)  # from here on, the edit and its undo patch that copy from their deltas
+        # the harness clock (context.clock) stands in for performance and keeps no entries: count the app's measures.
+        page.evaluate("""() => { window.redraws = 0; const measure = performance.measure;
+          performance.measure = (name, o) => { if (name === 'render:schedule:redraw') window.redraws++; return measure.call(performance, name, o); }; }""")
+        remove.click()
         undo = page.locator('.toast').get_by_role('button', name='Undo', exact=True)
         expect(undo).to_be_visible()
         expect(chips).to_have_count(1)
@@ -167,7 +219,7 @@ def test_an_edit_and_its_undo_redraw_from_the_delta_without_reading_the_rota(bro
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
         assert seen == [], seen
         # The redraw after a save is measured (app.ts renderPage: the PC's step 3 decision reads it).
-        assert page.evaluate("() => performance.getEntriesByName('render:schedule:redraw').length") >= 2
+        assert page.evaluate('window.redraws') >= 2
         assert sorted(len(s['participants']) for s in h.detail(w)['shifts']) == [1, 1]  # the server agrees
     finally:
         context.close()

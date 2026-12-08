@@ -115,8 +115,9 @@ def test_published_policy_versions_keep_as_of_order_lineage_and_bounded_hydratio
         bindings = [{'source_policy_id': b, 'destinations': [{'kind': 'policy', 'id': a}]}]
         actual = snapshots.policies_as_of(db, policies, first + timedelta(days=13), bindings=bindings)
         assert [(row['id'], row['revision']) for row in actual] == [(c, 2), (a, 13)]
-        # The latest status is checked before a full version reaches the reader.
-        assert hydrated == [2, 1, 2, 1, 2]
+        # The latest status is checked before a full version reaches the reader; bindings first read
+        # lineage metadata for the two candidate rows, then hydrate only the reachable versions.
+        assert hydrated == [2, 1, 2, 1, 2, 2]
 
 
 def test_supervisor_precheck_uses_canonical_dated_trainee_classification(backend, monkeypatch):
@@ -230,7 +231,8 @@ def test_reply_never_evaluates_the_rota_and_worker_stores_complete_current_evide
     assert snapshot_shapes == ([([], False), (None, True)] if add else [(None, True)])
     assert len(scopes) == 2  # One before and one after, reused by the reply.
     assert result['validation']['scope'] == 'command_changes'
-    assert result['health']['score'] is None and result['fix_list']['summary']['checking']
+    assert result['health']['score'] is None and 'fix_list' not in result
+    assert result['health']['summary']['fix_list']['summary']['checking']
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Workspace, w['id'])
         assert 'score' not in row.validation and '_session_parts' not in row.validation
@@ -336,7 +338,8 @@ def test_supervised_edit_pairs_without_objective_inputs_or_diagnostic_explanatio
     row = next(row for row in result['shifts'] if row['id'] == shift['id'])
     assert next(p for p in row['participants'] if p['person_id'] == trainee)['supervisor_person_id'] == mentor
     assert result['validation']['scope'] == 'command_changes'
-    assert result['health']['score'] is None and result['fix_list']['summary']['checking']
+    assert result['health']['score'] is None and 'fix_list' not in result
+    assert result['health']['summary']['fix_list']['summary']['checking']
 
 
 def test_cancelled_check_is_stale_scoreless_and_no_longer_checking(h):

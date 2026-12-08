@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import expect
 
+from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout  # noqa: F401
 
@@ -31,6 +32,7 @@ def checked(h, w):
     return h.lifecycle(w, 'validate')['workspace']
 
 
+@seeded
 def october(h):
     """A published October rota, 4–13 Oct (Alex on 4 Oct; Alex and Jordan on 12 Oct), and a checked draft 14–20 Oct
     (Alex on 14 Oct, nobody on 15 Oct). Returns (publication id, draft)."""
@@ -51,6 +53,64 @@ def overlapping(h):
     d = h.shift(d, *at(12, '13', '17'), people=[b])['workspace']
     d = h.shift(d, *at(16), people=[a])['workspace']
     return checked(h, d)
+
+
+@seeded
+def _october_with_overlap(h):
+    pid, d = october(h)
+    return pid, d, overlapping(h)
+
+
+@seeded
+def _staff_published_and_secret_draft(h):
+    a, b, _ = h.seed['people']
+    w = h.shift(h.workspace('October rota', '2026-10-04', '2026-10-14'), *at(4), people=[a])['workspace']
+    w = h.shift(w, *at(6), people=[b])['workspace']
+    h.publish(w)
+    return h.shift(h.workspace('Secret draft', '2026-10-14', '2026-10-21'), *at(15), people=[a])['workspace']
+
+
+@seeded
+def _staff_shared_duty_colleague(h):
+    staff, colleague, _ = h.seed['people']
+    names = h.get('admin', '/api/catalogues?include=people')['people']
+    staff_name = next(p['display_name'] for p in names if p['id'] == staff)
+    colleague_name = next(p['display_name'] for p in names if p['id'] == colleague)
+    contact_types = {t['legacy_field']: t for t in h.get('admin', '/api/contact-types')['contact_types']}
+    pager, email, mobile = '5550101', 'private-colleague@example.test', '+1 202 555 0177'
+    for field, value in [('pager', pager), ('work_email', email), ('work_phone', mobile)]:
+        h.command('admin', 'person.contact.set', {'person_id': colleague, 'contact_type_id': contact_types[field]['id'],
+                  'value': value, 'reason': 'Synthetic colleague contact'})
+    mobile_type = contact_types['work_phone']['name']
+    duty = h.shift(h.workspace(), *at(4), people=[staff, colleague])
+    h.publish(duty['workspace'])
+    start, end = at(4)
+    h.command('coordinator', 'availability.record', {'person_id': staff, 'kind': 'recorded_leave',
+        'leave_type': 'Annual leave', 'start': start, 'end': end, 'private_reason': 'Synthetic private leave note'})
+    return staff_name, colleague_name, pager, email, mobile, mobile_type, duty
+
+
+@seeded
+def _staff_vacancy_rota(h):
+    staff, colleague, _ = h.seed['people']
+    identity(h, 'staff_two', ['staff'], colleague)
+    h.policy({'kind': 'minimum_cover', 'minimum': 2})
+    rota = h.workspace('Staff rota', '2026-10-04', '2026-10-11')
+    for day in (4, 5):
+        rota = h.shift(rota, *at(day), people=[staff, colleague])['workspace']
+    pub = h.publish(rota)['publication_id']
+    full, gap = sorted(h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts'], key=lambda s: s['start'])
+    away = next(p for p in gap['participants'] if p['person_id'] == colleague)
+    report = h.command('staff_two', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+                       'assignment_id': away['id'], 'reason': 'Synthetic absence'})['record']
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent absence decision'},
+              target=report['id'], revision=report['revision'])
+    return staff, colleague, full, gap
+
+
+@seeded
+def _toolbar_fit_rota(h):
+    return checked(h, h.shift(h.workspace('Toolbar fit rota', '2026-10-11', '2026-10-18'), *at(12))['workspace'])
 
 
 def watch(page):
@@ -96,8 +156,7 @@ def today():
 
 # ---- 1. Views ----
 def test_year_dots_show_state_and_the_day_panel_opens_week_at_that_date(browser, live_server, h):
-    october(h)
-    d2 = overlapping(h)
+    _, _, d2 = _october_with_overlap(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     errors = watch(page)
     try:
@@ -189,8 +248,7 @@ def test_week_shows_published_days_grey_and_read_only_around_the_draft(browser, 
 
 
 def test_day_overlay_shows_published_and_draft_with_changed_and_new(browser, live_server, h):
-    october(h)
-    d2 = overlapping(h)
+    _, _, d2 = _october_with_overlap(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     errors = watch(page)
     try:
@@ -349,8 +407,7 @@ def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_se
 
 # ---- 2. Layers ----
 def test_layer_modes_side_by_side_overlay_leave_and_no_draft(browser, live_server, h):
-    _, d = october(h)
-    d2 = overlapping(h)
+    _, d, d2 = _october_with_overlap(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     errors = watch(page)
     try:
@@ -397,11 +454,7 @@ def test_layer_modes_side_by_side_overlay_leave_and_no_draft(browser, live_serve
 # ---- 5. Staff ----
 @pytest.mark.parametrize('phone', [False, True], ids=['desktop', 'phone'])
 def test_staff_see_their_published_duties_only_on_the_same_page(browser, live_server, h, phone):
-    a, b, _ = h.seed['people']
-    w = h.shift(h.workspace('October rota', '2026-10-04', '2026-10-14'), *at(4), people=[a])['workspace']
-    w = h.shift(w, *at(6), people=[b])['workspace']
-    h.publish(w)
-    d = h.shift(h.workspace('Secret draft', '2026-10-14', '2026-10-21'), *at(15), people=[a])['workspace']
+    d = _staff_published_and_secret_draft(h)
     context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844} if phone else None)
     errors = watch(page)
     try:
@@ -444,21 +497,7 @@ def test_staff_see_their_published_duties_only_on_the_same_page(browser, live_se
 
 @pytest.mark.parametrize('width', [390, 1440])
 def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h, width):
-    staff, colleague, _ = h.seed['people']
-    names = h.get('admin', '/api/catalogues?include=people')['people']
-    staff_name = next(p['display_name'] for p in names if p['id'] == staff)
-    colleague_name = next(p['display_name'] for p in names if p['id'] == colleague)
-    contact_types = {t['legacy_field']: t for t in h.get('admin', '/api/contact-types')['contact_types']}
-    pager, email, mobile = '5550101', 'private-colleague@example.test', '+1 202 555 0177'
-    for field, value in [('pager', pager), ('work_email', email), ('work_phone', mobile)]:
-        h.command('admin', 'person.contact.set', {'person_id': colleague, 'contact_type_id': contact_types[field]['id'],
-                  'value': value, 'reason': 'Synthetic colleague contact'})
-    mobile_type = contact_types['work_phone']['name']
-    duty = h.shift(h.workspace(), *at(4), people=[staff, colleague])
-    h.publish(duty['workspace'])
-    start, end = at(4)
-    h.command('coordinator', 'availability.record', {'person_id': staff, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': start, 'end': end, 'private_reason': 'Synthetic private leave note'})
+    staff_name, colleague_name, pager, email, mobile, mobile_type, duty = _staff_shared_duty_colleague(h)
 
     context, page = sign_in(browser, live_server, 'staff', {'width': width, 'height': 844 if width == 390 else 1000})
     try:
@@ -557,19 +596,7 @@ def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(bro
 
 @pytest.mark.parametrize('phone', [False, True], ids=['desktop', 'phone'])
 def test_staff_schedule_distinguishes_a_real_vacancy_from_a_filled_duty(browser, live_server, h, phone):
-    staff, colleague, _ = h.seed['people']
-    identity(h, 'staff_two', ['staff'], colleague)
-    h.policy({'kind': 'minimum_cover', 'minimum': 2})
-    rota = h.workspace('Staff rota', '2026-10-04', '2026-10-11')
-    for day in (4, 5):
-        rota = h.shift(rota, *at(day), people=[staff, colleague])['workspace']
-    pub = h.publish(rota)['publication_id']
-    full, gap = sorted(h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts'], key=lambda s: s['start'])
-    away = next(p for p in gap['participants'] if p['person_id'] == colleague)
-    report = h.command('staff_two', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
-                       'assignment_id': away['id'], 'reason': 'Synthetic absence'})['record']
-    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent absence decision'},
-              target=report['id'], revision=report['revision'])
+    staff, colleague, full, gap = _staff_vacancy_rota(h)
 
     window = h.get('staff', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
     # The collection keeps its own-duty scope. The duty panel can open both assignees.
@@ -630,9 +657,10 @@ def test_old_routes_land_on_the_schedule_with_the_right_view(browser, live_serve
 @pytest.mark.parametrize('role', ROLE_NAMES)
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark(browser, live_server, h, role, scheme):
+    if role not in ('credentialer', 'operator', 'installation_admin'):
+        _, draft = october(h)
     if role not in h.seed['identities']:
         identity(h, role, [role])
-    _, d = october(h)
     for viewport in ({'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}):
         context, page = sign_in(browser, live_server, role, viewport)
         errors = watch(page)
@@ -651,9 +679,17 @@ def test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark(br
                 expect(page.locator('#main [role=alert]')).to_have_count(0)
             expect(nav).to_have_attribute('aria-current', 'page')
             # Only coordinators change a draft; every other role reads it.
-            expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(1 if role in ('coordinator', 'admin') else 0)
+            drafts = role in ('coordinator', 'admin')
+            expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(1 if drafts else 0)
             if role != 'staff':
-                expect(page.locator('.topbar h1')).to_have_text('Mid-October draft')
+                # A dated link opens a draft only for those who act on it (schedule.ts defaultRota); reviewers land on
+                # the published layer and open the draft from its own link.
+                expect(page.locator('.topbar h1')).to_have_text('Mid-October draft' if drafts else 'Schedule')
+                if not drafts and viewport['width'] == 1440:
+                    show(page, f"schedule/week/2026-10-12?edit={draft['id']}")
+                    expect(page.locator('.topbar h1')).to_have_text('Mid-October draft')
+                    expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(0)
+                    expect(page.locator('#main [role=alert]')).to_have_count(0)
             if viewport['width'] == 390:
                 expect(page.get_by_role('button', name='Menu', exact=True)).to_be_visible()
                 assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 2')
@@ -824,6 +860,7 @@ def test_failing_published_sessions_say_so_in_the_view_and_retry_recovers(browse
         context.close()
 
 
+@seeded
 def _department_scale(h):
     """150 people in the department and a published October with ~500 sessions (16 a day), inserted directly."""
     from sqlalchemy import select
@@ -892,23 +929,28 @@ def test_department_scale_week_month_people_and_year_open_quickly(department_sca
     assert not errors, errors
 
 
-def test_department_scale_month_builds_only_the_chips_it_shows(department_scale_schedule_views):
+def test_department_scale_month_builds_only_the_chips_it_shows(browser, live_server, h):
     """Perf SC-03 / PL-06: a busy Month builds the 2-3 chips a cell shows and counts the rest for "+N more" (it built
     every chip of the month, ~1,900, to show ~180); the count stays exact."""
-    page, _, _, errors = department_scale_schedule_views
-    show(page, 'schedule/month/2026-10-14?edit=none')
-    view = page.get_by_role('region', name='Month view')
-    cells = view.locator('.wk-cell:not(.mo-out)')
-    expect(cells.first).to_be_visible()
-    chips = view.locator('.wk-cell .pchip:not(.more)').count()
-    assert chips <= 3 * cells.count(), (chips, cells.count())
-    more = view.locator('.wk-cell button.pchip.more').first
-    cell = more.locator('xpath=..')
-    hidden = int(re.search(r'\+(\d+)', more.inner_text()).group(1))
-    shown = cell.locator('.pchip:not(.more)').count()
-    more.click()
-    expect(page.locator('.mo-more .pchip')).to_have_count(hidden + shown)
-    assert not errors, errors
+    _department_scale(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    errors = watch(page)
+    try:
+        show(page, 'schedule/month/2026-10-14?edit=none')
+        view = page.get_by_role('region', name='Month view')
+        cells = view.locator('.wk-cell:not(.mo-out)')
+        expect(cells.first).to_be_visible()
+        chips = view.locator('.wk-cell .pchip:not(.more)').count()
+        assert chips <= 3 * cells.count(), (chips, cells.count())
+        more = view.locator('.wk-cell button.pchip.more').first
+        cell = more.locator('xpath=..')
+        hidden = int(re.search(r'\+(\d+)', more.inner_text()).group(1))
+        shown = cell.locator('.pchip:not(.more)').count()
+        more.click()
+        expect(page.locator('.mo-more .pchip')).to_have_count(hidden + shown)
+        assert not errors, errors
+    finally:
+        context.close()
 
 
 @pytest.mark.wall_benchmark
@@ -939,7 +981,7 @@ def test_the_toolbar_fits_its_space_with_the_auto_schedule_panel_open(browser, l
     icons, then Add session, then the search takes its own row. No control is clipped, Add session stays whole and the
     search stays usable."""
     from .test_browser import open_scheduling
-    checked(h, h.shift(h.workspace('Toolbar fit rota', '2026-10-11', '2026-10-18'), *at(12))['workspace'])
+    _toolbar_fit_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
     try:
         show(page, 'schedule/week/2026-10-12')

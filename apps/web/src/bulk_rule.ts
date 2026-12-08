@@ -1,4 +1,5 @@
 import {el,field,select,formDialog,plural,area} from './dom.js';
+import {dateValue} from './date_picker.js';
 import {get} from './api.js';
 import {conditionBuilder} from './conditions.js';
 import {bulkContext} from './bulk.js';
@@ -47,7 +48,7 @@ export async function setRuleNumber(people:{id:string;tags?:string[]}[],onDone:(
       if(!Object.keys(nums).length)throw new Error('Give at least one number.');
       const who=(c:Conditions['conditions'][number]):Conditions=>({match:'all',conditions:[c]});
       // Each line starts from the rule's own default line (its measure and period), then who, where and the numbers.
-      const line=(w:Conditions)=>({...e.default_line,id:crypto.randomUUID(),who:w,...(where.read()?{where:where.read()}:{}),numbers:nums,...(from.value?{starts_on:from.value}:{})});
+      const line=(w:Conditions)=>({...e.default_line,id:crypto.randomUUID(),who:w,...(where.read()?{where:where.read()}:{}),numbers:nums,...(dateValue(from)?{starts_on:dateValue(from)}:{})});
       const add=lines.input.value==='each'?people.map(p=>line(who({field:'person_ids',op:'any',values:[p.id]})))
         :[line(who(tag?{field:'tags',op:'any',values:[tag]}:{field:'person_ids',op:'any',values:people.map(p=>p.id)}))];
       await runBulk({collection:'policy_lines',noun:['line','lines'],governed:true,title:`Propose ${e.name}`,onDone,

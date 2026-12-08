@@ -15,10 +15,11 @@ import uuid
 from packages.contracts.rule_catalogue import GREEDY_NOT_APPLIED
 from packages.contracts.schemas import GENERATION_SCOPE_CAPABILITY
 from . import leadership
+from .duty_runs import CODES as DUTY_RUN_CODES
 from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
-from .validation import coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, supervision_commitments, trainee_intervals, named_people, session_matches, person_free, TrialPresence, within_dates
+from .validation import coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
@@ -36,12 +37,12 @@ from .rule_lines import protected_transition_conflicts, protected_transition_sid
 ALGORITHM_VERSION = "bounded-greedy-44"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
-                  'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}
+                  'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
 COVERAGE_CODES = {"COVERAGE_GAP", "OPEN_EXTRA_COVER", "COVERAGE_TARGET", "CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "SUPERVISION_GAP", "SCOPED_COVERAGE_GAP", "LEAD_GAP"}
 MANIFEST = {
     "algorithm": ALGORITHM_VERSION,
     "generation_scope": GENERATION_SCOPE_CAPABILITY,
-    "supported_rule_kinds": ["team_lead_requirement", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart"],
+    "supported_rule_kinds": ["team_lead_requirement", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", *DUTY_RUN_CODES],
     "supported_type_schema_versions": [1],
     "max_sessions": 1500, "max_people": 500, "max_period_days": 31,
     "preserves_locked_assignments": True,
@@ -919,6 +920,7 @@ def pair_attached(data, shifts, added, removals, period):
     # An edit retaining the same ID names a lead on a fixed booking.
     mine = {id(r['participant']): r for r in added if r['participant']['id'] not in removed_ids}
     draft_safety = data.get('_draft_type_safety', {})
+    paired_cover = [p for p in data['policies'] if p['definition']['rule'].get('companion_count') == 'supervisor']
     for shift in shifts:
         if shift['locked']:
             continue
@@ -932,6 +934,9 @@ def pair_attached(data, shifts, added, removals, period):
             intervals = trainee_intervals(data, shift, p)
             if not intervals or not (id(p) in mine or not (assignment_fixed(shift, p) or protects_existing(data, shift, p))
                                                        and not period.get('base_publication_id')):
+                continue
+            if p.get('supervisor_person_id') and id(p) not in mine and keep_assignment(data, shift, p) and any(
+                    staffing_applies(data, rule, shift, lo, hi) for rule in paired_cover for lo, hi in intervals):
                 continue
             attached = attached_to(data, p['person_id'], shift, a, b)
             choices = sorted((q for q in attached if q in here and all(
@@ -1001,6 +1006,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     # (trials and settings), not once per trial. The final check below runs without them.
     data['_scope_interval_cache'], data['_policy_applies_cache'], data['_allocation_match_cache'] = {}, {}, {}
     data['_staffing_selection_cache'] = {}
+    data['_cover_trigger_cache'] = {}
     data['_bucket_keys_cache'] = {}
     data['_workload_matches_cache'] = {}
     data['_allocation_strengths'] = allocation_strengths(data)
@@ -1021,7 +1027,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     def can_fill_cover(finding, shift, pid):
         if finding['code'] != 'SCOPED_COVERAGE_GAP':
             return True
-        policy = finding['_scoped_cover_policy']
+        policy = finding.get('_scoped_cover_policy')
+        if policy is None:
+            # A rule ID can identify several differently scoped copies of one rule line.
+            raise RuntimeError('Greedy scheduling requires the scoped cover gap hook to identify the resolved rule copy.')
         rule = policy['definition']['rule']
         return (rule.get('companion_count') == 'supervisor' or not cover_trigger_ids(data, rule, shift, [pid])) and (
             scope_matches_throughout(data, policy['definition']['scope'], pid, shift, aware(finding['start']), aware(finding['end'])))
@@ -1708,7 +1717,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     if not timed_out:
         name_leads()
         pair_attached(data, shifts, added, removals, period)
-    for cache in ('_scope_interval_cache', '_policy_applies_cache', '_policy_applies_people', '_allocation_match_cache', '_person_rows', '_person_dates_cache', '_line_index_cache', '_bucket_keys_cache', '_workload_matches_cache', '_quota_cache', '_counted_policies', '_workload_normalization_cache'):
+    for cache in ('_scope_interval_cache', '_policy_applies_cache', '_policy_applies_people', '_allocation_match_cache', '_person_rows', '_person_dates_cache', '_line_index_cache', '_bucket_keys_cache', '_workload_matches_cache', '_quota_cache', '_counted_policies', '_workload_normalization_cache', '_cover_trigger_cache'):
         data.pop(cache, None)
     if hasattr(data, '_fair_share_measurement_cache'):
         del data._fair_share_measurement_cache

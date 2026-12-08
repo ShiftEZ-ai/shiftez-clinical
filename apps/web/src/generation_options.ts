@@ -1,5 +1,5 @@
-import {probeValidity,el,field,select,check,button,armed,tabs,icon,plural,sparkline,duration,durationField,type DurationField} from './dom.js';
-import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,AUTO_SCHEDULE_LIMITS,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,SCORE_WEIGHT_HELP,STRENGTH_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,MAX_SCORE_INPUT,MAX_WISH_POINTS,WISH_PRIORITY_FIELDS,type GenerationOptions,type ScoringSettings} from './generated.js';
+import {probeValidity,el,field,select,check,button,armed,tabs,plural,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,type DurationField,type Tone} from './dom.js';
+import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,AUTO_SCHEDULE_LIMITS,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,SCORE_WEIGHT_HELP,STRENGTH_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,MAX_SCORE_INPUT,MAX_WISH_POINTS,WISH_PRIORITY_FIELDS,type GenerationOptions,type RotaSummary,type ScoringSettings} from './generated.js';
 import type {Row} from './types.js';
 import {GENERATION_FILL_FIELDS} from './generated.js';
 
@@ -12,9 +12,10 @@ const STRENGTHS=Object.entries(STRENGTH_LABELS) as [string,string][];
 // The input keeps the label's own words as its name (the "?" inside the label would otherwise join it).
 const hint=<T extends {wrap:HTMLElement,input:HTMLElement}>(f:T,text:string)=>{const label=f.wrap.querySelector('label'),name=label?.textContent||'';
   f.input.setAttribute('aria-label',name);
-  label?.append(el('button',{type:'button',class:'icon-button bare score-help','aria-label':`About ${name}`,'data-help':'','data-tip':text},icon('help')));return f;};
+  attachHelp(label,helpButton(`About ${name}`,text,'score-help'));return f;};
 // The "?" is a 24 px target (WCAG 2.5.8), the size of every icon button.
-const group=(legend:string,help:string,...children:Node[])=>el('fieldset',{class:'score-grid'},el('legend',{},legend,help?el('button',{type:'button',class:'icon-button bare score-help','aria-label':`About ${legend}`,'data-help':'','data-tip':help},icon('help')):null),...children);
+const group=(legend:string,help:string,...children:Node[])=>{const leg=el('legend',{},legend),fs=el('fieldset',{class:'score-grid'},leg,...children);
+  if(help)attachHelp(leg,helpButton(`About ${legend}`,help,'score-help'));return fs;};
 
 /** Run presets come from the contracts: each sets the score weights one run optimises (null = the department's own).
  *  The first is the department default. Coverage and must rules always come first, whatever the preset. */
@@ -126,8 +127,9 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
   const stops=stopFields(initial),stall=stops.stall;
   const fairStall=fairnessPlateauField(initial.fairness_plateau_seconds);
   const shortlist=hint(field('People tried first for each place','number',initial.shortlist_width??3,{required:true,min:0,max:20,step:1}),'Faster for large departments; 0 tries everyone.');
-  const fillMeta=GENERATION_FILL_FIELDS.fill_tier_time_share;
+  const {fill_tier_time_share:fillMeta,first_round_fill_time_share:firstRoundMeta}=GENERATION_FILL_FIELDS;
   const fillShare=hint(field(fillMeta.title,'number',initial.fill_tier_time_share??fillMeta.default,{required:true,min:fillMeta.min,max:fillMeta.max,step:'any'}),fillMeta.help);
+  const firstRoundShare=hint(field(firstRoundMeta.title,'number',initial.first_round_fill_time_share??firstRoundMeta.default,{required:true,min:firstRoundMeta.min,max:firstRoundMeta.max,step:'any'}),firstRoundMeta.help);
   const pairBudget=hint(field('Most pairs a pair limit may weigh','number',initial.pair_limit_max_opportunities??50000,{required:true,min:1,max:1000000,step:1}),
     'A larger department may need more; a run stops and says so when a pair limit needs more.');
   const diagnostics=timeField('diagnostic_seconds',initial.diagnostic_seconds);
@@ -138,7 +140,7 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
   const wishField=(k:keyof typeof WISH_PRIORITY_FIELDS)=>{const f=WISH_PRIORITY_FIELDS[k] as {title:string;help:string;default:number;min:number|null;max:number|null;integer:boolean};
     return hint(field(f.title,'number',s[k]??f.default,{required:true,...(f.min!=null?{min:f.min}:{}),...(f.max!=null?{max:f.max}:{}),step:f.integer?1:'any'}),f.help);};
   const decay=wishField('wish_priority_decay'),credit=wishField('wish_granted_credit'),history=wishField('wish_history_periods');
-  const numbers=[decay,credit,history,overtime,...Object.values(weights),...Object.values(strengths),worstOff,desired,prefMean,prefWorst,maximum,budget,stall,stops.gap,stops.score,fairStall,shortlist,fillShare,pairBudget,diagnostics,points,cap];
+  const numbers=[decay,credit,history,overtime,...Object.values(weights),...Object.values(strengths),worstOff,desired,prefMean,prefWorst,maximum,budget,stall,stops.gap,stops.score,fairStall,shortlist,fillShare,firstRoundShare,pairBudget,diagnostics,points,cap];
   const num=(f:{input:HTMLInputElement})=>Number(f.input.value)||0;
   const explain=el('p',{class:'muted score-explain','aria-live':'polite'}),totalLine=el('p',{class:'hint weights-total warn-text','aria-live':'polite'}),
     order=el('p',{class:'muted score-order','aria-live':'polite'});
@@ -163,7 +165,7 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
   };
   const read=():GenerationOptions=>({search_minutes:budget.value(),max_search_minutes:maximum.value(),...stops.read(),stop_by:null,fairness_plateau_seconds:fairStall.value(),shortlist_width:num(shortlist),diagnostic_seconds:diagnostics.value(),
     mode:mode.input.value,balance_measure:balance.input.value,overtime_penalty:num(overtime),
-    allocation_order:fillOrder.input.value,fill_tier_time_share:num(fillShare),pair_limit_max_opportunities:num(pairBudget),
+    allocation_order:fillOrder.input.value,fill_tier_time_share:num(fillShare),first_round_fill_time_share:num(firstRoundShare),pair_limit_max_opportunities:num(pairBudget),
     // The loaded scoring first: settings this form does not show are kept as they are (F-C1).
     scoring:{...(initial.scoring||{}),weights:Object.fromEntries(WEIGHTS.map(([k])=>[k,num(weights[k])])),wish_budget_points:num(points),wish_period:period.input.value,strengths:Object.fromEntries(STRENGTHS.map(([k])=>[k,num(strengths[k])])),wish_debt_cap:num(cap),
       fairness_worst_off_emphasis:num(worstOff),desired_cover_factor:num(desired),preferences_mean_weight:num(prefMean),preferences_worst_weight:num(prefWorst),
@@ -176,7 +178,8 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
     const ds=(d.scoring||{}) as ScoringSettings,put=(f:{input:HTMLInputElement|HTMLSelectElement},v:unknown)=>{if(v!=null)f.input.value=String(v);};
     put(mode,d.mode);if(d.max_search_minutes!=null)maximum.set(d.max_search_minutes);if(d.search_minutes!=null)budget.set(d.search_minutes);put(balance,d.balance_measure);put(overtime,d.overtime_penalty);
     stops.set(d);fairStall.set(d.fairness_plateau_seconds??GENERATION_TIME_FIELDS.fairness_plateau_seconds.default);put(shortlist,d.shortlist_width??3);if(d.diagnostic_seconds!=null)diagnostics.set(d.diagnostic_seconds);
-    put(fillOrder,d.allocation_order||'weighted');put(fillShare,d.fill_tier_time_share??fillMeta.default);put(pairBudget,d.pair_limit_max_opportunities??50000);
+    put(fillOrder,d.allocation_order||'weighted');put(fillShare,d.fill_tier_time_share??fillMeta.default);
+    put(firstRoundShare,d.first_round_fill_time_share??firstRoundMeta.default);put(pairBudget,d.pair_limit_max_opportunities??50000);
     for(const [key,f] of Object.entries(weights))put(f,(ds.weights as Record<string,number>|undefined)?.[key]);
     for(const [key,f] of Object.entries(strengths))put(f,(ds.strengths as Record<string,number>|undefined)?.[key]);
     put(points,ds.wish_budget_points);put(period,ds.wish_period||'month');put(cap,ds.wish_debt_cap??3);
@@ -200,7 +203,7 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
   const advanced=el('div',{},
     group('Advisory rule strength','How much an advisory rule of each strength weighs. Mandatory rules always apply.',...Object.values(strengths).map(f=>f.wrap),explain),
     group('How score parts are measured','The schedule score and auto-schedule measure fairness, desired cover and preferences the same way.',worstOff.wrap,desired.wrap,prefMean.wrap,prefWorst.wrap),
-    group('Search','How widely each run searches.',shortlist.wrap,fillShare.wrap,pairBudget.wrap,diagnostics.wrap));
+    group('Search','How widely each run searches.',shortlist.wrap,fillShare.wrap,firstRoundShare.wrap,pairBudget.wrap,diagnostics.wrap));
   // How long runs search, together (`timing` takes the department's other run controls: Configuration's Add time step).
   const timing=el('div',{},group('Timing','How long each run searches, its ceiling, and when it stops early.',maximum.wrap,budget.wrap,stall.wrap,stops.gap.wrap,stops.score.wrap,fairStall.wrap,stops.conflict.wrap));
   const head=reset?el('div',{class:'auto-options-head'},reset):null,root=el('div',{class:'auto-options'},head,main,timing,preferences,advanced);
@@ -233,10 +236,93 @@ export function animationSettings(department:Row|undefined):AnimationSettings{
   const saved=(department?.autoschedule_animation||{}) as Partial<AnimationSettings>;
   return {...ANIMATION_DEFAULTS,...saved,big_move:{...ANIMATION_DEFAULTS.big_move,...saved.big_move}};
 }
+/** Job-worker liveness from GET /api/workspaces/{id}/summary (RotaSummary). */
+export type GenerationWorker=Pick<RotaSummary,'worker_liveness'|'worker_heartbeat_max_age_seconds'>;
+export type GenerationLivenessState='active'|'queued'|'requeued'|'stalled'|'offline';
+export interface GenerationLiveness{
+  state:GenerationLivenessState;
+  nonresponding:boolean;
+  restarted:boolean;
+  attempt:number;
+  heartbeatAgeMs:number|null;
+  queueAgeMs:number|null;
+  maxAgeMs:number|null;
+  workerLiveness:GenerationWorker['worker_liveness']|null;
+  label:string;
+  tone:Tone;
+}
+const ageMs=(iso:unknown,now:number):number|null=>{
+  const ts=typeof iso==='string'&&iso?Date.parse(iso):NaN;
+  return Number.isFinite(ts)?Math.max(0,now-ts):null;
+};
+/** Single source of truth for generation worker liveness and restarted-attempt visibility (panel, footer, Recent runs).
+ *  Uses the server's worker_liveness and worker_heartbeat_max_age_seconds alongside the job's status, attempts and
+ *  coalesce(heartbeat_at, started_at) age. */
+export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=Date.now()):GenerationLiveness{
+  const status=String(job.status||'');
+  const attempts=Math.max(0,Number(job.attempts)||0);
+  const maxAgeMs=worker&&Number(worker.worker_heartbeat_max_age_seconds)>0?Number(worker.worker_heartbeat_max_age_seconds)*1000:null;
+  const workerLiveness=worker?.worker_liveness??null;
+  const heartbeatAgeMs=ageMs(job.heartbeat_at,now)??ageMs(job.started_at,now);
+  const requeuedAtMs=ageMs(job.search_control?.requeued_at,now);
+  const queueAgeMs=requeuedAtMs??ageMs(job.created_at,now);
+  // A manual continuation reuses the job row with search_control.attempts_before_requeue (worker/main.py);
+  // count attempts within the current phase so repeated manual continuations are not flagged as crash restarts.
+  const priorRaw=job.search_control?.attempts_before_requeue;
+  const priorAttempts=priorRaw!=null&&priorRaw!==''&&Number.isFinite(Number(priorRaw))?Math.max(0,Number(priorRaw)):null;
+  const leaseRecovery=job.error_code==='WORKER_LEASE_EXPIRED';
+  let requeued:boolean;
+  let restarted:boolean;
+  if(priorAttempts!=null){
+    const phaseAttempts=Math.max(0,attempts-priorAttempts);
+    requeued=status==='queued'&&(leaseRecovery||phaseAttempts>=1);
+    restarted=requeued||(status!=='queued'&&(leaseRecovery||phaseAttempts>1));
+  }else{
+    requeued=status==='queued'&&attempts>=1&&(leaseRecovery||!job.continuation);
+    restarted=requeued||(status!=='queued'&&attempts>1&&(leaseRecovery||!job.continuation));
+  }
+  const attempt=requeued?attempts+1:attempts;
+  if(status==='running'){
+    const heartbeatStale=maxAgeMs!=null&&heartbeatAgeMs!=null&&heartbeatAgeMs>=maxAgeMs;
+    const workerDown=workerLiveness==='not_responding';
+    if(workerDown||heartbeatStale){
+      return {state:'stalled',nonresponding:true,restarted,attempt,heartbeatAgeMs,queueAgeMs,maxAgeMs,workerLiveness,
+        label:'Worker not responding',tone:statusTone('attention')};
+    }
+    return {state:'active',nonresponding:false,restarted,attempt,heartbeatAgeMs,queueAgeMs,maxAgeMs,workerLiveness,
+      label:restarted?`Restarted · attempt ${attempt}`:'',tone:statusTone(restarted?'waiting':'running')};
+  }
+  if(status==='queued'){
+    if(!job.id){
+      return {state:'queued',nonresponding:false,restarted:false,attempt:0,heartbeatAgeMs:null,queueAgeMs:null,maxAgeMs,workerLiveness,
+        label:'',tone:statusTone('queued')};
+    }
+    if(workerLiveness==='not_responding'||workerLiveness==='never_seen'){
+      const label=workerLiveness==='never_seen'?'No worker running':'Worker not responding';
+      return {state:'offline',nonresponding:true,restarted,attempt,heartbeatAgeMs,queueAgeMs,maxAgeMs,workerLiveness,
+        label,tone:statusTone('attention')};
+    }
+    // Only judge queue wait against created_at for first attempts unless search_control.requeued_at marks the new wait.
+    const hasQueueStart=requeuedAtMs!=null||attempts===0;
+    const queueStale=!requeued&&hasQueueStart&&maxAgeMs!=null&&queueAgeMs!=null&&queueAgeMs>=maxAgeMs;
+    if(queueStale){
+      return {state:'stalled',nonresponding:true,restarted,attempt,heartbeatAgeMs,queueAgeMs,maxAgeMs,workerLiveness,
+        label:'Worker not responding',tone:statusTone('attention')};
+    }
+    if(requeued){
+      return {state:'requeued',nonresponding:false,restarted:true,attempt,heartbeatAgeMs,queueAgeMs,maxAgeMs,workerLiveness,
+        label:`Restarted · attempt ${attempt}`,tone:statusTone('queued')};
+    }
+    return {state:'queued',nonresponding:false,restarted:false,attempt,heartbeatAgeMs,queueAgeMs,maxAgeMs,workerLiveness,
+      label:'',tone:statusTone('queued')};
+  }
+  return {state:'active',nonresponding:false,restarted,attempt,heartbeatAgeMs,queueAgeMs,maxAgeMs,workerLiveness,
+    label:restarted?`Restarted · attempt ${attempt}`:'',tone:statusTone(status)};
+}
 export type LivePair={shift:string;person:string};
 export type LiveEvent={seq:number;adds:LivePair[];removes:LivePair[];truncated:boolean;open_places:number|null;warnings:number|null};
-/** A running job as the live view reads it: the step (1–5), the search clock and the solver's events. */
-export type LiveProgress={step:number;limit:number;searched:number;searching:boolean;improvements:number|null;events:LiveEvent[]};
+/** A running job as the live view reads it: the step (1–5), the search clock, worker liveness and the solver's events. */
+export type LiveProgress={step:number;limit:number;searched:number;searching:boolean;improvements:number|null;events:LiveEvent[];liveness:GenerationLiveness};
 const pairs=(list:AutoscheduleLivePair[]|undefined):LivePair[]=>(list||[]).map(x=>({shift:x.shift_id,person:x.person_id}));
 /** Search budget and time used: `job.search_control` (Add 5 min) wins over the run's options and the worker's limit. */
 export function searchClock(job:Row){
@@ -260,12 +346,12 @@ const RUN_STEPS:[string,string[]][]=[['checking',['queued','checking']],['prepar
 export const LIVE_STEPS=[...RUN_STEPS.map(([key])=>stageLabel(key)),'Done'];
 /** 1–4 for a stage (an unknown or absent stage is the first step, as before stages were reported). */
 const stepOf=(stage:string)=>1+Math.max(0,RUN_STEPS.findIndex(([,stages])=>stages.includes(stage)));
-export function liveProgress(job:Row):LiveProgress{
+export function liveProgress(job:Row,worker?:GenerationWorker|null,now=Date.now()):LiveProgress{
   const p:Row=job.progress||{},stage=String(p.stage||'checking'),done=!['queued','running'].includes(job.status);
   const step=done?5:stepOf(stage);
   const events=((p.events||[]) as AutoscheduleLiveEvent[]).filter(e=>(e.kind??'improvement')==='improvement').map(e=>({seq:e.seq,adds:pairs(e.adds),removes:pairs(e.removes),
     truncated:e.truncated,open_places:e.open_places,warnings:e.warnings}));
-  return {...searchClock(job),step,searching:step===3,improvements:p.improvements_found==null?null:Number(p.improvements_found),events};
+  return {...searchClock(job),step,searching:step===3,improvements:p.improvements_found==null?null:Number(p.improvements_found),events,liveness:generationLiveness(job,worker,now)};
 }
 
 /** Configuration › Auto-schedule › Animation: how a run shows its changes, with a preview that plays the values typed
@@ -348,30 +434,61 @@ function searchLine(job:Row,searched:number,searching:boolean,defaults?:Generati
       t.at==null?'':quiet?`levelling off, none better since ${duration(t.at)}`:`last better at ${duration(t.at)}`].filter(Boolean).join(' · ').replace(/^./,c=>c.toUpperCase())):'',
     el('dl',{class:'auto-facts'},...(open!=null?[fact('Open places',String(open))]:[]),fact('Better schedules',String(t.count)),...(stall?[fact('Stops after no gain',duration(stall))]:[])));
 }
-/** `announce`: the stage line is the live region; off where the footer's run strip already announces each step. */
-/** `defaults`: the department's run options, for a run that used them (its job carries no effective_options). */
-export function generationProgress(job:Row,elapsed:number,diagnostic=false,announce=true,defaults?:GenerationOptions):HTMLElement{
+function livenessBanner(liveness:GenerationLiveness,queued:boolean):HTMLElement|string{
+  if(!liveness.nonresponding&&!liveness.restarted)return '';
+  const badges:HTMLElement[]=[];
+  if(liveness.nonresponding)badges.push(badge(liveness.label,liveness.tone,'auto-liveness-badge',{icon:'alert'}));
+  if(liveness.restarted)badges.push(badge(`Restarted · attempt ${liveness.attempt}`,statusTone('waiting'),'auto-attempt-badge'));
+  const detail=liveness.nonresponding
+    ?(!queued?(liveness.heartbeatAgeMs!=null?`Last update ${duration(Math.round(liveness.heartbeatAgeMs/1000))} ago`:'No recent worker heartbeat')
+      :liveness.workerLiveness==='never_seen'?'No worker has checked in yet'
+      :liveness.workerLiveness==='not_responding'?'Scheduler worker is offline'
+      :liveness.queueAgeMs!=null?`Waiting ${duration(Math.round(liveness.queueAgeMs/1000))} without starting`:'Waiting without starting')
+    :(queued?`Previous attempt lost its worker; queued for attempt ${liveness.attempt}`:`Recovered after previous worker stopped responding`);
+  return el('div',{class:'auto-liveness'},...badges,el('span',{class:'auto-liveness-detail'},detail));
+}
+function progressStageLine(job:Row,liveness:GenerationLiveness,diagnostic:boolean){
   const p:Row=job.progress||{},queued=job.status==='queued';
-  const stage=queued?'queued':String(p.stage||'checking'),step=stepOf(stage)-1,search=RUN_STEPS[2][1].includes(stage)&&!GENERATION_SEARCH_FINISHED_STAGES.includes(stage);
+  const stage=queued?'queued':String(p.stage||'checking'),step=stepOf(stage)-1;
+  const names:string[]=p.objective_names||[],aim=AIMS[names[Number(p.tier)]]||'';
+  const label=queued?(liveness.restarted?'Waiting for the scheduler to restart':'Waiting for the scheduler to start'):stage==='finding'&&diagnostic?'Filling what can be filled':stage==='improving'&&aim?`Improving ${aim}`
+    :stage in GENERATION_PROGRESS_STAGES?stageLabel(stage):LIVE_STEPS[step];
+  return {stage,step,label,line:queued?label:`${step+1}/${LIVE_STEPS.length} ${label}`};
+}
+/** Non-ticking status summary for a persistent polite live region (phone panel, when the footer run strip is hidden). */
+export function generationAnnouncement(job:Row,diagnostic=false,worker?:GenerationWorker|null,now=Date.now()):string{
+  const liveness=generationLiveness(job,worker,now);
+  const {line}=progressStageLine(job,liveness,diagnostic);
+  const parts=[line];
+  if(liveness.label)parts.push(liveness.label);
+  if(liveness.nonresponding&&liveness.restarted)parts.push(`Restarted · attempt ${liveness.attempt}`);
+  return parts.join('. ');
+}
+/** `announce`: the stage line is the live region; off where the footer's run strip or a persistent panel region announces changes. */
+/** `defaults`: the department's run options, for a run that used them (its job carries no effective_options). */
+export function generationProgress(job:Row,elapsed:number,diagnostic=false,announce=true,defaults?:GenerationOptions,worker?:GenerationWorker|null,now=Date.now()):HTMLElement{
+  const p:Row=job.progress||{},queued=job.status==='queued';
+  const liveness=generationLiveness(job,worker,now);
+  const {stage,line}=progressStageLine(job,liveness,diagnostic);
+  const search=RUN_STEPS[2][1].includes(stage)&&!GENERATION_SEARCH_FINISHED_STAGES.includes(stage);
   const {limit,searched}=searchClock(job);
   const share=limit?Math.min(1,searched/limit):0;
   const value=queued?0:stage==='checking'?2:stage==='preparing'?2+13*(p.total_sessions?Number(p.prepared_sessions)/Number(p.total_sessions):0)
     :search?15+75*share:stage==='scoring'||stage==='explaining'?92:stage==='validating'?95:100;
-  const names:string[]=p.objective_names||[],aim=AIMS[names[Number(p.tier)]]||'';
-  const label=queued?'Waiting for the scheduler to start':stage==='finding'&&diagnostic?'Filling what can be filled':stage==='improving'&&aim?`Improving ${aim}`
-    :stage in GENERATION_PROGRESS_STAGES?stageLabel(stage):LIVE_STEPS[step];
   // While it searches: the search time used and what is left of the run's allowance, said as a ceiling ("up to"): a
   // plateau may end it sooner (A4: never a forecast). Before the search: the time the run has been going; after it, the
-  // search time it used.
+  // search time it used. While stalled, freeze the clock (no wall-clock fallback and no "up to ... left" countdown).
   // The search clock is the one the footer's run strip shows (ME-02: one measure, one number).
-  const going=Number(p.elapsed_seconds)||elapsed;
+  const reportedElapsed=Number(p.elapsed_seconds);
+  const going=liveness.nonresponding?(reportedElapsed>0?reportedElapsed:null):(reportedElapsed||elapsed);
   const before=!searched&&['checking','preparing'].includes(stage);
-  const pct=Math.round(value),when=queued?'':before?duration(going):`${duration(searched)} used${search&&limit?` · up to ${duration(Math.max(0,limit-searched))} left`:''}`;
-  const line=queued?label:`${step+1}/${LIVE_STEPS.length} ${label}`;
-  return el('div',{class:'auto-progress'},
+  const pct=Math.round(value),when=queued?'':before?(going!=null?duration(going):''):`${duration(searched)} used${search&&limit&&!liveness.nonresponding?` · up to ${duration(Math.max(0,limit-searched))} left`:''}`;
+  const valueText=`${line}, ${pct}%${when?', '+when:''}${liveness.label?', '+liveness.label:''}`;
+  return el('div',{class:'auto-progress'+(liveness.nonresponding?' is-stalled':''),'data-liveness':liveness.state},
     el('p',{class:'auto-stage',tabindex:'-1'},el('strong',announce?{role:'status'}:{},line),queued?'':el('span',{class:'muted auto-time'},` · ${pct}%${when?' · '+when:''}`)),
-    el('progress',{max:'100',value:String(pct),'aria-label':'Auto-schedule progress','aria-valuetext':`${line}, ${pct}%${when?', '+when:''}`}),
-    queued?'':searchLine(job,searched,search,defaults));
+    el('progress',{max:'100',value:String(pct),'aria-label':'Auto-schedule progress','aria-valuetext':valueText}),
+    livenessBanner(liveness,queued),
+    queued?'':searchLine(job,searched,search&&!liveness.nonresponding,defaults));
 }
 /** One window listener per kind for the scheduling panel: each redrawn panel's listener replaces the previous one's, so
  *  a panel taken off the page is not kept alive by an idle stream, like the visibility listener. */

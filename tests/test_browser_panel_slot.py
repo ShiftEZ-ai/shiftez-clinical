@@ -89,3 +89,51 @@ def test_a_page_panel_replaces_an_open_docked_panel_after_its_guard(browser, liv
         expect(visible_panels(page)).to_have_count(1)
     finally:
         context.close()
+
+
+def test_page_panel_mounts_after_building_and_abandoned_build_never_disturbs_dirty_dock(browser, live_server, h):
+    w = h.shift(h.workspace('Mount slot rota'), people=h.seed['people'][:1])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'planner')
+        open_rota(page, w['id'])
+        pick_view(page, 'Week')
+        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        editor = page.locator('.dock-panel')
+        expect(editor.get_by_role('heading', name='Add session')).to_be_visible()
+        editor.locator('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):visible, textarea:visible').first.fill('Unsaved draft text')
+
+        # 1. A page panel created inside an abandoned building page is invalidated immediately and never prompts the dirty dock.
+        page.evaluate("""async () => {
+          const { el, buildingPage } = await window.importBundle('dom.js');
+          const { sidePanel } = await window.importBundle('side_panel.js');
+          const abandoned = el('div', { id: 'abandoned-page-build' });
+          buildingPage(abandoned);
+          const aside = sidePanel(el('aside', { id: 'abandoned-page-panel', 'aria-label': 'Abandoned panel' }, el('h2', {}, 'Abandoned panel')), { key: 'auto-schedule' });
+          abandoned.append(aside);
+          await Promise.resolve();
+          buildingPage(null);
+          aside.hidden = true;
+          aside.hidden = false;
+        }""")
+        expect(editor.get_by_role('alert')).to_have_count(0)
+
+        # 2. A page panel built detached inside the active building page coordinates as soon as that page mounts.
+        page.evaluate("""async () => {
+          const { el, buildingPage } = await window.importBundle('dom.js');
+          const { sidePanel } = await window.importBundle('side_panel.js');
+          const content = el('div', { id: 'mounted-page-build' });
+          buildingPage(content);
+          const aside = sidePanel(el('aside', { id: 'mounted-page-panel', 'aria-label': 'Mounted panel' }, el('h2', {}, 'Mounted panel')), { key: 'auto-schedule' });
+          content.append(aside);
+          await Promise.resolve();
+          document.querySelector('#main').append(content);
+          buildingPage(null);
+        }""")
+        expect(editor.get_by_role('alert')).to_contain_text('Not saved.')
+        expect(page.locator('#mounted-page-panel')).to_be_hidden()
+        editor.get_by_role('button', name='Discard changes').click()
+        expect(page.locator('.dock-panel')).to_have_count(0)
+        expect(page.locator('#mounted-page-panel')).to_be_visible()
+    finally:
+        context.close()

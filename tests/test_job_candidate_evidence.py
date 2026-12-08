@@ -28,6 +28,8 @@ from scripts import manage
 from .conftest import postgres_database
 from .test_autosched_reuse_p0 import followup
 from .test_autoschedule_budget_worker import expire, generation_job
+from .test_solver_diagnostic_continuation import shortfall
+from .test_template_scheduler_audit import use_cp_sat
 
 
 @pytest.fixture(params=['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)])
@@ -260,6 +262,114 @@ def test_worker_replacing_clash_evidence_preserves_other_runs(request, backend):
         assert db.get(m.Job, other_id).result[CANDIDATE_EVIDENCE_REF] == other_reference
         assert db.execute(stored.where(evidence.job_id == other_id)).all() == [(0, 'clinic', other_rows[0])]
         assert db.execute(stored.where(evidence.job_id == job_id)).all() == [(0, 'clinic', replacement[0])]
+
+
+@pytest.mark.parametrize('exit_path, status, error', [
+    ('error', 'failed', 'RuntimeError'),
+    ('cancel_queued', 'cancelled', None),
+    ('cancel_running', 'cancelled', None),
+    ('cancel_referenced', 'cancelled', None),
+    ('revoke_queued', 'failed', 'ACCESS_REVOKED'),
+    ('revoke_running', 'failed', 'ACCESS_REVOKED'),
+    ('lease_exhausted', 'failed', 'WORKER_LEASE_EXPIRED'),
+])
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request, backend, exit_path, status, error):
+    h = request.getfixturevalue(backend)
+    use_cp_sat(h)
+    engine = h.app.state.engine
+    workspace_id = shortfall(h, quota=True)['workspace']['id']
+    workspace = h.detail(workspace_id)['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace_id, 'kind': 'generation'},
+                       revision=workspace['revision'])['job']['id']
+    assert worker.process_one(engine, settings=h.settings)
+    evidence = m.JobCandidateEvidence
+    stored = select(evidence.payload).where(evidence.job_id == job_id).order_by(evidence.ordinal)
+    with transaction(engine, write=True) as db:
+        job = db.get(m.Job, job_id)
+        assert job.result['status'] == 'requirements_conflict'
+        clash_result = job.result
+        clash_rows = db.scalars(stored).all()
+        assert len(clash_rows) == clash_result[CANDIDATE_EVIDENCE_REF]['count'] > 0
+        other = m.Job(department_id=job.department_id, workspace_id=workspace_id, requested_by=job.requested_by,
+                      kind='generation', status='succeeded', created_at=job.created_at - timedelta(microseconds=1),
+                      input_fingerprint=job.input_fingerprint, input_snapshot={}, result={'status': 'requirements_conflict'})
+        db.add(other)
+        db.flush()
+        attach_evidence(db, other, clash_rows)
+        other_id = other.id
+        foreign_org = m.Organisation(name='Second synthetic organisation')
+        db.add(foreign_org)
+        db.flush()
+        foreign_department = m.Department(organisation_id=foreign_org.id, name='Second synthetic department')
+        db.add(foreign_department)
+        db.flush()
+        foreign_workspace = m.Workspace(
+            department_id=foreign_department.id, name='Second synthetic rota', created_by=job.requested_by,
+            last_edited_by=job.requested_by, starts_on=m.now().date(), ends_on=m.now().date() + timedelta(days=1))
+        db.add(foreign_workspace)
+        db.flush()
+        foreign_job = m.Job(department_id=foreign_department.id, workspace_id=foreign_workspace.id,
+                            requested_by=job.requested_by, kind='generation', status='failed',
+                            input_fingerprint='frozen', input_snapshot={}, search_control={'attempts_before_requeue': 1})
+        db.add(foreign_job)
+        db.flush()
+        foreign_id = foreign_job.id
+        foreign_row = {'shift_id': 'other-duty', 'person_id': 'other-candidate', 'exclusions': []}
+        db.add(evidence(job_id=foreign_id, ordinal=0, shift_id='other-duty', payload=foreign_row))
+
+    continued = h.command('coordinator', 'job.continue', {'reason': 'Continue with flagged requirements'}, job_id)['job']
+    assert continued['id'] == job_id and continued['result'] is None
+    with transaction(engine) as db:
+        assert db.scalars(stored).all() == clash_rows
+
+    if exit_path in {'cancel_running', 'cancel_referenced', 'revoke_running', 'lease_exhausted'}:
+        claim = retry_write(engine, claim_job)
+        assert claim['id'] == job_id
+    if exit_path.startswith('cancel'):
+        if exit_path == 'cancel_referenced':
+            with transaction(engine, write=True) as db:
+                db.get(m.Job, job_id).result = clash_result
+        cancelled = h.command('coordinator', 'job.cancel', {
+            'reason': 'Cancel the continued run', 'only_if_queued': exit_path == 'cancel_queued',
+        }, job_id)['job']
+        assert cancelled['status'] == 'cancelled'
+    elif exit_path.startswith('revoke'):
+        with transaction(engine, write=True) as db:
+            db.get(m.Identity, continued['requested_by']).disabled = True
+        if exit_path == 'revoke_running':
+            prepared = worker.prepare_generation_finish(engine, claim, None, None, progress=None, error_detail=None)
+            assert retry_write(engine, lambda db: finish_job(db, {**claim, '_generation_finish': prepared}, None, None))
+        else:
+            assert retry_write(engine, claim_job) is None
+    elif exit_path == 'lease_exhausted':
+        for _ in range(2):
+            retry_write(engine, lambda db: expire(db, job_id))
+            claim = retry_write(engine, claim_job)
+            assert claim['id'] == job_id
+            with transaction(engine) as db:
+                assert db.scalars(stored).all() == clash_rows
+        retry_write(engine, lambda db: expire(db, job_id))
+        assert retry_write(engine, claim_job) is None
+    else:
+        def fail(*args, **kwargs):
+            raise RuntimeError('Synthetic solver failure')
+
+        assert worker.process_one(engine, scheduler=fail, settings=h.settings)
+
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert (job.status, job.error_code) == (status, error)
+        assert db.get(m.Job, other_id).result[CANDIDATE_EVIDENCE_REF] == clash_result[CANDIDATE_EVIDENCE_REF]
+        other_evidence = select(evidence.payload).where(evidence.job_id == other_id).order_by(evidence.ordinal)
+        assert db.scalars(other_evidence).all() == clash_rows
+        assert db.get(evidence, (foreign_id, 0)).payload == foreign_row
+        if exit_path == 'cancel_referenced':
+            assert job.result[CANDIDATE_EVIDENCE_REF] == clash_result[CANDIDATE_EVIDENCE_REF]
+            assert db.scalars(stored).all() == clash_rows
+        else:
+            assert CANDIDATE_EVIDENCE_REF not in (job.result or {})
+            assert not db.scalars(stored).all()
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])

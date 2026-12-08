@@ -834,6 +834,15 @@ def bootstrap(data, kind, base):
     return True
 
 
+PR_EXEMPT_AUTHORS = frozenset({"app/dependabot", "app/renovate", "dependabot[bot]", "renovate[bot]"})
+PR_TITLE_MAX = 70
+PR_TITLE_STATUS_TAG = re.compile(
+    r"^(?:[\[(](?:wip|draft|do\s+not\s+merge|dnm|todo|blocked|in\s+progress)[\])]\s*"
+    r"|(?:wip|draft|do\s+not\s+merge|dnm|todo|blocked|in\s+progress)\s*:)"
+    r"|(?:[\[(](?:wip|draft|do\s+not\s+merge|dnm|todo|blocked|in\s+progress)[\])])$",
+    re.I,
+)
+PR_TITLE_ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 PR_ISSUE = re.compile(r" {0,3}(?:(?:Closes|Refs) #[1-9][0-9]*|No issue:[ \t]*\S.*)")
 PR_SECTIONS = ("What", "Why", "Test", "Changelog")
 PR_SECTION = re.compile(rf"^ {{0,3}}({'|'.join(PR_SECTIONS)}):[ \t]*(.*)$")
@@ -899,6 +908,19 @@ def visible_pr_lines(body):
     yield from uncomment_pr_paragraph(paragraph)
 
 
+def require_pr_title(title):
+    if not isinstance(title, str) or not (title := title.strip()):
+        raise ValueError("PR title is required")
+    if "\n" in title or "\r" in title:
+        raise ValueError("PR title must be a single line")
+    if len(title) > PR_TITLE_MAX:
+        raise ValueError(f"PR title exceeds {PR_TITLE_MAX} characters ({len(title)})")
+    if PR_TITLE_STATUS_TAG.search(title):
+        raise ValueError("PR title contains a status tag (e.g. [WIP], WIP:, DRAFT:)")
+    if PR_TITLE_ISO_DATE.search(title):
+        raise ValueError("PR title contains a YYYY-MM-DD date")
+
+
 def require_pr_body(body):
     if not isinstance(body, str):
         raise ValueError("PR body is required")
@@ -928,7 +950,11 @@ def guard():
     kind = os.environ["GITHUB_EVENT_NAME"]
     if kind == "pull_request":
         pr = data["pull_request"]
-        require_pr_body(pr.get("body"))
+        user = pr.get("user")
+        author = user.get("login") if isinstance(user, dict) else None
+        if not (isinstance(author, str) and author.strip().lower() in PR_EXEMPT_AUTHORS):
+            require_pr_title(pr.get("title"))
+            require_pr_body(pr.get("body"))
         branch = pr["base"]["ref"]
         if branch == "preview" or not working_branch(branch, default):
             print("Policy is not required for this PR target")
@@ -962,7 +988,7 @@ def guard():
     for raw_path in paths(git("ls-tree", "-r", "--name-only", "-z", candidate, "--", ".github/workflows/")):
         path = raw_path.decode("utf-8")
         if workflow_path(path):
-            workflow_privacy.check(read_file(candidate, path).decode("utf-8"))
+            workflow_privacy.check(read_file(candidate, path).decode("utf-8"), path)
     migration_floor(migrations(base), migrations(candidate))
     initial = bootstrap(data, kind, base)
     if branch == "main" and default == "dev":

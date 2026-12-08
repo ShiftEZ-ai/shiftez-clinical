@@ -1,4 +1,4 @@
-import {el,checkTarget,icon,notify,popover,menu,opens,menuItem,button,showDialog,plural,note,select,latestReading,type IconName,type Choice} from './dom.js';
+import {el,checkTarget,icon,notify,popover,menu,opens,menuItem,button,showDialog,plural,note,select,latestReading,whenPageMounts,type IconName,type Choice} from './dom.js';
 import {request,onSessionReset,sessionChanged} from './api.js';
 import {selectionBar} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
@@ -93,17 +93,12 @@ export const whenProposalsSettle=(redraw:()=>void)=>{settledWaiters.add(redraw);
  *  drawn again once the proposal settles, sent or failed, as soon as it is on screen. A page left meanwhile (another
  *  address) or replaced before it was ever shown is not drawn again. */
 export function redrawWhenSettled(target:HTMLElement,redraw:()=>unknown){
-  const address=location.hash;let shown=false;
-  // shortcut: a page never shown is given up after 10 s of frames; a longer skeleton would need a mount event.
-  const until=Date.now()+10_000;
-  const check=()=>{if(location.hash!==address)return;
-    if(target.isConnected){void redraw();return;}
-    if(shown||Date.now()>until)return;  // replaced after it was shown, or abandoned while built
-    requestAnimationFrame(check);};
-  const watchShown=()=>{if(target.isConnected)shown=true;else if(!shown&&Date.now()<until)requestAnimationFrame(watchShown);};
-  // On screen before the settle, it counts as shown (a later replacement ends it); still building, the settle waits.
-  requestAnimationFrame(watchShown);
-  whenProposalsSettle(check);
+  const address=location.hash;
+  const run=()=>{if(location.hash===address&&target.isConnected)void redraw();};
+  const waiter=()=>{whenPageMounts(target,run);};
+  settledWaiters.add(waiter);
+  // Drop the waiter immediately if `target` is abandoned before it ever mounts.
+  whenPageMounts(target,()=>{},()=>settledWaiters.delete(waiter));
 }
 export const markProposing=(ids:Iterable<string>,on:boolean)=>{const keys=[...ids];
   for(const id of keys){const n=(proposing.get(id)||0)+(on?1:-1);if(n>0)proposing.set(id,n);else proposing.delete(id);}

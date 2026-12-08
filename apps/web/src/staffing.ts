@@ -1,4 +1,5 @@
 import {avatar,el,field,select,check,button,note,table,toLocal,formatTime,labelOf,plural} from './dom.js';
+import {dateValue} from './date_picker.js';
 import {fullNameOf} from './person_label.js';
 import {collectionToolbar} from './table_view.js';
 import {dockPanel} from './side_panel.js';
@@ -27,7 +28,7 @@ export function staffingDialog(ctx:Context,data:WorkspaceData,shift:Row){
     // each one is checked with the validator). Changing the proposed values asks for a new calculation; changing the
     // search restarts a pending or finished one, and each page belongs to the search that produced its first page.
     const output=el('div',{'aria-live':'polite'});let query='',pageQuery='',opts:SearchOptions|undefined,pageOpts:SearchOptions|undefined,epoch=0,active=false,shown:Row[]=[],last:Row|null=null;
-    const bar=collectionToolbar({label:'Staffing options',search:{value:'',label:'Find staff by name',placeholder:'Find staff by name',wait:300,
+    const bar=collectionToolbar({label:'Staffing options',key:'staffing-options',search:{value:'',label:'Find staff by name',placeholder:'Find staff by name',wait:300,
       onInput:q=>{query=q.slice(0,80);},apply:()=>{if(active&&(query!==pageQuery||!sameSearch(opts,pageOpts)))void load(true);},
       // A person's own name only (the server refuses related scopes here): Contains or Exact text.
       options:{value:()=>opts,set:o=>{opts=o;},can:{scopes:['all'],kinds:[]}}}});
@@ -69,7 +70,7 @@ export function staffingDialog(ctx:Context,data:WorkspaceData,shift:Row){
           search:pageQuery,...(pageOpts?{search_options:pageOpts}:{}),offset:shown.length,limit:PAGE};
         if(mode.input.value==='add'){
           if(!start.input.reportValidity()||!end.input.reportValidity())throw new Error('Enter valid proposed start and end times.');
-          value.slot={start:await instant(start.input.value),end:await instant(end.input.value),participation:role.input.value as 'staff'|'trainee'|'supervisor',overtime:overtime.input.checked,segments:[]};
+          value.slot={start:await instant(dateValue(start.input)),end:await instant(dateValue(end.input)),participation:role.input.value as 'staff'|'trainee'|'supervisor',overtime:overtime.input.checked,segments:[]};
         }else value.replace_assignment_id=mode.input.value;
         const result=await request<Row>('/api/planner/staffing-suggestions',{method:'POST',body:JSON.stringify(value)});
         if(started!==epoch)return;

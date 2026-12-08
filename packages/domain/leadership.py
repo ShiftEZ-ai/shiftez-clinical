@@ -8,6 +8,11 @@ from .time import aware, local_midnight
 from .participation import presence_intervals
 
 
+LEAD_QUALIFICATION_MESSAGE = 'This team lead does not meet who may lead this duty'
+LEAD_CONTINUITY_MESSAGE = 'This team lead must cover every required interval of the duty'
+LEAD_ORDER_MESSAGE = 'This team lead is outside the first eligible group on this duty'
+
+
 def department_id(data, shift):
     return (shift.get('department_id') or data.get('types', {}).get(shift['assignment_type_id'], {}).get('department_id')
             or data.get('department', {}).get('id'))
@@ -197,6 +202,8 @@ def _requirements(data, shift, a, b):
     receipt = next((row for row in data.get('type_lead_ownership', [])
                     if row['assignment_type_id'] == shift['assignment_type_id']
                     and row['department_id'] == department_id(data, shift)), None)
+    # Ownership splits a duty that spans the cutover. Per-duty findings keep each owner's interval and citation.
+    # A count conflict requires simultaneous bounds on the same interval.
     cutover = local_midnight(date.fromisoformat(str(receipt['effective_on'])), data['organisation']['timezone']) if receipt else b
     result = []
     lead = definition.get('lead')
@@ -419,12 +426,17 @@ def lead_order(data, shift, a, b, available, lead):
     return pool, [(r, _candidate_groups(data, shift, r, pool, a, b)) for r in ordered]
 
 
-def _duty_lead_order(data, shift, boundary_inputs):
+def lead_order_boundaries(data, shift, *, boundary_inputs=None):
+    """Prepare shared duty cuts before trialling different attendees."""
     if not any(r.get('selection_order') for r in requirements(data, shift, shift['start'], shift['end'])):
-        return
-    from .validation import coverage_boundaries, rule_coverage_people
-    points = sorted(coverage_boundaries(data, shift, shift['start'], shift['end'], inputs=boundary_inputs))
-    for a, b in zip(points, points[1:]):
+        return ()
+    from .validation import coverage_boundaries
+    return tuple(sorted(coverage_boundaries(data, shift, shift['start'], shift['end'], inputs=boundary_inputs)))
+
+
+def _duty_lead_order(data, shift, boundaries):
+    from .validation import rule_coverage_people
+    for a, b in zip(boundaries, boundaries[1:]):
         lead = summary(data, shift, a, b)
         pool, orders = lead_order(data, shift, a, b, rule_coverage_people(data, shift, a, b), lead)
         for requirement, groups in orders:
@@ -434,7 +446,8 @@ def _duty_lead_order(data, shift, boundary_inputs):
 def ordered_group_memberships(data, shift):
     """First eligible group spans by line and attendee in a cover comparison context."""
     memberships = {}
-    for start, end, requirement, _, groups in _duty_lead_order(data, shift, data.get('_cover_role_boundaries')):
+    boundaries = lead_order_boundaries(data, shift, boundary_inputs=data.get('_cover_role_boundaries'))
+    for start, end, requirement, _, groups in _duty_lead_order(data, shift, boundaries):
         _, policy_id, _, line_id, line_index, slot = requirement_key(requirement)
         line = (policy_id, line_id if line_id is not None else line_index, slot)
         for index, group in enumerate(groups):
@@ -450,7 +463,8 @@ def ordered_group_memberships(data, shift):
 
 def outside_selected_group(data, shift, *, boundary_inputs):
     """Eligible people whose lead flag would violate an ordered line on at least one interval."""
-    return {pid for _, _, _, pool, groups in _duty_lead_order(data, shift, boundary_inputs)
+    boundaries = lead_order_boundaries(data, shift, boundary_inputs=boundary_inputs)
+    return {pid for _, _, _, pool, groups in _duty_lead_order(data, shift, boundaries)
             for pid in pool - first_eligible_group(groups)}
 
 
@@ -463,7 +477,8 @@ def lead_candidate_blockers(data, shift, candidates, *, boundary_inputs=None):
     blockers = dict.fromkeys(candidates, frozenset())
     if not blockers:
         return blockers
-    for _, _, _, pool, groups in _duty_lead_order(data, shift, boundary_inputs):
+    boundaries = lead_order_boundaries(data, shift, boundary_inputs=boundary_inputs)
+    for _, _, _, pool, groups in _duty_lead_order(data, shift, boundaries):
         higher = frozenset()
         for group in groups:
             if higher:
@@ -475,16 +490,58 @@ def lead_candidate_blockers(data, shift, candidates, *, boundary_inputs=None):
     return blockers
 
 
-def proposed_order_failures(data, shift, *, boundary_inputs=None):
-    """Ordered lines each attendee could not lead under the proposed participation."""
+def _failure(code, message, a, b, rules=()):
+    return {'start': a.isoformat(), 'end': b.isoformat(), 'code': code, 'message': message,
+            'sources': [source(rule) for rule in rules]}
+
+
+def proposed_order_failures(data, shift, boundaries):
+    """Group-order refusals for attendees eligible to be considered on each interval."""
     failures = {}
-    for a, b, requirement, _, groups in _duty_lead_order(data, shift, boundary_inputs):
-        selected = first_eligible_group(groups)
-        for participant in shift['participants']:
-            pid = participant['person_id']
-            if pid not in selected and any(lo <= a and b <= hi for lo, hi in presence_intervals(participant)):
-                failures.setdefault(pid, []).append((a, b, requirement))
+    for a, b, requirement, pool, groups in _duty_lead_order(data, shift, boundaries):
+        for pid in pool - first_eligible_group(groups):
+            failures.setdefault(pid, []).append(_failure('LEAD_NOT_QUALIFIED', LEAD_ORDER_MESSAGE, a, b, [requirement]))
     return failures
+
+
+def nomination_failures(data, shift, participant, *, boundaries, existing_order=None, member=True):
+    """Explain whether an attendee can lead. A new attendee contributes only their own cuts."""
+    from .validation import (INELIGIBLE_DUTY_MESSAGE, applicable_restriction_intervals, attendance_blockers,
+                             blocking_restrictions, effective_type_definition, exception_for,
+                             participation_coverage_boundaries)
+    pid = participant['person_id']
+    a, b = aware(participant['start']), aware(participant['end'])
+    if not member:
+        return [_failure('NOT_ELIGIBLE', INELIGIBLE_DUTY_MESSAGE, a, b)]
+    rows = segments(data, shift, a, b, people=[pid])
+    if not any(rules for _, _, rules in rows):
+        return [_failure('LEAD_NOT_ENABLED', 'This duty has no team lead at that time', a, b)]
+    definition = effective_type_definition(data, shift)
+    failures = []
+    for code, message, lo, hi in attendance_blockers(data, shift, definition, pid, a, b):
+        failures.append(_failure(code, message, lo, hi))
+        if code == 'NOT_ELIGIBLE':
+            return failures
+    for policy in blocking_restrictions(data, pid, shift, a, b):
+        failures.extend(_failure('RESTRICTION', policy['name'], lo, hi)
+                        for lo, hi in applicable_restriction_intervals(data, policy, pid, shift, a, b)
+                        if not exception_for(data, policy, pid, lo, hi))
+    for lo, hi, rules in rows:
+        failed = [r for r in rules if not matches(data, pid, shift, r, lo, hi)]
+        if failed:
+            failures.append(_failure('LEAD_NOT_QUALIFIED', LEAD_QUALIFICATION_MESSAGE, lo, hi, failed))
+    if not covers_required(data, participant, shift):
+        whole = [r for r in requirements(data, shift, shift['start'], shift['end'])
+                 if r['continuity'] == 'whole_duty']
+        failures.append(_failure('LEAD_NOT_QUALIFIED', LEAD_CONTINUITY_MESSAGE, a, b, whole))
+    if failures or not boundaries:
+        return failures
+    if existing_order is None:
+        extra = participation_coverage_boundaries(data, shift, participant, aware(shift['start']), aware(shift['end']))
+        proposed = {**shift, 'participants': [*shift['participants'], participant]}
+        points = sorted(set(boundaries) | extra) if extra else boundaries
+        existing_order = proposed_order_failures(data, proposed, points)
+    return existing_order.get(pid, [])
 
 
 def counts(data, shift, a, b, *, available=None, scheduled=None):

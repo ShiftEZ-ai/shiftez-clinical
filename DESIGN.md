@@ -198,7 +198,8 @@ Home is everyone's landing page (the approved coordinator and staff Home mockups
 and a 340px side column (one column on phones). **Needs you** is one ranked list (server priority order): a tone count pill,
 a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. Planners also get
 **Rota** (last, this and the next two months: the published days teal where they fall and named as ranges, the draft
-amber by sessions filled, today marked, Open / Start for that month) and **Today** (the shared table: a row per clinic, a
+amber by sessions filled, today marked, Open / Start for that month; after its months, one line for each submitted rota
+outside them that is not yet decided or published, with its one status badge and Open) and **Today** (the shared table: a row per clinic, a
 column per session time as the rota sets it, a duty still running from yesterday included with its day, each cell the
 people on duty against its places ("90/90"), a dashed red "1 open" pill for an open place; the names
 as `.rp` person pills behind **Show people**, and Open in Schedule for that day). The setup card shows only to someone who
@@ -250,10 +251,16 @@ and a desktop window narrowed below it gets the same rule at once.
   that needs the planner (a scoped auto-schedule, a session's cover) lands on the desktop notice as any planning link.
 - **Phone-finishable coordinator work (approved mockups):** on a published session a
   coordinator can Replace… and Mark absent from a phone (the session panel rises as a sheet). Home's Needs you lists
-  only rows a phone can finish (`onPhone` in `home.ts`: requests, swaps and person facts to decide, a rota review,
-  a reported absence → Replace, a draft's Fix list), then one quiet line naming the rest, "1 more item needs a
-  desktop: Rule change", with no button into the "Best on a desktop" wall; the Rota card and New rota are
-  desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
+  every row whose target opens on a phone (`onPhone` in `home.ts`: requests, availability patterns, swaps and person
+  facts to decide; a rota review; a rota to resubmit or an overlapping rota, opening its Schedule screen via
+  `#schedule?rota=<rota>`; a reported absence or published-duty unavailability without an open amendment draft; a
+  draft's Fix list; self-approved decisions in their Home sheet; notices to acknowledge), then one quiet line naming
+  the rest, "1 more item needs a desktop: Rule change", with no button into the "Best on a desktop" wall. The
+  remaining Needs you items stay desktop-only because their target screens are desktop-only: draft planning/editing
+  flows (`leave_conflicts`, open amendment drafts, `returned`, `ready_to_submit`, `to_publish`, auditor `in_review`),
+  Rules (`rules`, `exceptions`), the operator People table (`no_eligibility`, `no_rank`), Configuration (`no_hours`),
+  Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`). The Rota card and New
+  rota are desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
 - **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
   One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.
@@ -374,6 +381,9 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- Duty types show the reason when a staffing change is waiting for approval. The fields show the current version.
+  Rules › Duty staffing approvals shows the current and proposed values. A different authorised person can approve
+  and activate the complete version with a reason.
 - Short codes (Places & services): a service or location may carry an optional short code by the duty type's rule (A–Z
   and 0–9, up to 6; `ShortCode` in the contracts), set in its form or in place on one row or many, with Undo; a grid
   chip says the code while its tip and accessible name keep the name, a schedule image copies the drawn grid, and a
@@ -571,7 +581,10 @@ and a desktop window narrowed below it gets the same rule at once.
   one summary toast with Undo. All checks batches (the Fix list's per-check view), Rules acknowledgements, and Schedule assign / remove (the
   person shows joining or leaving the session at once). Every draft edit, forward or Undo, applies in place from its
   reply (the sessions changed or removed, the issues that came and went, the rota's health): the Schedule reads only
-  the draft again — two requests per action, no page refresh, scroll and selection kept. Long jobs (auto-schedule)
+  the draft again — two requests per action, no page refresh, scroll and selection kept. Eligible draft assignment
+  saves can finish before some workload and travel limits are checked. The Fix list shows the pending check and any
+  conflicts it finds. Undo remains available, and review waits for a current check and a correction to any late conflict.
+  Long jobs (auto-schedule)
   show a real percentage, the step and time used (in the footer's run strip; time left of the allowance is on the run
   card) and Cancel, never block, and say when a run finishes while you
   work elsewhere.
@@ -615,7 +628,9 @@ and a desktop window narrowed below it gets the same rule at once.
 - Rules as the rule catalogue (`rules_tree.ts`, `rule_catalogue.ts`), the default Rules page; the Rules list above shows
   only while a department has the catalogue switched off. A list, not a table: families › rules › lines. A rule row is
   select · switch · the catalogue name · its badges (strength, safety lock, "Off") over one count line,
-  "N lines · who: … · where: …". There is no per-line sentence and no column, so nothing is empty and nothing scrolls
+  "N lines · who: … · where: …". A rule's strength summary and its opened lines follow the same visibility condition:
+  lines that start later or have ended still show their known strength, while blank-strength lines matching no active
+  person today stay silent on both the line and the rule summary. There is no per-line sentence and no column, so nothing is empty and nothing scrolls
   sideways at 1440 or 390. By default the catalogue hides rule types with no lines and lines that have ended; Filter
   shows them.
   Lines show when a rule is opened, grouped by where (lines with a different where all apply). In each group the broadest
@@ -1148,7 +1163,10 @@ and a desktop window narrowed below it gets the same rule at once.
   source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
   with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule
   set's fingerprint, shared by print and text, which records nothing in the app. The fingerprint covers the approved
-  person exceptions in force on the day, and the title and Review count them when there are any. The browser's own
+  person exceptions in force on the day, and the title and Review count them when there are any. When any printed
+  strength couldn’t be read because it depends on duty, role or period facts outside the pack, a note above the rules
+  (`UNRESOLVED_PACK_NOTE` in `rule_view.ts`) states that honestly (never asking to reload) and reminds the reader that
+  each duty is still checked at the strength that applies to it and to check those lines on a rota before signing. The browser's own
   print still prints the list opened to its lines.
 
 ## Constraints

@@ -1,5 +1,8 @@
 """Synthetic provider protocol fixtures; no deployment credentials or live IdP requests."""
+from contextlib import contextmanager
 from dataclasses import replace
+from datetime import timedelta
+from http.cookies import SimpleCookie
 import time
 from urllib.parse import parse_qs, urlparse
 
@@ -382,39 +385,65 @@ def test_sign_out_other_devices_preserves_current_institutional_session(h, insti
     assert "id_token_hint" not in parse_qs(urlparse(client.post("/auth/logout").json()["end_session_url"]).query)
 
 
-@pytest.mark.parametrize("unlimited", [False, True])
-def test_production_oidc_cookies_are_host_bound(h, institutional, monkeypatch, unlimited, tmp_path):
-    from http.cookies import SimpleCookie
-    from apps.api.auth import SESSION_COOKIE_MAX_AGE_SECONDS
-    _, config, settings = institutional
-    department = h.get("admin", "/api/me")["department"]
-    h.command("admin", "department.sessions", {"idle_minutes": 5, "max_hours": 1,
-              "idle_unlimited": unlimited, "max_unlimited": unlimited}, department["id"], department["revision"])
+@contextmanager
+def production_client(h, settings, monkeypatch, tmp_path):
+    """A production-mode app on the synthetic test database. Cookie policy probe only: no real provider or data."""
+    from apps.api import live
     origin = "https://rota.test"
     users = tmp_path / "users.json"
     users.write_text('{"users": {}}', encoding="utf-8")
-    # Cookie policy probe only: no production database or provider is accessed.
     settings = replace(settings, environment="production", public_origin=origin, oidc_issuer=origin + "/authelia",
                        oidc_redirect_uri=origin + "/auth/callback", database_url="postgresql+psycopg://fixture@localhost/fixture",
                        forwarded_allow_ips="192.0.2.18", identity_users_file=str(users), fmuc_data_key="01" * 32)
-    from apps.api import live
     monkeypatch.setattr(live, "listen", lambda database_url: None)
     for flag in TEST_ONLY_FLAGS:
         monkeypatch.delenv(flag, raising=False)
     with TestClient(create_app(settings, h.app.state.engine), base_url=origin) as client:
         client.headers["origin"] = origin
+        yield client
+
+
+def set_cookies(response):
+    cookies = SimpleCookie()
+    for header in response.headers.get_list("set-cookie"):
+        cookies.load(header)
+    return cookies
+
+
+def assert_return_cookies(response, route=None):
+    """Stage B writes the host-bound return cookie and its legacy twin together, or expires both."""
+    cookies = set_cookies(response)
+    for name, path in (("__Host-rota_oidc_return", "/"), ("rota_oidc_return", "/auth")):
+        cookie = cookies[name]
+        assert cookie["path"] == path and cookie["secure"] and cookie["httponly"]
+        assert cookie["samesite"].lower() == "lax" and not cookie["domain"]
+        if route:
+            assert cookie.value.strip('"') == route and cookie["max-age"] == "300"
+        else:
+            assert cookie.value == "" and cookie["max-age"] == "0"
+
+
+@pytest.mark.parametrize("unlimited", [False, True])
+def test_production_oidc_cookies_are_host_bound(h, institutional, monkeypatch, unlimited, tmp_path):
+    from apps.api.auth import SESSION_COOKIE_MAX_AGE_SECONDS
+    _, config, settings = institutional
+    department = h.get("admin", "/api/me")["department"]
+    h.command("admin", "department.sessions", {"idle_minutes": 5, "max_hours": 1,
+              "idle_unlimited": unlimited, "max_unlimited": unlimited}, department["id"], department["revision"])
+    with production_client(h, settings, monkeypatch, tmp_path) as client:
         client.cookies.set("rota_oidc_browser", "untrusted-legacy-binding", domain="rota.test", path="/auth")
-        started = client.get("/auth/start", follow_redirects=False)
+        client.cookies.set("__Host-rota_csrf", "stale-proof", domain="rota.test", path="/")
+        started = client.get("/auth/start", params={"next": "#schedule/week"}, follow_redirects=False)
         assert started.status_code == 303
+        assert_return_cookies(started, "#schedule/week")
         state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
         browser = client.cookies["__Host-rota_oidc_browser"]
         assert browser != "untrusted-legacy-binding"
         done = client.get("/auth/callback", params={"state": state, "code": "synthetic-code"}, follow_redirects=False)
-        assert done.status_code == 303
-        cookies = SimpleCookie()
-        for header in done.headers.get_list("set-cookie"):
-            cookies.load(header)
-        for name in ("__Host-rota", "rota_csrf"):
+        assert done.status_code == 303 and done.headers["location"] == "/#schedule/week"
+        assert_return_cookies(done)
+        cookies = set_cookies(done)
+        for name in ("__Host-rota", "__Host-rota_csrf", "rota_csrf"):
             cookie = cookies[name]
             assert cookie["secure"] and cookie["samesite"].lower() == "lax" and cookie["path"] == "/"
             assert not cookie["domain"] and bool(cookie["httponly"]) == (name == "__Host-rota")
@@ -423,9 +452,65 @@ def test_production_oidc_cookies_are_host_bound(h, institutional, monkeypatch, u
                 assert age == SESSION_COOKIE_MAX_AGE_SECONDS
             else:
                 assert 3595 <= age <= 3600
-        ended = client.post("/auth/logout", headers={"x-csrf-token": client.cookies["rota_csrf"]})
+        # One proof under both names replaces the stale host cookie.
+        assert cookies["__Host-rota_csrf"].value == cookies["rota_csrf"].value != "stale-proof"
+        assert client.cookies["__Host-rota_csrf"] == client.cookies["rota_csrf"]
+        ended = client.post("/auth/logout", headers={"x-csrf-token": client.cookies["__Host-rota_csrf"]})
         assert ended.status_code == 200
+        cookies = set_cookies(ended)
+        assert_return_cookies(ended)
+        for name in ("__Host-rota_csrf", "rota_csrf"):
+            assert cookies[name].value == "" and cookies[name]["max-age"] == "0" and cookies[name]["path"] == "/"
+        assert not {"__Host-rota", "__Host-rota_csrf", "rota_csrf"} & set(client.cookies)
         for name in ("__Host-rota_oidc_reauthenticate", "__Host-rota_oidc_logout"):
             cookie = next(cookie for cookie in client.cookies.jar if cookie.name == name)
             assert cookie.secure and cookie.path == "/" and not cookie.domain_specified
             assert cookie.has_nonstandard_attr("HttpOnly")
+
+
+RECOVERY_ROUTE = "#signin-recovery/0e6f1b52-7a3c-4d1e-9b8a-2c5d4e6f7a80"
+
+
+@pytest.mark.parametrize("departments", [1, 2], ids=["one-department", "department-choice"])
+@pytest.mark.parametrize("layout", ["started-before-switch", "started-after-switch", "planted-legacy", "invalid-host"])
+def test_production_oidc_return_survives_the_cookie_switch(h, institutional, monkeypatch, tmp_path, layout, departments):
+    """A sign-in started under Stage A (legacy return cookie only) or Stage B returns to its route; a host cookie wins."""
+    _, _, settings = institutional
+    expected = "" if layout == "invalid-host" else RECOVERY_ROUTE
+    if departments == 2:
+        with transaction(h.app.state.engine, write=True) as db:
+            identity = db.scalar(select(m.Identity).where(m.Identity.subject == "staff"))
+            department = m.Department(organisation_id=h.seed["organisation_id"], name="Second sign-in department (test)")
+            db.add(department)
+            db.flush()
+            db.add(m.RoleBinding(identity_id=identity.id, department_id=department.id, role="staff",
+                                 starts_on=m.now().date() - timedelta(days=1)))
+            chosen = department.id
+    with production_client(h, settings, monkeypatch, tmp_path) as client:
+        if layout == "started-before-switch":
+            started = client.get("/auth/start", follow_redirects=False)
+            assert_return_cookies(started)
+            # What the Stage A writer left for a flow it started: the legacy cookie, scoped to /auth.
+            client.cookies.set("rota_oidc_return", RECOVERY_ROUTE, domain="rota.test", path="/auth")
+        else:
+            started = client.get("/auth/start", params={"next": RECOVERY_ROUTE}, follow_redirects=False)
+            assert_return_cookies(started, RECOVERY_ROUTE)
+            if layout == "planted-legacy":
+                client.cookies.set("rota_oidc_return", "#planted", domain="rota.test", path="/auth")
+            elif layout == "invalid-host":
+                client.cookies.set("__Host-rota_oidc_return", "//elsewhere.test", domain="rota.test", path="/")
+        state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+        done = client.get("/auth/callback", params={"state": state, "code": "synthetic-code"}, follow_redirects=False)
+        assert done.status_code == 303
+        if departments == 2:
+            assert parse_qs(urlparse(done.headers["location"]).query) == {"signin_choice": [state]}
+            assert "rota_oidc_return" in client.cookies
+            done = client.post("/auth/oidc/department", json={"continuation": state, "department_id": chosen})
+            assert done.status_code == 200 and done.json()["return_to"] == "/" + expected
+        else:
+            assert done.headers["location"] == "/" + expected
+        assert_return_cookies(done)
+        assert not {"__Host-rota_oidc_return", "rota_oidc_return"} & set(client.cookies)
+        assert client.cookies["__Host-rota_csrf"] == client.cookies["rota_csrf"]
+        me = client.get("/api/me")
+        assert me.status_code == 200 and me.json()["department"]["id"] == (chosen if departments == 2 else h.seed["department_id"])

@@ -1,4 +1,4 @@
-import {el,legend,icon,button,iconButton,empty,badge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
+import {el,legend,icon,button,iconButton,empty,badge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
@@ -8,7 +8,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,savedViewItems,fetchV
 import {dockPanel} from './side_panel.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {catalogueForm,peopleChoices,programmePeople,rotationBlocks,type Context,type RotationBlock} from './forms.js';
-import {dateRange,lastDayIncluded} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {skeleton,settle} from './loading.js';
 import {HUES,timelineView,timelineAgenda,timelineSettings,timelineWindow,timelineMini,lengthWords,dayNumber,dayOf,plusMonths,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
@@ -39,6 +39,10 @@ type ColourBy=NonNullable<TimelineViewSettings['colour_by']>;
 const COLOUR_BY:[ColourBy,string][]=[['rotation_type','Rotation type'],['service','Service'],['cohort','Cohort']];
 /** The board's properties, from the contract (one definition): the Filter offers them and `matches` reads them. */
 const TABLE='rotation-board';
+const TOOLBAR_POPOVERS=['View settings','Filter','Group','Sort','Saved views','Search options'].map(l=>`${TABLE}:${l}`);
+const holdToolbarPopovers=()=>{const releases=TOOLBAR_POPOVERS.map(awaitAdoption);return ()=>{for(const release of releases)release();};};
+const loadSerial=new WeakMap<HTMLElement,number>();
+const liveRedraw=new WeakMap<HTMLElement,()=>void>();
 const PROPS=Object.values(TABLE_CONDITION_DEFINITIONS[TABLE]).map(f=>({key:f.key,label:f.label}));
 const TRAINEES:Record<string,string>={local:'Local trainees',external:'External rotators'};
 const SHOWN_PROPS=[{key:'programme',label:'Programme'},{key:'cohort',label:'Cohort'}];
@@ -73,18 +77,23 @@ const sameAs=(d:TableViewDefinition)=>{const n=(x:TableViewDefinition)=>{const t
   return JSON.stringify([x.filters||{},x.conditions||null,x.group||'',x.sort||null,t.zoom||'year',t.hidden||[],t.properties??null,t.density||'comfortable',t.weekends!==false,t.bar_label||'name_length',t.colour_by||'rotation_type']);};
   return n(d)===n(definition());};
 
-export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
+export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePopover?:()=>void){
   const {ctx}=deps,today=departmentToday();
+  const seq=(loadSerial.get(target)||0)+1;loadSerial.set(target,seq);
   const win=timelineWindow(view.zoom,view.from||today),{start,end}=win;
   // The footer's status is one node: the shell lifts it into the footer, and each draw updates it there.
   const box=el('div',{class:'rb-page'}),foot=footerStatus();target.append(box,foot);
-  const again=()=>{target.replaceChildren();void rotationBoard(target,deps);};
+  let released=false;
+  const doneAdoption=()=>{if(released)return;released=true;releasePopover?.();};
+  const isCurrentLoad=()=>loadSerial.get(target)===seq&&box.parentElement===target&&(!releasePopover||box.isConnected);
+  const again=()=>{if(!target.isConnected)return;const release=holdToolbarPopovers();liveRedraw.delete(target);target.replaceChildren();void rotationBoard(target,deps,release);};
   const loading=skeleton('timeline','Loading the rotation board…');box.append(loading);
   let board:Board;
   try{board=await get<Board>(`/api/rotation-board?start=${start}&end=${end}`);}
-  catch(e){loading.remove();if(sessionChanged(e))return;
-    box.append(readFailed('the rotation board',e,again));return;}
+  catch(e){loading.remove();doneAdoption();if(sessionChanged(e)||!isCurrentLoad())return;
+    box.append(readFailed('the rotation board',e,again));if(box.isConnected)closeOrphanPopover();return;}
   await settle(loading);loading.remove();
+  if(!isCurrentLoad()){doneAdoption();return;}
   const named=(kind:keyof Board['names'],id:string|null|undefined)=>id?board.names[kind][id]||'Unavailable':'';
   // Indexed once per load (PI-1): every lookup below was a scan of the whole board, about 3.2M comparisons per draw at
   // 150 trainees × 12 rotations.
@@ -116,7 +125,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
   const nowDay=today>=start&&today<end?today:start;
   const current=(id:string)=>rotationsOf(id).find(r=>r.starts_on<=nowDay&&r.ends_on>nowDay);
   const away=(id:string,day=today)=>leaveOf(id).some(x=>x.starts_on<=day&&x.ends_on>day);
-  const redraw=()=>{box.replaceChildren();draw();};
+  const redraw=()=>{if(!isCurrentLoad())return;keepFocus(box,()=>{box.replaceChildren();draw();});if(box.isConnected)closeOrphanPopover();};
+  const redrawLive=()=>{if(target.isConnected)liveRedraw.get(target)?.();};
   const reload=again;
   const on=(layer:string)=>!view.hidden.includes(layer);
   /** Days two rotations of one trainee share: a trainee is on one rotation at a time. */
@@ -209,10 +219,10 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       view:{label:()=>`Timeline, ${view.zoom}`,active:()=>view.zoom!==DEFAULTS.zoom||view.hidden.some(k=>k!==RETIRED_LEGEND)||view.density!==DEFAULTS.density||view.label!==DEFAULTS.label||view.colourBy!==DEFAULTS.colourBy,
         tip:'View settings (zoom, layers, name column, density, bar label, colour)',
         build:panel=>timelineSettings(panel,{zoom:view.zoom,setZoom:z=>{view.zoom=z;keep();reload();},layers:layers(),
-          setLayer:(k,v)=>{view.hidden=v?view.hidden.filter(x=>x!==k):[...view.hidden,k];keep();redraw();},
-          properties:deps.mine?undefined:SHOWN_PROPS.map(p=>({...p,on:view.props.includes(p.key)})),setProperty:(k,v)=>{view.props=SHOWN_PROPS.map(p=>p.key).filter(x=>x===k?v:view.props.includes(x));keep();redraw();},
-          density:view.density,setDensity:d=>{view.density=d;keep();redraw();},weekends:view.weekends,setWeekends:v=>{view.weekends=v;keep();redraw();},
-          barLabel:{value:view.label,set:v=>{view.label=v;keep();redraw();}},
+          setLayer:(k,v)=>{view.hidden=v?view.hidden.filter(x=>x!==k):[...view.hidden,k];keep();redrawLive();},
+          properties:deps.mine?undefined:SHOWN_PROPS.map(p=>({...p,on:view.props.includes(p.key)})),setProperty:(k,v)=>{view.props=SHOWN_PROPS.map(p=>p.key).filter(x=>x===k?v:view.props.includes(x));keep();redrawLive();},
+          density:view.density,setDensity:d=>{view.density=d;keep();redrawLive();},weekends:view.weekends,setWeekends:v=>{view.weekends=v;keep();redrawLive();},
+          barLabel:{value:view.label,set:v=>{view.label=v;keep();redrawLive();}},
           colourBy:{label:'Colour rotations by',options:COLOUR_BY,value:view.colourBy,set:v=>{view.colourBy=v as ColourBy;keep();reload();}}})},
       actions:actions()});
     box.append(toolbar.root);sync=toolbar.sync;toolbar.shown(shown.length,board.people.length,['trainee','trainees']);
@@ -330,7 +340,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
         const x=await request<TimelinePreview>('/api/timeline/preview',{method:'POST',body:JSON.stringify(input(c))});
         return {ok:x.can_apply,lines:[...x.conflicts.map(f=>({text:f.message,tone:f.severity==='error'?'error' as const:'warn' as const})),
           ...(x.requires_approval?[{text:'Goes to your programme lead to approve',tone:'warn' as const}]:[])]};},
-      apply:async c=>{try{const x=await command<TimelineRotationResult>('timeline.rotation',input(c) as unknown as Record<string,unknown>);notify(x.message);await ctx.refresh();}  // said before the refresh (see notify, dom.ts): it claims its Undo however slow the read
+      apply:async (c,saved)=>{try{const x=await command<TimelineRotationResult>('timeline.rotation',input(c) as unknown as Record<string,unknown>);notify(x.message);saved();await ctx.refresh();}  // said before the refresh (see notify, dom.ts): it claims its Undo however slow the read
         catch(e){reportError(e);}}};
   }
 
@@ -415,20 +425,22 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       why.wrap.setAttribute('data-private','');  // never in a feedback screenshot
       form.append(type.wrap,service.wrap,dateRange('Dates',from,until),why.wrap);
       return async()=>{const x=await command<{message:string}>('rotation.request_change',{rotation_id:r.id,rotation_type_id:type.input.value||null,service_id:service.input.value||null,
-        starts_on:from.input.value,ends_on:until.input.value,private_reason:why.input.value});notify(x.message);await ctx.refresh();};
+        starts_on:dateValue(from.input),ends_on:dateValue(until.input),private_reason:why.input.value});notify(x.message);await ctx.refresh();};
     },'Send request');
   }
 
   // ---- One trainee: programmes, rotations, leave, notes ----
   function traineePanel(p:Row){
     dockPanel({key:'trainee',title:fullNameOf(p),sub:membershipsOf(p.id).map(m=>named('programmes',m.programme_id)).join(', '),width:560,mark:`[data-row="${CSS.escape(p.id)}"]`,build:({body})=>{
-      body.append(el('h3',{},'Programmes'),el('ul',{class:'rb-list'},...membershipsOf(p.id).map(m=>el('li',{},el('strong',{},named('programmes',m.programme_id)),' · ',span(m.starts_on,m.ends_on),
+      const memberships=membershipsOf(p.id);
+      if(memberships.length)body.append(el('h3',{},'Programmes'),el('ul',{class:'rb-list'},...memberships.map(m=>el('li',{},el('strong',{},named('programmes',m.programme_id)),' · ',span(m.starts_on,m.ends_on),
         m.external?badge('External rotator'+(m.home_programme?' · from '+m.home_programme:''),'warn'):null))));
       const list=rotationsOf(p.id);
-      body.append(el('h3',{},'Rotations in these months'),list.length?el('ul',{class:'rb-list'},...list.map(r=>{const b=el('button',{type:'button',class:'link-button'},rotationName(r));b.addEventListener('click',()=>rotationPanel(r));
-        return el('li',{},el('span',{class:`rb-swatch duty-${colour(r)}`,'aria-hidden':'true'}),b,' · ',span(r.starts_on,r.ends_on),changeOf(r.id)?badge('Change requested','warn'):null);})):emptyLine('None.'));
+      if(list.length)body.append(el('h3',{},'Rotations in these months'),el('ul',{class:'rb-list'},...list.map(r=>{const b=el('button',{type:'button',class:'link-button'},rotationName(r));b.addEventListener('click',()=>rotationPanel(r));
+        return el('li',{},el('span',{class:`rb-swatch duty-${colour(r)}`,'aria-hidden':'true'}),b,' · ',span(r.starts_on,r.ends_on),changeOf(r.id)?badge('Change requested','warn'):null);})));
       const leave=leaveOf(p.id);
-      body.append(el('h3',{},'Leave and protected time'),leave.length?el('ul',{class:'rb-list'},...leave.map(x=>el('li',{},x.label,' · ',span(x.starts_on,x.ends_on),x.stage==='waiting'?badge('Waiting','warn'):null))):emptyLine('None in these months.'));
+      if(leave.length)body.append(el('h3',{},'Leave and protected time'),el('ul',{class:'rb-list'},...leave.map(x=>el('li',{},x.label,' · ',span(x.starts_on,x.ends_on),x.stage==='waiting'?badge('Waiting','warn'):null))));
+      if(!memberships.length&&!list.length&&!leave.length)body.append(emptyLine('Nothing in these months.'));
       if(board.can_plan)body.append(el('div',{class:'actions'},button('Plan rotations',()=>planDialog([p.id]),'secondary'),button('Record protected time',()=>protectedDialog(p),'secondary')));
       if(board.can_note){const notes=el('section',{class:'rb-notes-list','data-private':''});  // never in a feedback screenshot
         body.append(notes);drawNotes(p,notes);}
@@ -467,7 +479,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       const day=field('Day','date',today,{required:true}),from=field('From','time','08:00',{required:true}),until=field('Until','time','12:00',{required:true});
       const why=field('Note','text','',{required:true,minlength:3,maxlength:200,placeholder:'e.g. home programme academic day'});why.wrap.classList.add('span-2');
       form.append(day.wrap,from.wrap,until.wrap,why.wrap);
-      return async()=>{const [a,b]=await Promise.all([instant(`${day.input.value}T${from.input.value}`),instant(`${day.input.value}T${until.input.value}`)]);
+      return async()=>{const d=dateValue(day.input);const [a,b]=await Promise.all([instant(`${d}T${from.input.value}`),instant(`${d}T${until.input.value}`)]);
         const x=await command<{message:string}>('availability.record',{person_id:p.id,kind:'protected_time',start:a,end:b,private_reason:why.input.value});notify(x.message);await ctx.refresh();};
     },'Record');
   }
@@ -499,14 +511,14 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       if(!cohorts.length)cohort.wrap.append(el('p',{class:'hint missing-setup',role:'status'},'No cohorts yet. ',
         // The plan opens again after the cohort is saved, with what was filled in here.
         button('New cohort',()=>{let held:RotationBlock[]=[];try{held=blocks.read();}catch{/* an unfinished block row is not kept */}
-          const again={from:from.input.value,template:template.input.value,blocks:held};const d=cohort.wrap.closest('dialog');d?.close();d?.remove();
+          const again={from:dateValue(from.input),template:template.input.value,blocks:held};const d=cohort.wrap.closest('dialog');d?.close();d?.remove();
           catalogueForm(ctx,'cohorts',undefined,undefined,{note:'',run:()=>planDialog(people,again)});},'link-button')));
       form.append(template.wrap,cohort.wrap,who.wrap,from.wrap,stagger.wrap,host);
       return async()=>{if(!cohorts.length)throw new Error('Create a cohort first.');
         if(!who.values().length)throw new Error('Choose at least one trainee.');
         const t=templates.find(x=>x.id===template.input.value),c=cohorts.find(x=>x.id===cohort.input.value);
         if(t?.programme_id&&t.programme_id!==c?.programme_id)throw new Error('This template belongs to another programme. Choose its cohort or another template.');
-        const x=await command<{message:string;created:Row[];skipped:{starts_on:string;ends_on:string;why:string}[]}>('rotation.plan',{cohort_id:cohort.input.value,person_ids:who.values(),starts_on:from.input.value,blocks:blocks.read(),
+        const x=await command<{message:string;created:Row[];skipped:{starts_on:string;ends_on:string;why:string}[]}>('rotation.plan',{cohort_id:cohort.input.value,person_ids:who.values(),starts_on:dateValue(from.input),blocks:blocks.read(),
           template_id:template.input.value||null,stagger:stagger.input.checked,reason:'Planned on the rotation board'});
         // Nothing planned is not a success: say which blocks were skipped and why, in the cohort's own dates.
         if(!x.created?.length&&x.skipped?.length){const why=[...new Set(x.skipped.map(s=>s.why==='outside_cohort'?`outside the cohort (${c?span(c.starts_on,c.ends_on):'its dates'})`:'they already have a rotation then'))];
@@ -545,10 +557,12 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       const cohorts=ctx.catalogues.cohorts||[];
       const cohort=select('Into cohort',cohorts.map(c=>({value:c.id,label:labelOf(c)+' · '+span(c.starts_on,c.ends_on)})),'',false,'Keep each rotation’s cohort');
       form.append(dateRange('Copy',from,until),months.wrap,cohort.wrap);
-      return async()=>{const x=await command<{message:string}>('rotation.copy',{starts_on:from.input.value,ends_on:until.input.value,months:Number(months.input.value),
+      return async()=>{const x=await command<{message:string}>('rotation.copy',{starts_on:dateValue(from.input),ends_on:dateValue(until.input),months:Number(months.input.value),
         cohort_id:cohort.input.value||null,reason:'Copied forward on the rotation board'});notify(x.message);await ctx.refresh();};
     },'Copy rotations');
   }
 
-  draw();
+  liveRedraw.set(target,redraw);
+  try{draw();}
+  finally{doneAdoption();if(box.isConnected)closeOrphanPopover();}
 }

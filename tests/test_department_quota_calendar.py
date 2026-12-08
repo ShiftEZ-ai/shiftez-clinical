@@ -1,6 +1,7 @@
 """Department quota calendars override default weekends and freeze on publication."""
 import copy
 from datetime import date
+import json
 import uuid
 
 from alembic import command
@@ -226,6 +227,7 @@ def test_migration_preserves_existing_departments_without_choosing_a_calendar(tm
             assert after.pop('policy_retire_approvals_required') == 1
             assert after.pop('ai_enabled') == 0
             assert after.pop('score_check_enabled') == 0
+            assert json.loads(after.pop('cover_alert_lead_hours')) == [24, 2]
             assert after == {**before, 'new_members_take_duties': 0,
                              'agent_access_enabled': 0, 'agent_idle_days': None, 'agent_max_days': None}
             assert db.execute(text('SELECT COUNT(*) FROM operating_calendars')).scalar_one() == 1

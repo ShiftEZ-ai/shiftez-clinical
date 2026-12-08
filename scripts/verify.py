@@ -6,12 +6,13 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -32,6 +33,20 @@ ACCOUNTS = {"admin": "admin", "coordinator": "coordinator", "approver": "approve
 SYNTHETIC_DEPLOYMENTS = {"development", "test", "dev", "stg", "staging"}
 
 
+def csrf_proof(cookies):
+    """Use the same precedence and decoding as the browser transport."""
+    try:
+        value = cookies.get("__Host-rota_csrf")
+        if value is None:
+            value = cookies.get("rota_csrf")
+        if not value or re.search(r"%(?![0-9a-fA-F]{2})", value):
+            return None
+        token = unquote(value, errors="strict")
+    except (httpx.CookieConflict, UnicodeDecodeError):
+        return None
+    return token if re.fullmatch(r"[!-~]+", token) else None
+
+
 class HttpHarness(Harness):
     """Reuse the fixture's command and read helpers over the live API."""
 
@@ -47,8 +62,9 @@ class HttpHarness(Harness):
             username, password = self.credentials[role]
             reply = client.post("/auth/login", json={"username": username, "password": password})
             require(reply.is_success, f"Sign-in for {role} failed (HTTP {reply.status_code})")
-            require("rota_csrf" in client.cookies, f"Sign-in for {role} did not return a CSRF cookie")
-            client.headers["X-CSRF-Token"] = client.cookies["rota_csrf"]
+            token = csrf_proof(client.cookies)
+            require(token is not None, f"Sign-in for {role} did not return a usable CSRF cookie")
+            client.headers["X-CSRF-Token"] = token
             self.clients[role] = client
         return self.clients[role]
 

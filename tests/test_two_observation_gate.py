@@ -281,6 +281,33 @@ class TwoObservationGateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not on the target branch"):
                 policy.pr_test_base(payload(event_base), candidate)
 
+    def test_default_branch_full_suites_use_first_attempt_verdicts(self):
+        import working_policy as policy
+
+        event_path = self.folder / "replica-event.json"
+        event_path.write_text(json.dumps({"repository": {
+            "id": policy.REPOSITORY,
+            "full_name": "ShiftEZ-ai/shiftez-clinical",
+            "default_branch": "main",
+        }}), encoding="utf-8")
+        cases = (
+            ("schedule", "main", False, [1]),
+            ("workflow_dispatch", "main", False, [1]),
+            ("push", "release/v0.1.1", False, [1, 2]),
+            ("workflow_dispatch", "release/v0.1.1", False, [1, 2]),
+            ("schedule", "main", True, [1, 2]),
+            ("workflow_dispatch", "main", True, [1, 2]),
+        )
+        for event, branch, bootstrap, replicas in cases:
+            with self.subTest(event=event, branch=branch, bootstrap=bootstrap), \
+                 patch.dict(os.environ, {"GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/" + branch,
+                                         "GITHUB_EVENT_PATH": str(event_path)}), \
+                 patch.object(maker, "at_revision", return_value=None if bootstrap else self.current):
+                context = maker.context("b" * 40)
+                self.assertEqual(context["bootstrap"], bootstrap)
+                self.assertEqual(context["replicas"], replicas)
+                self.assertEqual(maker.first_attempt_gate(context), replicas == [1])
+
     def test_plan_and_reader_use_event_replica_counts(self):
         import trusted_ci
         from tests import test_cpu_budget
@@ -401,7 +428,9 @@ class TwoObservationGateTests(unittest.TestCase):
             events += [(event, owned, [], "dev", False, False)
                        for event in ("workflow_dispatch", "push", "schedule")]
             events = [(*case, "dev") for case in events]
-            events += [("push", owned, [], "main", False, False, "main"),
+            events += [("schedule", owned, [], "main", False, False, "main"),
+                       ("workflow_dispatch", owned, [], "main", False, False, "main"),
+                       ("push", owned, [], "main", False, False, "main"),
                        ("push", owned, [], "main", False, False, "dev")]
             # After the rename the default branch main selects, and a dev target runs in full.
             events += [("pull_request", owned, [], "main", False, True, "main"),
@@ -417,6 +446,7 @@ class TwoObservationGateTests(unittest.TestCase):
                        ("pull_request", linked_doc, [], "release/v1.2.3", False, True, "main"),
                        ("pull_request", owned, ["full-ci"], "release/v1.2.3", False, False, "main"),
                        ("merge_group", owned, [], "release/v1.2.3", False, False, "main"),
+                       ("workflow_dispatch", owned, [], "release/v1.2.3", False, False, "main"),
                        ("push", owned, [], "release/v1.2.3", False, False, "main")]
             events.append(("pull_request", owned, [], "dev", False, False, "dev"))
             for index, (event, path, labels, branch, deleted, partial, default) in enumerate(events):
@@ -488,7 +518,8 @@ class TwoObservationGateTests(unittest.TestCase):
                      patch.object(trusted_ci.policy, "control_inventory", side_effect=control_inventory), \
                      patch.object(trusted_ci.hosted, "load_durations", return_value=durations), \
                      patch.object(trusted_ci.canaries, "sha", return_value="b" * 64):
-                    single = event in ("pull_request", "merge_group") or (event == "push" and branch == default)
+                    single = (event in ("pull_request", "merge_group")
+                              or (event in ("push", "schedule", "workflow_dispatch") and branch == default))
                     replicas = [1] if single else [1, 2]
                     self.assertEqual(maker.context(base)["replicas"], replicas)
                     at_revision.reset_mock()
@@ -535,6 +566,52 @@ class TwoObservationGateTests(unittest.TestCase):
                         else:
                             self.assertEqual(row["shards"], [])
 
+    def test_main_browser_sweep_is_one_first_attempt_browser_replica(self):
+        import trusted_ci
+        import trusted_verdict
+        import working_policy as policy
+
+        data = {"repository": {"id": policy.REPOSITORY, "full_name": "ShiftEZ-ai/shiftez-clinical",
+                               "default_branch": "main"}}
+        event_path = self.folder / "sweep-event.json"
+        event_path.write_text(json.dumps(data), encoding="utf-8")
+        caller = "ShiftEZ-ai/shiftez-clinical/" + trusted_ci.MAIN_BROWSER_SWEEP_WORKFLOW + "@refs/heads/main"
+        browser_file = "tests/test_browser_product.py"
+        browser = browser_file + "::test_a"
+        plan = {"replicas": [1], "smoke": False, "selection": trusted_ci.MAIN_BROWSER_SWEEP,
+                "suites": {"unit": {"shards": []}, "browser": {"shards": [{"files": [browser_file]}]}}}
+        needs = {"checks": {"result": "success"}, "static": {"result": "success"},
+                 "unit": {"result": "skipped"}, "browser": {"result": "success"}}
+        sweep = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+                 "GITHUB_EVENT_PATH": str(event_path), "GITHUB_WORKFLOW_REF": caller}
+        with patch.dict(os.environ, sweep), patch.object(maker, "at_revision", return_value=self.current):
+            self.assertTrue(trusted_ci.main_browser_sweep(data, "push"))
+            self.assertEqual(maker.context("b" * 40)["replicas"], [1])
+            self.assertTrue(maker.first_attempt_gate(plan))
+            self.assertEqual(trusted_verdict.stale_options("push", "main", data, "b" * 40, "c" * 40, None), {})
+            trusted_verdict.required_producers(json.dumps(needs), plan)
+            for override in ({"unit": {"result": "success"}}, {"browser": {"result": "skipped"}},
+                             {"browser": {"result": "failure"}}, {"static": {"result": "skipped"}}):
+                with self.subTest(override=override), self.assertRaisesRegex(ValueError, "Every selected producer"):
+                    trusted_verdict.required_producers(json.dumps(needs | override), plan)
+        for override in ({"GITHUB_REF": "refs/heads/release/v0.1.1"}, {"GITHUB_EVENT_NAME": "schedule"},
+                         {"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep.yml", "ci.yml")},
+                         {"GITHUB_WORKFLOW_REF": caller.replace("refs/heads/main", "refs/heads/feature")}):
+            with self.subTest(override=override), patch.dict(os.environ, sweep | override):
+                self.assertFalse(trusted_ci.main_browser_sweep(data, os.environ["GITHUB_EVENT_NAME"]))
+                with self.assertRaisesRegex(ValueError, "Every selected producer"):
+                    trusted_verdict.required_producers(json.dumps(needs), dict(plan, selection={"reason": "affected"}))
+
+        # A listed unit node outside the sweep is not observed, never vanished; one new browser failure blocks.
+        self.current["fails"] = [{"node": NODE, "class": "baseline"}]
+        gate = {"group": True, "expected_replicas": 1, "selected_files": {browser_file}}
+        self.assertTrue(maker.evaluate(self.current, self.current, [{browser: "passed"}], **gate))
+        with self.assertRaisesRegex(ValueError, "Vanished listed nodes"):
+            maker.evaluate(self.current, self.current, [{browser: "passed"}], group=True, expected_replicas=1)
+        for outcome, reason in (("failed", "New failures"), ("error", "New errors")):
+            with self.subTest(outcome=outcome), self.assertRaisesRegex(ValueError, reason + ".*" + browser):
+                maker.evaluate(self.current, self.current, [{browser: outcome}], product_errors={browser}, **gate)
+
     def test_retry_reads_the_quarantine_the_verdict_reads(self):
         import trusted_ci
         import trusted_verdict
@@ -561,7 +638,7 @@ class TwoObservationGateTests(unittest.TestCase):
         binding, = (step for step in verdict_steps if step.get("env", {}).get("TRUSTED_SHA") == planned_sha)
         reader = next(step for step in verdict_steps if "trusted_verdict.py --plan" in step.get("run", ""))
         self.assertEqual(binding["working-directory"], ".trusted-verdict")
-        self.assertEqual(reader["if"], binding["if"] + " && needs.checks.outputs.queue_run == ''")
+        self.assertEqual(reader["if"], binding["if"])
         self.assertLess(verdict_steps.index(binding), verdict_steps.index(reader))
         event = self.folder / "schedule.json"
         event.write_text("{}")

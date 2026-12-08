@@ -4,6 +4,8 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, open_config, open_rota, open_scheduling, save_dialog  # noqa: F401
+from .test_browser_autoschedule_fix_outcome import CLASH_CAUSE, SUMMARY, _inject, _workspace
+from .test_browser_autoschedule_review import DESKTOP, _open, _run
 from .test_browser_person_profile import open_person, person
 
 pytestmark = pytest.mark.browser
@@ -96,7 +98,75 @@ def test_messages_stay_clear_of_a_pages_own_side_panel(browser, live_server, h):
         assert page.evaluate("""() => [...document.querySelectorAll('#auto-panel button')].filter(b => b.getClientRects().length)
             .every(b => {const r = b.getBoundingClientRect(); if (r.bottom <= 0 || r.top >= innerHeight) return true;
                 return !document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('#toast-tray');})""")
+        # Widening the open side panel keeps the message left of it, never overlapping the panel's controls.
+        grip = page.locator('#auto-panel .panel-grip')
+        grip.focus()
+        for _ in range(4):
+            page.keyboard.press('Shift+ArrowLeft')
+        page.wait_for_function("""() => {const t = document.querySelector('#toast-tray .toast'), p = document.querySelector('#auto-panel');
+            return t && p && t.getBoundingClientRect().right <= p.getBoundingClientRect().left && t.getBoundingClientRect().left >= 0;}""")
+        assert toast.bounding_box()['x'] + toast.bounding_box()['width'] <= page.locator('#auto-panel').bounding_box()['x']
     finally:
+        context.close()
+
+
+def test_messages_clear_phone_save_bar_so_save_is_clickable(browser, live_server, h):
+    """At phone width a visible toast lifts above a sticky save bar so the primary Save button stays clickable."""
+    context, page = sign_in(browser, live_server, 'admin', {'width': 390, 'height': 844})
+    try:
+        open_config(page, 'Department settings')
+        toast = save_sessions(page, 38)
+        expect(toast).to_be_visible()
+        name = page.get_by_label('Department name', exact=True)
+        name.fill('Department Toast Check')
+        bar = page.locator('.save-bar')
+        save = bar.get_by_role('button', name='Save settings', exact=True)
+        expect(save).to_be_enabled()
+        page.wait_for_function("""() => {
+            const t = document.querySelector('#toast-tray .toast'), b = document.querySelector('.save-bar');
+            return t && b && t.getBoundingClientRect().bottom <= b.getBoundingClientRect().top;
+        }""")
+        assert save.evaluate("""b => {
+            const r = b.getBoundingClientRect();
+            const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return !!el && b.contains(el);
+        }""")
+        save.click()
+        expect(page.get_by_role('dialog')).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_auto_panel_still_to_fix_and_apply_stay_clear_of_toasts_at_1440(browser, live_server, h):
+    """At 1440 wide a toast shown while Auto-schedule displays Still to fix and Apply stays left of the panel."""
+    w = _workspace(h, 'Toast beside Still to fix')
+    context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
+    try:
+        _inject(page, lambda job: job['result'].update(
+            fix_list_before={'summary': {**SUMMARY, 'must': 3, 'places_open': 7}},
+            fix_list_after={'summary': {**SUMMARY, 'must': 1, 'places_open': 7}, 'causes': [CLASH_CAUSE]},
+            open_places_before=7, open_places_after=7))
+        _run(page, h, panel)
+        still = panel.get_by_role('region', name='Still to fix')
+        apply_btn = panel.locator('.auto-foot .button.primary')
+        expect(still).to_be_visible()
+        expect(apply_btn).to_be_visible()
+        page.evaluate("() => window.dispatchEvent(new CustomEvent('undo-unclaimed', {detail: 'Auto-schedule found conflicting requirements'}))")
+        toast = page.locator('#toast-tray .toast').filter(has_text='Auto-schedule found conflicting requirements')
+        expect(toast).to_be_visible()
+        page.wait_for_function("""() => {
+            const t = document.querySelector('#toast-tray .toast'), p = document.querySelector('#auto-panel');
+            return t && p && t.getBoundingClientRect().right <= p.getBoundingClientRect().left;
+        }""")
+        assert toast.bounding_box()['x'] + toast.bounding_box()['width'] <= panel.bounding_box()['x']
+        for target in (still.locator('li').first, apply_btn):
+            assert target.evaluate("""node => {
+                const r = node.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                return !!hit && !hit.closest('#toast-tray');
+            }""")
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 

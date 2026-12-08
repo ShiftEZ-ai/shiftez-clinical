@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
-from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
@@ -488,6 +488,148 @@ def safety_display_key(policy):
         for field, direction in limits.items()))
 
 
+# Numeric limits where two overlapping lines for the same person and obligation group compare on one scalar.
+# Distinct-pool and duty-level staffing rules (minimum_cover, maximum_participants, team_lead_requirement,
+# spread_evenly) count separate pools or intersect duty-level eligibility and stay separate.
+_BINDING_STRICTNESS = {
+    'min_rest': {'hours': 'max'},
+    'supervision_limit': {'maximum': 'min'},
+    'max_duties': {'maximum': 'min'},
+    'max_hours': {'hours': 'min'},
+    'max_consecutive_days': {'maximum': 'min'},
+    'max_consecutive_weekends': {'maximum': 'min'},
+    'travel_buffer': {'minutes': 'max'},
+    'run_length': {'minimum': 'max', 'maximum': 'min'},
+    'days_off_run': {'minimum': 'max'},
+}
+
+
+def _strictness_qualifier(kind, rule):
+    """Return the hashable measure/window qualifier that must match before two copies can compare on one scalar."""
+    if kind == 'block_quota':
+        weekdays = rule.get('proration_weekdays')
+        return (
+            str(rule.get('starts_on') or ''),
+            str(rule.get('ends_on') or ''),
+            rule.get('window_alignment') or 'rolling',
+            rule.get('window_days'),
+            str(rule.get('window_anchor_on') or ''),
+            bool(rule.get('repeat')),
+            rule.get('metric'),
+            rule.get('overtime') or 'include',
+            tuple(sorted(rule.get('assignment_type_ids') or ())),
+            tuple(sorted(rule.get('participation') or ())),
+            bool(rule.get('prorate_partial_windows')),
+            bool(rule.get('prorate_department_days')),
+            rule.get('proration_basis') or DEFAULT_QUOTA_PRORATION_BASIS,
+            tuple(sorted(weekdays)) if weekdays is not None else None,
+            rule.get('weekend_start'),
+            rule.get('weekend_days'),
+        )
+    if kind == 'supervision_limit':
+        return (
+            rule.get('mode'),
+            tuple(sorted(rule.get('trainee_category_ids') or ())),
+            rule.get('overflow_maximum', 0),
+            tuple(sorted(rule.get('overflow_category_ids') or ())),
+        )
+    if kind == 'max_duties':
+        return (
+            rule.get('window', 'week'),
+            rule.get('window_days', 7),
+            bool(rule.get('include_overtime', True)),
+            rule.get('group_by', 'all'),
+        )
+    if kind == 'max_hours':
+        return (
+            rule.get('window', 'week'),
+            rule.get('window_days', 7),
+            bool(rule.get('include_overtime', True)),
+        )
+    if kind == 'max_consecutive_days':
+        return (bool(rule.get('include_overtime', True)), rule.get('overtime_extension_days', 0))
+    if kind == 'max_consecutive_weekends':
+        return (rule.get('weekend_start', 4), rule.get('weekend_days', 2), bool(rule.get('overtime_only', False)))
+    if kind == 'travel_buffer':
+        return (rule.get('from_location_id'), rule.get('to_location_id'))
+    return ()
+
+
+def binding_strictness(copy):
+    """Return ``(kind, field, direction, value, qualifier)`` when an effective copy has one comparable numeric limit."""
+    slot = (copy.get('template_line') or {}).get('slot') or ''
+    if '+' in slot:
+        return None
+    rule = (copy.get('definition') or {}).get('rule') or {}
+    kind = rule.get('kind')
+    if kind == 'block_quota':
+        if rule.get('target_amount') is not None or rule.get('maximum_amount') is not None:
+            return None
+        direction = {'maximum': 'min', 'minimum': 'max'}.get(rule.get('comparison'))
+        value = rule.get('amount')
+        if not direction or value is None:
+            return None
+        return (kind, 'amount', direction, value, _strictness_qualifier(kind, rule))
+    limits = _BINDING_STRICTNESS.get(kind) or {}
+    populated = [(field, direction, rule[field]) for field, direction in limits.items() if rule.get(field) is not None]
+    if len(populated) != 1:
+        return None
+    field, direction, value = populated[0]
+    return (kind, field, direction, value, _strictness_qualifier(kind, rule))
+
+
+def strictest_copy(copies, *, tiers=None):
+    """Pick the single strictest copy among comparable overlapping mandatory copies, or ``None`` when not comparable."""
+    from .conditions import effective_severity
+
+    if not copies:
+        return None
+    scored = []
+    signature = None
+    for index, copy in enumerate(copies):
+        definition = copy.get('definition') or {}
+        rule = definition.get('rule') or {}
+        if effective_severity(
+            rule.get('kind'),
+            definition.get('severity', 'mandatory'),
+            advisory_slot=bool(copy.get('_advisory_catalogue_slot')),
+        ) != 'mandatory':
+            return None
+        info = binding_strictness(copy)
+        if info is None:
+            return None
+        kind, field, direction, value, qualifier = info
+        current_signature = (kind, field, direction, qualifier)
+        if signature is None:
+            signature = current_signature
+        elif current_signature != signature:
+            return None
+        line_id = (copy.get('template_line') or {}).get('id')
+        line_no = (copy.get('template_line') or {}).get('line', index)
+        specificity = tiers.get(line_id, 0) if tiers else 0
+        key = (-value if direction == 'max' else value, -specificity, line_no, index)
+        scored.append((key, copy))
+    return min(scored, key=lambda item: item[0])[1]
+
+
+def overlapping_line_groups(policy):
+    """Return ``[(number_key, group_key, line_indexes)]`` for lines that overlap under ``both_apply``."""
+    rule = (policy.get('definition') or {}).get('rule') or {}
+    if rule.get('kind') != 'catalogue' or len(rule.get('lines') or ()) < 2:
+        return []
+    pairs = set(both_apply(policy, include_safety=True))
+    if not pairs:
+        return []
+    groups = []
+    for (number_key, group_key), members in _by_number(rule).items():
+        member_set = set(members)
+        participating = sorted({idx for left, right in pairs if left in member_set and right in member_set
+                                for idx in (left, right)})
+        if len(participating) >= 2:
+            groups.append((number_key, group_key, participating))
+    return groups
+
+
 def mandatory_safety_copies(policies):
     for copy in active_rules(policies):
         definition = copy['definition']
@@ -868,6 +1010,8 @@ def source_edits(copies):
             if kind == 'block_quota':
                 # These copies are already split into bounds/targets; schema normalization can re-add empty fields.
                 d = {**d, 'rule': {k: v for k, v in d['rule'].items() if k not in ('target_amount', 'target_strength')}}
+                # Destination lines reach here unchecked when unedited; no quota is read past its authoring bounds.
+                BlockQuota.model_validate(d['rule'])
             item['definition'] = d
             if kind == 'block_quota' and level != 'mandatory' and line.get('apply_max_deficit') is not None:
                 item['_apply_quality'] = _apply_quality_line(copy, line)
@@ -1101,21 +1245,23 @@ def _kinds(rule, line):
     return sorted({_slot(entry, k, rule, line, keys)['kind'] for k in keys})
 
 
-def preserve_quota_maximum(rule, source, fragment):
-    """Keep a quota maximum on the same measure after a rota adjustment splits its source line."""
+def preserve_maximum_kind(rule, source, fragment):
+    """Keep the source maximum's kind when a split removes a number that selected it."""
     if 'max' not in fragment['numbers']:
         return
     entry = _entry(rule)
     slots = entry['numbers']['max']
-    if (len(slots) < 2 or _slot(entry, 'max', rule, source, source['numbers'])['kind'] != 'block_quota'
-            or _slot(entry, 'max', rule, fragment, fragment['numbers'])['kind'] == 'block_quota'):
+    if len(slots) < 2:
         return
-    # Without the sibling number, local settings must select the same quota slot through schema validation.
+    kind = _slot(entry, 'max', rule, source, source['numbers'])['kind']
+    if _slot(entry, 'max', rule, fragment, fragment['numbers'])['kind'] == kind:
+        return
+    # Local settings select the source slot during validation and expansion.
     settings = fragment.setdefault('settings', {})
     for slot in slots:
-        if slot['kind'] != 'block_quota':
+        if slot['kind'] != kind:
             settings.pop(slot['kind'], None)
-    settings.setdefault('block_quota', {})
+    settings.setdefault(kind, {})
 
 
 def _measure_settings(entry, kind, settings, *, block=False, maximum=False):
@@ -1619,7 +1765,7 @@ def _expand(policy, outrank=True, stored_goal=True):
     plans = []  # per line: {(kind, fixed, level, winners): [first key, [(slot, value, key)]]}
     for n, line in enumerate(lines):
         settings, groups, keys = _settings(rule, line), {}, list(line.get('numbers') or {})
-        lead_bounds = policy.get('_lead_count_sources', {}).get(line['id'], {})
+        lead_bounds = policy.get('_lead_count_sources', {}).get(line.get('_source_identity', line['id']), {})
         for key in NUMBER_ORDER:
             if not has_value(line, key):  # blank inherits; an explicit None writes nothing (and outranks the number)
                 continue

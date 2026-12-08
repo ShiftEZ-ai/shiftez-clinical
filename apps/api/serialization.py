@@ -1,9 +1,13 @@
 from datetime import date, datetime
 from copy import deepcopy
+import logging
+import math
 from fastapi.encoders import jsonable_encoder
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.inspection import inspect
-from packages.contracts.schemas import AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, SCHEDULE_DETAIL_FIELDS, WishSettings
+from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, PRINT_MIN_SCALE_DEFAULT,
+                                        PRINT_MIN_SCALE_LIMITS, ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
 from packages.domain.time import aware
 from packages.domain.rota_summary import normalized_check, normalized_score
 from packages.domain.serialization import PLAIN, json_default, json_value
@@ -12,11 +16,13 @@ from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS, cou
 from packages.domain.input_manifest import digest
 
 
-CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope')
+CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
+                 'stale_since', 'stale_shift_ids')
 JOB_SUMMARY_FIELDS = ('required_places', 'filled_places', 'open_places_count',
                       'open_extra_cover_places_count', 'open_extra_cover_session_count')
 CANDIDATE_EVIDENCE_REF = 'candidate_evidence_ref'
 CANDIDATE_EVIDENCE_VERSION = 1
+GENERATION_RECOVERY_MARKER = '_checkpoint_recovery'
 JOB_RESULT_VISIBILITY = '_result_visible'
 JOB_GENERATION_CURRENCY = '_generation_currency'
 JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
@@ -51,6 +57,11 @@ def json_strings(value):
         elif isinstance(part, str):
             found.add(part)
     return found
+
+
+def bulk_result_rows(result):
+    """Recorded bulk replies can populate the two result aliases independently."""
+    return (*(result.get('items') or ()), *(result.get('rows') or ()))
 
 
 def projection_json_value(value):
@@ -120,6 +131,9 @@ _RECORD_EXCLUSIONS = {
 }
 
 
+_PUBLIC_SEARCH_CONTROL = ('minutes', 'stop', 'requeued_at', 'attempts_before_requeue')
+
+
 def _record_fields(mapper, exclude):
     if private := _RECORD_EXCLUSIONS.get(mapper.local_table.name):
         exclude = (*exclude, *private)
@@ -136,7 +150,8 @@ def _finish_record(table, value, row=None):
     if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
     if table == 'jobs' and value.get('search_control') is not None:
-        value['search_control'] = {key: value['search_control'][key] for key in ('minutes', 'stop')
+        # The requeue marks let the planner time a continued run's new queue wait and count its restarts per phase.
+        value['search_control'] = {key: value['search_control'][key] for key in _PUBLIC_SEARCH_CONTROL
                                    if key in value['search_control']}
     if table == "rotations":
         # Bulk rows were detached and never loaded the attachment relationship.
@@ -164,8 +179,17 @@ def _finish_record(table, value, row=None):
     if table == 'departments' and 'wish_settings' in value:
         value['wish_settings'] = WishSettings.model_validate(value['wish_settings'] or {}).model_dump(mode='json')
     if table == 'departments' and 'display_settings' in value:
+        ds = value['display_settings'] or {}
         value['autoschedule_animation'] = AutoscheduleAnimationSettings.model_validate(
-            (value['display_settings'] or {}).get('autoschedule_animation') or {}).model_dump(mode='json')
+            ds.get('autoschedule_animation') or {}).model_dump(mode='json')
+        raw_scale = ds.get('print_min_scale')
+        value['print_min_scale'] = (
+            float(raw_scale)
+            if isinstance(raw_scale, (int, float)) and not isinstance(raw_scale, bool)
+            and math.isfinite(float(raw_scale))
+            and PRINT_MIN_SCALE_LIMITS['minimum'] <= float(raw_scale) <= PRINT_MIN_SCALE_LIMITS['maximum']
+            else PRINT_MIN_SCALE_DEFAULT
+        )
     return value
 
 
@@ -288,6 +312,23 @@ def candidate_evidence_count(reference):
     return None
 
 
+def public_job_reconciliation(receipt):
+    if receipt is not None:
+        try:
+            ProposalReconciliation.model_validate(receipt)
+        except ValidationError:
+            # Validation errors include raw inputs, which can contain personal data.
+            logging.getLogger(__name__).warning('invalid_job_reconciliation')
+            return None
+    return receipt
+
+
+def result_with_public_reconciliation(result):
+    if result and 'reconciliation' in result and public_job_reconciliation(result['reconciliation']) is None:
+        return {key: value for key, value in result.items() if key != 'reconciliation'}
+    return result
+
+
 def public_generation_result(result, *, can_resume=None):
     if not unvalidated_checkpoint(result):
         if (result and (result.get('lookahead') == 'coupled' or result.get('proof_scope') == 'coupled_completion')
@@ -299,7 +340,7 @@ def public_generation_result(result, *, can_resume=None):
                      'continuation', 'generation_manifest', 'resume_available')
             return {**{key: result[key] for key in facts if key in result}, 'status': 'needs_more_time',
                     'solver_status': 'UNKNOWN', 'score_completed': False}
-        return result
+        return result_with_public_reconciliation(result)
     # Older receipts can carry stop and strict proof independently of their private edits.
     stop = result.get('search_stop') or {}
     reason = stop.get('reason')
@@ -330,13 +371,19 @@ def public_generation_result(result, *, can_resume=None):
     return value
 
 
+def clear_generation_recovery_marker(result):
+    if result is None or GENERATION_RECOVERY_MARKER not in result:
+        return result
+    return {key: value for key, value in result.items() if key != GENERATION_RECOVERY_MARKER}
+
+
 def job_result_summary(result):
     result = public_generation_result(result)
     if result is None:
         return None
     value = {k: v for k, v in result.items()
              if k not in {'candidate_evidence', CANDIDATE_EVIDENCE_REF, 'error', 'error_detail',
-                          'checkpoint_assignments', '_checkpoint_recovery'}}
+                          'checkpoint_assignments', GENERATION_RECOVERY_MARKER}}
     if (error_detail := job_error_detail(result)) is not None:
         value['error_detail'] = error_detail
     if result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'requirements_conflict',
@@ -483,7 +530,11 @@ def retain_job_reconciliation(job, receipt, *, result=None, interim=False, appli
         job.result_summary = refresh_job_result_projection(job)
     projected = {**(metadata.get('result') or {})}
     if receipt is not None:
-        projected['reconciliation'] = job_result_metadata({'reconciliation': receipt})['reconciliation']
+        receipt_metadata = job_result_metadata({'reconciliation': receipt}).get('reconciliation')
+        if receipt_metadata is None:
+            projected.pop('reconciliation', None)
+        else:
+            projected['reconciliation'] = receipt_metadata
     if applied_revision is not None:
         projected['applied_content_revision'] = applied_revision
     job.read_metadata = {**metadata, 'result': projected}
@@ -719,6 +770,8 @@ def job_record(row, *, include_result=True, include_events=False, include_progre
     value['input_fingerprint'] = input_fingerprint
     value['progress'] = job_progress_record(value.get('progress'), include_events=include_events,
                                            focus_ids=snapshot.get('focus_ids') or ())
+    if row.kind == 'fill_options' and row.status not in {'queued', 'running'} and value['progress']:
+        value['progress'].pop('result', None)
     if value['progress'] is not None and not include_progress_solution and not include_events:
         # The workspace job list needs the current stage and score only. The candidate
         # solution is fetched by the job detail/status endpoints when the planner opens it.

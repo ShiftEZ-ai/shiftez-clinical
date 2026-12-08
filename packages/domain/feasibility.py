@@ -20,6 +20,11 @@ from .input_manifest import digest
 
 _SUPERVISION_COUNTERPART = {'SUPERVISOR_CAPACITY': 'SUPERVISOR_SCOPED_CAPACITY',
                            'SUPERVISOR_SCOPED_CAPACITY': 'SUPERVISOR_CAPACITY'}
+_PROBLEM_DECORATIONS = frozenset({
+    'message', 'key', 'accepted', 'checked_at', 'elapsed_seconds', 'input_fingerprint',
+    'boundary', 'candidates', 'available_person_ids', 'capability_name', 'requirement_name', 'name',
+    'cause', 'fix_hints', 'proration', 'display', 'causes', 'timing', 'people', 'sessions',
+})
 
 
 def _supervision_key(finding):
@@ -69,11 +74,8 @@ def matching_supervision_sources(before, after):
 
 def _problem(row):
     """Keep semantic evidence, excluding presentation, timing and candidate drill-downs."""
-    ignored = {'message', 'key', 'accepted', 'checked_at', 'elapsed_seconds', 'input_fingerprint',
-               'boundary', 'candidates', 'available_person_ids', 'capability_name', 'requirement_name', 'name',
-               'cause', 'fix_hints', 'proration', 'display', 'causes', 'timing', 'people', 'sessions'}
     if isinstance(row, dict):
-        semantic = {k: _problem(v) for k, v in row.items() if k not in ignored}
+        semantic = {k: _problem(v) for k, v in row.items() if k not in _PROBLEM_DECORATIONS}
         if row.get('code') == 'CONFLICTING_REQUIREMENTS':
             semantic['requirements'] = sorted(semantic.get('requirements', []),
                                               key=lambda v: json.dumps(v, sort_keys=True))
@@ -383,6 +385,7 @@ def check(snapshot, *, progress=None, cancelled=None):
     baseline, proposed = (results[p]['status'] for p in ('baseline', 'proposed'))
     comparison = RuleCheckComparison(new_or_worse_findings=[], unchanged_existing_count=0,
                                     comparison_complete=False, no_new_problems=False).model_dump()
+    saved_assignments_compared = False
     repair = None
     if compare_problems:
         repair_required = repair_evidence_required(results)
@@ -391,6 +394,7 @@ def check(snapshot, *, progress=None, cancelled=None):
             baseline_check = _repair_baseline(baseline_check)
         comparison = compare_findings(baseline_check, results['proposed'], protect_intervals=False,
                                       severities=('error', 'warning') if repair_required else ('error',))
+        saved_assignments_compared = 'findings' in results['baseline'] and 'findings' in results['proposed']
         for phase, result in results.items():
             data = snapshot[phase]
             expected = {(shift['id'], pid) for shift in data.get('shifts', [])
@@ -415,6 +419,21 @@ def check(snapshot, *, progress=None, cancelled=None):
             repair = _repair_evidence(snapshot, baseline_check, results['proposed'], comparison)
             if repair is None:
                 comparison.update(comparison_complete=False, no_new_problems=False)
+    elif ({baseline, proposed} <= {'candidate_feasible', 'requirements_conflict', 'unknown_time_limit'}
+          and (baseline != 'candidate_feasible' or proposed != 'candidate_feasible')
+          and all('shifts' in snapshot[phase] for phase in ('baseline', 'proposed'))):
+        # Fact approval still needs the mandatory findings on the saved assignments when search
+        # cannot establish feasibility. Solver diagnostics and candidate pools are separate evidence.
+        for phase, result in results.items():
+            data = copy.deepcopy(snapshot[phase])
+            if (data.get('workspace') or {}).get('status') == 'published':
+                for shift in data['shifts']:
+                    shift['locked'] = True
+            result['findings'] = evaluate(data)['findings']
+        comparison = compare_findings({'findings': results['baseline']['findings']},
+                                      {'findings': results['proposed']['findings']},
+                                      protect_intervals=False)
+        saved_assignments_compared = True
     feasible = proposed == 'candidate_feasible'
     conflict = proposed == 'requirements_conflict'
     protected_conflicts = []
@@ -442,6 +461,7 @@ def check(snapshot, *, progress=None, cancelled=None):
     return {'status': outcome,
         'effect': effect,
         **comparison,
+        'saved_assignments_compared': saved_assignments_compared,
         **({'repair_evidence': repair} if repair else {}),
         'checks': results, 'bindings': snapshot['bindings'],
         'input_fingerprint': snapshot['fingerprint'], 'compiler_version': COMPILER_VERSION,

@@ -43,6 +43,7 @@ NEVER_TEST_AUTHORED = {
     "source_outbox_id": "Transport child; parent audience and pre-send authorization enforce its source privacy.",
     "notification_id": "Transport child; the existing notification parent is reauthorized before sending.",
     "occurrence_ids": "Delivery subset; the owning event_id supplies the source author.",
+    "shift_id": "The duty belongs to the publication, whose publisher supplies the source author.",
 }
 
 
@@ -164,12 +165,15 @@ def _publication_ids(db, event):
     return ids
 
 
-def _test_cause(db, event):
+def _test_cause(db, event, live_publication_id=None):
     payload = event.payload or {}
     actor_id = payload.get("actor_id")
     cause = actor_id if actor_id and is_test_identity(db.get(m.Identity, actor_id)) else None
     sources = {(spec[0], payload[key]) for key, spec in OUTBOX_SOURCES.items() if payload.get(key)}
-    sources.update((OUTBOX_SOURCES["publication_id"][0], object_id) for object_id in _publication_ids(db, event))
+    publication_ids = _publication_ids(db, event)
+    if live_publication_id is not None:
+        publication_ids.add(live_publication_id)
+    sources.update((m.Publication, object_id) for object_id in publication_ids)
     unknown = 0
     for cls, object_id in sources:
         creator = source_creator(cls, event.department_id, object_id)
@@ -200,13 +204,13 @@ def _audit_suppression(db, event, actor_id, count, unknown_source_count=0):
         detail={"kind": event.kind, "count": count}, correlation_id=event.id))
 
 
-def filter_recipients(db, event, targets, identities=None, *, settings=None, audit=True):
+def filter_recipients(db, event, targets, identities=None, *, settings=None, audit=True, live_publication_id=None):
     """Apply the deployment privacy gate to one outbox audience."""
     targets = set(targets)
     settings = _settings(db, settings)
     if not settings.publish_test_people_only or not targets:
         return targets
-    cause, unknown = _test_cause(db, event)
+    cause, unknown = _test_cause(db, event, live_publication_id)
     if cause is None and not unknown:
         return targets
     filtered = _test_only_targets(db, targets, identities=identities, settings=settings, test_source=True)

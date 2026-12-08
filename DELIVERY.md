@@ -1,24 +1,23 @@
 # Delivery
 
-Follows engineering standard v1.29.49. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r52. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
 ## Branching and merging
-- `main` is the trunk. During the transition the all-green squash queue tests the combined tree on
-  `merge_group`. Queue a green head as it stands and update it from `main` only for a real conflict.
-  The target is protected squash merge on green Tier 1 and any applicable verdict. After cutover, update
-  a green branch only for a real conflict or when branch protection requires it.
+- `main` is the trunk. Protected squash merges require green Tier 1 checks and any applicable verdict.
+  Update a green branch only for a real conflict or when branch protection requires it.
 - Publish each branch directly from its own worktree through the lane's App publisher. The protected
   [pre-push hook](.githooks/pre-push) runs on that push and returns any refusal to the lane. The release tag
   procedure uses its separately authorised identity.
 - Set `git config --local core.hooksPath .githooks` and configure `shiftez.privateChecker` to get the hook's
   checks on local pushes. The App publisher loads the hook from the protected default branch.
-- Start the PR watch from the publisher's `WATCH <url> head=<sha>` output in the same turn and act when a result
-  arrives. If a worker finishes first, the lead who started it takes over the watch.
-  The target is App readback and budgeted host watches for results that need lane action, such as a fix, revert
-  or critical verdict. Start the watch in the same turn and act in the turn the result arrives. Remove watches
-  on parked or handed-off PRs. Give the lead any unfinished PR and let armed auto-merge handle routine green results.
+- Before publishing, run only `python scripts/privacy_check.py` and targeted local tests. Never invoke or probe the
+  private pre-push scanners out of band as a preflight oracle; the publishing gate runs them fail-closed on push.
+- Use App readback and budgeted host watches only for results that need lane action, such as a fix, revert or
+  critical verdict. Start the watch in the same turn (from the publisher's `WATCH <url> head=<sha>` output when
+  applicable) and act in the turn the result arrives. Remove watches on parked or handed-off PRs. Give the lead
+  any unfinished PR and let armed auto-merge handle routine green results.
 - Fetch the target before cutting or pushing a change. The publisher checks target freshness on a push.
   For a critical change, give the publisher the independent GO that covers the head before its first push.
 - Open one PR with the branch's fixes, tests and docs at its first push. Use a draft while work remains and
@@ -28,22 +27,23 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   An unfinished feature may sit behind an existing admin feature flag, off by default, when the off state is safe.
 - Every finding is an issue first, one per root cause. A review's non-blocking findings share one follow-up issue,
   one checklist line each; a finding gets its own issue when it is High or Blocker or another lead owns it.
-- A pull request's title reads like an item title; it becomes the squash commit on `main`. The body starts with
-  "Closes #n" (fully done), "Refs #n" (partial) or "No issue: <reason>" (a small fix with no item) on a line of its
+- A pull request's title is imperative and specific. Use one line of at most 70 characters without status tags or
+  `YYYY-MM-DD` dates. It becomes the squash commit on `main`. Use `.github/pull_request_template.md` for the body.
+  Start with "Closes #n" (fully done), "Refs #n" (partial) or "No issue: <reason>" (a small fix with no item) on a line of its
   own; "Part of #n" and "Fixes #n" are refused. Then `What:` and `Why:` (a sentence or two each), `Test:` (the test
   added or the check that proves it) and `Changelog:` (one line for users, or `none`). Release notes are built from
-  the `Changelog:` lines. The required `ci-gate` checks the issue line and all four sections on every pull request
-  and on body edits. Queue admission uses that pull-request result.
+  the `Changelog:` lines. The required `ci-gate` enforces the title format, issue line and all four body sections
+  before merge on `pull_request`, including `edited`. Dependabot and Renovate are exempt from the format check.
 - Commit messages say what changed and where (no backend change under `fix(web)`). Decisions and the options
   considered go in the issue or pull request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
   existing data".
 - Before every commit, read `git status --short`, `git diff --cached --stat` and `git diff --cached`; before opening a
   pull request, read its full diff. Preserve unrelated work. Work in your own git worktree; never delete through a
   `node_modules` junction (remove the junction first).
-- Only one pull request that adds a migration may be armed or queued at a time. Take its next migration number from live `main` at arming.
+- Only one pull request that adds a migration may be armed at a time. Take its next migration number from live `main` at arming.
 - Every PR has one owner until merge or closure. The lane acts on a red run within 1 h and finishes or closes its
-  open PRs before opening new ones. Close an open PR whose issue is Done. Fix a queue failure at its source
-  before requeueing. A cancelled or skipped required check does not qualify the head.
+  open PRs before opening new ones. Close an open PR whose issue is Done. A cancelled or skipped required check
+  does not qualify the head.
 - For the board check, run `python scripts/pr_hygiene.py <owner/repo>` under the repository App helper locally or with
   `GITHUB_TOKEN` in CI. It lists open PRs with a red result on the current head for over 1 h and no later push.
 - Issues and pull requests are used normally and are public. Outside issues are answered by role, never with private
@@ -57,19 +57,19 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Fix every finding and its other affected instances before resubmitting. Check the fixes with tests or
   live preflight. After a NO_GO or a change to reviewed critical files, the same reviewer checks the
   corrective diff and refuses it if a finding remains open.
-- The target is a reviewer-posted `VERDICT: GO <40-char head sha>` or `VERDICT: NO_GO <40-char head sha>`.
+- The reviewer posts `VERDICT: GO <40-char head sha>` or `VERDICT: NO_GO <40-char head sha>`.
   Review runs alongside CI. A GO requires every other applicable check to pass on that head first. The reviewer
   posts through the App and reads the exact verdict back before repeating any ambiguous write.
-- The target `ci-gate` reads its verdict logic and critical-path list from the protected base on PRs and merge
-  groups while the queue remains. It refuses a missing, stale, malformed or negative verdict, or unreadable
-  evidence. The gate alone can carry a GO when the reviewed critical files are byte-identical at the new head.
+- On PRs, `ci-gate` reads its verdict logic, reviewer list and critical-path list from the protected checkout.
+  It refuses a missing, stale, malformed or negative verdict, or unreadable evidence. The gate can carry a GO
+  forward when the reviewed critical files have the same modes and contents at the new head.
   It accepts only the latest verdict from an allowed reviewer. After posting a GO, the reviewer reruns the failed
   gate job to read the new verdict. Keep the manual gate for workflow changes until `review-verdict` is required
   and bound to the independent reviewer App.
-- Until CI enforces verdicts, the App publisher posts the exact-head GO and checks existing comments before
-  writing it again. Carry a GO to a later head only when the reviewed critical files are unchanged or the
-  publisher verifies a clean target-only merge with the same patch. Record the GO for the current head before
-  arming. The verdict is the review evidence. Deploy audits and build provenance keep their own records.
+- The App publisher checks existing comments before posting a GO. For workflow changes, record the exact-head
+  GO before arming. To hand-check a critical PR before arming, publish it as a draft, read back its exact head and
+  confirm the independent GO covers it, then mark it ready and arm auto-merge pinned to that head.
+  The verdict is the review evidence. Deploy audits and build provenance keep their own records.
 - The clinical safety review requirement applies until the golden scenarios cover every safety rule kind and
   option. Routine dev, CI and synthetic test host changes need passing checks and a ready rollback. Review
   production changes, hosts holding real data, changes that open outside access, and any other critical change
@@ -103,11 +103,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   for the author's lead and run the affected tier to green. Fix forward with a regression test. File flaky tests
   as High-priority bugs and fix or revert them. Test assertions should identify the cause of failure.
 
-### Current workflow during the transition
-- Once the protected planner supports the transition, a default-branch pull request runs all Static checks and the
-  protected smoke tests, affected hard-limit tests and unit tests selected from the verified diff. A `full-ci` label,
+### Current workflows
+- A default-branch pull request runs all Static checks and the protected smoke tests, affected hard-limit tests
+  and unit tests selected from the verified diff. A `full-ci` label,
   changes to CI or test controls and tool configuration, dependency locks, generated inputs, shared fixtures or
   unresolved ownership select the full Unit inventory. The label applies when a new PR run starts.
+  Checks prints one `PR unit selection: FULL (...)` line per cause. When `main` moved past the PR base in ways that
+  can change ownership, the trusted selector reads ownership from the verified base tree instead. A TypeScript
+  source with no direct test owner selects the unit tests that read a compiled bundle importing it.
   A verified removal-only change to `tests/quarantine.json` selects the Unit files containing the removed nodes
   and the quarantine and policy guard tests, alongside coverage for other changed files. The optional change to
   `tests/quarantine-retired.json` may only append matching nodes. Invalid or unreadable changes to either list
@@ -115,31 +118,21 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
   committed durations, up to the protected shard cap.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
-  generated contracts, the migration head and the protected pipeline tests. Static runs the affected pipeline
-  tests using the bounded `affected_unit_files` output. It runs all pipeline tests when the full Unit inventory
-  is selected or the output is too large.
+  the agent context budget, generated contracts, the migration head and the protected pipeline tests. For the default
+  branch, Static checks [the tracked UTF-8 byte counts](ci/agent-context-budget.json). Every PR needs
+  `context-increase` for context growth.
+  Static runs the affected pipeline tests using the bounded `affected_unit_files` output. It runs all pipeline
+  tests when the full Unit inventory is selected or the output is too large.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
-- During the transition, merge groups and main pushes retain both suites until the main fast guard and scheduled
-  full suite are verified. Merge groups collect both suites and defer the measured extended cases in
-  [the nightly selection](ci/nightly-selection.json). Release-branch pushes and the scheduled Unit and Browser jobs
-  run both full suites, including every deferred case. The nightly selection lists exact nodes and the remaining
-  per-file execution weight used to balance merge groups. Remove a node from the selection on main before renaming
-  or removing that test.
-  A queue push to `main` reuses the successful merge-group reports only after verifying the exact commit, tree, base,
-  committed test inventory, reviewed nightly selection and protected CI controls. Checks seals one UTC allowance
-  date into the shard plan. Reuse requires the merge-group gate to have started on that date and its plan to carry
-  the same date. A push without that proof runs both suites using the date from Checks. Consumers accept only
-  today or yesterday in UTC, including when a rerun retains the original Checks output.
+- Pushes to `main` run the fast guard in `main-guard.yml`. Release-branch pushes, the nightly schedule and manual
+  dispatches run both full suites. Scheduled and manually dispatched runs on `main` collect browser coverage for
+  the candidate selected by Checks. Checks seals one UTC allowance date into the shard plan. Consumers accept
+  only today or yesterday in UTC, including when a rerun retains the original Checks output.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
-  reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
-  with their original run identity, and links to that run for the shard reports. If the nightly capacity check
-  denies the run or cannot read capacity, the gate fails. The nightly capacity job records the reason
-  and census duration in its summary.
-- Default-branch merge groups check that their queue ref still points to the expected commit before producer work
-  and once a minute during long steps. Two lookups one minute apart must agree that the ref is missing or points
-  to the same different commit before work stops. An unavailable lookup leaves the normal evidence gate in charge.
+  reports from the current run. If the nightly capacity check denies the run or cannot read capacity, the gate fails.
+  The nightly capacity job records the reason and census duration in its summary.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
   after evidence upload is reported as a warning, and the hosted runner discards the VM.
@@ -155,10 +148,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Run archive downloads allow one second per 2 MB of the listed size, rounded up and bounded to 60–120 seconds.
   The first-attempt merge-group sample in issue 2684 transferred a 211 MB archive in at most 48 seconds on
   completed shards, with three downloads cut off at the old limit. Archive requests log elapsed time and received bytes.
-  Default-branch PR shards receive the sealed Checks plan through a bounded job output. Default-branch PR and
-  merge-group shards build web assets from the exact candidate and installed locks. These shards fetch only the
-  browser bundle when they need it.
-  The gate keeps the Checks plan artifact for verification and the first unit shard still replans independently.
+  Default-branch PR shards receive the sealed Checks plan through a bounded job output and build web assets from
+  the exact candidate and installed locks. These shards fetch the browser bundle when they need it.
+  The gate keeps the Checks plan artifact for verification. The first unit shard replans independently, except
+  on a unit-only PR, where the gate re-derives the selection and its shards.
 - The CI toolchain build runs when its recipe, workflow, build script, runtime installer or dependency inputs change.
   The image label fingerprints those inputs and the scan policy. The build checks the signed Debian snapshot
   indexes and the locked Chromium and FFmpeg archive hashes, then verifies Python, Node and Chromium offline.
@@ -171,12 +164,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   A pull-request job has no secret and no write token; never run pull-request code with either, and never use
   `pull_request_target` on untrusted code. Workflows from forks get no secrets and need approval to run.
 - The pre-push hook runs the public commit scan, the configured private text and privacy check, critical review
-  verification and target freshness. Tests run in CI. The public privacy check also scans branch and tag
-  pushes and merge-group commits. Required CI checks the pull request opener against `.github/privacy-pr-openers.json`.
-  PR admission must also validate the prospective squash identities before the queue is removed.
+  verification and target freshness. Tests run in CI. The public privacy check also scans branch and tag pushes.
+  Required CI checks the pull request opener against `.github/privacy-pr-openers.json` and validates prospective
+  squash identities against `.github/privacy-identities.json`.
 - The policy guard and trusted verdict run from `main`'s copy. They read policy data from the event's target base
-  for pull requests and merge groups, and from the previous commit on a branch push. A newly created release
-  branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
+  for pull requests and from the previous commit on a branch push. A newly created release branch uses its
+  starting commit, and reader changes land before the policy or ruleset changes they support.
 - Dependency pins, lock files and the product modules the checks rely on are allowed and get the label
   `changes what the checks run on` for visibility.
 - The required check compares collected tests at the base and the head. It accepts name or literal label edits for
@@ -188,34 +181,33 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
-- Full first-attempt default-branch push and nightly shards can record per-test-file Python and browser coverage in their
-  receipts. After the normal verdict, the gate retains a combined test-impact artifact when the entire shard
-  inventory has verified coverage receipts. Browser coverage follows assets requested by the test and their TypeScript
-  dependencies. The artifact records unattributed source and incomplete test observations.
-  Pull requests still use the existing protected selector. Main pushes that reuse merge-group proof use its retained reports.
+- Full first-attempt scheduled and manually dispatched runs on `main` can record per-test-file Python and browser
+  coverage in their receipts. After the normal verdict, the gate retains a combined test-impact artifact when
+  the entire shard inventory has verified coverage receipts. Browser coverage follows assets requested by the test
+  and their TypeScript dependencies. The artifact records unattributed source and incomplete test observations.
+  Pull requests still use the existing protected selector.
 - Migrations are checked append-only against the target branch (`migrations/safety.py`, `tests/test_data_safety.py`).
 - The Static checks job typechecks the web project, including `generated.ts`, with the locked TypeScript compiler.
   `python scripts/generate_contracts.py` must leave no diff.
-- The standard-client agent check runs on every pull request whose diff can affect it and in the full merge-group
+- The standard-client agent check runs on every pull request whose diff can affect it and in the Tier 3 full
   suite under the existing `ci-gate`. A pre-registered test client signs in as a test role, approves access through
   the consent API, lists tools and reads a schedule. With the deployment switch off (the default), check that
   every agent, authorize, consent, token and metadata endpoint returns 404.
 - Delivery tooling retries every GitHub read and fetch on a transport error, a 5xx or an HTTP 499 with back-off (15 s,
   30 s, 60 s, 60 s, about 3 min, longer than the measured 30-90 s bursts on the GitHub edge), and on a rate limit
   (60 s, 120 s, ...). A write retries only when it is idempotent (a fast-forward push of one fixed commit, disabling
-  auto-merge, a dequeue); any other write that fails on a burst is re-read before it is tried again, never repeated
+  auto-merge); any other write that fails on a burst is re-read before it is tried again, never repeated
   blindly.
-- Set `TZ=UTC` when committing and keep author and committer dates at `+0000`. The App publisher requires its
-  configured neutral identity and trailer-free branch commits. Queue squashes may add the App-bot author trailer.
-  See § Deviations for automated offset enforcement and the branch trailer policy.
+- Set `TZ=UTC` when committing. CI enforces `+0000` author and committer dates and checks public commit identities
+  and identity trailers. The App publisher requires its configured neutral identity and trailer-free branch commits.
 
 ## Test policy
 - Preserve test and lint coverage when moving checks between tiers. Use the protected test-removal process and
   record two weeks of evidence before removing a test file that only detects change. Keep authorization, privacy,
   migration and concurrency tests.
 - Fix failing checks at the root and cite the reproduction and repair. A retry, wider timeout or test skip cannot
-  qualify a change. The first test attempt determines the verdict for single-replica pull request, merge group
-  and default-branch push plans. See § Deviations for hosted dependency setup retries and retained test allowances.
+  qualify a change. The first test attempt determines the verdict for single-replica plans. See § Deviations for
+  hosted dependency setup retries and retained test allowances.
 - Repair what a failing test asserts. Keep the assertion when replacing a test, or identify the design decision
   that made it obsolete. Before calling a PR-only failure flaky, show repeated outcomes or an independent
   mechanism and improve the assertion's diagnosis.
@@ -228,8 +220,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Fix and retire existing allowance rows. Retire baseline quarantine entries in the append-only
   `tests/quarantine-retired.json` and remove repaired unstable rows from `tests/quarantine.json`. New
   defects must be fixed before merge without adding a skip, quarantine, or known-failure entry.
-- A timing or performance test is never re-run blind: read its recent merge-group history first. If it failed in 3
-  or more of the last 10 groups, or misses its budget at its best measurement, it is a real miss: route it to its
+- A timing or performance test is never re-run blind: read its recent CI history first. If it failed in 3
+  or more of the last 10 runs, or misses its budget at its best measurement, it is a real miss: route it to its
   owner and keep it listed.
 - Validated correctness, security, privacy, clinical-safety and data-integrity checks block the unsafe change,
   including pull requests already open.
@@ -245,9 +237,13 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `pull_request` and `merge_group`, in bounded runs, not only the new behaviour's tests; fake events carry
   `repository.default_branch`.
 - Run change checks, including fail-before tests for a critical fix, on approved test hosts. Browser tests and
-  full suites run only on hosted CI. Keep tests, lint and builds off the operator's PC.
+  full suites run only on hosted CI, never on shared test hosts or developer PCs. Keep tests, lint and builds off
+  the operator's PC.
 - For focused tests on an approved development machine, use `python scripts/affected_tests.py --run` within
-  that machine's bounds and use a disposable database for PostgreSQL tests.
+  that machine's bounds and use a disposable database for PostgreSQL tests. On a shared Linux test host, run each
+  local `postgres:17` container with `--network host` on a distinct port, or keep one long-lived container per
+  worktree; default bridge networking churns host links and drops other sessions' connections. Cap local
+  PostgreSQL and solver runs at `pytest -n 2` and `ROTA_SOLVER_WORKERS=2`.
 - Wait for states (`expect`, `wait_for`), never fixed times; `tests/test_timing_guard.py` rejects new
   `wait_for_timeout`/`sleep` calls. Browser tests use `sign_in` unless the sign-in form is under test, and create
   data through `h.command(...)` unless the creating UI is under test. Hosted shards set `PW_TRACE_MODE=off` and
@@ -306,8 +302,21 @@ Set `ROTA_WORKER_INTERACTIVE_SLOTS`, `ROTA_WORKER_LONG_SOLVE_SLOTS` and `ROTA_WO
 and all workers sharing a database. The defaults are in `apps/api/settings.py`. Drain job workers before changing
 these limits together. Each interactive slot reserves one CPU unit. The remaining CPU units are divided among
 long-solve slots and bound CP-SAT's worker count. Multiple job workers can use additional long-solve slots.
-A catalogue proof runs exclusively of other long solves, feasibility, fill options and swap audience jobs.
-Operations reports current-department live leases and the shared limits. The limits govern job admission.
+The default CPU cap of 8 budgets job admission and solver threads. Actual CPU use is governed by the operating
+system. On a host with fewer than eight CPUs available to job workers, set `ROTA_WORKER_CPU_CAP` to that CPU count
+and keep the slot counts within the cap. Each pool requires at least one slot, so the smallest supported cap is 2.
+
+With two or more interactive slots, checks can occupy at most the configured total minus one. This leaves a slot
+for staffing options and planner previews even when several workers are running checks. With one slot, candidate
+and check jobs share it.
+Each job worker runs one check lane per check slot beside its main loop, so with three or more interactive slots
+checks run side by side during a long solve. A catalogue proof runs exclusively of other long solves, feasibility and swap audience jobs.
+Operations labels the configured limits as deployment-wide. Its API reports live lease counts for the current department.
+
+Use 4 GiB per job worker process as a starting memory budget for the default slot mix at department scale.
+A synthetic month of 150 people and 504 sessions exercised one native generation, one feasibility proof and one
+staffing-options job concurrently in the same process. Measure peak resident memory again with representative
+rules and sessions before increasing slot limits or running larger rotas.
 
 ### Bootstrap a new installation
 
@@ -324,11 +333,12 @@ Operations reports current-department live leases and the shared limits. The lim
   Track any blocker and its resolution on the affected milestone item.
 - Use annotated `vX.Y.Z` release tags or `vX.Y.Z-rc.N` candidate tags. Both build, scan and publish an image for
   the exact commit.
-- Candidate tags require full-suite CI at the exact commit. Use a protected branch push or dispatch CI there before tagging.
+- Candidate tags require full-suite CI at the exact commit. Use a nightly or manually dispatched run on `main`,
+  or a run from a push to the protected release branch, before tagging.
 - Before every candidate or final tag, qualify the exact tree with the full checks and require zero failed or
   skipped tests. The release tag tool runs `python scripts/check_release_version.py TAG COMMIT` from the target
   commit before creating the tag. Any authorized manual tag creation must pass the same check first.
-  After the tier cutover, cut a production release only from a qualified candidate on a Tier 3 LKGR SHA.
+  Cut a production release only from a qualified candidate on a Tier 3 LKGR SHA.
 - Release tags are immutable. The Delivery Lead names the exact commit and the actor allowed by the
   tag-creation ruleset creates the tag on the Master Lead's recorded decision.
 - Qualify the tagged candidate digest on its temporary candidate install while staging is off. Exercise the critical user journeys and
@@ -341,9 +351,11 @@ Operations reports current-department live leases and the shared limits. The lim
   preparation, never per pull request.
 - Run the agent check with the standard client on the candidate digest for every candidate before
   creating the final release tag. Keep the deployment switch off in production until the owner approves enabling it.
-- Release notes are compiled from the pull requests' `Changelog:` lines. They carry a Known issues section built from
-  the open issues on the release milestone (blockers and test or CI issues excluded) and a Limitations section; an
-  open blocker that ships in a candidate by ruling is added by hand.
+- `.github/release.yml` configures GitHub's generated changelog categories. Compile release notes from the pull requests'
+  `Changelog:` lines with the standard GitHub Release sections `Highlights`, `Added`, `Fixed`,
+  `Breaking & Upgrade Notes`, `Security` and `Milestone & Full Diff`. Include `Known issues` and `Limitations`
+  sections. Build `Known issues` from the milestone's open issues, excluding blockers and test or CI issues.
+  Add any open blocker that ships in a candidate by ruling.
 - Only the tag build creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
 - The final GitHub Release is published from the tag with the release notes above and links back to its milestone.
   The milestone then gets its Release line and is closed.
@@ -434,7 +446,6 @@ Operations reports current-department live leases and the shared limits. The lim
 
 | Rule | Reason | Review date |
 | --- | --- | --- |
-| Merge queue (transition) | Keep the legacy queue and its current merge rules until all three tiers and PR privacy are landed and verified. The transition ends with the reviewed removal of the queue and superseded PR rules, including mandatory code scanning in PR admission. Read back the settings. Due 2026-12-08. | 2026-12-08 |
 | One attested artifact across environments | Version tags build and attest a separate scanned image instead of promoting the original digest. Promotion at the final tag is tracked in issue 1917. | 2026-12-23 |
 | Automatic dev deploys, LKGR promotion and candidate checks on dev | The dev cutover still needs proof of unattended deployment and a readback of the running digest (issue 1279). Tier 3 will also have to qualify that digest's commit after cutover. CI publishes a candidate handoff, and the owner will accept the first installation on production before staff access opens. | 2026-12-09 |
 | Shared runtime definition and caps | The service image is built here. The shared Compose definition and environment resource settings are held with the deploy configuration. The dev cutover in issue 1279 still needs the resource-limit readback. | 2026-12-09 |
@@ -442,15 +453,11 @@ Operations reports current-department live leases and the shared limits. The lim
 | Synthetic non-production data | An approved dedicated install may hold a pseudonymised copy for realistic acceptance. Treat it as personal data and verify a backup before destructive migrations or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | The initial production alpha uses an approved pre-release snapshot and an initial restore rehearsal. Scheduled backups and quarterly production restore evidence apply after the alpha. | 2026-12-09 |
 | Backups on a second host, encrypted at rest | Owner decision, 4 Dec 2026: during the alpha, snapshots stay on the production host and are not separately encrypted. Losing that host loses the data and its snapshots together. Moving copies off the host and encrypting them is the next backup step, before staff are invited. | 2026-12-09 |
-| Daily Tier 3 suite and promotion gate | The nightly capacity check can defer suites to stay within the hosted job budget. The scheduled full suite and code-scanning promotion gate must be verified at cutover. Separate nightly reporting for retained quarantine is tracked in issue 1003. | 2026-12-08 |
-| Tier 2 main guard and revert-first runbook | On a verified queue push, CI reuses the exact combined tree's full reports. A push without matching evidence runs both suites. The coalescing main guard and the Tier 2 and 3 revert path need verification at cutover. | 2026-12-08 |
+| Nightly quarantine reporting | Separate nightly reporting for retained quarantine is tracked in issue 1003. | 2026-12-08 |
 | Releases cut from `main` | v0.1.1 finishes on `release/v0.1.1` because its fixes and candidate tags are already there. Each fix lands on `main` first and reaches the release branch by PR, except when `main` has diverged too far for cherry-picking. Scope stays frozen to safety, privacy and data-loss fixes. | When v0.1.1 ships, review 2026-12-09 |
-| Review timing, verdict enforcement and required checks | The App publisher requires a critical GO before the first push and posts it before arming. GitHub requires Working Policy, `ci-gate` and code scanning. The reviewer-owned comment gate and the App-bound verdict check are pending (issue 2261). Exact merge-candidate and scan evidence is tracked in issue 2354. | 2026-12-09 |
+| Tier 1 PR gate, review timing, verdict enforcement and required checks | The App publisher requires a critical GO before the first push and posts it before arming. GitHub requires Working Policy, `ci-gate` and code scanning. `ci-gate` enforces critical review verdicts from PR comments. The ruleset-required `review-verdict` check bound to the independent reviewer App is pending (issue 2261). Exact merge-candidate and scan evidence is tracked in issue 2354. | 2026-12-09 |
 | Critical-path scope | The current critical list includes dependencies or install scripts and broad API and infrastructure paths. The publisher also retains a PR's critical classification when its current diff shrinks. Reconcile the definition and the enforced list in issue 2261. | 2026-12-09 |
 | Ready PRs on first publish | The project opens a draft when a change is still unfinished. The draft provides CI feedback before it is marked ready and armed. | 2026-12-09 |
-| Budgeted host PR watches | AGENTS.md still instructs lanes to watch every open PR. Align that instruction with action-triggered watches and App readback. | 2026-12-08 |
-| Agent context budget | The required comparison of always-loaded UTF-8 bytes against `main`, with a `context-increase` exception, has no test-verified CI budget file yet. | 2026-12-08 |
-| UTC enforcement and public commit trailers | Use UTC for author and committer dates. The branch identity check verifies a neutral identity and rejects all trailers, including tool trailers the standard permits. Automatic offset rejection still needs an enforcement readback before it can be relied on. | 2026-12-09 |
 | Existing test allowances | CI still consumes reviewed quarantine, known-failure and skip ledgers to compare against the existing baseline while defects are repaired. Working Policy still has an admission path for evidenced unstable rows. The project requires root fixes and retirement of rows. | 2026-12-09 |
 | Zero failed or skipped tests before a v0.1.1 tag | The approved v0.1.1 exception retains visible failures and reviewed skips while their causes are repaired. No hard-limit test may be quarantined, skipped or known failing. Keep the count of quarantined tests still failing at or below the v0.1.1-rc.12 count of 258, each with an open issue, owner and due date. Before the first production deploy, clear safety, tenancy, privacy and data-safety quarantine and halve the rest. | Ends at the first production deploy, review 2026-12-09 |
 | CI setup retries | The hosted browser dependency install still retries mirror or installation failures so it can produce test evidence. The install budget is tracked in issue 1458. Test verdicts use first attempts as described above. | 2026-12-09 |
@@ -514,7 +521,10 @@ Operations reports current-department live leases and the shared limits. The lim
   validation. A lost lease can finalize a committed result or run another attempt when the budget permits.
   Continue carries elapsed search time from the preceding run or clash phase. The frozen manifest records the terminal
   state and the retained result, including when a worker fails or a run is cancelled. See `apps/worker/main.py` for cleanup.
-- When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in the same transaction as its result. Like expiring solver resume state, this derived solver output falls outside the data-safety limit.
+- When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in
+  the same transaction as its result. Failure or cancellation removes unreferenced clash evidence in the same
+  transaction as the terminal run update. Like expiring solver resume state, this derived solver output falls
+  outside the data-safety limit.
 - Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
 - Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration
   (30 to 3650 days), following `password_login_audit_retention_days` in `apps/api/settings.py`. Expire rows in

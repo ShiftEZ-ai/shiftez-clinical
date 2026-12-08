@@ -12,6 +12,19 @@ from .test_browser_operations_history_query import caption
 pytestmark = pytest.mark.browser
 
 
+def test_auditor_sees_deployment_wide_worker_configuration(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'auditor')
+    try:
+        navigate(page, 'system/operations')
+        limits = page.locator('section').filter(has=page.get_by_role('heading', name='Deployment-wide worker limits'))
+        expect(limits.get_by_text('These settings apply across all departments.', exact=True)).to_be_visible()
+        expect(limits.locator('dt')).to_have_text(['Interactive job slots', 'Long solve slots', 'Worker CPU cap'])
+        expect(limits.locator('dd')).to_have_text([str(h.settings.worker_interactive_slots),
+                                                 str(h.settings.worker_long_solve_slots), str(h.settings.worker_cpu_cap)])
+    finally:
+        context.close()
+
+
 def test_operator_can_find_old_failed_event_and_retry_from_ui(browser, live_server, h):
     with transaction(h.app.state.engine, write=True) as db:
         for _ in range(105): outbox(db, h.seed["department_id"], "available_in_app")
@@ -123,8 +136,8 @@ def test_open_outbox_filter_keeps_clear_button_during_worker_poll(browser, live_
 
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_operations_shows_only_what_is_queued_and_an_empty_outbox_plainly(browser, live_server, h, width, scheme):
-    """F13 A-20/A-21/A-35: no rows of zero pills, no "Showing 0–0 of 0", a plain empty outbox; at 1440 the five health
-    tiles share one row."""
+    """F13 A-20/A-21/A-35: no rows of zero pills, no "Showing 0–0 of 0", a plain empty outbox; at 1440 the six health
+    tiles share one row, and the worker slot tile shows live leases against the shared limits."""
     context, page = sign_in(browser, live_server, 'operator', viewport={'width': width, 'height': 900}, color_scheme=scheme)
     try:
         navigate(page, 'system/operations')
@@ -140,9 +153,14 @@ def test_operations_shows_only_what_is_queued_and_an_empty_outbox_plainly(browse
         main = page.locator('#main')
         expect(main).not_to_contain_text('matching events')
         expect(main.get_by_role('heading', name='No notifications waiting', exact=True)).to_be_visible()
+        slots, limits = page.locator('.ops-tile', has_text='Worker slots'), h.settings
+        expect(slots.locator('strong')).to_have_text(f'0/{limits.worker_interactive_slots + limits.worker_long_solve_slots} in use')
+        expect(slots.locator('small')).to_have_text(f'Short 0/{limits.worker_interactive_slots} · Long 0/'
+                                                    f'{limits.worker_long_solve_slots} · CPU cap {limits.worker_cpu_cap}')
+        expect(slots).to_have_class(re.compile(r'\bok\b'))
         if width == 1440:
             tops = page.locator('.ops-tile').evaluate_all('ts => ts.map(t => Math.round(t.getBoundingClientRect().top))')
-            assert len(tops) == 5 and len(set(tops)) == 1, tops
+            assert len(tops) == 6 and len(set(tops)) == 1, tops
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     finally:
         context.close()

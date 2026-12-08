@@ -1,21 +1,29 @@
+import json
 import re
 import time
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import pytest
 from playwright.sync_api import expect
-from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding
+from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover
 from apps.api.main import create_app
 from apps.worker.main import process_one
 from packages.contracts.schemas import FIX_ACTION_LABELS, GENERATION_WEIGHT_PRESETS
 from .test_be18_command_latency import worker_up
 from .test_browser_rule_catalogue import shot as _shot
 from .test_browser_rule_checks import adds_label, no_new_label
-from .test_browser_kept_reads import FRAMES
 
 # The Results dialog's Apply for every change: 'Apply the change' or 'Apply all N changes'.
 APPLY_ALL = re.compile(r'^Apply (the change|all \d+ changes)$')
 pytestmark = pytest.mark.browser
+
+
+def _process_and_poll(page, h, **kw):
+    """Run one queued worker pass in-process and advance the page's 3 s poll timer on SQLite."""
+    ran = process_one(h.app.state.engine, **kw)
+    # Forked SQLite live_server has no cross-process NOTIFY to wake SSE, so fire the panel's 3 s poll immediately.
+    page.clock.fast_forward(3_500)
+    return ran
 
 
 @pytest.fixture
@@ -111,7 +119,7 @@ def test_planner_configures_generates_and_applies_cp_sat(browser, cp_server, h):
     # The run names its preset; the server resolves the weights (raw per-run weights stay refused).
     assert job['effective_options'].get('weight_preset') == 'fairness_first'
     assert 'objective_order' not in job['effective_options']
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     expect(page.get_by_role('button', name='Review latest result', exact=True)).to_be_visible(timeout=15000)
     # The proposal's actions fit the side panel: whole labels, nothing past its edge.
     expect(page.locator('.auto-foot')).to_be_visible()
@@ -138,7 +146,11 @@ def test_planner_configures_generates_and_applies_cp_sat(browser, cp_server, h):
     context.close()
 
 
-def test_all_checks_show_current_findings_when_the_applied_draft_check_finishes(browser, cp_server, h):
+def _one_pulse(pulse):
+    return f'retry: 3600000\nevent: pulse\ndata: {json.dumps(pulse)}\n\n'
+
+
+def _setup_applied_draft_check(h):
     duty_name = 'Advisory cover check'
     typ = h.configure('assignment_types', {'name': duty_name, 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'target': len(h.seed['people']) + 1}]}})['record']['id']
@@ -147,30 +159,109 @@ def test_all_checks_show_current_findings_when_the_applied_draft_check_finishes(
                     revision=workspace['revision'])['job']
     h.process_jobs()
     assert h.get('coordinator', f"/api/jobs/{job['id']}")['job']['result']['additions']
+    return duty_name, workspace
 
+
+def _apply_and_hold_check(page, cp_server, h, workspace, held, delivery):
+    status_pattern = re.compile(r'/api/jobs/[^/?]+/status$')
+    events_pattern = re.compile(r'/api/events(?:\?.*)?$')
+    job_streams = []
+    if delivery == 'poll':
+        # The status response drives settlement while an earlier detail read is still on its way.
+        page.route(events_pattern, lambda route: route.abort())
+    else:
+        # Hold EventSource connections inside `held` so only the explicit live SSE pulse wakes the queued check,
+        # and every remaining stream route is cleaned up on teardown.
+        def hold_events(route):
+            if 'job_id=' in route.request.url:
+                job_streams.append(route)
+            else:
+                route.abort()
+
+        page.route(events_pattern, hold_events)
+    open_rota(page, workspace['id'])
+    open_scheduling(page)
+    page.locator('#auto-panel').get_by_role('button', name='Review latest result', exact=True).click()
+    dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
+    worker_up(h)
+    if delivery == 'poll':
+        held.hold(status_pattern)
+    held.hold('**/api/pulse')  # keep the periodic live refresh from winning the race
+    with page.expect_response(lambda r: r.url.endswith('/api/commands')
+            and (r.request.post_data_json or {}).get('kind') == 'generation.apply') as applied:
+        dialog.get_by_role('button', name=APPLY_ALL).click()
+    assert applied.value.ok
+    revision = applied.value.json()['workspace']['revision']
+    check = next(j for j in h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+                 if j['kind'] == 'validation' and j['status'] == 'queued')
+    status_url = f"{cp_server}/api/jobs/{check['id']}/status"
+    in_flight_status = 0
+
+    def track_start(req):
+        nonlocal in_flight_status
+        if req.url == status_url:
+            in_flight_status += 1
+
+    def track_end(req):
+        nonlocal in_flight_status
+        if req.url == status_url:
+            in_flight_status = max(0, in_flight_status - 1)
+
+    if delivery == 'poll':
+        wait_until(page, lambda: any(r.request.url == status_url for r in held[status_pattern]),
+                   'the planner never joined the queued check')
+    else:
+        page.on('request', track_start)
+        page.on('requestfinished', track_end)
+        page.on('requestfailed', track_end)
+        wait_until(page, lambda: any(f"job_id={check['id']}" in r.request.url for r in job_streams),
+                   'the planner never subscribed to the queued check live stream')
+
+    def finish_check():
+        if delivery == 'live':
+            # Pause the page clock only while processing and delivering the live SSE event so poll timers cannot
+            # race ahead of the event, while keeping navigation/skeleton timers unpaused before and after.
+            clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
+            page.clock.pause_at(clock + timedelta(milliseconds=100))
+            wait_until(page, lambda: in_flight_status == 0, 'in-flight status poll did not settle before worker run')
+        try:
+            assert process_one(h.app.state.engine, settings=h.settings)
+            current = h.detail(workspace)
+            validation = current['workspace']['validation']
+            assert current['workspace']['revision'] == revision
+            assert validation['fingerprint'] == current['current_fingerprint']
+            assert any(f['code'] == 'COVERAGE_TARGET' for f in validation['findings'])
+            if delivery == 'poll':
+                with page.expect_response(lambda r: r.url == status_url) as status:
+                    held.release(status_pattern)
+            else:
+                pulse = h.get('coordinator', '/api/pulse')
+                pulse.update(changes=[
+                    {'scope': 'jobs', 'id': check['id']},
+                    {'scope': 'workspace', 'id': workspace['id'], 'job_id': check['id']},
+                ])
+                stream_route = next(r for r in reversed(job_streams) if f"job_id={check['id']}" in r.request.url)
+                job_streams.remove(stream_route)
+                with page.expect_response(lambda r: r.url == status_url) as status:
+                    stream_route.fulfill(status=200, content_type='text/event-stream', body=_one_pulse(pulse))
+                page.clock.fast_forward(350)
+        finally:
+            if delivery == 'live':
+                page.clock.resume()
+        delta = status.value.json()['job']['delta']
+        assert (delta['workspace_id'], delta['revision'], delta['stale'], delta['partial']) == (
+            workspace['id'], revision, False, False)
+        return validation
+
+    return revision, finish_check
+
+
+def _assert_all_checks_after_apply(browser, cp_server, h, delivery):
+    duty_name, workspace = _setup_applied_draft_check(h)
     context, page = sign_in(browser, cp_server, 'coordinator')
     try:
-        # The status response drives settlement while an earlier detail read is still on its way.
-        page.route(re.compile(r'/api/events(?:\?.*)?$'), lambda route: route.abort())
-        open_rota(page, workspace['id'])
-        open_scheduling(page)
-        page.locator('#auto-panel').get_by_role('button', name='Review latest result', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
-        worker_up(h)
-        status_pattern = re.compile(r'/api/jobs/[^/?]+/status$')
         with holding(page) as held:
-            held.hold(status_pattern)
-            held.hold('**/api/pulse')  # keep the periodic live refresh from winning the race
-            with page.expect_response(lambda r: r.url.endswith('/api/commands')
-                    and (r.request.post_data_json or {}).get('kind') == 'generation.apply') as applied:
-                dialog.get_by_role('button', name=APPLY_ALL).click()
-            assert applied.value.ok
-            revision = applied.value.json()['workspace']['revision']
-            check = next(j for j in h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
-                         if j['kind'] == 'validation' and j['status'] == 'queued')
-            status_url = f"{cp_server}/api/jobs/{check['id']}/status"
-            wait_until(page, lambda: any(r.request.url == status_url for r in held[status_pattern]),
-                       'the planner never joined the queued check')
+            revision, finish_check = _apply_and_hold_check(page, cp_server, h, workspace, held, delivery)
             navigate(page, f"schedule/issues?draft={workspace['id']}&view=checks")
             counts = page.locator('.issues-counts')
             expect(counts).to_contain_text('needs checking')
@@ -194,17 +285,9 @@ def test_all_checks_show_current_findings_when_the_applied_draft_check_finishes(
             assert old_check['workspace']['revision'] == revision
             assert old_check['workspace']['validation']['scope'] == 'command_changes'
 
-            assert process_one(h.app.state.engine, settings=h.settings)
-            current = h.detail(workspace)
-            validation = current['workspace']['validation']
-            assert current['workspace']['revision'] == revision
-            assert validation['fingerprint'] == current['current_fingerprint']
-            assert any(f['code'] == 'COVERAGE_TARGET' for f in validation['findings'])
-            with page.expect_response(lambda r: r.url == status_url) as status:
-                held.release(status_pattern)
-            delta = status.value.json()['job']['delta']
-            assert (delta['workspace_id'], delta['revision'], delta['stale'], delta['partial']) == (
-                workspace['id'], revision, False, False)
+            validation = finish_check()
+            expected_could = h.get('coordinator', f"/api/workspaces/{workspace['id']}/fix-list")['summary']['could']
+            assert expected_could >= 1
 
             current_counts = f"{len(validation['findings'])} open · 0 resolved"
             finding = page.locator('.issues-list tbody tr[data-row^="COVERAGE_TARGET|"]').filter(has_text=duty_name)
@@ -214,10 +297,183 @@ def test_all_checks_show_current_findings_when_the_applied_draft_check_finishes(
             with page.expect_response(lambda r: r.url == detail_url) as delayed:
                 old_route.fulfill(response=old_reply)
             delayed.value.finished()
-            page.evaluate(FRAMES)
+            # Wait on a visible All checks state change after the older reply settles, never animation frames.
+            finding.get_by_role('checkbox').check()
+            expect(page.get_by_role('toolbar', name='Bulk actions')).to_contain_text('1 issue selected')
             expect(counts).to_have_text(current_counts)
-            expect(finding.get_by_role('checkbox')).to_be_visible()
+            expect(finding.get_by_role('checkbox')).to_be_checked()
+            expect(page.get_by_role('button', name='Check rota', exact=True)).to_have_count(0)
+
+            # Year view draws the held planner copy directly without reading the whole rota again: prove the
+            # outdated All checks render left scheduleCache.drafts unchanged.
+            detail_reads = []
+            page.on('request', lambda r: detail_reads.append(r.url) if r.url == detail_url else None)
+            navigate(page, f"schedule/year/2026-10-04?edit={workspace['id']}")
+            expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Year view')
+            footer = page.locator('.app-footer')
+            expect(footer.get_by_role('button', name=re.compile(rf'^{expected_could} could improve'))).to_be_visible()
+            expect(footer).not_to_contain_text('Needs a check')
+            expect(footer).not_to_contain_text('Check again')
+            assert not detail_reads, f'Expected Year view to read the held planner copy without re-fetching: {detail_reads}'
     finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_all_checks_show_current_findings_when_the_applied_draft_check_finishes(browser, cp_server, h):
+    _assert_all_checks_after_apply(browser, cp_server, h, delivery='poll')
+
+
+def test_all_checks_show_current_findings_when_a_live_event_finishes_the_check(browser, cp_server, h):
+    _assert_all_checks_after_apply(browser, cp_server, h, delivery='live')
+
+
+@pytest.mark.parametrize('delivery', ['poll', 'live'], ids=['poll', 'live'])
+def test_planner_and_fix_list_keep_current_check_when_a_slow_whole_read_finishes(browser, cp_server, h, delivery):
+    """A slow whole-rota read started on the planner before a check lands must never overwrite the newer check copy
+    or regress the planner footer or docked Fix list panel when its older reply finally arrives."""
+    duty_name, workspace = _setup_applied_draft_check(h)
+    context, page = sign_in(browser, cp_server, 'coordinator')
+    try:
+        with holding(page) as held:
+            revision, finish_check = _apply_and_hold_check(page, cp_server, h, workspace, held, delivery)
+            detail_url = f"{cp_server}/api/workspaces/{workspace['id']}?view=schedule"
+            older = []
+
+            def hold_old_detail(route):
+                if older:
+                    route.continue_()
+                else:
+                    older.append((route, route_fetch(route)))
+
+            page.route(lambda url: url == detail_url, hold_old_detail)
+            # Switch planner layout to List to start a slow whole-rota read before the worker saves the completed check.
+            settings_panel = view_settings(page.locator('.planner-toolbar'))
+            choose_layout(settings_panel, 'List')
+            close_popover(page)
+            wait_held(page, older)
+            old_route, old_reply = older[0]
+            old_check = old_reply.json()
+            assert old_check['workspace']['revision'] == revision
+            assert old_check['workspace']['validation']['scope'] == 'command_changes'
+
+            finish_check()
+            expected_could = h.get('coordinator', f"/api/workspaces/{workspace['id']}/fix-list")['summary']['could']
+            assert expected_could >= 1
+
+            # The planner updates immediately with the completed check while the earlier whole-rota read is still held.
+            footer = page.locator('.app-footer')
+            could_button = footer.get_by_role('button', name=re.compile(rf'^{expected_could} could improve'))
+            expect(could_button).to_be_visible()
+            expect(footer).not_to_contain_text('Needs a check')
+            expect(footer).not_to_contain_text('Checking')
+
+            # Fulfill the earlier pre-check whole-rota reply while still on the planner: it must not replace the
+            # newer check in scheduleCache.drafts.
+            with page.expect_response(lambda r: r.url == detail_url) as delayed:
+                old_route.fulfill(response=old_reply)
+            delayed.value.finished()
+
+            # Open Rota health and then the docked Fix list panel directly from the planner footer (reads
+            # scheduleCache.drafts in place, giving a visible state transition without animation frames).
+            could_button.click()
+            health_pop = page.get_by_role('dialog', name='Rota health', exact=True)
+            expect(health_pop).to_be_visible()
+            expect(health_pop).to_contain_text('ready to submit')
+            health_pop.get_by_role('button', name=re.compile(r'^Open all in Fix list')).click()
+            panel = page.locator('.dock-panel.fix-side')
+            expect(panel).to_be_visible()
+            expect(panel.locator('.fix-gate')).to_contain_text('ready to submit')
+            expect(panel.locator('.fix-gate')).not_to_contain_text('Checking')
+            expect(panel.get_by_role('button', name='Check again', exact=True)).to_have_count(0)
+            show_could = panel.get_by_role('button', name=re.compile(r'^Show\b'))
+            if show_could.count():
+                show_could.first.click()
+            expect(panel.locator('.fix-list > li[data-cause]').filter(has_text=duty_name)).to_be_visible()
+
+            # Verify the held planner copy directly on Year view without re-fetching the whole rota.
+            detail_reads = []
+            page.on('request', lambda r: detail_reads.append(r.url) if r.url == detail_url else None)
+            navigate(page, f"schedule/year/2026-10-04?edit={workspace['id']}")
+            expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Year view')
+            expect(footer.get_by_role('button', name=re.compile(rf'^{expected_could} could improve'))).to_be_visible()
+            expect(footer).not_to_contain_text('Needs a check')
+            expect(footer).not_to_contain_text('Check again')
+            expect(footer).not_to_contain_text('Checking')
+            assert not detail_reads, f'Expected Year view to keep the held planner copy without re-fetching: {detail_reads}'
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+@pytest.mark.parametrize('delivery', ['poll', 'live'], ids=['poll', 'live'])
+def test_fix_list_does_not_reuse_a_slow_whole_read_from_before_the_check(browser, cp_server, h, delivery):
+    """A slow whole-rota read started on the Fix list before a check lands must not be reused when the check settles,
+    and its delayed reply must leave both the Fix list and planner copy on the newer check."""
+    duty_name, workspace = _setup_applied_draft_check(h)
+    context, page = sign_in(browser, cp_server, 'coordinator')
+    try:
+        with holding(page) as held:
+            revision, finish_check = _apply_and_hold_check(page, cp_server, h, workspace, held, delivery)
+            navigate(page, f"schedule/issues?draft={workspace['id']}")
+            gate = page.locator('#main .fix-gate')
+            expect(gate).to_be_visible()
+
+            detail_url = f"{cp_server}/api/workspaces/{workspace['id']}?view=schedule"
+            older = []
+
+            def hold_old_detail(route):
+                if older:
+                    route.continue_()
+                else:
+                    older.append((route, route_fetch(route)))
+
+            page.route(lambda url: url == detail_url, hold_old_detail)
+            page.evaluate("window.dispatchEvent(new CustomEvent('rota-recheck'))")
+            wait_held(page, older)
+            old_route, old_reply = older[0]
+            old_check = old_reply.json()
+            assert old_check['workspace']['revision'] == revision
+            assert old_check['workspace']['validation']['scope'] == 'command_changes'
+
+            # Settling the check must invalidate the in-flight whole-rota read so Fix list fetches the current check
+            # immediately without waiting for or reusing the held read.
+            with page.expect_response(lambda r: r.url == detail_url) as fresh_detail:
+                finish_check()
+            assert fresh_detail.value.json()['workspace']['validation_current'] is True
+            expected_could = h.get('coordinator', f"/api/workspaces/{workspace['id']}/fix-list")['summary']['could']
+            assert expected_could >= 1
+            expect(gate).to_contain_text('ready to submit')
+            expect(gate).not_to_contain_text('Checking')
+            expect(page.get_by_role('button', name='Check again', exact=True)).to_have_count(0)
+            expect(page.locator('.fix-list > li[data-cause]').filter(has_text=duty_name)).to_be_visible()
+
+            # Once the earlier pre-check whole-rota reply returns, it must never overwrite the planner copy.
+            with page.expect_response(lambda r: r.url == detail_url) as delayed:
+                old_route.fulfill(response=old_reply)
+            delayed.value.finished()
+            # Trigger a visible Fix list redraw that re-reads scheduleCache.drafts via pageGateCheck (no animation frames).
+            page.locator('.fix-page').get_by_role('button', name=re.compile(r'^Group')).click()
+            page.get_by_role('menuitemradio', name='Rule', exact=True).click()
+            expect(page.locator('.fix-page h2').first).to_be_visible()
+            expect(gate).to_contain_text('ready to submit')
+            expect(gate).not_to_contain_text('Checking')
+            expect(page.get_by_role('button', name='Check again', exact=True)).to_have_count(0)
+            expect(page.locator('.fix-list > li[data-cause]').filter(has_text=duty_name)).to_be_visible()
+
+            # Verify the held planner copy directly on Year view without re-fetching the whole rota.
+            detail_reads = []
+            page.on('request', lambda r: detail_reads.append(r.url) if r.url == detail_url else None)
+            navigate(page, f"schedule/year/2026-10-04?edit={workspace['id']}")
+            expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Year view')
+            footer = page.locator('.app-footer')
+            expect(footer.get_by_role('button', name=re.compile(rf'^{expected_could} could improve'))).to_be_visible()
+            expect(footer).not_to_contain_text('Needs a check')
+            expect(footer).not_to_contain_text('Check again')
+            expect(footer).not_to_contain_text('Checking')
+            assert not detail_reads, f'Expected Year view to keep the held planner copy without re-fetching: {detail_reads}'
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 
@@ -281,7 +537,7 @@ def test_queued_generation_survives_a_planner_view_change_and_applies(queued_gen
     assert job['status'] == 'queued' and job['generation_engine'] == 'cp_sat'
     assert not h.detail(workspace)['shifts'][0]['participants']
 
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     expect(panel.get_by_role('button', name='Review latest result', exact=True)).to_be_visible(timeout=15000)
     completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     _change_tile(panel.get_by_role('region', name='Review'), completed['result'])  # the queued run's own result
@@ -330,7 +586,7 @@ def test_planner_groups_location_conflicts_with_capacity(browser, cp_server, h):
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()  # drawn as soon as Run is pressed
     wait_run_created(page)  # the worker can only take the run once job.create has answered
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     page.get_by_role('button', name='Review latest result', exact=True).click()
     review = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
     # Shown as a labelled table, not behind a closed disclosure.
@@ -365,7 +621,7 @@ def test_rule_what_if_keeps_saved_limit_and_assignments_unchanged(browser, cp_se
     expect(page.get_by_text('Change check waiting', exact=True)).to_be_visible()
     job = h.get('coordinator', '/api/jobs')['jobs'][0]
     assert job['checked_rules'] == [{'policy_id': policy['id'], 'temporary_change': True}]
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     expect(page.get_by_text('Change check complete', exact=True)).to_be_visible(timeout=15000)
     page.get_by_role('button', name='View change check', exact=True).click()
     expect(page.get_by_text('A valid schedule was found with the proposed limits.', exact=True)).to_be_visible()
@@ -383,7 +639,7 @@ def test_planner_explains_workload_and_clinic_conflict(browser, cp_server, h):
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
     wait_run_created(page)
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     _finish(page, h)  # nobody can be filled: the person chooses Fill everything else; it says what needs you
     panel = page.locator('#auto-panel')
     review = panel.get_by_role('region', name='Review')
@@ -414,7 +670,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
     expect(page.get_by_role('cell', name='Waiting to check', exact=True)).to_be_visible()
     job = h.get('coordinator', '/api/jobs')['jobs'][0]
     assert job['checked_rules'] == [{'policy_id': policy['id'], 'temporary_change': False}]
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     result = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
     outcome = ('This rule introduces a conflict' if blocks else
                no_new_label(result))
@@ -427,7 +683,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
         page.get_by_role('button', name='Check rota', exact=True).click()
         expect(page.get_by_role('cell', name='Waiting to check', exact=True)).to_be_visible()
         job = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
-        process_one(h.app.state.engine)
+        _process_and_poll(page, h)
         result = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
         assert result['no_new_problems']
         outcome = no_new_label(result)
@@ -480,7 +736,7 @@ def test_activation_says_a_fresh_check_is_needed_before_the_click(browser, cp_se
     expect(dialog.get_by_role('cell', name='Waiting to check', exact=True)).to_be_visible()
     expect(gate).to_have_text('Checking FM unchecked rota. Activate when it finishes.')
     job = h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
     assert result['no_new_problems']
     expect(dialog.get_by_role('cell',
@@ -502,13 +758,12 @@ def test_planner_explicit_incomplete_proposal_cannot_pass_review(browser, cp_ser
         'definition': {'requirements': [{'minimum': 10}]}})['record']['id']
     workspace = h.shift(h.workspace('FM staffing shortage'), typ=typ, people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator')
-    navigate(page, 'planner')
-    open_scheduling(page)
     open_rota(page, workspace['id'])
+    open_scheduling(page)
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
     wait_run_created(page)
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     _finish(page, h)  # the person chooses Fill everything else when the run hit a conflict
     job = h.get('coordinator', '/api/jobs')['jobs'][0]
     assert job['diagnostic_proposal']
@@ -539,7 +794,7 @@ def test_shortage_review_keeps_interval_and_does_not_claim_zero_blockers(browser
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
     wait_run_created(page)
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     _finish(page, h)
     expect(page.locator('#auto-panel .auto-review').get_by_role('status').first).to_contain_text('1 place stays open', timeout=15000)
     expect(page.get_by_text('0 assignments to add; 0 assignments to remove · No candidate validation available', exact=True)).to_have_count(0)
@@ -550,7 +805,9 @@ def test_shortage_review_keeps_interval_and_does_not_claim_zero_blockers(browser
     review.get_by_role('button', name='Who and why', exact=True).click()
     evidence = page.get_by_role('dialog', name='Candidates considered', exact=True)
     expect(evidence.get_by_role('cell', name='See the selected duty', exact=True)).to_have_count(0)
-    expect(evidence.get_by_text('4 Oct 2026 · 08:00–12:00', exact=True)).to_be_visible()  # the session's time, said once
+    session_time = evidence.get_by_text('4 Oct 2026 08:00–12:00', exact=True)
+    expect(session_time).to_have_count(1)  # the session's time, said once
+    expect(session_time).to_be_visible()
     # The reason names its rule in one visible line: no disclosure, ids or revisions.
     rule_name = restriction['name']
     expect(evidence.get_by_text('Active scheduling restriction · ' + rule_name, exact=True).first).to_be_visible()
@@ -580,7 +837,7 @@ def test_whole_run_candidates_say_each_session_and_readable_dates(browser, cp_se
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
     wait_run_created(page)
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     page.get_by_role('button', name='Review latest result', exact=True).click(timeout=15000)
     page.get_by_role('dialog', name='Auto-schedule results').locator('details.auto-run-details > summary').click()
     page.get_by_role('dialog', name='Auto-schedule results').get_by_role('button', name='View candidates considered', exact=True).click()
@@ -694,7 +951,7 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         assert not {'weights', 'wish_budget_points', 'wish_period'} & request['scoring'].keys()
         expect(panel.get_by_role('progressbar')).to_be_visible()
         wait_run_created(page)
-        process_one(h.app.state.engine)
+        _process_and_poll(page, h)
         _finish(page, h)  # the person chooses Fill everything else when the run hit a conflict
         review = panel.get_by_role('region', name='Review')
         expect(review).to_be_visible(timeout=15000)
@@ -847,9 +1104,9 @@ def _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
         expect(panel.get_by_role('progressbar')).to_be_visible()
         wait_run_created(page)
-        process_one(h.app.state.engine)
+        _process_and_poll(page, h)
         review = panel.get_by_role('region', name='Review')
-        expect(review.get_by_role('status').first).to_have_text(re.compile(r'^Better: all 1 must-fix cause cleared'), timeout=15000)
+        expect(review.get_by_role('status').first).to_have_text(re.compile(r'^Better: 1 must-fix cause cleared'), timeout=15000)
         expect(review.get_by_role('region', name='Still to fix')).to_have_count(0)
         # The header names the rota only; the outcome box owns the result (G-19).
         expect(panel.locator('.auto-head small')).to_have_text(w['name'])
@@ -898,7 +1155,7 @@ def _review(page, h, w):
     panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(panel.get_by_role('progressbar')).to_be_visible()
     wait_run_created(page)
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     _finish(page, h)
     review = panel.get_by_role('region', name='Review')
     expect(review).to_be_visible(timeout=15000)
@@ -938,6 +1195,7 @@ def _check_after_apply(page, h, workspace_id, joined):
                    'the page never joined the queued rota check')
         while process_one(h.app.state.engine):
             pass
+        page.clock.fast_forward(3_500)
 
 
 def _apply(page, h, panel, name):
@@ -996,7 +1254,7 @@ def _finish(page, h):
             payload = sent.value.post_data_json['payload']
             assert payload['diagnostic_proposal'] is True and payload['generation_options']['on_conflict'] == 'continue_flagged'
         wait_run_created(page)
-        process_one(h.app.state.engine)
+        _process_and_poll(page, h)
     expect(panel.locator('.auto-outcome').first).to_be_visible(timeout=15000)
 
 

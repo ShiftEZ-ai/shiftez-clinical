@@ -16,7 +16,9 @@
       "boundary",
       "counterfactual",
       "seed_robustness",
-      "basic"
+      "basic",
+      "kept_pair",
+      "missing_supervision_setup"
     ],
     "condition.roles": [
       "role_change"
@@ -105,6 +107,8 @@
       "ends_on": "2027-01-05"
     },
     "counterfactual": "requirements_conflict",
+    "kept_pair": {"supervisor": "p0"},
+    "missing_supervision_setup": {"required": 2, "available": 0},
     "seed_robustness": {
       "seeds": [
         11,

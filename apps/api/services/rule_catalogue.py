@@ -296,49 +296,76 @@ def _reach_scope_needs_duty_witness(scope):
 
 
 def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
-    """Per catalogue line, on one day [a, b): (the people it would hold for alone, the people it holds for once more
-    specific lines take theirs). Each distinct people side is asked once; a line naming people asks only them."""
+    """Per catalogue line, on [a, b) clipped to that line's own dates: (the people it would hold for alone, the people
+    it holds for once more specific lines take theirs). Each distinct people side is asked once per span between the
+    date boundaries of the lines sharing it, so overlapping dated lines share answers; a line naming people asks only
+    them. Reach holds at some moment, so the union over spans is the answer over the line's whole dates."""
     import json
+    from bisect import bisect_left
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.rule_lines import _earlier, _later, bound_policies, expand, scope_of
-    from packages.domain.validation import index_person_rows, named_people, within_dates
+    from packages.domain.time import local_midnight
+    from packages.domain.validation import index_person_rows, named_people
     rows = bound_policies(rows, {**data, '_catalogue_v2_materialized': True})
     context_budget = [MAX_SUBJECT_CONTEXTS]
     data = {**data, 'policies': rows, '_person_rows': index_person_rows(data), '_person_dates_cache': {},
             '_line_index_cache': {}, '_quota_subject_context_budget': context_budget}
     zone, asked, would, held = data["organisation"]["timezone"], {}, {}, {}
+    questions, steps, cuts, lines_seen = [], [], {}, set()
 
-    def people(scope, dated):
-        if not within_dates(dated, a, b, zone):
-            return set()
+    def ask(scope, dated):
+        """Record one question; every side's date boundaries are known before any is answered."""
+        lo = max(a, local_midnight(date.fromisoformat(str(dated['starts_on'])), zone)) if dated.get('starts_on') else a
+        hi = min(b, local_midnight(date.fromisoformat(str(dated['ends_on'])), zone)) if dated.get('ends_on') else b
         # ``scope_of`` is the canonical who/where representation.  The cache
         # belongs to this read only: a later rules change must recompute from
         # its new stamp, never reuse a process-wide answer.
-        key = (json.dumps(scope, sort_keys=True, default=str, separators=(",", ":")),
-               a.date().isoformat())
-        if key not in asked:
+        key = (json.dumps(scope, sort_keys=True, default=str, separators=(",", ":")), dated['department_id'])
+        if dated.get('active', True) and lo < hi:
+            cuts.setdefault(key, set()).update((lo, hi))
+            questions.append((key, scope, dated['department_id'], lo, hi))
+        else:
+            questions.append(None)
+        return len(questions) - 1
+
+    def segment(key, scope, department_id, lo, hi):
+        if (key, lo, hi) not in asked:
             named = named_people(scope)
             candidates = data["people"] if named is None else named & set(data["people"])
             if _reach_scope_needs_duty_witness(scope):
-                asked[key] = {pid for pid in candidates
-                              if scope_has_duty_witness(data, scope, pid, a, b, dated['department_id'], budget=context_budget)}
+                asked[key, lo, hi] = {pid for pid in candidates
+                                      if scope_has_duty_witness(data, scope, pid, lo, hi, department_id, budget=context_budget)}
             else:
-                asked[key] = {pid for pid in candidates
-                              if scope_applies(data, scope, pid, None, a, b)}
-        return asked[key]
+                asked[key, lo, hi] = {pid for pid in candidates
+                                      if scope_applies(data, scope, pid, None, lo, hi)}
+        return asked[key, lo, hi]
+
+    def people(question):
+        if question is None:
+            return set()
+        key, scope, department_id, lo, hi = question
+        bounds = cuts[key]
+        found = set()
+        for n in range(bisect_left(bounds, lo), bisect_left(bounds, hi)):
+            found |= segment(key, scope, department_id, bounds[n], bounds[n + 1])
+        return found
+
     for row in rows:
         copies = expand(row, outrank=False)
         if strength_copies is not None and row['id'] in strength_copies:
             strength_copies[row['id']] = copies
         for c in copies:
             line = c["template_line"]["id"]
-            would[line] = would.get(line, set()) | people(c["definition"]["scope"], c)
+            lines_seen.add(line)
+            steps.append(('would', line, ask(c["definition"]["scope"], c)))
         lines = row["definition"]["rule"].get("lines") or []
         for line in lines:  # a line of explicit Nones writes no copy: who it names, on its dates
-            if line["id"] not in would:
-                would[line["id"]] = people(scope_of(line), {"starts_on": _later(row.get("starts_on"), line.get("starts_on")),
-                                                            "ends_on": _earlier(row.get("ends_on"), line.get("ends_on")),
-                                                            "department_id": row['department_id']})
+            if line["id"] not in lines_seen:
+                lines_seen.add(line["id"])
+                steps.append(('would_none', line["id"], ask(scope_of(line), {
+                    "starts_on": _later(row.get("starts_on"), line.get("starts_on")),
+                    "ends_on": _earlier(row.get("ends_on"), line.get("ends_on")),
+                    "department_id": row['department_id']})))
         if not include_held:
             continue
         # One person can keep the default in one clinic and a more specific line in another. Ask the canonical
@@ -347,10 +374,20 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
         for copy in expand(row):
             line = copy['template_line']['id']
             numeric.add(line)
-            held.setdefault(line, set()).update(people(copy['definition']['scope'], copy))
+            steps.append(('held', line, ask(copy['definition']['scope'], copy)))
         for line in lines:
             if line['id'] not in numeric:
-                held[line['id']] = would.get(line['id'], set())  # authored None-only lines still have reach
+                steps.append(('held_none', line['id'], None))  # authored None-only lines still have reach
+    cuts = {key: sorted(bounds) for key, bounds in cuts.items()}
+    for step, line, n in steps:
+        if step == 'would':
+            would[line] = would.get(line, set()) | people(questions[n])
+        elif step == 'would_none':
+            would[line] = people(questions[n])
+        elif step == 'held':
+            held.setdefault(line, set()).update(people(questions[n]))
+        else:
+            held[line] = would.get(line, set())
     return would, held
 
 
@@ -505,10 +542,11 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     from datetime import date
     import uuid
     from packages.domain.conditions import scope_applies
-    from packages.domain.rule_lines import scope_of
+    from packages.domain.rule_lines import catalogue_display_policies, scope_of
     from packages.domain.time import local_midnight
     from packages.domain.validation import within_dates
 
+    data = {**data, 'policies': catalogue_display_policies(data.get('policies') or [], data)}
     workspace = data.get('workspace') or {}
     zone = data['organisation']['timezone']
     first = starts_on or date.fromisoformat(str(workspace['starts_on']))

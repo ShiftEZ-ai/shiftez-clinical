@@ -8,6 +8,54 @@ from packages.domain.solver_control import SolverControl
 from packages.domain.validation import evaluate
 
 
+def test_companion_trigger_and_population_share_duty_matches_without_changing_inputs(h, monkeypatch):
+    from packages.domain import conditions
+    from packages.domain.time import aware
+    from packages.domain.validation import companion_population, effective_type_definition, staffing_counts
+
+    trainee, supervisor, other = h.seed['people'][:3]
+    supervision = {'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+                   'trainees_per_supervisor': 2, 'require_pairing': False}
+    typ = h.configure('assignment_types', {'name': 'Companion pairing', 'starts_on': '2020-01-01',
+        'definition': {'supervision': supervision}})['record']
+    rota = h.workspace()
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    people = [{'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
+              {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'}]
+    data = h.snapshot(h.shift(rota, typ=typ['id'], people=people)['workspace'])
+    [duty] = data['shifts']
+    a, b = aware(start), aware(end)
+    tree = {'conditions': [{'field': 'tags', 'values': ['paired-cover']}]}
+    for pid in (supervisor, trainee):
+        data['people'][pid]['tags'] = ['paired-cover']
+    rule = {'kind': 'minimum_cover', 'minimum': 1, 'companion_count': 'supervisor', 'when_conditions': tree}
+    original = copy.deepcopy(data)
+    calls = []
+    real_evaluate = conditions.evaluate
+
+    def track(tree_to_check, *args, **kwargs):
+        if tree_to_check is tree:
+            calls.append(tree_to_check)
+        return real_evaluate(tree_to_check, *args, **kwargs)
+
+    monkeypatch.setattr(conditions, 'evaluate', track)
+    prepared = {**data, '_cover_trigger_cache': {}}
+    available = {p['person_id']: p for p in duty['participants']}
+    definition = effective_type_definition(prepared, duty)
+    assert conditions.cover_trigger_ids(prepared, rule, duty, [supervisor, other]) == {supervisor}
+    assert companion_population(prepared, rule, duty, a, b, available, definition['supervision']) == ({supervisor}, {trainee})
+    assert conditions.cover_trigger_ids(prepared, rule, duty, [other, trainee]) == {trainee}
+    assert len(calls) == 3
+    assert conditions.cover_trigger_ids(prepared, rule, {**duty, 'id': 'another-duty'}, [supervisor]) == {supervisor}
+    assert len(calls) == 4
+    assert data == original
+
+    without_supervision = {**duty, 'type_snapshot': {**duty['type_snapshot'], 'definition': {'requirements': []}}}
+    policy = {'definition': {'rule': rule, 'scope': {}}}
+    [count] = staffing_counts(data, policy, without_supervision, a, b, available=duty['participants'])
+    assert count == {'required': 1, 'available': 0, 'supervisor_shortfalls': {supervisor: 1}}
+
+
 def test_named_supervision_requires_present_qualified_person_and_survives_amendment(h):
     trainee, supervisor = h.seed['people'][:2]
     typ = h.configure('assignment_types', {'name': 'Paired training', 'starts_on': '2020-01-01',
@@ -25,11 +73,16 @@ def test_named_supervision_requires_present_qualified_person_and_survives_amendm
     browse = '/api/schedule/sessions?start=2026-10-04&end=2026-10-05&include_colleagues=true'
     [duty] = h.get('staff', browse)['shifts']
     assert next(p for p in duty['participants'] if p['person_id'] == trainee)['supervisor_person_id'] == supervisor
-    # All export formats use the issued relationship; staff see only their own pair (their supervisor), no other colleague.
+    # Export formats use the issued relationship: assignments/print show a trainee's own supervisor (no other colleague),
+    # while personal ICS exports omit paired people (personal_calendar_description, test_supervision_team_reports.py).
     import csv
     import io
     url = '/api/reports/' + published['publication_id']
-    supervisor_name = h.get('coordinator', '/api/publications/' + published['publication_id'])['snapshot']['people'][supervisor]['display_name']
+    snapshot = h.get('coordinator', '/api/publications/' + published['publication_id'])['snapshot']
+    supervisor_name = snapshot['people'][supervisor]['display_name']
+    trainee_name = snapshot['people'][trainee]['display_name']
+    issued_duty = snapshot['shifts'][0]
+    ics_values = (issued_duty['type_snapshot']['name'], snapshot['locations'][issued_duty['location_id']]['name'], 'DTSTART:', 'DTEND:')
     exported = list(csv.DictReader(io.StringIO(h.client('coordinator').get(url + '?format=assignments').text)))
     assert next(r for r in exported if r['participation'] == 'trainee')['supervisor'] == supervisor_name
     assert next(r for r in exported if r['participation'] == 'supervisor')['team_lead'] == 'true'
@@ -38,7 +91,11 @@ def test_named_supervision_requires_present_qualified_person_and_survives_amendm
             response = h.client(role).get(url + '?format=' + format + ('&person_id=' + trainee if format == 'ics' else ''))
             assert response.status_code == 200
             text = response.text.replace('\r\n ', '')  # Unfold iCalendar lines.
-            assert supervisor_name in text  # staff (the trainee here) see who supervises them
+            if format in ('assignments', 'print'):
+                assert supervisor_name in text  # staff (the trainee here) see who supervises them
+            else:
+                assert supervisor_name not in text and trainee_name not in text
+                assert all(value in text for value in ics_values)
     amended = h.workspace(name='Paired amendment', base=published['publication_id'])
     participants = h.detail(amended)['shifts'][0]['participants']
     assert next(p for p in participants if p['person_id'] == trainee)['supervisor_person_id'] == supervisor

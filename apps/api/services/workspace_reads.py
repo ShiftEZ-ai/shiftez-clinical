@@ -172,28 +172,37 @@ def rule_map_etag(db, actor, workspace):
 
 def publication_coverage_etag(db, actor, publication, workspace, organisation, department):
     """Revision validator for publication coverage before loading its snapshot."""
-    return revision_etag("publication-coverage-v2", publication.id, actor.identity_id, actor.person_id,
+    return revision_etag("publication-coverage-v3", publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
                          organisation.revision, organisation.input_revision,
                          organisation.availability_revision)
 
 
-def check_projection(workspace, check):
+def check_projection(workspace, check, *, retained=None):
     from .acknowledged_gaps import review_items
     from apps.api.serialization import CHECK_SUMMARY
     manifest = (check or {}).get('input_manifest') or {}
+    context = SimpleNamespace(id=workspace.id, validation=check, accepted_issues=workspace.accepted_issues,
+                              rule_adjustments=workspace.rule_adjustments, target_overrides=workspace.target_overrides)
+    if retained is None:
+        current = None if any(row.get('cause_id') for row in workspace.accepted_issues or []) else {'causes': []}
+        items = review_items(context, current=current)
+        check_health = health(context)
+    else:
+        items = retained.get('review_items')
+        if items is None:
+            items = review_items(context, current={'causes': []})
+        check_health = {**retained.get('health', {}), 'checked': bool(check), 'score': None,
+                        'uncapped_score': None, 'capped': False}
     return {'checked': bool(check),
         'validation': {key: check[key] for key in CHECK_SUMMARY if key in (check or {})},
-        'review_items': review_items(SimpleNamespace(id=workspace.id, validation=check,
-            accepted_issues=workspace.accepted_issues, rule_adjustments=workspace.rule_adjustments,
-            target_overrides=workspace.target_overrides), current=None if any(
-                row.get('cause_id') for row in workspace.accepted_issues or []) else {'causes': []}),
+        'review_items': items,
         **{key: (check or {}).get(key) for key in ('fingerprint', 'evaluated_at')},
         **({'published_check_version': check['published_check_version']}
            if check and 'published_check_version' in check else {}),
         'input_manifest': {key: manifest[key] for key in ('token', 'dirty_hint', 'components', 'review_token') if key in manifest},
-        'health': health(SimpleNamespace(validation=check, accepted_issues=workspace.accepted_issues))}
+        'health': check_health}
 
 
 def check_stamp(db, workspace, *, validation=...):
@@ -244,9 +253,10 @@ def store_check(_mapper, connection, workspace):
         return  # Unrelated metadata edits need no deferred validation read.
     db = object_session(workspace)
     preparation = db.info.get('_planning_preparation') if db is not None else None
-    if (preparation and preparation.get('kind') == 'shift.update'
-            and (not preparation['replay'] or not projection_changed)):
-        return
+    assignment_reply = db is not None and db.info.get('_assignment_reply')
+    if assignment_reply or (preparation and preparation.get('kind') == 'shift.update'):
+        if not projection_changed or (preparation and not preparation['replay']):
+            return  # The intermediate flush still holds the same display evidence.
     check = workspace.__dict__.get('validation', ...)
     if check is ...:
         workspace_table = m.Workspace.__table__
@@ -256,8 +266,14 @@ def store_check(_mapper, connection, workspace):
     else:
         from sqlalchemy.dialects.sqlite import insert
     C = m.WorkspaceReadProjection.__table__
+    retained = None
+    if assignment_reply and (check or {}).get('display_pending'):
+        # Keep the last complete display projection with the new pending validation metadata.
+        retained = connection.scalar(select(C.c.value).where(C.c.workspace_id == workspace.id,
+            C.c.audience == CANONICAL_AUDIENCE, C.c.kind == 'stored_check')) or {}
     value = dict(workspace_id=workspace.id, audience=CANONICAL_AUDIENCE, kind='stored_check',
-                 stamp=check_stamp(db, workspace, validation=check), value=check_projection(workspace, check))
+                 stamp=check_stamp(db, workspace, validation=check),
+                 value=check_projection(workspace, check, retained=retained))
     connection.execute(insert(C).values(**value).on_conflict_do_update(
         index_elements=['workspace_id', 'audience', 'kind'], set_={key: value[key] for key in ('stamp', 'value')}))
     if projection_changed:

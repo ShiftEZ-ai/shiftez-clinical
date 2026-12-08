@@ -18,12 +18,13 @@ import hosted_ci as hosted
 import node_census
 import hardening
 from impact_coverage import merge_observations
-from trusted_ci import (PR_UNIT_ONLY, affected_files, census_files, default_branch_pr, duration_shards, pr_changed_files,
-                        pr_required_files, pr_scope, pr_unit_files,
+from trusted_ci import (BUCKET_COLLECTION_SUFFIX, MAIN_BROWSER_SWEEP, PR_UNIT_ONLY, affected_files, census_files,
+                        default_branch_pr, main_browser_sweep, main_browser_sweep_shards,
+                        partition_nodes, pr_changed_files, pr_required_files, pr_scope, pr_unit_files, pr_unit_shards,
                         quarantine_policy, quarantine_revision,
                         require_plan_allowance_date, settings, verify_nightly_selection)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
-from latest_reports import earlier_reports, validate_selected_reports
+from latest_reports import artifact_shard, earlier_reports, validate_selected_reports
 import stale_evidence
 
 RENAME_CONTEXT_PATHS = (
@@ -55,7 +56,7 @@ def policy_context(data, kind, candidate):
 
 
 def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=False, pr_unit_only=False,
-                     trusted_sha=None, pr_labels=()):
+                     trusted_sha=None, pr_labels=(), sweep=False):
     if plan.get("smoke") is not False or set(plan.get("suites", {})) != {"unit", "browser"}:
         raise ValueError("Public verdict requires both functional suites")
     selected = {"unit": [], "browser": []}
@@ -78,9 +79,13 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         files_ok = set(actual) <= set(expected) if partial else set(actual) == set(expected)
         if pr_unit_only and suite == "browser":
             count_ok = not shards
+        elif sweep:
+            count_ok = not shards if suite == "unit" else bool(shards)
         elif not pr_unit_only and partial and not shards:
             count_ok = exact_base
-        if not count_ok or not files_ok or len(actual) != len(set(actual)) or not all(row["files"] for row in shards):
+        whole_files_only = len(actual) == len(set(actual)) and all("node_bucket" not in row for row in shards)
+        if (not count_ok or not files_ok or not all(row["files"] for row in shards)
+                or (not (pr_unit_only and suite == "unit") and not whole_files_only)):
             raise ValueError("Candidate plan omits, duplicates or misclassifies committed test files")
         selected_files.update(actual)
     if pr_unit_only:
@@ -95,10 +100,19 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
             raise ValueError("Unit-only plan uses different duration weights")
         seconds = hosted.load_durations(durations)["suites"]["unit"]["files"]
         config = settings()
-        shards = duration_shards(sorted(selected_files), seconds, counts["unit"], config["unit_shards"],
-                                 workers=config["unit_workers"])
-        if len(plan["suites"]["unit"]["shards"]) != len(shards):
-            raise ValueError("Unit-only plan differs from the verified balanced shard count")
+        shards = pr_unit_shards(sorted(selected_files), seconds, counts["unit"], config["unit_shards"],
+                               workers=config["unit_workers"])
+        if hosted.digest(plan["suites"]["unit"]["shards"]) != hosted.digest(shards):
+            raise ValueError("Unit-only plan differs from the verified balanced shards")
+    elif sweep:
+        durations = TRUSTED / "ci/hosted-durations.json"
+        seconds = hosted.load_durations(durations)["suites"]["browser"]["files"]
+        expected = main_browser_sweep_shards(sorted(selected["browser"]), seconds, counts["browser"])
+        if (plan.get("selection") != MAIN_BROWSER_SWEEP or plan["replicas"] != [1]
+                or selected_files != set(selected["browser"])
+                or plan.get("duration_sha256") != canary_evidence.sha(durations)
+                or hosted.digest(plan["suites"]["browser"]["shards"]) != hosted.digest(expected)):
+            raise ValueError("Main browser sweep must run exactly the full browser inventory")
     elif partial:
         if scope is None:
             raise ValueError("Partial selection requires an ordinary pull request targeting a working branch")
@@ -117,7 +131,9 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
 def required_producers(raw, plan=None):
     needs = policy.decode(raw)
     expected = dict.fromkeys(("checks", "static", "unit", "browser"), "success")
-    if os.getenv("GITHUB_EVENT_NAME") == "pull_request" and plan is not None and "selection" in plan:
+    kind = os.getenv("GITHUB_EVENT_NAME")
+    if plan is not None and (kind == "pull_request" and "selection" in plan
+                             or kind == "push" and plan.get("selection") == MAIN_BROWSER_SWEEP):
         for suite in ("unit", "browser"):
             if not plan["suites"][suite]["shards"]:
                 expected[suite] = "skipped"
@@ -132,6 +148,38 @@ def verify_canaries(reports, *, allow_product_errors, **options):
         raise ValueError("Invalid earlier shard artifact directory")
     if any(archive.rglob("shard-receipt.json")):
         canary_evidence.verify_directory(archive, allow_product_errors=True, **options)
+
+
+def verify_bucket_reports(plan, reports, first_receipts):
+    buckets = [(index, row["node_bucket"]) for index, row in enumerate(plan["suites"]["unit"]["shards"], 1)
+               if "node_bucket" in row]
+    if not buckets:
+        return
+    # collect_reports has already bound these receipt paths and the selection sidecars to the run and shard.
+    latest = {artifact_shard(reports / path.relative_to(reports).parts[0])[1]: path
+              for path in reports.rglob("shard-receipt.json")}
+    collections = {}
+    for index, bucket in buckets:
+        identity = ("unit", index, 1)
+        file = bucket["file"]
+        for path in sorted({first_receipts[identity], latest[identity]}):
+            receipt = policy.decode(path.read_bytes())["reports"][0]
+            report = path.with_name("junit.xml")
+            census = report.with_suffix(BUCKET_COLLECTION_SUFFIX)
+            if (census.is_symlink() or not census.is_file()
+                    or canary_evidence.sha(census) != receipt["sha256"].get(census.name)):
+                raise ValueError("Missing or changed bucket collection for " + file)
+            nodes = policy.decode(census.read_bytes())
+            if not isinstance(nodes, list) or any(not isinstance(node, str) or node.partition("::")[0] != file
+                                                  or not node.partition("::")[2] for node in nodes):
+                raise ValueError("Invalid bucket collection for " + file)
+            if sorted(nodes) != collections.setdefault(file, sorted(nodes)):
+                raise ValueError("Bucket collections disagree for " + file)
+            partitions = partition_nodes(nodes, bucket["buckets"])
+            selected = policy.decode(report.with_suffix(".selection.json").read_bytes())
+            actual = sorted(node for node in selected if node.partition("::")[0] == file)
+            if actual != sorted(partitions[bucket["bucket"]]):
+                raise ValueError(f"Reported nodes differ from bucket {bucket['bucket']} for {file}")
 
 
 def pr_stale_evidence(nodes, *, repository, branch, base, candidate, scope):
@@ -260,6 +308,9 @@ def main():
     partial = "selection" in plan
     trusted_sha = policy.commit(git("rev-parse", "HEAD").decode().strip())
     pr_unit_only = plan.get("selection") == PR_UNIT_ONLY
+    sweep = main_browser_sweep(data, kind)
+    if sweep != (plan.get("selection") == MAIN_BROWSER_SWEEP):
+        raise ValueError("Main browser sweep must run exactly the full browser inventory")
     scope = None
     if pr_unit_only:
         if not default_branch_pr(data, kind):
@@ -272,7 +323,7 @@ def main():
                                       {suite: config[suite + "_shards"] for suite in ("unit", "browser")}, scope,
                                       exact_base=scope is not None and branch == default,
                                       pr_unit_only=pr_unit_only, trusted_sha=trusted_sha,
-                                      pr_labels=data["pull_request"]["labels"] if pr_unit_only else ())
+                                      pr_labels=data["pull_request"]["labels"] if pr_unit_only else (), sweep=sweep)
     if policy.bootstrap(data, kind, base):
         if partial:
             raise ValueError("Bootstrap requires the full plan")
@@ -346,6 +397,8 @@ def main():
             runs = maker.collect_reports(plan, reports, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
                                          output, listed=failure_nodes | quarantine.keys(),
                                          evidence=evidence, quarantine_nodes=quarantine_registry.keys())
+            if pr_unit_only:
+                verify_bucket_reports(plan, reports, evidence.first_receipts)
             if any(nightly_nodes.intersection(run) for run in runs):
                 raise ValueError("Reported tests include nodes deferred to nightly")
             if flags['node_census']:
@@ -400,7 +453,9 @@ def main():
                 print("Listed nodes outside the PR selection (not observed): " + str(len(verdict["not_observed"])))
             if verdict.get("passed") is not True:
                 raise ValueError("Trusted known-failure comparison refused the evidence")
-            if kind in {"push", "schedule"} and branch == default and os.environ["GITHUB_RUN_ATTEMPT"] == "1":
+            # Shards record test impact only for full plans.
+            if (not partial and kind in {"push", "schedule"} and branch == default
+                    and os.environ["GITHUB_RUN_ATTEMPT"] == "1"):
                 try:
                     impact = merge_observations(plan, reports, os.environ["GITHUB_RUN_ID"])
                     (output / "test-impact.json").write_text(json.dumps(impact, indent=2) + "\n", encoding="utf-8")
