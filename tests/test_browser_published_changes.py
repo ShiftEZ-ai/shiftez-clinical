@@ -453,10 +453,10 @@ def test_send_waits_while_offline_and_keeps_the_change(browser, live_server, h):
         context.close()
 
 
-@pytest.mark.skipif(not SHOTS, reason='set PUBLISHED_CHANGES_SHOTS to a folder to render the B1/B2 states')
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 @pytest.mark.parametrize('size', ['desktop', 'phone'])
 def test_render_published_changes_states(browser, live_server, h, size, theme):
+    """The B1/B2 states at each size and theme; PUBLISHED_CHANGES_SHOTS=<folder> keeps a screenshot of each."""
     tomorrow, later = published(h)
     context, page = sign_in(browser, live_server, 'coordinator', PHONE if size == 'phone' else DESKTOP, color_scheme=theme)
     try:

@@ -424,9 +424,9 @@ def test_department_scale_record_pages_its_sessions(browser, live_server, h):
 SHOTS = os.getenv('PERSON_SHOTS')
 
 
-@pytest.mark.skipif(not SHOTS, reason='PERSON_SHOTS=<folder> keeps a screenshot of every tab per role for review')
 @pytest.mark.parametrize('role', [r for r in TABS if r != 'unlinked'])
 def test_screenshots_of_every_tab(browser, live_server, h, role):
+    """Every tab opens for each role at 1440 and 390, light and dark; PERSON_SHOTS=<folder> keeps a screenshot of each."""
     catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})], settings=GOAL)
     related(h)
     if role == 'programme_lead':
@@ -440,7 +440,8 @@ def test_screenshots_of_every_tab(browser, live_server, h, role):
                 panel = open_person(page, person(h))
                 for name in TABS[role]:
                     tab(panel, name)
-                    page.screenshot(path=str(Path(SHOTS) / f'{role}-{name.split()[0].lower()}-{width}-{theme}.png'), full_page=True)
+                    if SHOTS:
+                        page.screenshot(path=str(Path(SHOTS) / f'{role}-{name.split()[0].lower()}-{width}-{theme}.png'), full_page=True)
             finally:
                 context.close()
     finally:
