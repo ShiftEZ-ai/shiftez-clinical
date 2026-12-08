@@ -90,8 +90,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   configuration, dependency locks, generated contracts, a removed or renamed test module, or unresolved test
   ownership or inventory runs all Tier 1 checks. Verified quarantine retirements use the scoped checks below.
   A pull request into `main` that changes a CI or test control must be tested with every control change on `main`:
-  `ci-gate` refuses it when another control change landed after the base its run tested, or when those changes
-  cannot be read. Merge `main` and push.
+  `ci-gate` refuses it when another control change landed after the base its run tested, or when `main` or those
+  changes cannot be read. Quarantine files count on neither side, as in unit selection. Merge `main` and push.
   Require `review-verdict` after its App cutover (§ Review).
 - **Tier 2, main fast guard.** Each push to `main` builds, typechecks and runs fast integration checks. A shared
   concurrency group cancels superseded guards. Target 2–4 min.
