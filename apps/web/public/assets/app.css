@@ -133,13 +133,14 @@
 :root{font-family:var(--font);font-size:14px;color:var(--ink);background:var(--bg);font-synthesis:none;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;caret-color:var(--accent);scrollbar-color:var(--line-2) transparent}
 /* The window scrolls under a sticky top bar and status footer (and action bars): whatever the browser scrolls into view
    (focus, find, anchors) stops clear of them (WCAG 2.4.11). The heights are measured by dom.ts trackStatusFooter. */
-html{scroll-padding-block:calc(var(--topbar-height,var(--top-h)) + 8px) calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + 8px)}
+html{--scroll-pad-top:calc(var(--topbar-height,var(--top-h)) + 8px);--scroll-pad-bottom:calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + 8px);scroll-padding-block:var(--scroll-pad-top) var(--scroll-pad-bottom)}
 /* A control in one of those bars sits in that padding for good: its scroll box is shifted by the padding into the clear
    area, so focusing it (Tab) never scrolls the page to an end; a bar scrolled away is still brought back into view. */
-.topbar *{scroll-margin-block:calc(-8px - var(--topbar-height,var(--top-h))) calc(var(--topbar-height,var(--top-h)) + 8px)}
-.app-footer *{scroll-margin-block:calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + 8px) calc(-8px - var(--status-footer-height,36px) - var(--bottom-actions-height,0px))}
+.topbar *{scroll-margin-block:calc(-1 * var(--scroll-pad-top)) var(--scroll-pad-top)}
+.app-footer *{scroll-margin-block:var(--scroll-pad-bottom) calc(-1 * var(--scroll-pad-bottom))}
+.page-planner .view-legend:not(.side-panel *,.wk-session-key *) *{scroll-margin-block:calc(var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + 8px) calc(-8px - var(--bottom-actions-height,0px) - var(--sticky-key-height,0px))}
 /* Not inside a list or panel opened in a bar (the Drafts picker): it scrolls itself and keeps its own margins. */
-:is(.topbar,.app-footer) :is(.picker,.popover,[role=listbox],[role=menu],[role=dialog],dialog) *{scroll-margin-block:0}
+:is(.topbar,.app-footer,.page-planner .view-legend) :is(.picker,.popover,[role=listbox],[role=menu],[role=dialog],dialog) *{scroll-margin-block:0}
 body{margin:0;background:var(--bg);color:var(--ink);line-height:1.5;overflow-wrap:break-word}
 button,a,input,select,textarea,summary{touch-action:manipulation}
 /* A choice cut short by its width ends in an ellipsis; picker.ts adds the full text as a tooltip. */
@@ -446,6 +447,10 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .notice.warning{background:var(--warn-soft);color:var(--warn-text);border-color:var(--warn-line)}
 .notice.success{background:var(--ok-soft);color:var(--ok-text);border-color:var(--ok-line)}
 .notice.info{background:var(--subtle);color:var(--ink-2);border-color:var(--line)}
+.notice.read-unavailable{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.notice.read-unavailable.is-compact{font-size:12.5px;line-height:1.45;padding:7px 10px;margin-bottom:8px}
+.notice.read-unavailable .button{flex:none}
+.ag-what small.ag-leave.unknown{color:var(--warn-text)}
 .empty-state{display:flex;align-items:center;gap:14px;text-align:left;padding:16px 18px;border:1px dashed var(--line-2);background:var(--subtle);border-radius:var(--r-lg)}
 .empty-text{min-width:0;flex:1 1 180px}
 .empty-state h2{font-size:14px;line-height:1.4;letter-spacing:0;margin:0 0 2px}
@@ -1366,6 +1371,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .iss-line.inline{display:inline-flex;vertical-align:middle;min-height:0}  /* a warning line inside running text (a subtitle, a name cell) */
 /* An open place or "No one yet" beside the 24 px select target: cut with an ellipsis, the button's label says it whole. */
 .pchip-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mo-duty-notice{display:grid;justify-items:start;min-width:0;max-width:100%;overflow-wrap:anywhere}
 .pchip.absent{text-decoration:line-through;text-decoration-color:var(--err)}
 .pchip.gap{background:var(--warn-soft);color:var(--warn-text);border:1px dashed var(--warn);font-weight:600}
 /* Its words end in … inside the dashed box, never over the marker or the selection box beside it. */
@@ -2562,7 +2568,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-card.dt-open{cursor:pointer}
 .dt-card-head{display:flex;align-items:flex-start;gap:8px}
 .dt-card-title{min-width:0;flex:1;font-size:14px}.dt-card-title .ct-main{min-width:0}
-.dt-card-props{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:0;font-size:12.5px}
+.dt-card-props{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;gap:4px 10px;margin:0;font-size:12.5px}
 /* A long chip (a clinic name) wraps inside a narrow card instead of running past its edge. */
 .dt-card-props :is(.badge,.role-chip,.tag-chip),.dt-card-props .tag-row>*,.dt-card-props .pill-item,.dt-card-props .pill-item>*{white-space:normal;max-width:100%;overflow-wrap:anywhere}
 .dt-card-props:empty{display:none}
@@ -4391,13 +4397,19 @@ b.tl-more{color:var(--accent-text)}
 .badge.rc-level[data-level=mandatory]{background:var(--accent-soft);color:var(--accent-text);box-shadow:none}
 .badge.rc-level[data-level=inherit]{box-shadow:inset 0 0 0 1px var(--line-2);border-style:dashed;color:var(--muted)}
 /* Review <rule>: one answer per rota, in words with an icon (colour is never the only signal). */
-.review-result{display:inline-flex;align-items:flex-start;gap:6px}
+.review-result{display:inline-flex;align-items:flex-start;gap:6px;min-width:0}
+.review-result>span{min-width:0;overflow-wrap:anywhere}
 .review-result>.icon{flex:none;width:14px;height:14px;margin-top:3px}
 .review-result.ok{color:var(--ok-text)}.review-result.err{color:var(--err-text)}.review-result.warn{color:var(--warn-text)}
 .review-findings{margin:4px 0 12px;padding:0;list-style:none;display:grid;gap:6px}
 .review-findings[hidden]{display:none}
-.review-finding{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line);font-size:13px}
+.review-finding{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line);font-size:13px;min-width:0}
 .review-finding>.button{flex:none}
+.review-fact-summary{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin:0;min-width:0}
+.review-fact-summary[hidden]{display:none}
+.review-fact-rota{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--subtle)}
+.review-fact-rota>h3{margin:0;font-size:13.5px;font-weight:600;color:var(--ink);min-width:0;overflow-wrap:anywhere}
+.review-fact-rota>.notice,.review-fact-rota>.review-findings{margin:0;min-width:0}
 /* One compact bar for every issue of a rule's lines (never a banner per issue). */
 .rc-checkbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 8px;padding:6px 12px;border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);box-shadow:inset 0 0 0 1px var(--warn-line);font-size:13px}
 .rc-checkbar:empty{display:none}

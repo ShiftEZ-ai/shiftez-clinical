@@ -36,7 +36,7 @@ export interface Finding {code: string; message: string; severity: string; shift
   /** The rule's window reaches outside the rota (look-back/look-ahead); `reach` is set by plainFindings from the rota's start. */
   outside_rota?: boolean; window?: {start: string; end: string}; reach?: 'before' | 'after'}
 export interface Evaluation {valid: boolean; error_count: number; warning_count: number; findings: Finding[]; coverage: Row[]; fingerprint?: string; quota_report?: QuotaReport}
-export type PlannerSession = ScheduleSession & {context?: boolean; leave_pending?: boolean};
+export type PlannerSession = ScheduleSession & {context?: boolean; approvedLeaveFor?: string; leave_status_unknown?: boolean};
 export interface WorkspaceData {/** Only the days in view (app.ts readWindow): never used for whole-rota work. */ partial?: boolean; /** The rota's compact health from a window or a newer check or edit. */ health?: {fresh?: boolean; summary?: Row}; workspace: Row; shifts: PlannerSession[]; current_fingerprint: string; current_input_revision: number; current_availability_revision: number; approvals: Row[]; review_items?: Row[]; wishes?: Row[]; review_progress: {route: {name:string;mode:string;route_id:string|null}|null;steps:Row[];pending_step:Row|null;complete:boolean;stale_inputs?:boolean;
     can_decide?:boolean;can_decide_as_self?:boolean;decision_delegations?:{id:string;expires_at:string}[];decision_reason?:string|null};
   /** Schedule: a draft drawn inside the published layer. Days outside the draft are read-only context; sessions with
@@ -50,4 +50,5 @@ export interface WorkspaceData {/** Only the days in view (app.ts readWindow): n
   swap_id?: string | null;
   /** The department's named dates in view, by day (date_sets.ts dateMarks): from the published window's read. */
   date_set_markers?: Record<string,DateSetMarker[]>}
-export interface PublicData {summary?: PublishedScheduleSummary; publication: Row; snapshot: {workspace: Row; shifts: Row[]; timezone: string; people: Record<string, Row>; locations: Record<string, Row>; services: Record<string, Row>}; original_validation: unknown; /** Current absences on its issued duties (published_operational.py), apart from the issued check. */ operational?: Row}
+export type DutyRevisions=Pick<WorkspaceData,'current_input_revision'|'current_availability_revision'>;
+export interface PublicData extends DutyRevisions {summary?: PublishedScheduleSummary; publication: Row; snapshot: {workspace: Row; shifts: Row[]; timezone: string; people: Record<string, Row>; locations: Record<string, Row>; services: Record<string, Row>}; original_validation: unknown; /** Current absences on its issued duties (published_operational.py), apart from the issued check. */ operational?: Row}

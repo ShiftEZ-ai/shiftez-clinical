@@ -22,7 +22,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.WishOverrideInput, s.AuthConfig, s.IdentifierInput, s.IdentifierResponse, s.AuthSettings, s.AuthConfigInput, s.AuthConfigChange, s.AuthConfigStatus, s.AuthConnectionTest, s.AuthConnectionResult, s.LoginInput, s.LoginResponse, s.OIDCContinuation, s.OIDCDepartmentChoice, s.OIDCDepartment, s.OIDCDepartmentChoices, s.OIDCDepartmentSession, s.AccountInvite, s.SessionSettingsInput, s.PasswordSet, s.PasswordChange, s.RuleProposalInput, s.RuleMapProposal, s.RuleMigrationInput, s.RuleMigrationBlocker, s.RuleAcknowledgementInput,
            s.RulesExplainedResponse, s.DepartmentRulesExplainedResponse, s.ExplainedRule, s.RuleExplainedSentence,
             s.SchedulingFactInput, s.FactDecisionInput, s.SchedulingFactApproval, s.CatalogueConversionDecision, s.CatalogueProofPreview, s.CatalogueUpdating, s.JobErrorDetail,
-           s.PersonFairness, s.PersonScore, s.PersonWorkload, s.PersonRotations, s.PersonAvailability, s.PersonAccounts, s.PersonSessions, s.PersonAuthActivity,
+           s.PersonFairness, s.PersonScore, s.PersonWorkload, s.PersonRotations, s.PersonAvailability, s.AvailabilityList, s.PersonAccounts, s.PersonSessions, s.PersonAuthActivity,
            s.PublishedWishOutcome, s.RequestDecisionAccess, s.RequestManyDecision, s.RequestUndo, s.RequestEditUndo, s.LeaveAllowanceLine, s.LeaveBalanceConfiguration,
            s.LeaveBalanceSettingsChange, s.LeaveBalanceSettings, s.LeaveBalance, s.OvertimeAvailabilityInput, s.NotificationRead, s.WishEffect, s.DraftWishOutcome, s.FeedbackCreate, s.FeedbackCreated, s.FeedbackRow,
            s.FeedbackList, s.FeedbackUpdate, s.FeedbackUndo, s.FeedbackExport, s.FeedbackExportResult, s.WhyResult,
@@ -40,7 +40,7 @@ CLASSES += [s.BulkRuleLine, s.BulkRuleLinesInput, s.BulkTagActionInput, s.TableV
             s.TableViewDefaultInput, s.TableViewDefaults, s.CollectionFilter]
 CLASSES += [s.ConditionResolveInput, s.ConditionDateParseInput, s.DepartmentCreateInput, s.DepartmentCreatePreview]
 CLASSES += [s.RuleCatalogueInForceEntry, s.RuleCatalogueInForce, s.RuleCatalogueCheckContext]
-CLASSES += [s.CatalogueCounts]
+CLASSES += [s.CatalogueCounts, s.PeoplePickerPage]
 CLASSES += [s.ConditionResolution, s.ConditionDateMatch, s.ConditionDateParseResult]
 CLASSES += [s.ConditionResolveBatchInput, s.ConditionResolveBatchResult, s.TimeResolveBatchInput, s.TimeResolveBatchResult]
 CLASSES += [s.FairnessExposure]
@@ -296,6 +296,7 @@ def render():
     content += "export const COVER_ALERT_EVENT_ID = " + json.dumps(s.COVER_ALERT_EVENT_ID) + " as const;\n"
     content += "export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = " + str(s.EVENT_OCCURRENCE_RANGE_MAX_DAYS) + " as const;\n"
     content += "export const SCHEDULE_SESSIONS_MAX_DAYS = " + str(s.SCHEDULE_SESSIONS_MAX_DAYS) + " as const;\n"
+    content += "export const AVAILABILITY_RANGE_MAX_DAYS = " + str(s.AVAILABILITY_RANGE_MAX_DAYS) + " as const;\n"
     content += "export const SCHEDULE_EXPORT_PATH = " + json.dumps(s.SCHEDULE_EXPORT_PATH) + " as const;\n"
     content += "export const SCHEDULE_EXPORT_MAX_SHIFTS = " + str(s.SCHEDULE_EXPORT_MAX_SHIFTS) + " as const;\n"
     # The condition fields a tag may stand in, and the kind of its members each reads (packages/domain/conditions.py).

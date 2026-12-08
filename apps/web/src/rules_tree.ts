@@ -5,9 +5,9 @@
  *  person. */
 import {el,checkTarget,badge,helpButton,statusTone,disabledWhy,type BadgeTone,button,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,popup} from './dom.js';
 import {TABLE_CONDITION_DEFINITIONS,type Conditions} from './generated.js';
-import {command,sessionKey,type Undone} from './api.js';
+import {command,sessionKey,sessionChanged,type Undone} from './api.js';
 import {savingMark,failedMark,conflict} from './loading.js';
-import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,openingView,type SavedView,type SortKey} from './table_view.js';
+import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
@@ -252,10 +252,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   function addRule(){const b:HTMLButtonElement=button('Add rule',()=>openPicker(b,b.parentElement!,{label:'Add rule',multiple:false,selected:new Set(),
     choices:all.filter(e=>!current(e)).map(e=>({value:e.id,label:e.name,group:COMMON.includes(e.id)?'Common first rules':families.get(e.family)||e.family,keywords:e.description}))
       .sort((a,b)=>Number(b.group==='Common first rules')-Number(a.group==='Common first rules')),onPick:id=>go('rules/'+id)}),'secondary');return b;}
-  let saved:SavedView<Saved>[]=[];
-  void ruleTreeViews().then(v=>{saved=v;const open=openingView('rule-tree',saved);
+  let saved:SavedView<Saved>[]=[],viewsError:unknown=null;
+  const loadSaved=()=>{void readViews<Saved>('rule-tree',saved).then(outcome=>{
+    if(outcome.status==='unavailable'){viewsError=outcome.error;toolbar.sync();return;}
+    viewsError=null;saved=outcome.data;const open=openingView('rule-tree',saved);
     if(open!==undefined&&((open?.id||'')!==viewId||!open&&!!preset)){viewId=open?.id||'';preset='';Object.assign(s,open?stateOf(open.definition):{...DEFAULT,filters:{},then_sort:[]});save();rebuild();return;}
-    if(viewId&&!saved.some(x=>x.id===viewId)){viewId='';save();}toolbar.sync();}).catch(()=>undefined);
+    if(viewId&&!saved.some(x=>x.id===viewId)){viewId='';save();}toolbar.sync();
+  }).catch(e=>{if(!sessionChanged(e))throw e;});};
+  loadSaved();
   // Built once every helper below it is defined (its warn reads attentionNow at once): see the end of this function.
   let toolbar:ReturnType<typeof build>;
   function redraw(){draw();paint();}
@@ -289,8 +293,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         // In lines, as the rule's own badge and the footer say (attentionWords): one unit for one list.
         // DL-037: rules the explainer could not word are said once here too, beside what needs attention.
         warn:()=>[!attention&&issues().length?attentionNow():'',unexplainedCount()?TERMS.rulesUnexplained(unexplainedCount()):''].filter(Boolean).join(' · '),dirty:()=>{const a=saved.find(x=>x.id===viewId);return !!a&&dirty(a.definition);},
+        unavailable:()=>viewsError?{error:viewsError,retry:loadSaved}:null,
         items:close=>savedViewItems<Saved>({key:'rule-tree',noun:'rules',saved,activeId:viewId,current:definition,dirty,
-          builtins:builtins(),close,apply:v=>{viewId=v?.id||'';preset='';Object.assign(s,v?stateOf(v.definition):{...DEFAULT,filters:{},then_sort:[]});rebuild();},done:(next,id)=>{saved=next;viewId=id;if(id)preset='';save();t.sync();},reset:()=>{preset='';Object.assign(s,{...DEFAULT,filters:{},then_sort:[],mode:s.mode});rebuild();}})},
+          builtins:builtins(),close,apply:v=>{viewId=v?.id||'';preset='';Object.assign(s,v?stateOf(v.definition):{...DEFAULT,filters:{},then_sort:[]});rebuild();},done:(next,id)=>{saved=next;viewsError=null;viewId=id;if(id)preset='';save();t.sync();},reset:()=>{preset='';Object.assign(s,{...DEFAULT,filters:{},then_sort:[],mode:s.mode});rebuild();}})},
       // Drawn once typing pauses (one letter used to draw nearly every line); Enter searches at once.
       search:{value:s.q,label:attention?'Search issues':'Search rules',placeholder:'Rule, clinic or #tag',wait:200,onInput:q=>{s.q=q;},apply:()=>{draw();toolbar.sync();},
         // Own text: a rule's name and its lines' numbers, days and notes; related: the people, programmes, tags and

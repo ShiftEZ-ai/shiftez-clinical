@@ -3,13 +3,13 @@
  *  change joins the publication's one hidden change list, checked for the changed sessions only, and is sent for approval
  *  alone (urgent) or with the others (routine). The contract is mapped once, in published_changes_api.ts. */
 import {issueList} from './issue_marker.js';
-import {el,icon,button,iconButton,withIcon,note,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine} from './dom.js';
-import {ApiError,onSessionReset} from './api.js';
+import {el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive} from './dom.js';
+import {ApiError,onSessionReset,readOutcome,outcomeData,sessionChanged,type ReadOutcome} from './api.js';
 import {openPicker} from './picker.js';
 import {dockPanel,type Dock} from './side_panel.js';
 import {candidateList} from './planner_week.js';
 import {addDays} from './planner_logic.js';
-import {working} from './loading.js';
+import {skeleton,working} from './loading.js';
 import {personPill} from './person_pill.js';
 import type {Row} from './types.js';
 import {pendingChanges,makeChange,undoChange,submitChanges,withdrawChanges,replaceOptions,
@@ -23,19 +23,26 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
 export type PublishedHooks={zone:string;name:(personId:string)=>string;place:(s:Row)=>string;sessions:()=>Row[];sources:()=>{id:string;starts_on?:string}[];redraw:()=>void;
   /** Opens a published session's panel (a change list row's fix). */open:(s:Row)=>void};
 
-// The change lists read this visit, per publication; a change, Undo or send replaces its entry.
-const sets=new Map<string,ChangeSet>(),reading=new Set<string>();
+// The change lists read this visit, per publication, with explicit loaded/empty/unavailable outcome.
+const sets=new Map<string,ReadOutcome<ChangeSet>>(),reading=new Set<string>();
 const LIVE=new Set(['draft','submitted','approved']);
-const live=(pub:string)=>(sets.get(pub)?.changes||[]).filter(c=>LIVE.has(c.status));
+const hasLive=(set:ChangeSet)=>set.changes.some(c=>LIVE.has(c.status));
+const setOf=(pub:string)=>outcomeData(sets.get(pub))||{workspace:null,changes:[],urgent_route:{active:false,approver_count:0}};
+const live=(pub:string)=>setOf(pub).changes.filter(c=>LIVE.has(c.status));
 const keep=(pub:string,reply:{workspace?:Row|null;changes?:PublishedChange[];urgent_route?:ChangeSet['urgent_route']})=>{
-  const was=sets.get(pub);sets.set(pub,{workspace:reply.workspace??was?.workspace??null,changes:reply.changes??was?.changes??[],urgent_route:reply.urgent_route??was?.urgent_route??{active:false,approver_count:0}});};
+  const was=outcomeData(sets.get(pub));
+  const next:ChangeSet={workspace:reply.workspace??was?.workspace??null,changes:reply.changes??was?.changes??[],urgent_route:reply.urgent_route??was?.urgent_route??{active:false,approver_count:0}};
+  sets.set(pub,{status:hasLive(next)?'loaded':'empty',data:next});
+};
 /** Read the change lists of these publications once (each redraw after reads draws the chip and marks). */
 export function loadChanges(pubs:string[],redraw:()=>void){
   const missing=[...new Set(pubs)].filter(p=>p&&!sets.has(p)&&!reading.has(p));if(!missing.length)return;
   missing.forEach(p=>reading.add(p));
-  void Promise.all(missing.map(p=>pendingChanges(p).then(set=>{sets.set(p,set);},()=>{sets.set(p,{workspace:null,changes:[],urgent_route:{active:false,approver_count:0}});})))
-    // Only a live change draws anything (chip, marks): an empty list redraws nothing, so an open warning or menu stays open.
-    .then(()=>{missing.forEach(p=>reading.delete(p));if(missing.some(p=>live(p).length))redraw();});
+  void Promise.all(missing.map(p=>readOutcome(()=>pendingChanges(p),s=>!hasLive(s),outcomeData(sets.get(p)))
+    .then(outcome=>{sets.set(p,outcome);})
+    .catch(e=>{if(!sessionChanged(e))throw e;})))
+    // Redraw when any publication has live changes or an unavailable read (so an unread list never looks empty).
+    .then(()=>{missing.forEach(p=>reading.delete(p));if(missing.some(p=>live(p).length||sets.get(p)?.status==='unavailable'))redraw();});
 }
 onSessionReset(()=>{sets.clear();reading.clear();});
 /** SW3-B-05: a decision on the amendment itself (resubmit, approve, return) changes its changes' state: read again. */
@@ -108,11 +115,18 @@ function changeWhat(c:PublishedChange,hooks:PublishedHooks,byId:Map<string,Row>)
 /** The top bar's chip: "2 changes · not sent" (teal, opens the list) or "1 change waiting" (gold). `shown` is the rota on
  *  screen: a change set that is that amendment has no chip, since the rota's own status badge already says its state. */
 export function changesChip(pubs:string[],hooks:PublishedHooks,shown?:string):HTMLElement|null{
-  const pub=pubs.find(p=>live(p).length&&(!shown||sets.get(p)?.workspace?.id!==shown));if(!pub)return null;
+  const pub=pubs.find(p=>live(p).length&&(!shown||outcomeData(sets.get(p))?.workspace?.id!==shown));
+  if(!pub){
+    const unavail=pubs.find(p=>sets.get(p)?.status==='unavailable');
+    if(!unavail)return null;
+    const chip=opens(el('button',{type:'button',class:'rota-status warn pc-chip','data-pubs':JSON.stringify(pubs)},el('span',{class:'dot','aria-hidden':'true'}),'Changes unavailable'),'dialog');
+    chip.addEventListener('click',()=>openChanges(unavail,hooks));
+    return chip;
+  }
   const unsent=live(pub).filter(c=>c.status==='draft').length,back=live(pub).filter(c=>c.returned).length,waiting=live(pub).length-unsent-back;
   // SW-06: a set the approver returned is never "waiting".
   const words=unsent?`${plural(unsent,'change')} · not sent`:back?`${plural(back,'change')} returned`:`${plural(waiting,'change')} waiting`;
-  const chip=el('button',{type:'button',class:`rota-status ${unsent||back?'draft':'warn'} pc-chip`,'aria-haspopup':'dialog','data-pubs':JSON.stringify(pubs)},el('span',{class:'dot','aria-hidden':'true'}),words);
+  const chip=opens(el('button',{type:'button',class:`rota-status ${unsent||back?'draft':'warn'} pc-chip`,'data-pubs':JSON.stringify(pubs)},el('span',{class:'dot','aria-hidden':'true'}),words),'dialog');
   chip.addEventListener('click',()=>openChanges(pub,hooks));
   return chip;
 }
@@ -144,7 +158,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
   let stop=()=>{};
   const show=(...nodes:(Node|string)[])=>{stop();stop=()=>{};body.replaceChildren(...nodes);};
   const back={label:'session',go:()=>session()};
-  const set=()=>sets.get(pub)||{workspace:null,changes:[],urgent_route:{active:false,approver_count:0}};
+  const set=()=>setOf(pub);
   const mine=()=>live(pub).filter(c=>c.shift_id===s.id||c.target_shift_id===s.id);
   const after=(reply:Parameters<typeof keep>[1])=>{keep(pub,reply);hooks.redraw();};
 
@@ -176,7 +190,9 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     if(back.length)return show(...state,summary(menu),el('footer',{class:'form-footer pc-foot'},el('span',{class:'grow'}),
       button('Edit the changes',()=>withdraw(back.map(c=>c.id),'Taken back to edit after it was returned'),'primary small')));
     const reported=closing?[]:reportedOn(s,hooks.name,changed).map(t=>note(t,'warning'));
-    show(...reported,...state,summary(menu),el('footer',{class:'form-footer pc-foot'},...(sent.length
+    const cur=sets.get(pub);
+    const staleNotice=cur?.status==='unavailable'?[unavailableNote('published changes',cur.error,{retry:()=>{void readOutcome(()=>pendingChanges(pub),x=>!hasLive(x),outcomeData(sets.get(pub))).then(o=>{sets.set(pub,o);if(alive(body))session();hooks.redraw();}).catch(e=>{if(!sessionChanged(e))throw e;});},what:'published changes',stale:cur.last!==undefined,compact:true,after:cur.last!==undefined?'Showing the last confirmed changes.':undefined})]:[];
+    show(...staleNotice,...reported,...state,summary(menu),el('footer',{class:'form-footer pc-foot'},...(sent.length
       // Withdraw takes back the whole set that was sent (maintenance: one set under review per publication).
       ?[button(sent.length>1?'Withdraw the set':'Withdraw',()=>withdraw(sent.map(c=>c.id)),'ghost danger small',{'aria-label':'Withdraw the changes sent for approval'}),el('span',{class:'grow'}),button('Open in Changes',()=>openChanges(pub,hooks),'secondary small')]
       :closing?[el('span',{class:'grow'}),button('Open in Changes',()=>openChanges(pub,hooks),'secondary small')]
@@ -362,11 +378,14 @@ function findingGroups(found:Row[],hooks:PublishedHooks):HTMLElement[]{
 /** Sends changes; the reply is the review candidate, so the hidden list (its revision binds the next change) is read again. */
 const tipped=(n:HTMLElement,tip:string)=>{n.dataset.tip=tip;return n;};
 async function sendChanges(pub:string,o:Parameters<typeof submitChanges>[1],hooks:PublishedHooks){
-  const was=sets.get(pub)||{workspace:null,changes:[],urgent_route:{active:false,approver_count:0}};
-  const done=await submitChanges(pub,o,was);keep(pub,{changes:done.changes});
+  const was=setOf(pub);
+  const done=await submitChanges(pub,o,was);
+  // Seed both list and revision from the confirmed command receipt before refreshing the authoritative list.
+  keep(pub,{workspace:done.workspace,changes:done.changes});
   // ME-21: the chip says the reply at once ("1 change waiting"); the page is drawn again once the list is read.
   for(const n of document.querySelectorAll<HTMLElement>('.pc-chip[data-pubs]')){const c=changesChip(JSON.parse(n.dataset.pubs!),hooks);if(c)n.replaceWith(c);else n.remove();}
-  sets.set(pub,await pendingChanges(pub).catch(()=>sets.get(pub)!));hooks.redraw();
+  const refreshed=await readOutcome(()=>pendingChanges(pub),s=>!hasLive(s),outcomeData(sets.get(pub)));
+  sets.set(pub,refreshed);hooks.redraw();
 }
 
 /** Before an urgent change goes: how the people it notifies are reached outside the app, from counts only (a channel set
@@ -393,10 +412,22 @@ function approvalChoice(route:ChangeSet['urgent_route'],value:Urgency,onChange:(
  *  "Send N changes for approval" stays disabled while a Must fix remains, and says why. */
 export function openChanges(pub:string,hooks:PublishedHooks){
   const source=hooks.sources().find(x=>x.id===pub),month=source?new Date(String(source.starts_on)+'T12:00:00Z').toLocaleString('en-GB',{month:'long',timeZone:'UTC'}):'';
-  dockPanel({key:'published-changes',title:month?`Changes to ${month}`:'Changes to the published rota',sub:'Published rota',className:'pc-panel',build:({body,setHead})=>{
+  const title=month?`Changes to ${month}`:'Changes to the published rota';
+  dockPanel({key:'published-changes',title,sub:'Published rota',className:'pc-panel',build:({body,setHead})=>{
+    let loading=!sets.has(pub);
+    const set=()=>setOf(pub);
+    const after=(reply:Parameters<typeof keep>[1])=>{keep(pub,reply);hooks.redraw();};
+    const reload=()=>{loading=!outcomeData(sets.get(pub));if(alive(body))draw();
+      void readOutcome(()=>pendingChanges(pub),s=>!hasLive(s),outcomeData(sets.get(pub))).then(fresh=>{
+        sets.set(pub,fresh);loading=false;if(alive(body))draw();hooks.redraw();
+      }).catch(e=>{if(!sessionChanged(e))throw e;});};
     const draw=()=>{
+      const outcome=sets.get(pub);
+      if(loading&&!outcome){setHead(title,'Published rota · loading…');body.replaceChildren(skeleton('panel','Loading published changes'));return;}
       const all=live(pub),byId=new Map(hooks.sessions().map(x=>[String(x.id),x]));
-      setHead(month?`Changes to ${month}`:'Changes to the published rota',`Published rota · ${plural(all.length,'change')}`);
+      const isUnavail=outcome?.status==='unavailable';
+      const hasConfirmed=outcome?.status!=='unavailable'||outcome.last!==undefined;
+      setHead(title,isUnavail&&!all.length?'Published rota · unavailable':isUnavail?`Published rota · ${plural(all.length,'change')} (may be out of date)`:`Published rota · ${plural(all.length,'change')}`);
       const unsent=all.filter(c=>c.status==='draft'),errors=Number(set().workspace?.validation?.error_count||0);
       const fixes=all.filter(c=>c.must_fix?.length),places=fixes.some(c=>c.kind==='absence'||c.kind==='move');
       const row=(c:PublishedChange)=>{const s=byId.get(c.shift_id),what=changeWhat(c,hooks,byId);
@@ -422,13 +453,10 @@ export function openChanges(pub:string,hooks:PublishedHooks){
       const back=all.filter(c=>c.returned),ret=back[0]?.returned;
       const edit=back.length?button('Edit the changes',async()=>{after(await withdrawChanges(pub,set(),'Taken back to edit after it was returned'));draw();
         notify('Back in the list, not sent. Change or undo them, then send again.');},'primary small'):null;
-      body.replaceChildren(...(ret?[note(`Returned by ${ret.by_name||'an approver'} · ${returnedWords(ret,hooks.zone)}`,'warning')]:[]),
-        all.length?el('ul',{class:'home-needs-list pc-changes'},...all.map(row)):emptyLine('No changes.'),
+      const unavailBanner=isUnavail?[unavailableNote('published changes',outcome.error,{retry:reload,what:'published changes',stale:outcome.last!==undefined,compact:true,after:outcome.last!==undefined?'Showing the last confirmed changes.':undefined})]:[];
+      body.replaceChildren(...unavailBanner,...(ret?[note(`Returned by ${ret.by_name||'an approver'} · ${returnedWords(ret,hooks.zone)}`,'warning')]:[]),
+        all.length?el('ul',{class:'home-needs-list pc-changes'},...all.map(row)):hasConfirmed&&!isUnavail?emptyLine('No changes.'):'',
         ...(unsent.length?[el('footer',{class:'rc-lp-foot pc-list-foot'},why,el('span',{class:'grow'}),send)]:edit?[el('footer',{class:'rc-lp-foot pc-list-foot'},el('span',{class:'grow'}),edit)]:[]));};
-    const set=()=>sets.get(pub)||{workspace:null,changes:[],urgent_route:{active:false,approver_count:0}};
-    const after=(reply:Parameters<typeof keep>[1])=>{keep(pub,reply);hooks.redraw();};
-    draw();
-    // Fresh from the server each time it opens (another coordinator may have changed the list).
-    void pendingChanges(pub).then(fresh=>{sets.set(pub,fresh);if(body.isConnected)draw();hooks.redraw();}).catch(()=>{});
+    reload();
   }});
 }

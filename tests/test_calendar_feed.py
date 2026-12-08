@@ -277,6 +277,33 @@ def test_conditional_refresh_has_a_strong_content_etag_and_updates_last_used(h, 
     assert h.client('staff').get('/api/calendar-feed').headers['cache-control'] == 'no-store'
 
 
+def test_operator_pause_stops_calendar_reads_and_restores_the_same_link(h, subscription):
+    client, path, _, _ = subscription
+    initial = client.get(path)
+    assert initial.status_code == 200 and events(initial)
+    before = h.get('staff', '/api/calendar-feed')
+    h.command('operator', 'pwa.system.update', {'enabled': True, 'batch_size': 25, 'reason': 'Set push delivery'},
+              revision=1)
+    h.command('operator', 'pwa.system.update', {'calendar_feeds_enabled': False, 'reason': 'Pause calendar feeds'},
+              revision=2)
+    settings = h.get('operator', '/api/operator/pwa')['settings']
+    assert settings['enabled'] is True and settings['batch_size'] == 25
+    # An older settings client leaves the calendar choice intact.
+    h.command('operator', 'pwa.system.update', {'enabled': True, 'reason': 'Update push delivery'}, revision=3)
+    revoked = client.get('/calendar/not-a-real-link.ics')
+    paused = client.get(path, headers={'If-None-Match': initial.headers['etag']})
+    assert paused.status_code == revoked.status_code == 404
+    assert paused.json()['error']['code'] == revoked.json()['error']['code'] == 'NOT_FOUND'
+    assert paused.json()['error']['message'] == revoked.json()['error']['message']
+    assert paused.headers['cache-control'] == 'no-store'
+    assert h.get('staff', '/api/calendar-feed') == before
+    h.command('operator', 'pwa.system.update', {'enabled': True, 'calendar_feeds_enabled': True,
+              'reason': 'Resume calendar feeds'}, revision=4)
+    restored = client.get(path)
+    assert restored.status_code == 200 and restored.content == initial.content
+    assert restored.headers['etag'] == initial.headers['etag']
+
+
 @pytest.mark.parametrize('condition', ['weak', 'list', 'wildcard', 'miss'])
 def test_if_none_match_comparison(subscription, condition):
     client, path, _, _ = subscription

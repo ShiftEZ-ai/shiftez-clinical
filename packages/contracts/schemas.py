@@ -256,6 +256,7 @@ MAX_REQUEST_DECISIONS = 500
 EVENT_HORIZON_MAX_DAYS = 3660
 EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366
 SCHEDULE_SESSIONS_MAX_DAYS = 92  # One read of the published sessions (GET /api/schedule/sessions); the client asks within it.
+AVAILABILITY_RANGE_MAX_DAYS = 366
 WISH_RANGE_MAX_DAYS = 366  # Bound one admission/usage expansion; counts and department budgets remain configurable.
 # The one list of decisions a self-approval permission may cover (see apps/api/services/independence.py).
 IndependentAction = Literal["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"]
@@ -322,6 +323,7 @@ class LivePulse(Schema):
     activity: int
     roles: list[RoleName]
     unread: int
+    push_enabled: bool = False
     as_of: datetime
     build: str | None
     department_id: ID
@@ -1055,6 +1057,30 @@ class RotationRecord(Schema):
 
 class PersonRotations(Schema):
     rotations: list[RotationRecord]
+
+
+class AvailabilityListItem(Schema):
+    id: ID
+    revision: int
+    created_at: str
+    department_id: ID
+    person_id: ID
+    start: str
+    end: str
+    kind: str
+    leave_type: str
+    leave_type_id: ID | None
+    manual_type_override: bool
+    counts_as_unavailable: bool
+    recorded_by: ID
+    request_id: ID | None
+    retracted: bool
+    leave_type_name: str
+
+
+class AvailabilityList(Schema):
+    availability: list[AvailabilityListItem]
+    availability_partial: bool
 
 
 class PersonAvailability(Schema):
@@ -2374,6 +2400,7 @@ class DepartmentSettingsInput(Schema):
     organisation_name: Name
     timezone: str = Field(min_length=1, max_length=80)
     week_start: int = Field(ge=0, le=6, strict=True)
+    share_people_between_departments: bool | None = Field(default=None, strict=True)
     # Weekend days, Monday 0 … Sunday 6 (unset keeps the department's); calendars shade them.
     weekend_days: list[Annotated[int, Field(ge=0, le=6, strict=True)]] | None = Field(default=None, max_length=6)
     # Omission preserves the selection; explicit null clears it.
@@ -4653,6 +4680,19 @@ class TargetOverrideInput(Schema):
     reason: Reason
 
 
+class PeoplePickerPerson(Schema):
+    id: ID
+    name: str
+    ambiguous: bool | None = None
+
+
+class PeoplePickerPage(Schema):
+    people: list[PeoplePickerPerson]
+    sharing: bool
+    has_more: bool
+    saved_people: dict[ID, str] | None = None
+
+
 class PeopleCounts(Schema):
     active_people: int = Field(ge=0)
     people_without_current_rank: int = Field(ge=0)
@@ -6797,12 +6837,15 @@ class SeriesOverlapPreview(Schema):
     conflict_token: str
 
 
+PublishedAbsenceReportStatus = Literal['submitted', 'approved']
+
+
 class PublishedAbsenceReport(Schema):
     """A team-safe absence marker; the private report reason never crosses this boundary."""
     request_id: ID
     person_id: ID
     assignment_id: ID
-    status: Literal['submitted', 'approved']
+    status: PublishedAbsenceReportStatus
 
 
 class SeriesOverlapPreviewItem(Schema):
@@ -6848,6 +6891,7 @@ class ScheduleSession(InstantInterval):
     usual_assignee_unavailability: list[dict[str, Any]] = Field(default_factory=list)
     double_booking_conflicts: list[SeriesOverlapConflict] = Field(default_factory=list)
     absence_reports: list[PublishedAbsenceReport] = Field(default_factory=list)
+    own_approved_leave_ids: list[ID] = Field(default_factory=list)
 
 
 class SeriesOccurrenceCancel(Schema):
@@ -9046,6 +9090,7 @@ class PwaRollbackInput(Schema):
 
 class PwaSystemSettings(Schema):
     enabled: bool = False
+    calendar_feeds_enabled: bool = True
     provider_hosts: list[str] = Field(default_factory=lambda: ['fcm.googleapis.com', 'updates.push.services.mozilla.com'], max_length=100)
     provider_suffixes: list[str] = Field(default_factory=lambda: ['push.apple.com'], max_length=100)
     timeout_seconds: int = Field(default=30, ge=1, le=300)
@@ -11731,6 +11776,7 @@ class CalendarDuty(CalendarEvent):
     pair_ranks: dict[str, str]
     team_lead: bool
     overtime: bool
+    own_report_status: PublishedAbsenceReportStatus | None = None
 
 
 class CalendarRotation(CalendarEvent):
@@ -11873,6 +11919,7 @@ class PublishedScheduleShift(ReadRecord):
     usual_assignee_unavailability: list[dict[str, Any]] | None = None
     double_booking_conflicts: list[ScheduleReadOverlap] = Field(default_factory=list)
     absence_reports: list[PublishedAbsenceReport]
+    own_approved_leave_ids: list[ID] = Field(default_factory=list)
     staffing: PublishedScheduleStaffing | None = None
 
 
@@ -11891,6 +11938,8 @@ class ScheduleWindow(ReadProjection):
     starts_on: str
     ends_on: str
     timezone: str
+    current_input_revision: int
+    current_availability_revision: int
     sources: list[PublishedScheduleSource]
     shifts: list[PublishedScheduleShift]
     coverage: list[PublishedCoverageInterval]

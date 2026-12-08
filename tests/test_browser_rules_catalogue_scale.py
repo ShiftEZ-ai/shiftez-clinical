@@ -70,7 +70,7 @@ def test_rules_search_waits_for_a_pause_in_typing(browser, live_server, h):
         box = main.get_by_role('searchbox', name='Search rules')
         box.click()
         # The installed clock still advances in real time until paused, including between keystrokes.
-        page.clock.pause_at(page.evaluate('Date.now()') + 1000)
+        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
         page.evaluate("""() => {const body=document.querySelector('.rt-body');const replace=body.replaceChildren.bind(body);window.__draws=0;
             body.replaceChildren=(...children)=>{window.__draws++;return replace(...children);};}""")
         page.keyboard.type('Duties per week')

@@ -2,7 +2,8 @@
  * The server decides each day (GET /api/timeline, its whereabouts projection: outside › leave › academic › protected
  * › away rotation); work is hidden on purpose, the duties are on the schedule beside it. This file only draws the days. */
 import {el,hoverCard,plural,formatDate,note,legend,emptyLine} from './dom.js';
-import {get,ApiError} from './api.js';
+import {get,ApiError,onSessionReset} from './api.js';
+import {leaveShown} from './findings.js';
 import {collectionToolbar,builtinViewItems} from './table_view.js';
 import {working} from './loading.js';
 import {personLink} from './person_label.js';
@@ -69,8 +70,10 @@ export function viewPeople(all:Availability[],view:View,eligibility:boolean):Ava
 }
 const keep:{view:View;q:string}={view:'eligible',q:''};
 type Read={people:TimelinePerson[];eligibility:boolean};
-// One read per rota version and availability revision (the server pages by 200).
+// One read per rota version, availability revision and leave display setting (the server pages by 200): a leave type
+// shows as far as the setting allows (findings.ts leaveShown). A sign-out leaves none behind.
 const reads=new Map<string,Promise<Read>>();
+onSessionReset(()=>reads.clear());
 async function readAll(start:string,end:string,rota:string):Promise<Read>{
   const q=`/api/timeline?start=${start}&end=${end}&bucket=day&hide=work&layers=rank&group_by=rank&limit=200&eligible_workspace_id=${encodeURIComponent(rota)}`;
   let page=await get<TimelineResponse>(q);const people=[...page.people],first=page;
@@ -83,7 +86,7 @@ async function readAll(start:string,end:string,rota:string):Promise<Read>{
 export function availabilityPanel(w:{id:string;starts_on?:unknown;ends_on?:unknown},revision:unknown,code:(rankId:string)=>string=()=>''):HTMLElement{
   const start=String(w.starts_on).slice(0,10),end=String(w.ends_on).slice(0,10),days=daysOf(start,end);
   const root=el('div',{class:'ra'},working('Reading who is away…'));
-  const key=[w.id,start,end,String(revision??'')].join('|');
+  const key=[w.id,start,end,String(revision??''),leaveShown()].join('|');
   if(!reads.has(key))reads.set(key,readAll(start,end,w.id).catch(e=>{reads.delete(key);throw e;}));
   reads.get(key)!.then(r=>draw(root,r.people.map(p=>summarise(p,days)),days,code,r.eligibility)).catch(e=>{
     const refused=e instanceof ApiError&&(e.status===403||e.status===404);

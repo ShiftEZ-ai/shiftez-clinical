@@ -55,6 +55,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -239,97 +240,263 @@ def ts_imports(text):
 
 
 def graph(root, *, test_readers_only=False):
+    return _graph(root, _signature(root), test_readers_only)
+
+
+def _signature(root):
     paths = sorted(p for top in ("apps", "packages", "scripts", "tests", "migrations", ".github/scripts")
                    for p in (root / top).rglob("*.py") if "__pycache__" not in p.parts)
-    signature = tuple((p.relative_to(root).as_posix(), p.stat().st_mtime_ns, p.stat().st_size) for p in paths)
-    return _graph(root, signature, test_readers_only)
+    return tuple((p.relative_to(root).as_posix(), p.stat().st_mtime_ns, p.stat().st_size) for p in paths)
 
 
-@lru_cache(maxsize=2)
-def _graph(root, signature, test_readers_only):
-    # Repeated replay queries share parsing; edits, additions and deletions invalidate it.
+def _sources(root, signature, test_readers_only):
     paths = {path for path, _, _ in signature}
     texts = {path: (root / path).read_text(encoding="utf-8") for path, _, _ in signature
              if not test_readers_only or path.startswith("tests/")}
     modules = {path[:-3].replace("/", ".").removesuffix(".__init__"): path for path, _, _ in signature}
     namespaces = {name.rsplit(".", i)[0] for name in modules for i in range(name.count(".") + 1)}
-    reverse, opaque, compiled_readers = {}, set(), {}
+    return paths, texts, modules, namespaces
 
-    for source, text in texts.items():
-        tree = parsed(text)
-        package = source.rpartition("/")[0].replace("/", ".")
-        index_compiled_reads = not test_readers_only and not source.endswith("/conftest.py")
-        loaders = {alias.asname or alias.name: alias.name for node in ast.walk(tree)
-                   if isinstance(node, ast.ImportFrom) and node.module in ("importlib", "importlib.util")
-                   for alias in node.names if alias.name in ("import_module", "spec_from_file_location")}
 
-        def depend(name):
-            if source.startswith("tests/") and "tests." + name in namespaces:
-                name = "tests." + name
-            if name.split(".")[0] in {"apps", "packages", "scripts", "tests", "migrations"} and name not in namespaces:
-                # A from-import may name an attribute; its parent module remains an owner.
-                if name.rpartition(".")[0] not in modules:
-                    opaque.add(source)
-            for i in range(1, len(name.split(".")) + 1):
-                target = modules.get(".".join(name.split(".")[:i]))
-                if target and target != source:
-                    reverse.setdefault(target, set()).add(source)
+def _edges(source, text, modules, namespaces, *, index_compiled_reads):
+    """One source's import targets, opaque flag and compiled .js reads; the eager and lazy graphs share it."""
+    tree = parsed(text)
+    package = source.rpartition("/")[0].replace("/", ".")
+    targets, reads, opaque = set(), set(), False
+    loaders = {alias.asname or alias.name: alias.name for node in ast.walk(tree)
+               if isinstance(node, ast.ImportFrom) and node.module in ("importlib", "importlib.util")
+               for alias in node.names if alias.name in ("import_module", "spec_from_file_location")}
 
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    depend(alias.name)
-            elif isinstance(node, ast.ImportFrom):
-                base = node.module or ""
-                if node.level:
-                    parts = package.split(".")
-                    if node.level > len(parts):
-                        raise ValueError("Unresolved relative import: " + source)
-                    base = ".".join(parts[:len(parts) - node.level + 1] + ([base] if base else []))
-                depend(base)
-                for alias in node.names:
-                    depend(base + "." + alias.name)
-            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                if any(isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in targets):
-                    try:
-                        plugins = ast.literal_eval(node.value)
-                    except (ValueError, TypeError):
-                        raise ValueError("Dynamic pytest_plugins: " + source) from None
-                    for plugin in [plugins] if isinstance(plugins, str) else plugins:
-                        if not isinstance(plugin, str):
-                            raise ValueError("Invalid pytest_plugins: " + source)
-                        depend(plugin)
-            elif isinstance(node, ast.Call):
-                name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ""
-                if index_compiled_reads and name in {"as_uri", "read_text", "read_bytes"} and isinstance(node.func, ast.Attribute):
-                    receiver = node.func.value
-                    if (isinstance(receiver, ast.BinOp) and isinstance(receiver.op, ast.Div)
-                            and isinstance(receiver.right, ast.Constant) and isinstance(receiver.right.value, str)
-                            and receiver.right.value.endswith(".js")):
-                        compiled_readers.setdefault(receiver.right.value, set()).add(source)
-                if name in loaders or name.endswith(("import_module", "__import__", "spec_from_file_location")):
-                    argument = 1 if loaders.get(name, name).endswith("spec_from_file_location") else 0
-                    if len(node.args) > argument and isinstance(node.args[argument], ast.Constant):
-                        value = node.args[argument].value
-                        if isinstance(value, str) and not value.startswith("."):
-                            if value.endswith(".py"):
-                                reverse.setdefault(value, set()).add(source)
-                            else:
-                                depend(value)
-                            continue
-                    opaque.add(source)
-        # pytest loads every ancestor conftest, including plugins, without an explicit import.
+    def depend(name):
+        nonlocal opaque
+        if source.startswith("tests/") and "tests." + name in namespaces:
+            name = "tests." + name
+        if name.split(".")[0] in {"apps", "packages", "scripts", "tests", "migrations"} and name not in namespaces:
+            # A from-import may name an attribute; its parent module remains an owner.
+            if name.rpartition(".")[0] not in modules:
+                opaque = True
+        for i in range(1, len(name.split(".")) + 1):
+            target = modules.get(".".join(name.split(".")[:i]))
+            if target and target != source:
+                targets.add(target)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                depend(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = package.split(".")
+                if node.level > len(parts):
+                    raise ValueError("Unresolved relative import: " + source)
+                base = ".".join(parts[:len(parts) - node.level + 1] + ([base] if base else []))
+            depend(base)
+            for alias in node.names:
+                depend(base + "." + alias.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            assigned = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in assigned):
+                try:
+                    plugins = ast.literal_eval(node.value)
+                except (ValueError, TypeError):
+                    raise ValueError("Dynamic pytest_plugins: " + source) from None
+                for plugin in [plugins] if isinstance(plugins, str) else plugins:
+                    if not isinstance(plugin, str):
+                        raise ValueError("Invalid pytest_plugins: " + source)
+                    depend(plugin)
+        elif isinstance(node, ast.Call):
+            name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ""
+            if index_compiled_reads and name in COMPILED_READ_CALLS and isinstance(node.func, ast.Attribute):
+                receiver = node.func.value
+                if (isinstance(receiver, ast.BinOp) and isinstance(receiver.op, ast.Div)
+                        and isinstance(receiver.right, ast.Constant) and isinstance(receiver.right.value, str)
+                        and receiver.right.value.endswith(".js")):
+                    reads.add(receiver.right.value)
+            if name in loaders or name.endswith(("import_module", "__import__", "spec_from_file_location")):
+                argument = 1 if loaders.get(name, name).endswith("spec_from_file_location") else 0
+                if len(node.args) > argument and isinstance(node.args[argument], ast.Constant):
+                    value = node.args[argument].value
+                    if isinstance(value, str) and not value.startswith("."):
+                        if value.endswith(".py"):
+                            targets.add(value)
+                        else:
+                            depend(value)
+                        continue
+                opaque = True
+    if index_compiled_reads and source.startswith("tests/") and suite(source) == "unit":
+        # Unit helpers take the module by name, as in node(client_modules, 'requests.js', ...). Browser tests
+        # quote modules they load in the page; web_tests already owns those through mentions.
+        reads.update(_quoted_compiled_modules(text))
+    return targets, opaque, reads
+
+
+def _quoted_compiled_modules(text):
+    """Every quoted 'm.js' in the source text, overlapping matches included; LazyGraph finds them by spelling m."""
+    return {name for _, name in re.findall(r"(?=(['\"])([^'\"\\\s/]+\.js)\1)", text)}
+
+
+def _ancestors(source, paths, texts):
+    """pytest loads every ancestor conftest, including plugins, without an explicit import."""
+    found = set()
+    for parent in Path(source).parents:
+        initializer = (parent / "__init__.py").as_posix()
+        if initializer != source and initializer in paths:
+            found.add(initializer)
+    if source.startswith("tests/"):
         for parent in Path(source).parents:
-            initializer = (parent / "__init__.py").as_posix()
-            if initializer != source and initializer in paths:
-                reverse.setdefault(initializer, set()).add(source)
-        if source.startswith("tests/"):
-            for parent in Path(source).parents:
-                conftest = (parent / "conftest.py").as_posix()
-                if conftest != source and conftest in texts:
-                    reverse.setdefault(conftest, set()).add(source)
+            conftest = (parent / "conftest.py").as_posix()
+            if conftest != source and conftest in texts:
+                found.add(conftest)
+    return found
+
+
+def _indexes_compiled_reads(source, test_readers_only):
+    return not test_readers_only and not source.endswith("/conftest.py")
+
+
+GRAPH_WORKERS = min(os.cpu_count() or 1, 8)
+PARALLEL_GRAPH_MIN_SOURCES = 32
+
+
+def _edges_batch(batch):
+    """_edges for each source in a batch, or None where it raised; the parent re-raises that error in order."""
+    found = {}
+    for source, text in batch["texts"].items():
+        try:
+            targets, is_opaque, reads = _edges(
+                source, text, batch["modules"], set(batch["namespaces"]),
+                index_compiled_reads=_indexes_compiled_reads(source, batch["test_readers_only"]))
+            found[source] = [sorted(targets), is_opaque, sorted(reads)]
+        except Exception:
+            found[source] = None
+    return found
+
+
+def _parallel_edges(texts, modules, namespaces, test_readers_only, workers):
+    """Successful _edges results from worker processes; empty when too small to pay off or workers fail.
+
+    Workers run this script with --graph-batch rather than multiprocessing: hosted CI loads the selector with
+    runpy.run_path, whose functions cannot be pickled, and ast.parse holds the GIL, so threads only wait on pipes.
+    """
+    if workers < 2 or len(texts) < PARALLEL_GRAPH_MIN_SOURCES or not sys.executable:
+        return {}
+    from concurrent.futures import ThreadPoolExecutor
+
+    sources = list(texts)
+    shared = {"modules": modules, "namespaces": sorted(namespaces), "test_readers_only": test_readers_only}
+
+    def scan(index):
+        batch = json.dumps({**shared, "texts": {source: texts[source] for source in sources[index::workers]}})
+        result = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "--graph-batch"],
+                                input=batch.encode(), capture_output=True, check=True)
+        return json.loads(result.stdout)
+
+    try:
+        with ThreadPoolExecutor(workers) as pool:
+            batches = list(pool.map(scan, range(workers)))
+    except Exception as error:  # Any worker or transport fault keeps the serial scan, which owns every answer.
+        print(f"Import graph: parallel scan unavailable ({type(error).__name__}); scanning serially", file=sys.stderr)
+        return {}
+    return {source: (set(found[0]), found[1], set(found[2]))
+            for batch in batches for source, found in batch.items() if found is not None and source in texts}
+
+
+@lru_cache(maxsize=2)
+def _graph(root, signature, test_readers_only, workers=None):
+    # Repeated replay queries share parsing; edits, additions and deletions invalidate it.
+    paths, texts, modules, namespaces = _sources(root, signature, test_readers_only)
+    scanned = _parallel_edges(texts, modules, namespaces, test_readers_only,
+                              GRAPH_WORKERS if workers is None else workers)
+    reverse, opaque, compiled_readers = {}, set(), {}
+    for source, text in texts.items():
+        # Sources a worker could not scan run here, in order, so the first failure raises exactly as before.
+        targets, is_opaque, reads = scanned.get(source) or _edges(
+            source, text, modules, namespaces, index_compiled_reads=_indexes_compiled_reads(source, test_readers_only))
+        # Sorted, so worker and serial scans insert keys in one order and build byte-identical graphs.
+        for target in sorted(targets | _ancestors(source, paths, texts)):
+            reverse.setdefault(target, set()).add(source)
+        if is_opaque:
+            opaque.add(source)
+        for module in sorted(reads):
+            compiled_readers.setdefault(module, set()).add(source)
     return reverse, texts, opaque, compiled_readers
+
+
+# Every loader or plugin string may spell a module indirectly (escapes, concatenation), so those sources always parse.
+INDIRECT_IMPORT_WORDS = ("import_module", "__import__", "spec_from_file_location", "pytest_plugins")
+COMPILED_READ_CALLS = ("as_uri", "read_text", "read_bytes")
+
+
+class LazyGraph:
+    """_graph's reverse edges and compiled reads, parsing only the sources that can spell what is asked.
+
+    An import names each module component as an identifier, except the importer's own ancestor packages, which
+    _ancestors adds from paths. The parser applies NFKC to identifiers, so the search does too. Loader and
+    plugin strings may hide a name, so their sources always parse. A compiled read needs a literal call name or
+    a quoted module name.
+    tests/test_affected_lazy_graph.py proves these answers equal _graph's on the repository.
+    """
+
+    def __init__(self, root, signature, test_readers_only):
+        self.test_readers_only = test_readers_only
+        self.paths, self.texts, self.modules, self.namespaces = _sources(root, signature, test_readers_only)
+        self.ancestors = {}
+        for source in self.texts:
+            for target in _ancestors(source, self.paths, self.texts):
+                self.ancestors.setdefault(target, set()).add(source)
+        self._parsed, self._nfkc, self._reverse, self._readers = {}, {}, {}, {}
+        self.indirect = self._spelling(INDIRECT_IMPORT_WORDS)
+
+    def _spelling(self, words):
+        """Sources whose text, or its NFKC form, contains any of the words."""
+        return {source for source in self.texts if self._spells(source, words)}
+
+    def _spells(self, source, words):
+        text = self.texts[source]
+        if any(word in text for word in words):
+            return True
+        if text.isascii():
+            return False
+        if source not in self._nfkc:
+            self._nfkc[source] = unicodedata.normalize("NFKC", text)
+        return any(word in self._nfkc[source] for word in words)
+
+    def _source(self, source):
+        if source not in self._parsed:
+            self._parsed[source] = _edges(source, self.texts[source], self.modules, self.namespaces,
+                                         index_compiled_reads=_indexes_compiled_reads(source, self.test_readers_only))
+        return self._parsed[source]
+
+    def get(self, target, default=()):
+        """Like _graph's reverse.get: every source with an edge to target."""
+        if target not in self._reverse:
+            found = set(self.ancestors.get(target, ()))
+            if target.endswith(".py"):
+                path = Path(target)
+                word = path.parent.name if path.name == "__init__.py" else path.stem
+                found |= {source for source in (self.indirect | self._spelling((word,))) - found
+                          if target in self._source(source)[0]}
+            self._reverse[target] = found
+        return set(self._reverse[target]) or default
+
+    def compiled_readers(self, module):
+        """Like _graph's compiled_readers.get(module, set())."""
+        if module not in self._readers:
+            # A quoted 'm.js' spells m itself.
+            self._readers[module] = {source for source in self._spelling((*COMPILED_READ_CALLS, module))
+                                     if _indexes_compiled_reads(source, self.test_readers_only)
+                                     and module in self._source(source)[2]}
+        return set(self._readers[module])
+
+
+def lazy_graph(root, *, test_readers_only=False):
+    return _lazy_graph(root, _signature(root), test_readers_only)
+
+
+@lru_cache(maxsize=2)
+def _lazy_graph(root, signature, test_readers_only):
+    return LazyGraph(root, signature, test_readers_only)
 
 
 def owners(root, changed, *, pr=False):
@@ -403,7 +570,20 @@ def fixture_suites(path, reverse, texts, files):
 
 def direct_test_owners(changed, candidate_tests, *, direct_only=False, optional_unowned=(), root=None):
     """Resolve paths through protected imports, file reads and shared API fixtures."""
+    if direct_only:
+        try:
+            # Parse only the tests that can name a changed module; any failure re-reads every test below.
+            readers = lazy_graph(ROOT if root is None else root, test_readers_only=True)
+            return _test_owners(changed, candidate_tests, readers, readers.texts, direct_only=True,
+                                optional_unowned=optional_unowned, root=root, lazy=True)
+        except Exception as error:
+            print(f"PR test selection: lazy test reader graph failed ({type(error).__name__}); parsing every test")
     reverse, texts, _, _ = graph(ROOT if root is None else root, test_readers_only=direct_only)
+    return _test_owners(changed, candidate_tests, reverse, texts, direct_only=direct_only,
+                        optional_unowned=optional_unowned, root=root, lazy=False)
+
+
+def _test_owners(changed, candidate_tests, reverse, texts, *, direct_only, optional_unowned, root, lazy):
     files = {test: texts[test] for test in test_files(root)}
     # Unit tests that read a compiled module (app.js) never name the TypeScript sources behind it.
     selected = set() if direct_only else compiled_web_tests(changed, root=root) & files.keys()
@@ -420,13 +600,20 @@ def direct_test_owners(changed, candidate_tests, *, direct_only=False, optional_
             if path.startswith("tests/") and path.endswith(".py") and path not in candidate_tests:
                 suites = fixture_suites(path, reverse, texts, files)
                 if suites:
-                    print(f"PR test selection: FULL {', '.join(sorted(suites))} (shared test fixture)")
+                    print(f"PR test selection: FULL {', '.join(sorted(suites))} (shared test fixture): {path}")
                     if suites == {"unit", "browser"}:
                         return None
                     owners |= {test for test in candidate_tests if suite(test) in suites}
             if path in candidate_tests:
                 owners.add(path)
+            if not owners and path.startswith("apps/web/src/") and path.endswith(".ts"):
+                # Unit tests that read a compiled bundle own the TypeScript it imports, as in the full selection.
+                try:
+                    owners = compiled_web_tests([path], root=root, lazy=lazy) & files.keys()
+                except (SyntaxError, ValueError):
+                    owners = set()  # Unresolved TypeScript imports or unreadable readers keep the full selection.
             if not owners and path not in optional_unowned:
+                print(f"PR test selection: FULL (no direct test owner: {path})")
                 return None
             selected.update(owners)
             continue
@@ -471,7 +658,7 @@ def web_graph(root=None):
     return web, importers
 
 
-def compiled_web_tests(changed, *, root=None):
+def compiled_web_tests(changed, *, root=None, lazy=False):
     """Literal compiled-module readers remain owners when their compiler fixture moves."""
     sources = [path for path in changed if path.startswith("apps/web/src/") and path.endswith(".ts")]
     if not sources:
@@ -479,12 +666,27 @@ def compiled_web_tests(changed, *, root=None):
     root = ROOT if root is None else root
     _, importers = web_graph(root)
     modules = {path.with_suffix(".js").name for path in closure(importers, [(root / p).resolve() for p in sources])}
-    reverse, _, _, compiled_readers = graph(root)
-    readers = {path for module in modules for path in compiled_readers.get(module, ())}
-    reverse = {path: {consumer for consumer in consumers if not consumer.endswith("/conftest.py")}
-               for path, consumers in reverse.items()}
-    return {path for path in closure(reverse, readers)
-            if path.startswith("tests/") and Path(path).name.startswith("test_")}
+    return compiled_module_tests(modules, root=root, lazy=lazy)
+
+
+def compiled_module_tests(modules, *, root=None, lazy=False):
+    """Tests reaching a reader of a compiled module through imports other than conftest plugins."""
+    root = ROOT if root is None else root
+    if lazy:
+        known = lazy_graph(root)
+        readers = {path for module in modules for path in known.compiled_readers(module)}
+        consumers = known.get
+    else:
+        reverse, _, _, compiled_readers = graph(root)
+        readers = {path for module in modules for path in compiled_readers.get(module, ())}
+        consumers = reverse.get
+    pending, reached = list(readers), set()
+    while pending:
+        source = pending.pop()
+        if source not in reached:
+            reached.add(source)
+            pending.extend(consumer for consumer in consumers(source, ()) if not consumer.endswith("/conftest.py"))
+    return {path for path in reached if path.startswith("tests/") and Path(path).name.startswith("test_")}
 
 
 def web_tests(changed, files):
@@ -1148,6 +1350,9 @@ def local_workers(extra=()):
 
 
 def main(argv):
+    if argv == ["--graph-batch"]:
+        sys.stdout.write(json.dumps(_edges_batch(json.loads(sys.stdin.buffer.read()))))
+        return 0
     argv, run, extra = (argv[:argv.index("--run")], True, argv[argv.index("--run") + 1:]) if "--run" in argv else (argv, False, [])
     if argv[:1] == ['--diagnostic-ci']:
         parser = argparse.ArgumentParser(allow_abbrev=False)

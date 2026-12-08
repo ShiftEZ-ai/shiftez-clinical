@@ -142,6 +142,18 @@ export const dockRevision=()=>sequence;
  *  it then never opens over it, nor after it closes. Redraws of an open panel do not call this. */
 export const claimSlot=()=>{sequence++;suppressRestingHover();};
 const live=()=>open&&open.aside.isConnected?open:null;
+/** What a panel focuses when it opens: the chosen tab or first field, else its heading. */
+const FIRST_CONTROL='[role=tab][aria-selected=true],input:not([type=hidden]):not(:disabled),select:not(:disabled),textarea:not(:disabled)';
+/** A panel shown under a modal dialog (a message's next step pressed while its form still saves) cannot take focus: the
+ *  page under a modal is inert. When that dialog closes, by any path (its `close` event), and after its own focus return,
+ *  focus comes into the panel as it is then, if it is still the open one and focus is not already in it; under another
+ *  modal still open, it waits for that one. A dialog removed without closing (signing out) fires nothing. */
+function focusWhenModalCloses(aside:HTMLElement){
+  const modal=[...document.querySelectorAll<HTMLDialogElement>('dialog')].filter(d=>d.open&&d.matches(':modal')).at(-1);
+  modal?.addEventListener('close',()=>{const cur=live();if(cur?.aside!==aside||aside.contains(document.activeElement))return;
+    if([...document.querySelectorAll<HTMLDialogElement>('dialog')].some(d=>d.open&&d.matches(':modal'))){focusWhenModalCloses(aside);return;}
+    (cur.inner.querySelector<HTMLElement>('.dock-body')?.querySelector<HTMLElement>(FIRST_CONTROL)||cur.h2).focus();},{once:true});
+}
 /* One panel slot per page reviewed. A page's own panel (sidePanel: the Schedule's session,
  * Auto-schedule and rules panels) and the docked panel never show side by side:
  * - a docked panel opened from inside the panel in the slot takes its place, at its width, with "‹ Back to <it>": a page
@@ -170,6 +182,7 @@ function refocus(body:HTMLElement,to:Return,fallback:HTMLElement){
   watch.observe(body,{childList:true,subtree:true});document.addEventListener('focusin',moved);stopRefocus=stop;
 }
 const dismissOf=new WeakMap<HTMLElement,(()=>void)|undefined>();
+const shownPagePanels=new Map<string,HTMLElement>();
 const slotLabel=(aside:HTMLElement)=>aside.getAttribute('aria-label')||aside.querySelector('h2')?.textContent?.trim()||'the panel';
 const shown=(n:HTMLElement)=>n.isConnected&&!n.hidden&&!n.classList.contains('slot-covered')&&n.getClientRects().length>0;
 const pageShown=()=>[...document.querySelectorAll<HTMLElement>('.side-panel:not(.dock-panel)')].find(shown);
@@ -182,6 +195,9 @@ function uncover(focus=false){
 function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){
   focusReturn=null;
   aside.dataset.slot=key;dismissOf.set(aside,dismiss);
+  const prev=shownPagePanels.get(key);
+  // Already visible before this redraw (off-screen swap, kept node, or same-turn direct replacement): not a fresh open.
+  const replacesOpen=!!prev&&(prev===aside||shown(prev)||prev.parentElement===null);
   // The same panel drawn again (a live update) under a docked one stays under it.
   if(covered?.key===key&&covered.label===slotLabel(aside)){aside.classList.add('slot-covered');return;}
   const check=()=>{const cur=live();if(!cur||!shown(aside))return;
@@ -189,11 +205,33 @@ function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){
     aside.classList.add('slot-covered');covered={key,label:slotLabel(aside),back:false,dismiss};
     pending=()=>{stack=[];finish(false);uncover();};cur.g.tryClose();};
   // Shown later by un-hiding it (the Auto-schedule button).
-  let mounted=false;
-  const watch=new MutationObserver(()=>{if(mounted&&!aside.isConnected){watch.disconnect();return;}if(shown(aside))suppressRestingHover();check();});
+  let mounted=false,parentWatch:MutationObserver|null=null;
+  const stopParent=()=>{parentWatch?.disconnect();parentWatch=null;};
+  const dropShown=()=>{if(shownPagePanels.get(key)===aside)shownPagePanels.delete(key);};
+  const trackShown=(suppress:boolean)=>{
+    shownPagePanels.set(key,aside);
+    stopParent();
+    const parent=aside.parentElement;
+    if(parent){
+      parentWatch=new MutationObserver(()=>{if(!aside.isConnected){dropShown();stopParent();watch.disconnect();}});
+      parentWatch.observe(parent,{childList:true});
+    }
+    if(suppress)suppressRestingHover();
+  };
+  const watch=new MutationObserver(()=>{
+    if(mounted&&!aside.isConnected){dropShown();stopParent();watch.disconnect();return;}
+    if(shown(aside)){if(shownPagePanels.get(key)!==aside)trackShown(true);}
+    else{dropShown();stopParent();}
+    check();
+  });
   watch.observe(aside,{attributes:true,attributeFilter:['hidden']});
   // Drawn now (attached synchronously or when its building page mounts): coordinate once on screen.
-  whenPageMounts(aside,()=>{mounted=true;if(shown(aside))suppressRestingHover();check();},()=>watch.disconnect());
+  whenPageMounts(aside,()=>{
+    mounted=true;
+    if(shown(aside))trackShown(!replacesOpen);
+    else if(!replacesOpen)dropShown();
+    check();
+  },()=>{watch.disconnect();stopParent();});
 }
 /** The list row (dataTable `data-row`) a docked panel has open, as its `mark`. */
 export const rowMark=(id:string)=>`[data-row="${CSS.escape(id)}"]`;
@@ -272,9 +310,10 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   markOpen(document,!o.refresh);
   const arrow=step?head.querySelector<HTMLButtonElement>(`[aria-label="${CSS.escape(step)}"]`):null;
   if(o.refresh&&!within)return;
-  const first=arrow&&!arrow.disabled?arrow:body.querySelector<HTMLElement>('[role=tab][aria-selected=true],input:not([type=hidden]):not(:disabled),select:not(:disabled),textarea:not(:disabled)')||h2;
+  const first=arrow&&!arrow.disabled?arrow:body.querySelector<HTMLElement>(FIRST_CONTROL)||h2;
   // Back returns to the control that opened the panel just left.
   if(to)refocus(body,to,first);else first.focus({preventScroll:!!o.refresh});
+  if(!aside.contains(document.activeElement))focusWhenModalCloses(aside);
   if(scrollTop)body.scrollTop=scrollTop;
 }
 function finish(back:boolean,leaving=false){

@@ -1,5 +1,5 @@
 import {get} from './api.js';
-import {button,el,note,readFailed,showDialog,table,dateUnits,formatDate,formatTime,PAGE_WHY} from './dom.js';
+import {button,el,note,readFailed,showDialog,table,dateUnits,formatDate,formatTime,spanLabel,PAGE_WHY} from './dom.js';
 import type {Row} from './types.js';
 import {lastIncludedDate} from './date_picker.js';
 import {EXCLUSION_WORDS} from './planning_context.js';
@@ -13,7 +13,7 @@ function reasonWhen(reason:Row,zone:string):string{
 
 export function diagnosticContext(item:Row,name:(kind:string,id:string)=>string,zone:string){
   const content=el('section',{},el('strong',{},[item.requirement_name,item.capability_name,...(item.service_ids||[]).map((id:string)=>name('services',id))].filter(Boolean).join(' · ')||'Scheduling requirement'));
-  if(item.start&&item.end)content.append(el('p',{},`${formatDate(item.start,zone)} · ${formatTime(item.start,zone)}–${formatTime(item.end,zone)}`));
+  if(item.start&&item.end)content.append(el('p',{},spanLabel(item.start,item.end,zone)));
   if(item.required!=null)content.append(el('p',{},`Needs ${item.required} · ${Number(item.available_upper_bound)===0?'nobody can work it':`at most ${item.available_upper_bound} can work it`}`));
   return content;
 }

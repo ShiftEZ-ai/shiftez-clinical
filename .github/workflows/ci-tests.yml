@@ -156,7 +156,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         ARTIFACT_ATTEMPT: ${{ inputs.artifact_attempt }}
         SHARD_PLAN: ${{ inputs.shard_plan }}
-        INCLUDE_PLAN: ${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' && (inputs.suite != 'unit' || inputs.shard != 1) }}
+        INCLUDE_PLAN: ${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' && (inputs.suite != 'unit' || inputs.shard != 1 || inputs.pr_unit_only) }}
       run: |
         set -o pipefail
         inputs=()
@@ -272,7 +272,7 @@ jobs:
               status=$?
             fi
             if [ "$attempt" = 3 ] || ! grep -Eiq \
-              '^(ERROR:|npm error|npm ERR!).*(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|connection (reset|refused|aborted)|remote end closed|temporary failure|timed out|HTTP (error )?(429|5[0-9][0-9])|(429|5[0-9][0-9]) (Client|Server) Error|code E(429|5[0-9][0-9]))' "$log"; then
+              '^(ERROR:|npm error|npm ERR!).*(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|connection (reset|refused|aborted)|remote end closed|socket hang up|temporary failure|timed out|HTTP (error )?(429|5[0-9][0-9])|(429|5[0-9][0-9]) (Client|Server) Error|code E(429|5[0-9][0-9])|server returned code (429|5[0-9][0-9]))' "$log"; then
               rm -f -- "$log"
               echo "::error::$label failed after $attempt attempt(s)"
               return "$status"
@@ -322,16 +322,19 @@ jobs:
           fallback_reason='offline install failed'
         fi
         printf '::warning::browser system packages: fallback (%s)\n' "$fallback_reason"
-        # A stalled package mirror once held this step to the 60-min job limit. Measured over 8,858 runs:
-        # p99.9 81 s, max 319 s, so each attempt gets 600 s and apt retries its own requests.
+        # A stalled package mirror once held this step to the 60-min job limit. Issue 1458 sample, 891 fallback
+        # installs in the week to 8 Dec: a successful attempt took up to 549 s while still downloading; 5 attempts
+        # stalled silently, were killed at 600 s and each recovered on attempt 2; none needed a third. Every attempt
+        # with its kill allowance plus a p95 shard fits the job limit (tests/test_ci_install_deps.py).
         printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "60";' 'Acquire::https::Timeout "60";' \
           | sudo tee /etc/apt/apt.conf.d/80-ci-retries > /dev/null
-        for attempt in 1 2 3; do
+        attempts=2 attempt_seconds=600
+        for ((attempt = 1; attempt <= attempts; attempt++)); do
           # A killed attempt can leave its apt-get child holding the apt lock and dpkg half-configured:
           # stop the leftovers and repair dpkg, so the retry fails only on the mirror.
           if [ "$attempt" != 1 ]; then sudo pkill -KILL -x apt-get || true; sudo pkill -KILL -x dpkg || true; sudo dpkg --configure -a || true; fi
-          timeout --kill-after=30 600 python -m playwright install-deps chromium && break
-          if [ "$attempt" = 3 ]; then echo "Browser system dependencies did not install in 3 attempts"; exit 1; fi
+          timeout --kill-after=30 "$attempt_seconds" python -m playwright install-deps chromium && break
+          if [ "$attempt" = "$attempts" ]; then echo "Browser system dependencies did not install in $attempts attempts"; exit 1; fi
           echo "::warning::Browser system dependency install attempt $attempt failed or stalled; retrying"
         done
     - name: Check Postgres and retain runner/setup evidence

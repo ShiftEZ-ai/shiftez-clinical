@@ -139,7 +139,7 @@ def summary_etag(db, actor, workspace, view, group_version_id):
     if workspace.base_publication_id:
         base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
         versions += (PUBLISHED_CHECK_VERSION, base_until)
-    return revision_etag("workspace-summary", workspace.id, actor.identity_id, actor.person_id,
+    return revision_etag("workspace-summary-v2", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), view, group_version_id, tuple(row), tuple(periods), day, *versions,
                          validation_job_stamp(db, workspace_id=workspace.id),
                          worker_state(db, now)['worker_liveness'],
@@ -161,18 +161,43 @@ def rule_map_etag(db, actor, workspace):
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
         .where(m.Workspace.id == workspace.id)
     ).one()
-    proposals = db.execute(select(
-        func.count(m.Policy.id), func.coalesce(func.sum(m.Policy.revision), 0),
-        func.max(m.Policy.created_at), func.max(m.Policy.id)
-    ).where(m.Policy.department_id == workspace.department_id, m.Policy.status == 'proposed')).one()
-    return revision_etag("workspace-rule-map-v2", workspace.id, actor.identity_id, actor.person_id,
+    return revision_etag("workspace-rule-map-v3", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), tuple(row), workspace.rule_adjustments or [],
-                         workspace.target_overrides or [], tuple(proposals), *context_draft_hint(db, workspace).values())
+                         workspace.target_overrides or [], _policy_stamp(db, workspace, 'proposed'),
+                         *context_draft_hint(db, workspace).values())
+
+
+def _policy_stamp(db, workspace, status):
+    """Detect inserts, deletes and edits without clock-precision timestamps."""
+    P = m.Policy
+    return tuple(db.execute(select(func.count(P.id), func.coalesce(func.sum(P.revision), 0), func.max(P.revision),
+                                   func.max(P.id)).where(P.department_id == workspace.department_id,
+                                                         P.status == status)).one())
+
+
+def rule_map_content_stamp(db, workspace):
+    """Key the shared rule-map body by what `rule_map(data, originals)` reads, never the viewer or the stored check.
+
+    Organisation input revisions cover people, leave and every policy row; the active-policy stamp repeats that
+    for the rules this map lists. A new proposal still moves the input revision, so it rebuilds the body once."""
+    from apps.api.snapshots import _baseline_hint
+    row = db.execute(
+        select(m.Workspace.revision, m.Workspace.content_revision, m.Workspace.status, m.Workspace.starts_on,
+               m.Workspace.ends_on, m.Department.revision, m.Department.catalogue_revision,
+               m.Organisation.revision, m.Organisation.input_revision, m.Organisation.availability_revision)
+        .join(m.Department, m.Department.id == m.Workspace.department_id)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .where(m.Workspace.id == workspace.id)
+    ).one()
+    return digest(['rule-map-content-v1', workspace.id, *(str(value) for value in row),
+                   workspace.rule_adjustments or [], workspace.target_overrides or [], _baseline_hint(db, workspace),
+                   *draft_policy_hint(workspace).values(), *context_draft_hint(db, workspace).values(),
+                   _policy_stamp(db, workspace, 'active')])
 
 
 def publication_coverage_etag(db, actor, publication, workspace, organisation, department):
     """Revision validator for publication coverage before loading its snapshot."""
-    return revision_etag("publication-coverage-v2", publication.id, actor.identity_id, actor.person_id,
+    return revision_etag("publication-coverage-v3", publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
                          organisation.revision, organisation.input_revision,

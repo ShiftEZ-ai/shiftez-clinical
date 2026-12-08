@@ -7,7 +7,7 @@ from sqlalchemy import MetaData, Table, event, text
 from sqlalchemy.engine import Engine
 
 from apps.api import models as m
-from apps.api.db import make_engine, transaction
+from apps.api.db import make_engine
 from scripts.manage import alembic_config, migrate
 
 from .migration_support import historical_seed
@@ -22,12 +22,12 @@ def legacy_quota_db(tmp_path):
     command.upgrade(alembic_config(url), PRIOR)
     engine = make_engine(url)
     try:
-        with transaction(engine, write=True) as db:
+        with engine.begin() as db:  # the 0059 schema: no current-ORM session hooks
             seed = historical_seed(db)
             actor = seed['identities']['coordinator']
             metadata = MetaData()
-            workspaces = Table('workspaces', metadata, autoload_with=db.connection())
-            publications = Table('publications', metadata, autoload_with=db.connection())
+            workspaces = Table('workspaces', metadata, autoload_with=db)
+            publications = Table('publications', metadata, autoload_with=db)
             common = {'department_id': seed['department_id'], 'revision': 1,
                       'created_at': datetime(2026, 10, 1, tzinfo=timezone.utc),
                       'starts_on': date(2026, 10, 4), 'ends_on': date(2026, 10, 11)}

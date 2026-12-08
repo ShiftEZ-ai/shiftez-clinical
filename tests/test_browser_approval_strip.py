@@ -4,11 +4,15 @@ rejects each item and Approve stays disabled, with its reason, until every item 
 out of date (stale_inputs) is "Needs resubmitting" only, never also "Waiting for approval". Approver, 1440 light and
 390 dark."""
 import re
+from datetime import timedelta
 
 import pytest
 from playwright.sync_api import expect
 
+from packages.domain.time import now
+from .governance_support import identity, transition
 from .test_browser import browser, live_server, sign_in, navigate, route_fetch, pick_view  # noqa: F401
+from .test_browser_requests import day, published
 from .test_browser_schedule import show
 
 pytestmark = pytest.mark.browser
@@ -204,3 +208,35 @@ def test_approved_stale_rota_note_and_reopen_follow_the_actor(browser, live_serv
     finally:
         approver_context.close()
         coordinator_context.close()
+
+
+def test_swap_review_out_of_date_after_leave_says_so_and_declines_in_one_step(browser, live_server, h):
+    """Issue 2740: leave approved while a swap waits for approval puts its review out of date. The review says so in
+    words, not only in its help, and Decline swap beside it closes the swap and archives its rota change."""
+    identity(h, 'staff_two', ['staff'], h.seed['people'][1])
+    publication = published(h, days=2)
+    duty = h.get('staff', '/api/swaps/options')['assignments'][0]
+    swap = h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': publication,
+                     'assignment_id': duty['assignment_id'], 'recipient_person_id': h.seed['people'][1],
+                     'expires_at': (now() + timedelta(days=1)).isoformat(), 'reason': 'Can you take this one?'})['swap']
+    swap = transition(h, transition(h, swap, 'accept', 'staff_two')['swap'], 'confirm')['swap']
+    assert swap['status'] == 'reviewing'
+    leave = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'start': f'{day(3)}T08:00:00+02:00',
+                      'end': f'{day(3)}T12:00:00+02:00', 'private_reason': 'Synthetic leave'})['record']
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve synthetic leave'},
+              target=leave['id'], revision=leave['revision'])
+    context, page = sign_in(browser, live_server, 'approver', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'schedule?approve=' + swap['workspace_id'])
+        expect(page.locator('.topbar .planner-bar .rota-status')).to_have_text('Amendment · Needs resubmitting')
+        said = page.locator('.review-strip .notice.warning').filter(has_text='Something changed after this swap was sent')
+        expect(said).to_contain_text('approved leave')
+        said.get_by_role('button', name='Decline swap', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Decline swap request')
+        dialog.get_by_label('Reason', exact=True).fill('Approved leave changed this swap')
+        dialog.get_by_role('button', name='Decline swap', exact=True).click()
+        expect(page.get_by_text('Swap declined.', exact=True)).to_be_visible()
+    finally:
+        context.close()
+    assert h.get('staff', '/api/swaps/' + swap['id'])['swap']['status'] == 'rejected'
+    assert h.detail(swap['workspace_id'])['workspace']['archived_at'] is not None

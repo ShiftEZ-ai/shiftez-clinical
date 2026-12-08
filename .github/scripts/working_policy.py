@@ -988,7 +988,7 @@ def guard():
     for raw_path in paths(git("ls-tree", "-r", "--name-only", "-z", candidate, "--", ".github/workflows/")):
         path = raw_path.decode("utf-8")
         if workflow_path(path):
-            workflow_privacy.check(read_file(candidate, path).decode("utf-8"))
+            workflow_privacy.check(read_file(candidate, path).decode("utf-8"), path)
     migration_floor(migrations(base), migrations(candidate))
     initial = bootstrap(data, kind, base)
     if branch == "main" and default == "dev":

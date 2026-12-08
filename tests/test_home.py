@@ -232,9 +232,18 @@ def _check_distant_rota_review(h):
 def test_people_attention_counts_only_active_people_with_the_relevant_gap(h):
     missing_eligibility = h.configure('people', {'display_name': 'Active eligibility gap'})['record']
     missing_rank = h.configure('people', {'display_name': 'Active rank gap'})['record']
-    h.configure('people', {'display_name': 'Inactive both gaps', 'active': False})
+    inactive = h.configure('people', {'display_name': 'Inactive both gaps', 'active': False})['record']
+    h.configure('people', {'display_name': 'No department membership'})
     h.command('coordinator', 'membership.create', {'person_id': missing_eligibility['id'],
         'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    with transaction(h.app.state.engine, write=True) as db:
+        former_rank = m.Category(department_id=h.seed['department_id'], name='Ended rank',
+                                 starts_on=date(2020, 1, 1), ends_on=date(2026, 10, 3))
+        db.add(former_rank)
+        db.flush()
+        db.add_all([m.Membership(department_id=h.seed['department_id'], person_id=pid,
+                    category_id=former_rank.id, starts_on=date(2020, 1, 1))
+                    for pid in (missing_rank['id'], inactive['id'])])
     h.command('credentialer', 'eligibility.create', {'person_id': missing_rank['id'],
         'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
     for role, expected in [('admin', {'no_eligibility', 'no_rank'}),
@@ -348,7 +357,7 @@ def test_empty_department(h):
         reply = h.get('empty-' + role, '/api/home')
         assert reply['my_requests'] == []
         assert reply['recent_changes'] == []
-        assert keys(reply) <= {'no_rank', 'no_eligibility'}, (role, reply)
+        assert not keys(reply), (role, reply)
     assert h.get('empty-coordinator', '/api/home')['rotas'] == 0
     assert h.get('empty-credentialer', '/api/home')['rotas'] is None
 
@@ -469,8 +478,12 @@ def big_department(h, people=160, months=12, per_day=18, today_sessions=0):
     with transaction(h.app.state.engine, write=True) as db:
         add_department_people(h, db, (m.Person(id=p, organisation_id=s['organisation_id'],
                               display_name=f'Person {k:03}') for k, p in enumerate(ids)))
+        former_rank = m.Category(department_id=s['department_id'], name='Ended rank', active=False,
+                                 starts_on=date(2020, 1, 1))
+        db.add(former_rank)
+        db.flush()
         db.execute(insert(m.Membership), [{'person_id': p, 'department_id': s['department_id'], 'starts_on': date(2020, 1, 1),
-                                           'category_id': s['category']} for p in ids[:-5]])
+                    'category_id': s['category'] if n < people - 5 else former_rank.id} for n, p in enumerate(ids)])
         db.execute(insert(m.Eligibility), [{'person_id': p, 'department_id': s['department_id'], 'starts_on': date(2020, 1, 1),
                                             'service_id': s['services'][0]} for p in ids[:-7]])
         start = first
@@ -580,7 +593,7 @@ def assert_department_home(result):
     assert not any(i['key'] == 'open_places' for i in coordinator['attention'])
     assert attention['no_rank']['count'] == 5
     assert counts(h.get('approver', '/api/home'))['requests'] == 60
-    assert counts(h.get('credentialer', '/api/home'))['no_eligibility'] == 2
+    assert counts(h.get('credentialer', '/api/home'))['no_eligibility'] == 7
     assert counts(h.get('admin', '/api/home'))['no_eligibility'] == 7
     assert len(h.get('auditor', '/api/home')['recent_changes']) <= 40
 

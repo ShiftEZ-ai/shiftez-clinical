@@ -566,6 +566,52 @@ class TwoObservationGateTests(unittest.TestCase):
                         else:
                             self.assertEqual(row["shards"], [])
 
+    def test_main_browser_sweep_is_one_first_attempt_browser_replica(self):
+        import trusted_ci
+        import trusted_verdict
+        import working_policy as policy
+
+        data = {"repository": {"id": policy.REPOSITORY, "full_name": "ShiftEZ-ai/shiftez-clinical",
+                               "default_branch": "main"}}
+        event_path = self.folder / "sweep-event.json"
+        event_path.write_text(json.dumps(data), encoding="utf-8")
+        caller = "ShiftEZ-ai/shiftez-clinical/" + trusted_ci.MAIN_BROWSER_SWEEP_WORKFLOW + "@refs/heads/main"
+        browser_file = "tests/test_browser_product.py"
+        browser = browser_file + "::test_a"
+        plan = {"replicas": [1], "smoke": False, "selection": trusted_ci.MAIN_BROWSER_SWEEP,
+                "suites": {"unit": {"shards": []}, "browser": {"shards": [{"files": [browser_file]}]}}}
+        needs = {"checks": {"result": "success"}, "static": {"result": "success"},
+                 "unit": {"result": "skipped"}, "browser": {"result": "success"}}
+        sweep = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+                 "GITHUB_EVENT_PATH": str(event_path), "GITHUB_WORKFLOW_REF": caller}
+        with patch.dict(os.environ, sweep), patch.object(maker, "at_revision", return_value=self.current):
+            self.assertTrue(trusted_ci.main_browser_sweep(data, "push"))
+            self.assertEqual(maker.context("b" * 40)["replicas"], [1])
+            self.assertTrue(maker.first_attempt_gate(plan))
+            self.assertEqual(trusted_verdict.stale_options("push", "main", data, "b" * 40, "c" * 40, None), {})
+            trusted_verdict.required_producers(json.dumps(needs), plan)
+            for override in ({"unit": {"result": "success"}}, {"browser": {"result": "skipped"}},
+                             {"browser": {"result": "failure"}}, {"static": {"result": "skipped"}}):
+                with self.subTest(override=override), self.assertRaisesRegex(ValueError, "Every selected producer"):
+                    trusted_verdict.required_producers(json.dumps(needs | override), plan)
+        for override in ({"GITHUB_REF": "refs/heads/release/v0.1.1"}, {"GITHUB_EVENT_NAME": "schedule"},
+                         {"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep.yml", "ci.yml")},
+                         {"GITHUB_WORKFLOW_REF": caller.replace("refs/heads/main", "refs/heads/feature")}):
+            with self.subTest(override=override), patch.dict(os.environ, sweep | override):
+                self.assertFalse(trusted_ci.main_browser_sweep(data, os.environ["GITHUB_EVENT_NAME"]))
+                with self.assertRaisesRegex(ValueError, "Every selected producer"):
+                    trusted_verdict.required_producers(json.dumps(needs), dict(plan, selection={"reason": "affected"}))
+
+        # A listed unit node outside the sweep is not observed, never vanished; one new browser failure blocks.
+        self.current["fails"] = [{"node": NODE, "class": "baseline"}]
+        gate = {"group": True, "expected_replicas": 1, "selected_files": {browser_file}}
+        self.assertTrue(maker.evaluate(self.current, self.current, [{browser: "passed"}], **gate))
+        with self.assertRaisesRegex(ValueError, "Vanished listed nodes"):
+            maker.evaluate(self.current, self.current, [{browser: "passed"}], group=True, expected_replicas=1)
+        for outcome, reason in (("failed", "New failures"), ("error", "New errors")):
+            with self.subTest(outcome=outcome), self.assertRaisesRegex(ValueError, reason + ".*" + browser):
+                maker.evaluate(self.current, self.current, [{browser: outcome}], product_errors={browser}, **gate)
+
     def test_retry_reads_the_quarantine_the_verdict_reads(self):
         import trusted_ci
         import trusted_verdict

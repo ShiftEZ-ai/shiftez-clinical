@@ -450,6 +450,15 @@ def test_default_branch_unit_shard_restores_the_plan_without_artifact_transport(
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env={**env, "SHARD_PLAN": ""}, check=True)
 
 
+def test_unit_only_first_shard_receives_the_sealed_checks_plan():
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
+    step = next(step for step in workflow["jobs"]["tests"]["steps"] if step.get("id") == "shard-inputs")
+    # Other first unit shards re-plan; a unit-only shard reuses the plan that ci-gate re-derives.
+    assert step["env"]["INCLUDE_PLAN"] == (
+        "${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' "
+        "&& (inputs.suite != 'unit' || inputs.shard != 1 || inputs.pr_unit_only) }}")
+
+
 @pytest.mark.parametrize(("suite", "local_web", "include_plan", "expected"), [
     ("unit", "true", "false", []),
     ("browser", "true", "false", ["ci-browser-1"]),

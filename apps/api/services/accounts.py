@@ -12,13 +12,14 @@ from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
-from apps.api.auth import (digest, live_session_clause, person_access, reconcile_session_limits, require_permission,
+from apps.api.auth import (digest, live_session_clause, reconcile_session_limits, require_permission,
                           require_role, session_event, session_limits)
 from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
 from apps.api.serialization import record
-from .access import department_identities, organisation_identities, require_role_change, require_sign_in
+from .access import (department_identities, organisation_identities, require_role_change, require_sign_in,
+                     require_unlinked_person)
 from .agent_grants import lock_agent_identity, revoke_identity_grants
 from .common import expected, history
 
@@ -171,8 +172,12 @@ def invite(db, actor, value, settings):
     for role in set(value.roles):
         require_role_change(db, actor, role, grant=True)
     users = store(settings)
+    from .independence import today
+    day = today(db, actor.department_id)
     if value.person_id:
-        person_access(db, actor, value.person_id)
+        from .people import picker_person_access
+        picker_person_access(db, actor, value.person_id, db.get(m.Organisation, actor.organisation_id), day)
+        require_unlinked_person(db, value.person_id)
     # Local passwords are independent of whichever institutional provider is configured later.
     issuer, subject = LOCAL_ISSUER, value.username
     taken = db.scalar(select(m.Account).where(m.Account.username == value.username)) is not None or \
@@ -188,9 +193,8 @@ def invite(db, actor, value, settings):
         raise
     account = m.Account(identity_id=identity.id, username=value.username, email=value.email)
     db.add(account)
-    from .independence import today
     for role in sorted(set(value.roles)):
-        binding = m.RoleBinding(department_id=actor.department_id, identity_id=identity.id, role=role, starts_on=today(db, actor.department_id))
+        binding = m.RoleBinding(department_id=actor.department_id, identity_id=identity.id, role=role, starts_on=day)
         db.add(binding)
         history(db, actor, "access", binding, value.reason)
     link = issue_link(db, actor, identity.id, "invite", settings)

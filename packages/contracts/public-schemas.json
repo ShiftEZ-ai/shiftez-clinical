@@ -12707,6 +12707,18 @@
         "title": "Week Start",
         "type": "integer"
       },
+      "share_people_between_departments": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Share People Between Departments"
+      },
       "weekend_days": {
         "anyOf": [
           {
@@ -22198,6 +22210,11 @@
         "title": "Unread",
         "type": "integer"
       },
+      "push_enabled": {
+        "default": false,
+        "title": "Push Enabled",
+        "type": "boolean"
+      },
       "as_of": {
         "format": "date-time",
         "title": "As Of",
@@ -22884,6 +22901,14 @@
           "$ref": "#/$defs/PublishedAbsenceReport"
         },
         "title": "Absence Reports",
+        "type": "array"
+      },
+      "own_approved_leave_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "title": "Own Approved Leave Ids",
         "type": "array"
       }
     },
@@ -38069,6 +38094,139 @@
       "patterns_partial"
     ],
     "title": "PersonAvailability",
+    "type": "object"
+  },
+  "AvailabilityList": {
+    "$defs": {
+      "AvailabilityListItem": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "department_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Department Id",
+            "type": "string"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "leave_type": {
+            "title": "Leave Type",
+            "type": "string"
+          },
+          "leave_type_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leave Type Id"
+          },
+          "manual_type_override": {
+            "title": "Manual Type Override",
+            "type": "boolean"
+          },
+          "counts_as_unavailable": {
+            "title": "Counts As Unavailable",
+            "type": "boolean"
+          },
+          "recorded_by": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Recorded By",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "retracted": {
+            "title": "Retracted",
+            "type": "boolean"
+          },
+          "leave_type_name": {
+            "title": "Leave Type Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "created_at",
+          "department_id",
+          "person_id",
+          "start",
+          "end",
+          "kind",
+          "leave_type",
+          "leave_type_id",
+          "manual_type_override",
+          "counts_as_unavailable",
+          "recorded_by",
+          "request_id",
+          "retracted",
+          "leave_type_name"
+        ],
+        "title": "AvailabilityListItem",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "availability": {
+        "items": {
+          "$ref": "#/$defs/AvailabilityListItem"
+        },
+        "title": "Availability",
+        "type": "array"
+      },
+      "availability_partial": {
+        "title": "Availability Partial",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "availability",
+      "availability_partial"
+    ],
+    "title": "AvailabilityList",
     "type": "object"
   },
   "PersonAccounts": {
@@ -66343,6 +66501,84 @@
     "title": "CatalogueCounts",
     "type": "object"
   },
+  "PeoplePickerPage": {
+    "$defs": {
+      "PeoplePickerPerson": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ambiguous": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ambiguous"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "PeoplePickerPerson",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "people": {
+        "items": {
+          "$ref": "#/$defs/PeoplePickerPerson"
+        },
+        "title": "People",
+        "type": "array"
+      },
+      "sharing": {
+        "title": "Sharing",
+        "type": "boolean"
+      },
+      "has_more": {
+        "title": "Has More",
+        "type": "boolean"
+      },
+      "saved_people": {
+        "anyOf": [
+          {
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Saved People"
+      }
+    },
+    "required": [
+      "people",
+      "sharing",
+      "has_more"
+    ],
+    "title": "PeoplePickerPage",
+    "type": "object"
+  },
   "ConditionResolution": {
     "additionalProperties": false,
     "properties": {
@@ -85698,6 +85934,11 @@
         "title": "Enabled",
         "type": "boolean"
       },
+      "calendar_feeds_enabled": {
+        "default": true,
+        "title": "Calendar Feeds Enabled",
+        "type": "boolean"
+      },
       "provider_hosts": {
         "items": {
           "type": "string"
@@ -93996,6 +94237,22 @@
           "overtime": {
             "title": "Overtime",
             "type": "boolean"
+          },
+          "own_report_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "submitted",
+                  "approved"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Own Report Status"
           }
         },
         "required": [
@@ -95698,6 +95955,14 @@
             "title": "Absence Reports",
             "type": "array"
           },
+          "own_approved_leave_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Own Approved Leave Ids",
+            "type": "array"
+          },
           "staffing": {
             "anyOf": [
               {
@@ -96354,6 +96619,14 @@
         "title": "Timezone",
         "type": "string"
       },
+      "current_input_revision": {
+        "title": "Current Input Revision",
+        "type": "integer"
+      },
+      "current_availability_revision": {
+        "title": "Current Availability Revision",
+        "type": "integer"
+      },
       "sources": {
         "items": {
           "$ref": "#/$defs/PublishedScheduleSource"
@@ -96444,6 +96717,8 @@
       "starts_on",
       "ends_on",
       "timezone",
+      "current_input_revision",
+      "current_availability_revision",
       "sources",
       "shifts",
       "coverage",

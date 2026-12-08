@@ -5,12 +5,12 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import get_args
 from packages.contracts import schemas as s
-from packages.domain.time import aware
+from packages.domain.time import aware, local_midnight
 from packages.domain.validation import ROTATION_LEAVE_KINDS, rotation_leave_findings
 from apps.api import models as m
 from apps.api.auth import require_role, person_access
 from apps.api.db import current_request_parent
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 from apps.api.serialization import bulk_result_rows, json_value, record
 from apps.api.snapshots import inactive_series_shift_ids
 from .common import scoped, expected, bump_inputs, history, history_version, outbox, supersede_outbox
@@ -18,7 +18,7 @@ from . import independence, scheduling_facts, leave_types, overtime_availability
 from .audit_log import (ABSENCE_WITHDRAWAL_REASON, AMBIGUOUS_DECISION_REASON, REQUEST_WITHDRAWAL_REASON,
                         erased_people, hidden_withdrawal_reason, is_shared_decision, project_shared_decision, shared_decision_evidence,
                         SHARED_DECISION_STATES, shared_decision_narratives, withdrawal_wording, without_overtime_withdrawal)
-from .leave_disclosure import leave_wording
+from .leave_disclosure import leave_display_mode, leave_wording
 from . import collection_filters
 from apps.api.services.common import neutral_rota_name
 from .conditional_reads import revision_etag
@@ -29,6 +29,7 @@ RECORDED_FACT_KINDS = frozenset({'actual_absence', 'external_commitment', 'off_d
 LEAVE_APPROVAL_REQUEST_KINDS = frozenset({'leave', 'absence_report'})
 REQUEST_AVAILABILITY_KINDS = LEAVE_APPROVAL_REQUEST_KINDS | {'meeting'}
 EDITABLE_REQUEST_KINDS = frozenset(get_args(s.LeaveInput.model_fields['kind'].annotation))
+AVAILABILITY_LIST_LIMIT = 500
 
 
 def redact_rotation_leave_findings(findings, *, rotation_ids, availability_ids, request_ids=()):
@@ -348,6 +349,35 @@ def visible_record_clause(cls=m.Availability):
     H = m.DefinitionHistory
     return ~select(H.id).where(H.department_id == cls.department_id, H.kind == 'availability.undo_create',
         H.object_id == cls.id, H.object_revision == cls.revision).correlate(cls).exists()
+
+
+def read_window(db, actor, start, end):
+    limit = s.AVAILABILITY_RANGE_MAX_DAYS
+    require(0 < (end - start).days <= limit, "VALUE_INVALID",
+            f"Ask for 1 to {limit} days (end is the day after the last)", 422)
+    zone = db.get(m.Organisation, actor.organisation_id).timezone
+    try:
+        return local_midnight(start, zone), local_midnight(end, zone)
+    except OverflowError as exc:
+        raise Problem(422, "VALUE_INVALID", "Dates are outside the supported range") from exc
+
+
+def list_for_window(db, actor, start, end):
+    require_role(actor, "staff", "coordinator", "approver")
+    lo, hi = read_window(db, actor, start, end)
+    a = m.Availability
+    query = select(a).options(defer(a.private_reason, raiseload=True)).where(
+        a.department_id == actor.department_id, visible_record_clause(), a.start < hi, a.end > lo)
+    if not actor.permits("coordinator", "approver"):
+        query = query.where(a.person_id == actor.person_id)
+    rows = list(db.scalars(query.order_by(a.start.desc(), a.id.desc()).limit(AVAILABILITY_LIST_LIMIT + 1)))
+    department = current_request_parent(db, m.Department, actor.department_id)
+    items = leave_types.names(db, actor.department_id,
+        [record(row, exclude=("private_reason",)) for row in rows[:AVAILABILITY_LIST_LIMIT]])
+    for item in items:
+        if leave_display_mode(department, actor, item['person_id']) == 'none':
+            item.update(leave_type_id=None, leave_type='', leave_type_name='')
+    return {"availability": items, "availability_partial": len(rows) > AVAILABILITY_LIST_LIMIT}
 
 
 def undo_created(db, actor, command):
@@ -765,11 +795,15 @@ def decide_request(db, actor, command, *, batch=False, overtime_cache=None, appr
     item = absence_report_record(row, actor, db, shared={} if value.decision != "withdraw" else None)
     if self_approval is not None:
         item["self_approved"] = True
-    replace_action = (row.details or {}).get("replace_action") if row.kind == "absence_report" and row.status == "approved" else None
     balance_audit = {'leave_balance_overdrawn': True} if overdrawn else {}
     if batch:
         return {"record": item, "inputs_changed": inputs_changed, "affected_count": affected, **balance_audit,
                 'conflicts': conflicts, 'warnings': [finding['message'] for finding in conflicts]}
+    replace_action = None
+    if row.kind == "absence_report" and row.status == "approved":
+        from .published_changes import current_absence_replacements
+        db.flush()
+        replace_action = current_absence_replacements(db, actor, [row.id]).get(row.id)
     return {"record": leave_types.names(db, actor.department_id, [item])[0], "affected_count": affected,
             **balance_audit, **({"replace_action": replace_action} if replace_action else {}),
             'conflicts': conflicts, 'warnings': [finding['message'] for finding in conflicts],

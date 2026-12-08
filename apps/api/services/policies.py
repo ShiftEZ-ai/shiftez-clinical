@@ -369,6 +369,13 @@ def override_checks(db, actor, definition):
                 "within the people, duties, days and hours that rule covers")
 
 
+def reads_retired_policies(data):
+    """Catalogue bindings and fact source references can need retired versions; nothing else reads them."""
+    return bool(data.get('source_bindings') or any(
+        fact['data'].get('goal_ref') or (fact['data'].get('line') or {}).get('source_bindings')
+        for fact in data.get('scheduling_facts') or ()))
+
+
 def people_data(db, actor, day, *, last=None):
     """What the people side of a rule reads (dated ranks, skills, programmes, rotations, cohorts, clinics they can
     work at) for people in the department on `day`, its retained duty contexts, and that day's local bounds."""
@@ -508,10 +515,7 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
         data, a, b = people_period(db, actor, starts_on, ends_on) if starts_on else people or people_data(db, actor, day)
         from .scoring_defaults import seeded_rows
         query = select(m.Policy).where(m.Policy.department_id == actor.department_id)
-        # Catalogue bindings and fact source references can need retired versions.
-        if not (data.get('source_bindings') or any(
-                fact['data'].get('goal_ref') or (fact['data'].get('line') or {}).get('source_bindings')
-                for fact in data.get('scheduling_facts') or ())):
+        if not reads_retired_policies(data):
             query = query.where(m.Policy.status.in_(('active', 'proposed')))
         policies = seeded_rows(db, [record(p) for p in db.scalars(query)])
         data['policies'] = [p for p in policies if not p['definition'].get('workspace_id')]

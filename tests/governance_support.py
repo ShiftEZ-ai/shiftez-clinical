@@ -4,6 +4,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
 
+# Every parent outbox row records the delivery switches at enqueue (issue 2499); the seed has all delivery off.
+DELIVERY_OFF = {'smtp': False, 'microsoft': False, 'push': False}
+
 
 def identity(h, username, roles, person=None, department=None):
     with transaction(h.app.state.engine, write=True) as db:
@@ -15,6 +18,15 @@ def identity(h, username, roles, person=None, department=None):
                                 role=role, starts_on=date(2020, 1, 1)))
         h.seed["identities"][username] = row.id
     return row.id
+
+
+def without_current_duty_revisions(h, role, read):
+    """Verify live duty stamps before comparing issued or windowed evidence."""
+    current = h.get(role, '/api/me')['organisation']
+    evidence = read.copy()
+    assert evidence.pop('current_input_revision') == current['input_revision']
+    assert evidence.pop('current_availability_revision') == current['availability_revision']
+    return evidence
 
 
 def second_department(h):

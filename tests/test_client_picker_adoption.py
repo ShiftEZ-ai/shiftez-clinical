@@ -610,3 +610,230 @@ console.log(JSON.stringify({directFocusTransferred, adopted, escapeReturnedToRep
     }
     assert result['escapeReturnedToReplacement'] is True
     assert result['orphanClosed'] is True
+
+
+def test_a_toolbar_popover_waits_through_a_newer_build_for_its_new_button(client_modules):
+    """A view change sends the toolbar to a skeleton while the page builds; a second change starts a newer build before
+    the first is shown. The open popover waits through both and moves to the button of the page that is shown."""
+    result = run_node(client_modules, r"""
+const key = 'schedule:View settings';
+const btn1 = dom.el('button', {type: 'button', 'aria-label': 'View settings', 'data-focus-key': key}, 'Settings');
+btn1._rect = {left: 100, top: 40, right: 140, bottom: 72, width: 40, height: 32};
+const region = dom.el('div', {}, dom.el('div', {class: 'dt-toolbar'}, btn1));
+document.body.append(region);
+dom.popover(btn1, p => p.append(dom.el('button', {type: 'button'}, 'Layout option')), {label: 'View settings', key});
+const pop = document.querySelector('.popover');
+
+// The first build waits for the toolbar's new button and sends the old toolbar to a skeleton.
+dom.buildingPage(dom.el('div', {}));
+dom.awaitAdoptionOnShow('schedule:');
+region.replaceChildren(dom.el('div', {class: 'skeleton'}));
+// A newer build replaces it in renderPage's order: buildingPage(null) first (abandoning the first build's wait), then
+// the toolbar wait in the same synchronous step, then drawPage's await ensureCatalogues() microtask gap.
+dom.buildingPage(null);
+const waitToolbar = dom.awaitAdoptionPrefix('schedule:');
+await Promise.resolve();
+await Promise.resolve();
+const openAcrossNullGap = pop.isConnected;
+const page2 = dom.el('div', {});
+dom.buildingPage(page2);
+dom.awaitAdoptionOnShow('schedule:');
+await Promise.resolve();
+await Promise.resolve();
+const openWhileBuilding = pop.isConnected;
+
+// The newer page draws its toolbar and is shown.
+const btn2 = dom.el('button', {type: 'button', 'aria-label': 'View settings', 'data-focus-key': key}, 'Settings');
+btn2._rect = {left: 100, top: 40, right: 140, bottom: 72, width: 40, height: 32};
+page2.append(dom.el('div', {class: 'dt-toolbar'}, btn2));
+dom.adoptPopover(key, btn2);
+region.replaceChildren(page2);
+dom.buildingPage(null);
+waitToolbar();
+dom.closeOrphanPopover();
+await Promise.resolve();
+
+console.log(JSON.stringify({openAcrossNullGap, openWhileBuilding, openAfterShown: pop.isConnected, newExpanded: btn2.getAttribute('aria-expanded')}));
+""")
+    assert result == {'openAcrossNullGap': True, 'openWhileBuilding': True, 'openAfterShown': True, 'newExpanded': 'true'}
+
+
+def test_quiet_live_redraw_never_clobbers_live_planner_bar_or_body_skeleton(client_modules):
+    """A quiet live-update redraw that may yield to an open toolbar popover/dialog defers top-bar swaps until commit
+    and never replaces the live #main .planner-body with a skeleton, while explicit view changes still swap eagerly."""
+    from .test_client_app_fragments import cut, node
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    helpers = (
+        cut(source, r'\n(function commitPlannerBar\(serial, apply\) \{.*?\n\})\n')
+        + cut(source, r'\n(function swapStaleScheduleBody\(serial, target, nextKey, title, shape\) \{.*?\n\})\n')
+    )
+    got = node(r"""
+let quietRenderSerial = 0, deferredPlannerBar = null;
+const calls = [], replaced = [];
+const skeleton = (shape, label) => ({shape, label});
+const viewEl = {dataset: {viewKey: 'w1||list|edit'}};
+const staleBody = {
+  querySelector: s => s === '#schedule-view' ? viewEl : null,
+  replaceChildren: (...nodes) => replaced.push(nodes),
+};
+const document = {querySelector: s => s === '#main .planner-body' ? staleBody : null};
+const target = {contains: () => false};
+""" + helpers + r"""
+// 1. Quiet live redraw (serial 7): defers bar swap and skips skeleton replacement so a held-back redraw leaves live DOM intact.
+quietRenderSerial = 7;
+commitPlannerBar(7, () => calls.push('bar-7'));
+const quietSwappedSkeleton = swapStaleScheduleBody(7, target, 'w1||timeline|edit', 'Draft', 'timeline');
+const afterQuiet = {calls: [...calls], deferredSerial: deferredPlannerBar?.serial ?? null, quietSwappedSkeleton, replaced: replaced.length};
+
+// 2. If the quiet redraw commits (not held back), applying deferredPlannerBar runs the bar swap once.
+deferredPlannerBar.apply();
+const afterCommit = [...calls];
+
+// 3. Explicit user view change (serial 8, quietRenderSerial = 0): swaps bar and stale body skeleton immediately.
+quietRenderSerial = 0; deferredPlannerBar = null;
+commitPlannerBar(8, () => calls.push('bar-8'));
+const explicitSwappedSkeleton = swapStaleScheduleBody(8, target, 'w1||timeline|edit', 'Draft', 'timeline');
+console.log(JSON.stringify({afterQuiet, afterCommit, calls, explicitSwappedSkeleton, replaced}));
+""")
+    assert got == {
+        'afterQuiet': {'calls': [], 'deferredSerial': 7, 'quietSwappedSkeleton': False, 'replaced': 0},
+        'afterCommit': ['bar-7'],
+        'calls': ['bar-7', 'bar-8'],
+        'explicitSwappedSkeleton': True,
+        'replaced': [[{'shape': 'timeline', 'label': 'Loading Draft…'}]],
+    }, got
+
+
+def test_awaited_popover_adoption_survives_async_reload_and_cleans_up_on_abort(client_modules):
+    result = run_node(client_modules, r"""
+const key = 'rotation-board:View settings';
+const host = dom.el('div', {});
+const btn1 = dom.el('button', {type: 'button', 'aria-label': 'View settings'}, 'Settings');
+btn1._rect = {left: 100, top: 40, right: 140, bottom: 72, width: 40, height: 32};
+host.append(btn1);
+document.body.append(host);
+
+// Case 1: async reload detaches old button while awaited; replacement adopts cleanly.
+dom.popover(btn1, p => p.append(dom.el('button', {type: 'button'}, '6 months')), {label: 'View settings', key});
+const pop = document.querySelector('.popover');
+const release1 = dom.awaitAdoption(key);
+host.replaceChildren();
+dom.closeOrphanPopover();
+for (const fn of rafQueue.splice(0)) fn();
+const openWhileReloading = !!pop?.isConnected;
+
+const btn2 = dom.el('button', {type: 'button', 'aria-label': 'View settings'}, 'Settings');
+btn2._rect = {left: 200, top: 40, right: 240, bottom: 72, width: 40, height: 32};
+dom.adoptPopover(key, btn2);
+host.append(btn2);
+release1();
+dom.closeOrphanPopover();
+await Promise.resolve();
+const adoptedAfterReload = {
+  open: !!pop?.isConnected,
+  oldExpanded: btn1.getAttribute('aria-expanded'),
+  newExpanded: btn2.getAttribute('aria-expanded'),
+};
+
+// Case 2: failed or cancelled reload releases adoption without a replacement; popover closes cleanly.
+const release2 = dom.awaitAdoption(key);
+host.replaceChildren();
+dom.closeOrphanPopover();
+const openBeforeAbort = !!pop?.isConnected;
+release2();
+await Promise.resolve();
+const closedAfterAbort = !document.querySelector('.popover');
+
+console.log(JSON.stringify({openWhileReloading, adoptedAfterReload, openBeforeAbort, closedAfterAbort}));
+process.exit(0);
+""")
+    assert result == {
+        'openWhileReloading': True,
+        'adoptedAfterReload': {'open': True, 'oldExpanded': 'false', 'newExpanded': 'true'},
+        'openBeforeAbort': True,
+        'closedAfterAbort': True,
+    }
+
+
+def test_page_side_panel_redraw_preserves_hover_while_fresh_open_suppresses_it(client_modules):
+    side_panel_uri = (client_modules / 'side_panel.js').as_uri()
+    result = run_node(client_modules, f"""
+const observers = [];
+globalThis.MutationObserver = class {{
+  constructor(cb) {{ this.cb = cb; this.target = null; this.opts = null; }}
+  observe(target, opts) {{ this.target = target; this.opts = opts || {{}}; observers.push(this); }}
+  disconnect() {{ const i = observers.indexOf(this); if (i >= 0) observers.splice(i, 1); }}
+}};
+const notifyChildList = parent => queueMicrotask(() => {{
+  for (const obs of [...observers]) if (obs.target === parent && obs.opts.childList) obs.cb([{{type: 'childList', target: parent}}]);
+}});
+const origRemove = FakeNode.prototype.remove;
+FakeNode.prototype.remove = function() {{
+  const p = this.parentNode;
+  origRemove.call(this);
+  if (p) notifyChildList(p);
+}};
+FakeElement.prototype.prepend = function(...nodes) {{
+  for (const raw of nodes.reverse()) {{
+    const n = raw instanceof FakeNode ? raw : new FakeText(raw);
+    n.remove();
+    n.parentNode = this;
+    this.childNodes.unshift(n);
+  }}
+}};
+document.elementFromPoint = () => null;
+const sp = await import({json.dumps(side_panel_uri)});
+
+const chip = dom.el('button', {{type: 'button', class: 'pg-chip'}}, 'Duty');
+chip._rect = {{left: 20, top: 20, right: 80, bottom: 44, width: 60, height: 24}};
+dom.hoverCard(chip, () => [dom.el('div', {{}}, 'Card')], 0);
+const stage = dom.el('div', {{}});
+document.body.append(chip, stage);
+
+const openCard = async () => {{
+  dom.showHoverOn(chip);
+  await new Promise(r => setTimeout(r, 15));
+  return dom.openCardTarget() === chip;
+}};
+
+// 1. Fresh open of a page side panel suppresses the active hover card.
+const hadBeforeFresh = await openCard();
+const aside1 = sp.sidePanel(dom.el('aside', {{'aria-label': 'Rules in this rota'}}), {{key: 'rules-in-context'}});
+stage.append(aside1);
+await Promise.resolve();
+const suppressedOnFreshOpen = dom.openCardTarget() === null;
+
+// 2. Live off-screen redraw of the already-visible page panel preserves the active hover card.
+const hadBeforeRedraw = await openCard();
+const nextPage = dom.el('div', {{}});
+dom.buildingPage(nextPage);
+const aside2 = sp.sidePanel(dom.el('aside', {{'aria-label': 'Rules in this rota'}}), {{key: 'rules-in-context'}});
+nextPage.append(aside2);
+stage.replaceChildren(nextPage);
+dom.buildingPage(null);
+await Promise.resolve();
+const preservedOnRedraw = dom.openCardTarget() === chip;
+
+// 3. Closing the panel and opening it again suppresses the active hover card.
+aside2.remove();
+await Promise.resolve();
+const hadBeforeReopen = await openCard();
+const aside3 = sp.sidePanel(dom.el('aside', {{'aria-label': 'Rules in this rota'}}), {{key: 'rules-in-context'}});
+stage.append(aside3);
+await Promise.resolve();
+const suppressedOnReopen = dom.openCardTarget() === null;
+
+console.log(JSON.stringify({{
+  hadBeforeFresh, suppressedOnFreshOpen,
+  hadBeforeRedraw, preservedOnRedraw,
+  hadBeforeReopen, suppressedOnReopen,
+}}));
+""")
+    assert result == {
+        'hadBeforeFresh': True,
+        'suppressedOnFreshOpen': True,
+        'hadBeforeRedraw': True,
+        'preservedOnRedraw': True,
+        'hadBeforeReopen': True,
+        'suppressedOnReopen': True,
+    }

@@ -149,6 +149,53 @@ def test_grid_chips_say_a_service_or_location_short_code_and_keep_its_name(brows
     finally:
         context.close()
 
+
+# The grid on screen: its first day column's width, its whole width, whether it is laid out for words, and what its
+# chips' services and places say.
+COLUMNS = """() => {const g=document.querySelector('#schedule-view .people-grid'),d=g.querySelector(':scope>.pg-head>.pg-day');
+  return {day:d.getBoundingClientRect().width,whole:g.scrollWidth,words:g.classList.contains('it-words'),
+    said:[...g.querySelectorAll('.pg-chip[data-session] :is([data-part=service],[data-part=location])')].map(n=>n.textContent)};}"""
+
+
+@pytest.mark.parametrize('mode', ['person', 'timeline'])
+def test_place_and_service_codes_keep_the_code_width_and_a_drawn_name_widens(browser, live_server, h, mode):
+    """Issue 2252: a month's day columns are as narrow with a service's and a place's short codes as with the duty code
+    alone, and widen only once a drawn chip says a name (a blank code). Measured on screen, in People × Days and the
+    Timeline, never guessed from which properties are on."""
+    matrix_rota(h)
+    catalogues = h.get('admin', '/api/catalogues')
+    rows = {kind: next(r for r in catalogues[kind] if r['id'] == h.seed[kind][0]) for kind in ('services', 'locations')}
+    for kind, code in (('services', 'FSV'), ('locations', 'FPL')):
+        h.command('admin', 'catalogue.bulk_update', {'catalogue': kind, 'items': [{'id': rows[kind]['id'], 'revision': rows[kind]['revision']}],
+                                                      'set': {'short_code': code}, 'reason': 'Codes for dense grids'})
+    codes = [{'key': 'code', 'on': True, 'form': 'chip'}, {'key': 'time', 'on': False, 'form': 'text'}]
+    places = codes + [{'key': 'service', 'on': True, 'form': 'text'}, {'key': 'location', 'on': True, 'form': 'text'}]
+    for name, props in (('Fictional codes only', codes), ('Fictional codes and places', places)):
+        h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': name,
+                                                      'definition': {'planner': {'mode': mode, 'range': 'month', 'properties': props}}})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        def measure(view):
+            navigate(page, 'planner'); settled(page)
+            pick_view(page, view); settled(page)
+            expect(page.locator('#schedule-view .pg-chip[data-session]').first).to_be_visible()
+            return page.evaluate(COLUMNS)
+        base = measure('Fictional codes only')
+        coded = measure('Fictional codes and places')
+        assert not base['said'] and set(coded['said']) == {'FSV', 'FPL'}, (base, coded)
+        assert not base['words'] and not coded['words'], (base, coded)
+        assert abs(coded['day'] - base['day']) <= 1 and abs(coded['whole'] - base['whole']) <= 1, (base, coded)
+        # The place's code cleared: its chips say its name, and the day columns widen for it.
+        place = next(r for r in h.get('admin', '/api/catalogues')['locations'] if r['id'] == rows['locations']['id'])
+        h.command('admin', 'catalogue.bulk_update', {'catalogue': 'locations', 'items': [{'id': place['id'], 'revision': place['revision']}],
+                                                      'set': {'short_code': ''}, 'reason': 'A blank code says the name'})
+        page.reload()
+        named = measure('Fictional codes and places')
+        assert place['name'] in named['said'] and 'FSV' in named['said'] and 'FPL' not in named['said'], named
+        assert named['words'] and named['day'] > base['day'] + 1 and named['whole'] > base['whole'], (base, named)
+    finally:
+        context.close()
+
 # Which of a pill's name forms is on screen, per pill: the label, its short form or its code (person_pill.ts, L7).
 NAME_FORMS = """() => [...document.querySelectorAll('#schedule-view .wk-grid DRAFT_CHIP')].map(p => {
   const on = n => !!n && getComputedStyle(n).display !== 'none';

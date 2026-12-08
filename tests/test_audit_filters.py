@@ -231,9 +231,9 @@ def test_home_rebuilds_a_legacy_recent_changes_projection_without_reasons(h, mon
         return value
 
     roles = ('auditor', 'withdrawer')
-    # Versions 12 and 13 could store Home with recent_changes[*].reason; check the newest first so a missed bump
-    # fails on the stale read itself.
-    for legacy_version in (13, 12, 5):
+    # Versions 12 and 13 could store Home with recent_changes[*].reason, and 14 and 15 store counts from before
+    # department membership scoping; check the newest first so a missed bump fails on the stale read itself.
+    for legacy_version in (15, 14, 13, 12, 5):
         with monkeypatch.context() as old:
             old.setattr(home, '_HOME_PROJECTION_VERSION', legacy_version)
             old.setattr(home, '_home_uncached', old_projection)

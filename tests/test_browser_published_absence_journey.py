@@ -444,7 +444,7 @@ def test_open_staff_duty_panel_updates_live_on_newly_recorded_leave(browser, liv
         staff.wait_for_function('() => window.livePulses.length > 0', timeout=15000)
         staff_duty = staff.locator(f'button.ag-item[data-session="{shift_id}"]').first
         expect(staff_duty).to_be_visible()
-        expect(staff_duty).not_to_contain_text('Leave approved · cover being arranged')
+        expect(staff_duty).not_to_contain_text('Your duty overlaps unavailability')
         staff_duty.click()
         staff_panel = staff.locator('.dock-panel')
         expect(staff_panel).to_be_visible()
@@ -472,6 +472,7 @@ def test_open_staff_duty_panel_updates_live_on_newly_recorded_leave(browser, liv
         expect(staff_panel).not_to_contain_text('PRIVATE_OTHER_LIVE_LEAVE')
         expect(staff_panel).not_to_contain_text(other_name)
         expect(staff_panel).not_to_contain_text(annual['name'])
+        expect(staff.locator(f'button.ag-item[data-session="{shift_id}"]').first).not_to_contain_text('Your duty overlaps unavailability')
 
         # First newly recorded Annual leave covering the employee's own duty: both open panels update live.
         staff_since = staff.evaluate('window.livePulses.length')
@@ -491,7 +492,7 @@ def test_open_staff_duty_panel_updates_live_on_newly_recorded_leave(browser, liv
         expect(staff_panel).not_to_contain_text('PRIVATE_OTHER_LIVE_LEAVE')
         expect(staff_panel).not_to_contain_text('Passes every check')
         expect(staff.locator(f'button.ag-item[data-session="{shift_id}"]').first).to_contain_text(
-            'Leave approved · cover being arranged', timeout=15000)
+            'Your duty overlaps unavailability', timeout=15000)
         assert staff.evaluate("() => !!document.querySelector('.dock-panel')?.contains(document.activeElement)")
 
         expect(approver_panel.locator('.clash-note')).to_be_visible(timeout=15000)
@@ -520,7 +521,7 @@ def test_open_staff_duty_panel_updates_live_on_newly_recorded_leave(browser, liv
         _wait_availability_pulse(approver, approver_since)
         expect(staff_panel.locator('.clash-note')).to_have_count(0, timeout=15000)
         expect(staff.locator(f'button.ag-item[data-session="{shift_id}"]').first).not_to_contain_text(
-            'Leave approved · cover being arranged', timeout=15000)
+            'Your duty overlaps unavailability', timeout=15000)
         expect(approver_panel.locator('.clash-note')).to_have_count(0, timeout=15000)
         expect(approver_panel).to_contain_text('Passes every check', timeout=15000)
     finally:

@@ -343,12 +343,14 @@ def test_command_emission_and_pulse_compatibility(h, monkeypatch):
     assert all(change['writer_id'] == h.seed['identities']['admin'] for _, change in calls)
     pulse = h.get('coordinator', '/api/pulse')
     assert set(pulse) == {'input_revision', 'availability_revision', 'activity', 'roles', 'unread',
-                          'as_of', 'build', 'department_id', 'changes'}
+                          'as_of', 'build', 'department_id', 'changes', 'push_enabled'}
+    assert pulse['push_enabled'] is False
     assert pulse['changes'] is None
     s.LivePulse.model_validate(pulse)
     stream = h.client('coordinator').get('/api/events?once=true')
     value = json.loads(next(line[6:] for line in stream.text.splitlines() if line.startswith('data: ')))
     assert value['changes'] is None and value['activity'] == pulse['activity']
+    assert value['push_enabled'] is pulse['push_enabled']
     assert 'generation_progress' not in h.get('staff', '/api/pulse')
 
 
