@@ -198,6 +198,13 @@ function dueFact(ctx:Context,step:Row):HTMLElement|string{
   const when=`${formatDay(step.due_at,zone(ctx))} ${formatTime(step.due_at,zone(ctx))}`;
   return Date.parse(step.due_at)<=Date.now()?el('span',{class:'overdue'},icon('alert'),`Overdue since ${when}`):`due ${when}`;
 }
+/** Review help ("About this review"): names the changes that require submitting again, and leads with the out-of-date
+ *  sentence when `stale_inputs` holds. */
+export const reviewHelpText=(stale?:boolean):string=>[
+  stale?'Rules, people or availability changed after it was submitted, so it can’t be approved. Decisions stay recorded. The coordinator reopens it, checks it and submits it again.':'',
+  'If the rota’s people, their availability or a mandatory rule change after it is submitted, it must be submitted again. A change to an advisory rule keeps the review, and the approver rechecks its scores.',
+].filter(Boolean).join(' ');
+
 export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
   const progress=data.review_progress;
   if(!progress?.route)return note('Review steps are recorded when a rota is submitted. Previous approvals remain in its history.');
@@ -214,8 +221,7 @@ export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
   const facts=factLine([named?String(progress.route.name):'',mode,progress.steps.length>1?`Step ${progress.steps.indexOf(step)+1} of ${progress.steps.length}`:'',
     selfApproved(step)?badge('Self-approved','warn'):String(step.label||''),`${step.approved_count??0} of ${step.approvals_required??1} approvals`,dueFact(ctx,step)],'review-facts');
   // Out of date, not cancelled: every decision stays recorded; the coordinator's reopen, check and resubmit renews it.
-  const help=helpButton('About this review',[progress.stale_inputs?'Rules, people or availability changed after it was submitted, so it can’t be approved. Decisions stay recorded. The coordinator reopens it, checks it and submits it again.':'',
-    'Changes after submitting always need a new approval.'].filter(Boolean).join(' '),'review-help');
+  const help=helpButton('About this review',reviewHelpText(progress.stale_inputs),'review-help');
   help.addEventListener('click',e=>e.preventDefault());  // in a multi-step strip's <summary>: opens its help, never toggles the table
   const head=(tag:'div'|'summary')=>el(tag,{class:'review-head'},el('strong',{},'Review'),help,facts);
   // One step: one line. Several steps: their table opens on demand (open while a step waits for review).

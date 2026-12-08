@@ -92,7 +92,10 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   Everything else about it is facts in words on one line (`factLine` in `dom.ts`: "Independent approval · 0 of 1
   approvals · due Thu 5 Nov 18:10"); the "·" separators are drawn by CSS and clipped at a line start, so a wrap never
   ends a line with one. A due time that has passed reads **Overdue since …** in `--err-text` with the alert icon
-  (8.7:1 light, 9.3:1 dark on `--surface`). Why a state holds is the "?" help beside the heading.
+  (8.7:1 light, 9.3:1 dark on `--surface`). Why a state holds is the "?" help beside the heading (`reviewHelpText` in
+  `governance.ts`): it always names the rota’s people, their availability and mandatory rules as changes that must be
+  submitted again, notes that an advisory rule change keeps the review while the approver rechecks its scores, and
+  leads with the out-of-date sentence when `stale_inputs` holds (never "review inputs" or "resubmission").
 - Text colour: `--ink`, `--ink-2` and `--muted` carry text and status icons; `--faint` is decoration only (dividers,
   hover borders, never a `color:`), since it is under 3:1 on white. Every colour is a token in the `:root` blocks
   (`tests/test_web_css_tokens.py`). Placeholder text is `--muted` (one `::placeholder` rule; ≥ 5.3:1 light and ≥ 6:1
