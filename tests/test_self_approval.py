@@ -8,7 +8,7 @@ from apps.api.db import transaction
 from apps.api.services.independence import today
 from apps.worker.main import process_one
 from packages.contracts.schemas import INDEPENDENT_ACTIONS, ROLE_NAMES, ReviewDecisionInput
-from .governance_support import identity
+from .governance_support import DELIVERY_OFF, identity
 
 
 def rule(h, who):
@@ -217,7 +217,8 @@ def test_rota_item_approval_uses_the_same_permission_as_the_rota(h, second_revie
     with transaction(h.app.state.engine) as db:
         announcements = list(db.scalars(select(m.Outbox.payload).where(m.Outbox.kind == 'self_approval')))
     assert [notice for notice in announcements if notice['action'] == 'rota.approve'] == [
-        {'action': 'rota.approve', 'target_id': w['id'], 'actor_id': reviewer['approved_by']}]
+        {'action': 'rota.approve', 'target_id': w['id'], 'actor_id': reviewer['approved_by'],
+         'delivery_at_enqueue': DELIVERY_OFF}]
     assert h.lifecycle(approved['workspace'], 'publish')['workspace']['status'] == 'published'
 
 
@@ -311,7 +312,7 @@ def test_only_admin_self_grant_is_announced_and_marked(h, subject):
     with transaction(h.app.state.engine) as db:
         note, = db.scalars(select(m.Outbox).where(m.Outbox.kind == 'self_approval'))
         assert note.payload == {'action': 'self_approval.grant', 'target_id': permission['id'],
-                                'actor_id': h.seed['identities']['admin']}
+                                'actor_id': h.seed['identities']['admin'], 'delivery_at_enqueue': DELIVERY_OFF}
     process_one(h.app.state.engine)
     for recipient in ('approver', 'auditor'):
         note, = h.get(recipient, '/api/notifications')['notifications']

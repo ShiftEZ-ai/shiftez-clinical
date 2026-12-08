@@ -167,18 +167,17 @@ export async function signedOut(){
   (await reg?.getNotifications().catch(()=>[]))?.forEach(n=>n.close());
 }
 
-// ---- Alerts in a browser tab (before push, or where the department has not turned it on): shown by the open page
-// when the tab is in the background. Never on top of a push alert for the same item (this device's push is on).
+// ---- Alerts in a background tab when server push is allowed and this device has no push subscription.
 const TAB_ALERTS='rota.alerts';
 export const tabAlertsWanted=()=>stored(TAB_ALERTS)==='on';
-export const tabAlertsOn=()=>tabAlertsWanted()&&!pushOnHere()&&'Notification' in window&&Notification.permission==='granted';
+export const tabAlertsOn=(pushEnabled:boolean)=>pushEnabled&&tabAlertsWanted()&&!pushOnHere()&&'Notification' in window&&Notification.permission==='granted';
 export async function toggleTabAlerts(){
   if(tabAlertsWanted()){store(TAB_ALERTS,'off');notify('Desktop alerts are off.');return;}
   if(!('Notification' in window)){notify('This browser cannot show desktop alerts.','warning');return;}
   const permission=Notification.permission==='default'?await Notification.requestPermission():Notification.permission;
   if(permission!=='granted'){notify('Alerts are blocked for this site in the browser settings.','warning');return;}
   store(TAB_ALERTS,'on');
-  notify('Desktop alerts are on: new inbox items show even when this tab is in the background.');
+  notify('Desktop alerts are on when push delivery is enabled.');
 }
 
 // ---- The icon number (D30): the unread inbox count, the bell's number.

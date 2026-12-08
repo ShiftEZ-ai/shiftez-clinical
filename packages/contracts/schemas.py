@@ -323,6 +323,7 @@ class LivePulse(Schema):
     activity: int
     roles: list[RoleName]
     unread: int
+    push_enabled: bool = False
     as_of: datetime
     build: str | None
     department_id: ID
@@ -9034,6 +9035,7 @@ class PwaRollbackInput(Schema):
 
 class PwaSystemSettings(Schema):
     enabled: bool = False
+    calendar_feeds_enabled: bool = True
     provider_hosts: list[str] = Field(default_factory=lambda: ['fcm.googleapis.com', 'updates.push.services.mozilla.com'], max_length=100)
     provider_suffixes: list[str] = Field(default_factory=lambda: ['push.apple.com'], max_length=100)
     timeout_seconds: int = Field(default=30, ge=1, le=300)
