@@ -744,6 +744,42 @@ export const failedNote=(failed:string,e:unknown,retry?:()=>void,what?:string)=>
   if(retry)n.firstChild!.after(' ',button('Retry',()=>{const host=n.parentElement;retrying(retry)();if(host)focusWhenLoaded(host,n);},'secondary small',what?{'aria-label':`Retry loading ${what}`}:{}));
   return n;
 };
+export interface UnavailableOptions{
+  /** Retry handler (omitted when the read cannot be retried). */
+  retry?:()=>void;
+  /** Accessible area name for Retry ("Retry loading <what>"). */
+  what?:string;
+  /** Extra plain sentence appended after the reason (e.g. what stays shown or what still applies). */
+  after?:string;
+  /** Compact inline layout for toolbars, side panels, or beside existing content. */
+  compact?:boolean;
+  /** Calm warning tone when previous confirmed data or a safe fallback stays usable. */
+  stale?:boolean;
+  /** Custom leading sentence instead of couldntLoad(name, error) (e.g. for checks). */
+  sentence?:string;
+}
+/** Shared unavailable display built on readFailed/failedNote: keeps role-refusal, timeout, busy-reply,
+ *  Report-this-problem and Retry-focus behavior in one place, never presenting a failed read as empty. */
+export function unavailableNote(name:string,error:unknown,options:UnavailableOptions={}):HTMLElement{
+  const {retry,what,after,compact,stale,sentence}=options;
+  const lead=sentence||(couldntLoad(name,error));
+  const full=after?`${lead} ${after}`:lead;
+  if(stale&&!refused(error)){
+    const late=error instanceof ApiError&&error.code==='READ_TIMEOUT';
+    const message=late?(error as Error).message:full;
+    const n=note(message,'warning',error);
+    n.classList.add('read-failed','read-unavailable','is-stale');
+    if(compact)n.classList.add('is-compact');
+    n.setAttribute('role','status');
+    say(message);
+    if(retry)n.append(' ',button('Retry',()=>{const host=n.parentElement;retrying(retry)();if(host)focusWhenLoaded(host,n);},'secondary small',what?{'aria-label':`Retry loading ${what}`}:{}));
+    return n;
+  }
+  const n=failedNote(full,error,retry,what);
+  n.classList.add('read-unavailable');
+  if(compact)n.classList.add('is-compact');
+  return n;
+}
 /** DL-045: after a Retry, focus goes to the area once it has loaded (its skeleton gone), or to the next Retry if it
  *  failed again; never left on a button that was removed. */
 function focusWhenLoaded(host:HTMLElement,failed:HTMLElement){
@@ -1239,7 +1275,7 @@ export function awaitAdoption(key: string): () => void {
     if (awaited !== mine) return;
     awaited = null;
     // After the new button's own hand-over (a microtask queued when it was built); one waiting for a frame is pendingAdopt's.
-    queueMicrotask(() => { if (openPopover?.key === key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome()) openPopover.close(); });
+    queueMicrotask(() => { if (openPopover?.key === key && awaited?.key !== key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome()) openPopover.close(); });
   };
 }
 /** A screen redrew itself while its popover was open: the popover stays open and now belongs to the new button.
@@ -1958,6 +1994,22 @@ export const buildingPage=(content:HTMLElement|null)=>{
 /** Whether a late answer may still draw into `node`: it is on screen, or in the page being built. Never `isConnected`
  *  alone, which drops an answer that lands before the page is shown; a replaced page's detached nodes stay gone. */
 export const alive=(node:Node|null|undefined)=>!!node&&(node.isConnected||!!pageBuilding?.contains(node));
+/** Holds any open popover whose key starts with `prefix` open across an overlapping render setup (before its new
+ *  building page exists) until the caller releases it or a newer wait supersedes it. */
+export function awaitAdoptionPrefix(prefix:string):()=>void{
+  const key=openPopover?.key;
+  return key?.startsWith(prefix)?awaitAdoption(key):()=>{};
+}
+/** D-057: a page that rebuilds the buttons whose popover keys start with `prefix` (its toolbar) after its reads: the open
+ *  popover among them waits for its new button until the page being built is shown, and a newer build replacing it (a
+ *  second choice before the first is shown) takes the wait over instead of closing it as an orphan meanwhile. */
+export function awaitAdoptionOnShow(prefix:string){
+  const key=openPopover?.key;if(!key?.startsWith(prefix))return;
+  wireMountReset();
+  const done=awaitAdoption(key);
+  const follow=()=>{if(pageBuilding)mountWaiters.push({node:pageBuilding,run:done,abandon:follow});else done();};
+  follow();
+}
 /** Run `run` once `node` is mounted in the live document: immediately if already connected, or when the current building
  *  page mounts if `node` belongs to it. If `node` is attached synchronously later in the same turn (such as a panel
  *  built before its caller appends it), resolves in a microtask. Abandoned builds invalidate pending waiters immediately

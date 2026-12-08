@@ -32,7 +32,7 @@ ALLOWED = {
     'integrations.ts': 1,  # after a save
     'loading.ts': 1,  # `!time.isConnected`: appends its own clock once, not a late-answer guard
     'planner_people.ts': 1,  # redraw requested by a later event, never during the build
-    'published_changes.ts': 2,  # dock panel
+    'published_changes.ts': 1,  # dock panel
     'rotation_board.ts': 2,  # tabs of a dock panel
     'rule_simplify.ts': 2,  # dock panel
     'sign_in_config.ts': 1,  # after a save

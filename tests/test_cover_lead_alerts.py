@@ -6,7 +6,7 @@ from sqlalchemy import select, text
 
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
-from apps.api.services import published_cover_alerts, pwa_transport
+from apps.api.services import published_cover_alerts, pwa, pwa_transport
 from apps.worker import cover_alerts, email_delivery, main as worker, push_delivery
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -373,6 +373,44 @@ def test_cover_channels_retry_a_failed_preflight_before_provider_io(ready, monke
     email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
     push_delivery.dispatch_pending(engine, h.settings)
     assert sent == ['email', 'push']
+
+
+@pytest.mark.parametrize('stage', ['fan-out', 'claim'])
+def test_cover_alert_queued_while_push_is_off_never_pushes_later(ready, monkeypatch, stage):
+    h = ready
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
+    now = aware('2026-10-03T10:00:00Z')
+    freeze_clock(monkeypatch, lambda: now)
+    monkeypatch.setattr(pwa_transport, 'now', m.now)
+    enable_channels(h)
+    issued(h, start, end)
+    record_absence(h, start, end)
+    engine = h.app.state.engine
+    h.command('operator', 'pwa.system.update', {'enabled': False, 'reason': 'Stop push delivery'}, revision=2)
+    now = aware(start) - timedelta(hours=24)
+    reopen(h, 'coordinator', 'operator')
+    worker.dispatch_pending(engine)
+    [note] = cover_notes(h)
+    now += timedelta(seconds=1)
+    h.command('operator', 'pwa.system.update', {'enabled': True, 'reason': 'Resume push delivery'}, revision=3)
+    if stage == 'claim':
+        # A fan-out that missed the snapshot must still be refused when the push is claimed.
+        with monkeypatch.context() as patch, transaction(engine, write=True) as db:
+            patch.setattr(pwa, 'push_enabled_at_enqueue', lambda *_: True)
+            assert pwa.queue_for_event(db, db.get(m.Outbox, note['outbox_id']))
+    sent = []
+    monkeypatch.setattr(email_delivery, 'send', lambda *args: sent.append('email'))
+    monkeypatch.setattr(pwa_transport, 'post', lambda *args: (sent.append('push') or 201, None))
+    email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
+    push_delivery.dispatch_pending(engine, h.settings)
+    assert sent == ['email']
+    with transaction(engine) as db:
+        source = db.get(m.Outbox, note['outbox_id'])
+        assert source.payload['delivery_at_enqueue'] == {'smtp': True, 'microsoft': False, 'push': False}
+        pushes = list(db.execute(select(m.Outbox.state, m.PushDelivery.failure_code).join(
+            m.PushDelivery, m.PushDelivery.outbox_id == m.Outbox.id).where(
+            m.PushDelivery.source_outbox_id == source.id)))
+    assert pushes == ([] if stage == 'fan-out' else [('superseded', 'PUSH_DISABLED_AT_ENQUEUE')])
 
 
 def test_advisory_shortfall_never_alerts_and_pending_channels_recheck_live_cover(ready, monkeypatch):
