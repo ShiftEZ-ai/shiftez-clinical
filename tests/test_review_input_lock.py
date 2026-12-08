@@ -14,6 +14,10 @@ from apps.api.auth import authenticate
 from apps.api.services import planning
 from packages.contracts.schemas import Command
 
+# This test's budget for each cross-thread wait. The counter writer waits on the review's commit within it,
+# never within the product's shorter command lock budget, which a loaded runner's review can outlast.
+WAIT_SECONDS = 10
+
 
 @pytest.mark.parametrize('h', ['sqlite', 'postgresql'], indirect=True)
 @pytest.mark.parametrize('action', ['submit', 'approve'])
@@ -38,6 +42,7 @@ def test_review_serializes_counter_writer_before_stamping(h, action, monkeypatch
     def write_counters():
         with Session(engine) as db:
             if postgres:
+                db.execute(text("SELECT set_config('lock_timeout', :wait, true)"), {'wait': f'{WAIT_SECONDS}s'})
                 writer_pid.set_result(db.scalar(text('SELECT pg_backend_pid()')))
             else:
                 # SQLite exposes write contention as SQLITE_BUSY with a zero wait budget.
@@ -48,11 +53,16 @@ def test_review_serializes_counter_writer_before_stamping(h, action, monkeypatch
                         db.execute(bump)
                     assert caught.value.orig.sqlite_errorcode == sqlite3.SQLITE_BUSY
                 finally:
-                    db.execute(text(f'PRAGMA busy_timeout={wait_budget}'))
+                    db.execute(text(f'PRAGMA busy_timeout={WAIT_SECONDS * 1000}'))
                 db.rollback()
                 sqlite_busy.set()
-            revisions = db.execute(bump).one()
-            db.commit()
+            try:
+                revisions = db.execute(bump).one()
+                db.commit()
+            finally:
+                if not postgres:
+                    db.rollback()
+                    db.execute(text(f'PRAGMA busy_timeout={wait_budget}'))
             return tuple(revisions)
 
     def pause_after_lock(db, actor, data):
@@ -60,16 +70,25 @@ def test_review_serializes_counter_writer_before_stamping(h, action, monkeypatch
         organisation = lock_review_inputs(db, actor, data)
         writer = pool.submit(write_counters)
         if postgres:
-            pid = writer_pid.result(timeout=10)
-            deadline = monotonic() + 10
+            pid = writer_pid.result(timeout=WAIT_SECONDS)
+            deadline = monotonic() + WAIT_SECONDS
             blocked_by_review = False
             while not blocked_by_review and not writer.done() and monotonic() < deadline:
                 blocked_by_review = db.scalar(
                     text('SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))'), {'pid': pid})
             assert blocked_by_review, 'PostgreSQL did not report the review transaction blocking the counter writer'
+            # A loaded runner can keep the review open past the product's command lock budget. Hold it there so the
+            # writer's wait provably ends on this commit, never on how fast the review finishes.
+            outlasted = False
+            while not outlasted and not writer.done() and monotonic() < deadline:
+                outlasted = db.scalar(text(
+                    'SELECT coalesce(bool_or(clock_timestamp() - waitstart > make_interval(secs => :budget)), false)'
+                    ' FROM pg_locks WHERE pid = :pid AND NOT granted'),
+                    {'pid': pid, 'budget': h.settings.command_lock_timeout_ms / 1000})
+            assert outlasted, 'The counter writer stopped waiting before the review outlasted the command lock budget'
         else:
-            assert sqlite_busy.wait(10), 'Counter writer did not report SQLite contention'
-        assert not writer.done()
+            assert sqlite_busy.wait(WAIT_SECONDS), 'Counter writer did not report SQLite contention'
+        assert not writer.done(), 'The counter writer finished while the review still held the input lock'
         return organisation
 
     writer = None
@@ -83,7 +102,7 @@ def test_review_serializes_counter_writer_before_stamping(h, action, monkeypatch
             result = planning.lifecycle(db, actor, command)
             db.commit()
         assert writer is not None
-        written_input, written_availability = writer.result(timeout=10)
+        written_input, written_availability = writer.result(timeout=WAIT_SECONDS)
 
     assert result['workspace']['status'] == ('submitted' if action == 'submit' else 'approved')
     with Session(engine) as db:

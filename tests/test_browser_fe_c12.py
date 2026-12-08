@@ -641,18 +641,33 @@ def test_a_run_stopped_by_an_incompatible_rule_says_which_and_opens_rules(browse
 
 @pytest.mark.parametrize('role', ['operator', 'auditor'])
 def test_operations_never_offers_run_details_the_server_refuses(browser, live_server, h, role):
-    """The client never offers what the server refuses: GET /api/jobs/{id} is a coordinator's read, so the Operations
-    queue lists a failed run for an operator or auditor without Run details."""
+    """The client never offers what the server refuses: GET /api/jobs/{id} is a coordinator's read, so an operator's
+    failed-jobs popover lists the failed run without Run details. GET /api/jobs refuses an auditor, so an auditor (who
+    reads Operations) sees the failed count as a status badge that opens nothing and never asks for the jobs."""
     _incompatible_run(h, 'Incompatible rule rota')
     context, page = sign_in(browser, live_server, role, DESKTOP)
+    jobs_reads = []
+    page.on('request', lambda r: jobs_reads.append(r.url) if '/api/jobs' in r.url else None)
     try:
         navigate(page, 'system/operations')
-        page.locator('.ops-queues').get_by_role('button', name=re.compile('failed')).click()
+        jobs = page.locator('.ops-queue').filter(has=page.get_by_role('heading', name='Scheduling jobs', exact=True))
+        failed = jobs.locator('.ops-state').filter(has_text=re.compile(r'^\s*\d+\s*failed\s*$'))
+        expect(failed).to_have_count(1)
         pop = page.locator('.popover')
-        listed = pop.get_by_role('listitem').filter(has_text='A rule can’t be scheduled automatically')
-        expect(listed).to_have_count(1)
-        expect(pop).not_to_contain_text('SOLVER_RULE_INCOMPATIBLE')
-        expect(pop.get_by_role('button', name='Run details')).to_have_count(0)
+        if role == 'auditor':
+            expect(failed).to_have_js_property('tagName', 'SPAN')
+            expect(jobs.get_by_role('button')).to_have_count(0)
+            failed.click()
+            expect(pop).to_have_count(0)
+            assert jobs_reads == []
+        else:
+            expect(failed).to_have_role('button')
+            failed.click()
+            listed = pop.get_by_role('listitem').filter(has_text='A rule can’t be scheduled automatically')
+            expect(listed).to_have_count(1)
+            expect(pop).not_to_contain_text('SOLVER_RULE_INCOMPATIBLE')
+            expect(pop.get_by_role('button', name='Run details')).to_have_count(0)
+            assert any('/api/jobs?status=failed' in url for url in jobs_reads)  # the listener sees the jobs read
     finally:
         context.close()
 

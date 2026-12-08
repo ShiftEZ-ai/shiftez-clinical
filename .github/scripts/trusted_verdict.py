@@ -18,9 +18,10 @@ import hosted_ci as hosted
 import node_census
 import hardening
 from impact_coverage import merge_observations
-from trusted_ci import (BUCKET_COLLECTION_SUFFIX, PR_UNIT_ONLY, affected_files, census_files, default_branch_pr,
-                        partition_nodes, pr_changed_files, pr_required_files, pr_scope, pr_unit_files, pr_unit_shards,
-                        quarantine_policy, quarantine_revision,
+from trusted_ci import (BUCKET_COLLECTION_SUFFIX, MAIN_BROWSER_SWEEP, PR_UNIT_ONLY, affected_files, census_files,
+                        default_branch_pr, main_browser_sweep, main_browser_sweep_shards,
+                        partition_nodes, pr_changed_files, pr_required_files, pr_scope, pr_test_controls, pr_unit_files,
+                        pr_unit_shards, quarantine_policy, quarantine_revision,
                         require_plan_allowance_date, settings, verify_nightly_selection)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
 from latest_reports import artifact_shard, earlier_reports, validate_selected_reports
@@ -55,7 +56,7 @@ def policy_context(data, kind, candidate):
 
 
 def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=False, pr_unit_only=False,
-                     trusted_sha=None, pr_labels=()):
+                     trusted_sha=None, pr_labels=(), sweep=False):
     if plan.get("smoke") is not False or set(plan.get("suites", {})) != {"unit", "browser"}:
         raise ValueError("Public verdict requires both functional suites")
     selected = {"unit": [], "browser": []}
@@ -78,6 +79,8 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         files_ok = set(actual) <= set(expected) if partial else set(actual) == set(expected)
         if pr_unit_only and suite == "browser":
             count_ok = not shards
+        elif sweep:
+            count_ok = not shards if suite == "unit" else bool(shards)
         elif not pr_unit_only and partial and not shards:
             count_ok = exact_base
         whole_files_only = len(actual) == len(set(actual)) and all("node_bucket" not in row for row in shards)
@@ -101,6 +104,15 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
                                workers=config["unit_workers"])
         if hosted.digest(plan["suites"]["unit"]["shards"]) != hosted.digest(shards):
             raise ValueError("Unit-only plan differs from the verified balanced shards")
+    elif sweep:
+        durations = TRUSTED / "ci/hosted-durations.json"
+        seconds = hosted.load_durations(durations)["suites"]["browser"]["files"]
+        expected = main_browser_sweep_shards(sorted(selected["browser"]), seconds, counts["browser"])
+        if (plan.get("selection") != MAIN_BROWSER_SWEEP or plan["replicas"] != [1]
+                or selected_files != set(selected["browser"])
+                or plan.get("duration_sha256") != canary_evidence.sha(durations)
+                or hosted.digest(plan["suites"]["browser"]["shards"]) != hosted.digest(expected)):
+            raise ValueError("Main browser sweep must run exactly the full browser inventory")
     elif partial:
         if scope is None:
             raise ValueError("Partial selection requires an ordinary pull request targeting a working branch")
@@ -119,7 +131,9 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
 def required_producers(raw, plan=None):
     needs = policy.decode(raw)
     expected = dict.fromkeys(("checks", "static", "unit", "browser"), "success")
-    if os.getenv("GITHUB_EVENT_NAME") == "pull_request" and plan is not None and "selection" in plan:
+    kind = os.getenv("GITHUB_EVENT_NAME")
+    if plan is not None and (kind == "pull_request" and "selection" in plan
+                             or kind == "push" and plan.get("selection") == MAIN_BROWSER_SWEEP):
         for suite in ("unit", "browser"):
             if not plan["suites"][suite]["shards"]:
                 expected[suite] = "skipped"
@@ -182,6 +196,30 @@ def pr_stale_evidence(nodes, *, repository, branch, base, candidate, scope):
         return stale_evidence.confirmed_nodes(repository, git, tip, base, untouched, branch)
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
+
+
+def require_current_base(base, candidate, default):
+    """Refuse a CI or test control change when other control changes reached the default branch after its base."""
+    # ponytail: the default branch is read once, when this gate runs. A pull request with a green gate that waits
+    # on another required check can still merge after another control change lands. A merge queue or a strict
+    # required check closes that gap for every pull request.
+    tip = policy.fetch("refs/heads/" + default)
+    if tip == base:
+        return
+    control = pr_test_controls(pr_changed_files(base, candidate, git), base, candidate)
+    if control is None:
+        return
+    advice = f"{default} is now {tip[:12]}; merge {default} and push"
+    try:
+        policy.require_ancestor(base, tip, "the tested base is not in its history")
+        # The net range is what the run did not test; a control change reverted within it changes nothing.
+        landed = pr_test_controls(pr_changed_files(base, tip, git), base, tip)
+    except (ValueError, subprocess.CalledProcessError):
+        raise ValueError(f"Pipeline control {control} changed here and {default} changes since tested base "
+                         f"{base[:12]} could not be read; {advice}") from None
+    if landed is not None:
+        raise ValueError(f"Pipeline control {control} changed here and {landed} changed on {default} since tested "
+                         f"base {base[:12]}; {advice}")
 
 
 def stale_options(kind, branch, data, base, candidate, scope):
@@ -288,12 +326,17 @@ def main():
     source_tree = policy.tree(candidate)
     if plan["sha"] != candidate or plan["tree"] != source_tree or plan["base_sha"] != base:
         raise ValueError("Evidence is not bound to the independently resolved candidate/target")
+    if kind == "pull_request" and branch == default:
+        require_current_base(base, candidate, default)
     nightly_nodes = verify_nightly_selection(plan, merge_group=kind == "merge_group")
     if nightly_nodes and not flags["node_census"]:
         raise ValueError("Nightly selection requires the base and candidate node census")
     partial = "selection" in plan
     trusted_sha = policy.commit(git("rev-parse", "HEAD").decode().strip())
     pr_unit_only = plan.get("selection") == PR_UNIT_ONLY
+    sweep = main_browser_sweep(data, kind)
+    if sweep != (plan.get("selection") == MAIN_BROWSER_SWEEP):
+        raise ValueError("Main browser sweep must run exactly the full browser inventory")
     scope = None
     if pr_unit_only:
         if not default_branch_pr(data, kind):
@@ -306,7 +349,7 @@ def main():
                                       {suite: config[suite + "_shards"] for suite in ("unit", "browser")}, scope,
                                       exact_base=scope is not None and branch == default,
                                       pr_unit_only=pr_unit_only, trusted_sha=trusted_sha,
-                                      pr_labels=data["pull_request"]["labels"] if pr_unit_only else ())
+                                      pr_labels=data["pull_request"]["labels"] if pr_unit_only else (), sweep=sweep)
     if policy.bootstrap(data, kind, base):
         if partial:
             raise ValueError("Bootstrap requires the full plan")
@@ -436,7 +479,9 @@ def main():
                 print("Listed nodes outside the PR selection (not observed): " + str(len(verdict["not_observed"])))
             if verdict.get("passed") is not True:
                 raise ValueError("Trusted known-failure comparison refused the evidence")
-            if kind in {"push", "schedule"} and branch == default and os.environ["GITHUB_RUN_ATTEMPT"] == "1":
+            # Shards record test impact only for full plans.
+            if (not partial and kind in {"push", "schedule"} and branch == default
+                    and os.environ["GITHUB_RUN_ATTEMPT"] == "1"):
                 try:
                     impact = merge_observations(plan, reports, os.environ["GITHUB_RUN_ID"])
                     (output / "test-impact.json").write_text(json.dumps(impact, indent=2) + "\n", encoding="utf-8")

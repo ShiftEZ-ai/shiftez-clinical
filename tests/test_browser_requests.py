@@ -1511,7 +1511,9 @@ def test_new_request_is_names_only_and_a_phone_keeps_the_fields_at_the_top(brows
         navigate(page, 'requests')
         page.get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
-        expect(dialog.get_by_text('Choose what you need', exact=False)).to_have_count(0)
+        # Only the disabled Send says why (PR 2876); no subtitle says it again.
+        expect(dialog.get_by_text('Choose what you need', exact=False)).to_have_text(['Choose what you need first.'])
+        expect(dialog.get_by_text('Choose what you need', exact=False).and_(dialog.locator('.why-unavailable'))).to_have_count(1)
         expect(dialog.get_by_text('An approver decides', exact=False)).to_have_count(0)
         swap = dialog.get_by_role('radio', name='Swap a duty')
         expect(swap).to_be_disabled()
@@ -2208,3 +2210,66 @@ def test_leave_form_hint_names_overnight_duty_crossing_rota_end(browser, live_se
     finally:
         context.close()
 
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, PHONE], ids=['desktop', 'phone'])
+def test_auditor_requests_empty_copy_by_view(browser, live_server, h, viewport):
+    """On All requests with no filter active, a read-only auditor sees neutral empty-requests copy rather than
+    "No person facts waiting"; switching to Waiting for approval shows the person-fact waiting copy."""
+    context, page = _sign_in_themed(browser, live_server, 'auditor', viewport, 'light')
+    try:
+        navigate(page, 'requests')
+        main = page.locator('#main')
+        expect(main.get_by_role('heading', name='No requests yet', exact=True)).to_be_visible()
+        expect(main.get_by_role('heading', name='No person facts waiting', exact=True)).to_have_count(0)
+        expect(main.get_by_text('Ask for leave')).to_have_count(0)
+        main.locator('.dt-saved').click()
+        page.get_by_role('menuitemradio', name=re.compile('^Waiting for approval')).click()
+        expect(main.get_by_role('heading', name='No person facts waiting', exact=True)).to_be_visible()
+        expect(main.get_by_role('button', name='Show all requests', exact=True)).to_be_visible()
+        no_horizontal_scroll(page)
+    finally:
+        context.close()
+
+
+def test_phone_requests_card_person_row_alignment(browser, live_server, h):
+    """At 390px dark mode, the Person label in a Requests card aligns vertically with the person link text while
+    preserving the 44px phone touch target."""
+    leave(h)
+    context, page = _sign_in_themed(browser, live_server, 'coordinator', PHONE, 'dark')
+    try:
+        navigate(page, 'requests')
+        whole_list(page)
+        card = page.locator('.dt-card').first
+        expect(card).to_be_visible()
+        metrics = card.evaluate('''c => {
+          const kids = [...c.querySelectorAll('.dt-card-props > dt, .dt-card-props > dd')];
+          const textMid = el => {
+            const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            let n;
+            while ((n = w.nextNode())) {
+              if (!n.textContent.trim() || n.parentElement.closest('.sr-only')) continue;
+              const r = document.createRange();
+              r.selectNodeContents(n);
+              const b = r.getBoundingClientRect();
+              if (b.width > 0 && b.height > 0) return {top: b.top, bottom: b.bottom, mid: (b.top + b.bottom) / 2};
+            }
+            return null;
+          };
+          for (let i = 0; i < kids.length; i += 2) {
+            if (kids[i].textContent.trim() === 'Person') {
+              const dt = kids[i], dd = kids[i + 1], btn = dd.querySelector('.person-link');
+              return {
+                dt: textMid(dt),
+                dd: textMid(dd),
+                btnHeight: btn ? btn.getBoundingClientRect().height : 0,
+              };
+            }
+          }
+          return null;
+        }''')
+        assert metrics and metrics['dt'] and metrics['dd'], metrics
+        assert metrics['btnHeight'] >= 43.5, metrics
+        assert abs(metrics['dt']['mid'] - metrics['dd']['mid']) <= 2.5, metrics
+        no_horizontal_scroll(page)
+    finally:
+        context.close()

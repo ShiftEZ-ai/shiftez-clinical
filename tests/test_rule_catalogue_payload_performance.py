@@ -304,3 +304,38 @@ def test_postgres_department_batch_and_exact_row_content_guard_wall_benchmark(po
 def test_postgres_preview_rejects_concurrent_input_edit(pg, monkeypatch):
     from .test_rule_preview_rc12 import test_preview_rejects_concurrent_edit_even_with_cached_source_identity
     test_preview_rejects_concurrent_edit_even_with_cached_source_identity(pg, monkeypatch)
+
+
+def test_retired_history_stays_out_of_the_catalogue_read_unless_a_binding_needs_it(h, monkeypatch):
+    from apps.api.services import policies, rule_catalogue
+
+    active = h.policy({'kind': 'max_hours', 'hours': 40, 'window_days': 7})
+    h.policy({'kind': 'max_duties', 'maximum': 4, 'window': 'week'}, {'person_id': h.seed['people'][0]})
+    with transaction(h.app.state.engine, write=True) as db:
+        previous = None
+        for index in range(1000):
+            # A long edit history whose versions each span five years.
+            rule = {'kind': 'max_hours', 'hours': 41 + index % 7, 'window_days': 7}
+            definition = PolicyDefinition.model_validate({'rule': rule, **({'replaces_id': previous} if previous else {})}
+                                                         ).model_dump(mode='json')
+            row = m.Policy(id=str(uuid4()), department_id=h.seed['department_id'], name=f'Synthetic version {index}',
+                owner='Synthetic owner', source='Synthetic history', kind=rule['kind'], definition=definition,
+                status='retired', active=False, starts_on=date(2021, 1, 1), ends_on=date(2026, 1, 1),
+                created_by=h.seed['identities']['coordinator'], approved_by=h.seed['identities']['approver'])
+            db.add(row)
+            previous = row.id
+    with transaction(h.app.state.engine) as db:
+        actor = authenticate(db, h.client('coordinator').cookies['rota_session'])
+        day = rule_catalogue.independence.today(db, actor.department_id)
+        data = rule_catalogue._in_force_inputs(db, actor, day)[0]
+        assert not policies.reads_retired_policies(data)
+        assert {row['status'] for row in rule_catalogue._rows(db, actor, data)} == {'active'}
+        bound = {**data, 'source_bindings': [{'source_policy_id': active['id'], 'destinations': []}]}
+        assert sum(row['status'] == 'retired' for row in rule_catalogue._rows(db, actor, bound)) == 1000
+        fact = {**data, 'scheduling_facts': [{'data': {'goal_ref': active['id']}}]}
+        assert policies.reads_retired_policies(fact)
+
+        bounded = rule_catalogue._catalogue_uncached(db, actor, 2, True, day)
+        with monkeypatch.context() as everything:
+            everything.setattr(policies, 'reads_retired_policies', lambda _: True)
+            assert rule_catalogue._catalogue_uncached(db, actor, 2, True, day) == bounded

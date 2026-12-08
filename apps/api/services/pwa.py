@@ -26,12 +26,14 @@ DETAIL = {value: index for index, value in enumerate(s.PWA_DETAIL_LEVELS)}
 CATALOGUE = {event['id']: event for event in s.PWA_NOTIFICATION_EVENTS}
 
 
-def latest(db, cls, department_id=None, identity_id=None):
+def latest(db, cls, department_id=None, identity_id=None, *, at=None):
     query = select(cls)
     if department_id is not None:
         query = query.where(cls.department_id == department_id)
     if identity_id is not None:
         query = query.where(cls.identity_id == identity_id)
+    if at is not None:
+        query = query.where(cls.effective_from <= at)
     return db.scalar(query.order_by(cls.revision.desc()).limit(1))
 
 
@@ -43,6 +45,18 @@ def policy(db, department_id):
 def system(db):
     row = latest(db, m.PwaSystemVersion)
     return s.PwaSystemSettings.model_validate(row.definition if row else {}), row
+
+
+def push_enabled_at_enqueue(db, event):
+    switches = event.payload.get('delivery_at_enqueue')
+    if switches is not None:
+        return switches.get('push') is True
+    # Existing outboxes predate the snapshot. Both push switches have versioned history.
+    system_row = latest(db, m.PwaSystemVersion, at=event.created_at)
+    policy_row = latest(db, m.NotificationPolicyVersion, event.department_id, at=event.created_at)
+    return bool(system_row and policy_row and aware(system_row.effective_from) < aware(event.created_at)
+                and aware(policy_row.effective_from) < aware(event.created_at)
+                and system_row.definition.get('enabled') and policy_row.definition.get('push_enabled'))
 
 
 def preferences(db, department_id, identity_id):
@@ -185,8 +199,14 @@ def update_preferences(db, actor, command):
 def update_system(db, actor, command):
     require_role(actor, 'operator')
     value = s.PwaSystemInput.model_validate(command.payload)
-    row = _save_version(db, actor, m.PwaSystemVersion, value.model_dump(mode='json', exclude={'reason'}),
-                        command, value.reason, global_config=True)
+    current, _ = system(db)
+    definition = value.model_dump(mode='json', exclude={'reason'})
+    # Older clients saving push settings omit the calendar switch.
+    if 'calendar_feeds_enabled' not in value.model_fields_set:
+        definition['calendar_feeds_enabled'] = current.calendar_feeds_enabled
+    elif value.model_fields_set == {'calendar_feeds_enabled', 'reason'}:
+        definition = {**current.model_dump(mode='json'), 'calendar_feeds_enabled': value.calendar_feeds_enabled}
+    row = _save_version(db, actor, m.PwaSystemVersion, definition, command, value.reason, global_config=True)
     return {'settings': row.definition, 'revision': row.revision, 'version_id': row.id, 'previous_version_id': row.previous_id}
 
 
@@ -325,7 +345,7 @@ def detail_cap(policy_value, pref):
 
 def queue_for_event(db, event):
     value, policy_row = policy(db, event.department_id)
-    if not value['push_enabled'] or not system(db)[0].enabled:
+    if not value['push_enabled'] or not system(db)[0].enabled or not push_enabled_at_enqueue(db, event):
         return 0
     notes = list(db.scalars(select(m.Notification).where(m.Notification.outbox_id == event.id)))
     if not notes:
