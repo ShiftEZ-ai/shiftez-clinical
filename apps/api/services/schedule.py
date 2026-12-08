@@ -129,6 +129,19 @@ def span(a, b, c, d):
     return {"starts_on": max(a, c).isoformat(), "ends_on": min(b, d).isoformat()}
 
 
+def _competing_draft_clause(department_id, start, end):
+    from .swaps import OPEN_STATES
+    from .workspace_access import shared_clause
+
+    W, S = m.Workspace, m.SwapRequest
+    # A check can keep the change unarchived after the swap closes.
+    closed_swap = select(S.id).where(S.workspace_id == W.id, S.department_id == W.department_id,
+                                     S.status.not_in(OPEN_STATES)).exists()
+    return and_(W.department_id == department_id, W.archived_at.is_(None), W.status.in_(LIVE), shared_clause(W),
+                ~W.id.in_(select(m.PublicationChangeList.workspace_id)), ~closed_swap,
+                W.starts_on < end, W.ends_on > start)
+
+
 def overlaps(db, department_id, workspace):
     """What a rota (a saved draft, or the dates of one about to be created) overlaps, and the ways out.
 
@@ -136,7 +149,6 @@ def overlaps(db, department_id, workspace):
     planned for the same days (competing, allowed, comparable); conflict: an overlap nobody decided on yet, which
     publishing refuses; options: Start after it (default), Replace from a date, Change the published rota (amendment).
     """
-    from .workspace_access import shared_clause
     start, end = window(db, workspace)
     W = m.Workspace
     pubs = current_publications(db, [department_id], start, end, light=True)
@@ -148,9 +160,8 @@ def overlaps(db, department_id, workspace):
              "relation": "amends" if p.id == workspace.base_publication_id else "replaces" if acknowledged(workspace, p) else "conflict"}
             for p in pubs]
     drafts = db.execute(select(W.id, W.name, W.status, W.starts_on, W.ends_on).where(
-        W.department_id == department_id, W.archived_at.is_(None), W.status.in_(LIVE), shared_clause(W),
-        ~W.id.in_(select(m.PublicationChangeList.workspace_id)),
-        W.starts_on < end, W.ends_on > start, W.id != (getattr(workspace, "id", None) or "")).order_by(W.starts_on, W.name))
+        _competing_draft_clause(department_id, start, end),
+        W.id != (getattr(workspace, "id", None) or "")).order_by(W.starts_on, W.name))
     others = [{"id": i, "name": n, "status": st, "starts_on": a.isoformat(), "ends_on": b.isoformat(), "overlap": span(start, end, a, b)}
               for i, n, st, a, b in drafts]
     conflict = any(r["relation"] == "conflict" for r in rows)
@@ -238,15 +249,13 @@ def make_room(db, workspace):
 def flags(db, department_id, rows):
     """Per rota in a list: competing drafts for the same days and published rotas it overlaps without a decision.
     shortcut: compares every live rota with every other (tens per department); index by date if that grows."""
-    from .workspace_access import shared_clause
     live = [r for r in rows if r.status in LIVE and r.archived_at is None]
     if not live:
         return {}
     lo, hi = min(r.starts_on for r in live), max(r.ends_on for r in live)
     W = m.Workspace
     drafts = list(db.execute(select(W.id, W.starts_on, W.ends_on).where(
-        W.department_id == department_id, W.archived_at.is_(None), W.status.in_(LIVE), shared_clause(W),
-        ~W.id.in_(select(m.PublicationChangeList.workspace_id)), W.starts_on < hi, W.ends_on > lo)))
+        _competing_draft_clause(department_id, lo, hi))))
     pubs = current_publications(db, [department_id], lo, hi, light=True)
     result = {}
     for r in live:
