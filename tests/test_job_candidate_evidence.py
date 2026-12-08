@@ -643,7 +643,9 @@ def test_department_generation_finish_prepares_before_the_writer(department_gene
     # The lease heartbeat can commit the last checkpoint before the explicit flush.
     assert {(phase, shared) for phase, shared, _ in timings} - {('checkpoint', True)} == {
         ('heartbeat', True), ('stage_candidate', False), ('finish', True), ('shift.create', True)}
-    assert sum(phase == 'shift.create' for phase, _, _ in timings) >= len(saves)
+    # Count writer phases only; durations stay in the wall benchmark below.
+    phases = [phase for phase, _, _ in timings]
+    assert phases.count('shift.create') >= len(saves)
     assert 0 < len(finish_reads) <= 12
     assert not any(re.search(r'jobs\.(?:input_snapshot|result)\b|FROM workspace_baselines', sql)
                                     for sql in finish_reads)
