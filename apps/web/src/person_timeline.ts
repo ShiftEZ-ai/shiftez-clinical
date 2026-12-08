@@ -1,6 +1,7 @@
 import {el,PALETTE,rankColour,phoneQuery,type Child,departmentToday,ruleFacts,plural,button,iconButton,toLocal,legend} from './dom.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName} from './person_label.js';
+import {leaveShown} from './findings.js';
 import {get,background,ApiError,sessionChanged,onSessionReset,keptRead,keptAnswers,type KeptReadOptions} from './api.js';
 import {dockPanel} from './side_panel.js';
 import {skeleton} from './loading.js';
@@ -148,7 +149,8 @@ export function peopleTimeline<T extends {id:string;display_name?:unknown}>(o:{o
   let layers:TimelineLayer[]=[],full=false,zone='UTC';
   // `line`: the one-line read asks only for what it draws and its columns (a week, or a month at 9 or 12 months and on
   // a phone); otherwise the shown layers (the timeline's layers= opt-in).
-  const readKey=(start:string,end:string,hidden:string[],line='')=>JSON.stringify([o.person||'',start,end,[...hidden].sort(),line]);
+  // The leave display setting is in the key: a leave type shows as far as it allows (findings.ts leaveShown).
+  const readKey=(start:string,end:string,hidden:string[],line='')=>JSON.stringify([o.person||'',start,end,[...hidden].sort(),line,leaveShown()]);
   // `quiet`: nobody waits on it (Works in's values): an app read, without the page's progress bar.
   const fetchAll=async(start:string,end:string,hidden:string[],line:string,quiet:boolean)=>{const ask=quiet?background:get;
     if(!line&&!catalogue.length)await timelineAvailable();
