@@ -12,7 +12,8 @@ if context.is_offline_mode():
         context.run_migrations()
 else:
     from apps.api.db import make_engine
-    engine = make_engine(config.get_main_option("sqlalchemy.url"))
+    # Deliberately long: schema changes and backfills can run for minutes, so they take no read statement bound.
+    engine = make_engine(config.get_main_option("sqlalchemy.url"), long_statements=True)
     try:
         with engine.connect() as connection:
             context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
