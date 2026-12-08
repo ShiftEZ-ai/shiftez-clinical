@@ -735,7 +735,7 @@ class ImporterV34Tests(unittest.TestCase):
         # File weights and job limits use separate hosted samples.
         durations = Path(__file__).resolve().parents[1] / 'ci/hosted-durations.json'
         source_runs = json.loads(durations.read_text(encoding='utf-8'))['source_run_ids']
-        self.assertCountEqual(source_runs, [47639235922, 47639237584])
+        self.assertCountEqual(source_runs, [47941373262, 47945386873])
 
         config = durations.with_name('bootstrap-settings.json')
         settings = json.loads(config.read_text(encoding='utf-8'))
