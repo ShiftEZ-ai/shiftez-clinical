@@ -337,8 +337,8 @@ def test_department_interactive_paths(interactive_paths_measurement, request):
     assert observations['created']['setup']['created'] == 768
     expected_work = ([768], Counter(expand=30, materialise_occurrence=768),
                      Counter(snapshot_inputs=1, external_sessions=768, external_assignments=2304))
-    # Prepared writes independently reconstruct the candidate in each transaction;
-    # only the pure validation is reused after the writer reacquires current inputs.
+    # Prepared writes and previews independently reconstruct the candidate in each transaction;
+    # only the pure validation is reused, computed between transactions with no lock held.
     prepared_work = (expected_work[0], *(Counter({key: value * 2 for key, value in part.items()})
                                        for part in expected_work[1:]))
     assert observations['create_checks'] == prepared_work
@@ -350,10 +350,10 @@ def test_department_interactive_paths(interactive_paths_measurement, request):
     assert all(person['start'] == row['start'] and person['end'] == row['end']
                for row in copied_shifts for person in row['participants'])
     assert observations['previewed']['counts']['created_count'] == 768
-    for key, repeats in (('create_series_snapshots', 2), ('preview_series_snapshots', 2), ('add_series_snapshots', 2)):
+    for key, repeats in (('create_series_snapshots', 2), ('preview_series_snapshots', 4), ('add_series_snapshots', 2)):
         assert Counter(observations[key]) == Counter({sid: repeats for sid in set(observations[key])})
         assert len(set(observations[key])) == 30, 'Serialize each template once per expansion, not per occurrence'
-    assert observations['preview_checks'] == expected_work
+    assert observations['preview_checks'] == prepared_work
     assert not observations['before_add'], 'Preview never saves sessions'
     assert observations['added']['created_count'] == observations['added_count'] == 768
     assert observations['add_checks'] == prepared_work

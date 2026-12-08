@@ -993,7 +993,8 @@ def _write_phase(state, phase):
     try:
         yield
     except BaseException as exc:
-        log.warning("write_phase_failed", extra={**fields,
+        # A planned preparation rollback is control flow, not a failed write.
+        (log.debug if getattr(exc, "planned_rollback", False) else log.warning)("write_phase_failed", extra={**fields,
                     "phase_wait_ms": round((time.monotonic() - state["phase_started"]) * 1000, 2),
                     "error_code": getattr(getattr(exc, "orig", None), "sqlstate", None) or type(exc).__name__})
         raise
@@ -1098,7 +1099,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             log_row_lock_diagnostic(session, settings, state["context"],
                                     savepoint=state.pop("lock_diagnostic_savepoint", None))
         if write:
-            (log.debug if isinstance(exc, DatabaseWriteDeferred) else log.warning)("write_transaction_failed", extra={**state["context"], "backend_pid": state.get("backend_pid"),
+            (log.debug if isinstance(exc, DatabaseWriteDeferred) or getattr(exc, "planned_rollback", False)
+             else log.warning)("write_transaction_failed", extra={**state["context"], "backend_pid": state.get("backend_pid"),
                         "statement_kind": state.get("statement_kind"), "phase": state.get("phase", phase),
                         "phase_wait_ms": round((time.monotonic() - state.get("phase_started", phase_started)) * 1000, 2),
                         "duration_ms": round((time.monotonic() - started) * 1000, 2),
