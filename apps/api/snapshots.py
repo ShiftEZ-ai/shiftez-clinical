@@ -181,6 +181,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         frozenset({'revision', 'input_revision', 'availability_revision'}),
         SnapshotInputBaseline('live', fields=dict.fromkeys((
             'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
+            'share_people_between_departments',
         ), ()))),
     SnapshotInputSpec('publications', m.Publication, 'general', 'department', None, frozenset(),
         SnapshotInputBaseline('live')),
@@ -1493,10 +1494,10 @@ def _draft_catalogue_refs(db, workspace, *, window=None, own_shifts=None):
 
 
 def booked_catalogue_row(key, live, saved, *, draft_capacity):
-    # These links resolve against the draft's captured calendars and ancestry.
-    frozen_fields = {"locations": ("parent_id", "calendar_id", "capacity"), "services": ("calendar_id",)}
-    return {**live, **{field: saved[field] for field in frozen_fields.get(key, ())
-                       if field in saved and draft_capacity}}
+    # A draft keeps its captured places and services until Refresh and adds only rows the capture lacks.
+    # Validity dates and capacity still bind live through the safety overlay. Duty types stay current:
+    # their labels show live and their staffing limits bind at the strictest of capture and department.
+    return saved if draft_capacity and saved and key in {"locations", "services"} else live
 
 
 def checked_policy_shapes(policies):

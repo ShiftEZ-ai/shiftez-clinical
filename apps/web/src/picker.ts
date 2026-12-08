@@ -45,6 +45,8 @@ export type PickerConfig = {
   lookup?: (query: string) => Promise<Choice[] | {choices: Choice[]; more?: boolean}>;
   /** Only the lookup's matches are listed (choices are only what it found): typing waits for it, never a local guess. */
   lookupOnly?: boolean;
+  /** List remote matches after local matches for an explicit search. */
+  lookupMore?: boolean;
   /** Below the list: the exact value (a date field with its calendar). */
   extra?: HTMLElement;
   /** A line under everything ("Last / Next N always include today"). */
@@ -309,12 +311,13 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   function draw(reset = true) {
     const q = search.value.trim(), words = fold(q).split(/\s+/).filter(Boolean), whole = fold(q);
     const keep = active;
-    if (words.length && looked?.query === q) shown = looked.items;
+    if (words.length && looked?.query === q && !cfg.lookupMore) shown = looked.items;
     else if (words.length && cfg.lookupOnly) shown = [];
     else if (words.length) {
       shown = items.map(it => [it, rank(it, words, whole)] as const).filter(([, r]) => r >= 0).sort((a, b) => a[1] - b[1] || a[0].index - b[0].index).map(([it]) => it);
     } else shown = [...items.filter(lead), ...items.filter(it => !lead(it) && firstChosen.has(it.c.value)), ...items.filter(it => !lead(it) && recent.has(it.c.value)),
       ...items.filter(it => !lead(it) && !firstChosen.has(it.c.value) && !recent.has(it.c.value))];
+    if (words.length && cfg.lookupMore && looked?.query === q) shown.push(...looked.items);
     if (onlyGroups.size) shown = shown.filter(it => onlyGroups.has(it.c.group || ''));
     chips.replaceChildren(...groupNames.map(name => {
       const on = onlyGroups.has(name), n = items.filter(it => it.c.group === name).length;
@@ -368,10 +371,11 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
       add.addEventListener('click', () => { cfg.onCreate?.(typedText); items = itemsOf(); search.value = ''; draw(); });
       rows.push(add); list.append(add);
     }
-    if (looked?.query === q && rows[0]) rows[0].classList.add('best');
+    if (looked?.query === q && !cfg.lookupMore && rows[0]) rows[0].classList.add('best');
     // A lookup on its way or failed says so, never "Nothing matches" before the answer.
     const waiting = !!cfg.lookup && !!q && looked?.query !== q;
-    if (!shown.length && !typedText) list.append(el('p', {class: 'picker-empty'}, waiting && lookFailed === q ? 'Could not search. Type again to retry.' : waiting && cfg.lookupOnly ? 'Searching…' : q ? `Nothing matches “${q}”` : cfg.emptyText || 'Nothing to choose yet'));
+    if (!shown.length && !typedText) list.append(el('p', {class: 'picker-empty'}, waiting && lookFailed === q ? 'Could not search. Type again to retry.' : waiting && (cfg.lookupOnly || cfg.lookupMore) ? 'Searching…' : q ? `Nothing matches “${q}”` : cfg.emptyText || 'Nothing to choose yet'));
+    else if (waiting && lookFailed === q && cfg.lookupMore) list.append(el('p', {class: 'picker-more'}, 'Could not search other departments. Type again to retry.'));
     if (looked?.query === q && looked.more) list.append(el('p', {class: 'picker-more'}, 'More matches · type to narrow'));
     if (shown.length > LIMIT) list.append(el('p', {class: 'picker-more'}, `Showing ${LIMIT} of ${shown.length} · type to narrow`));
     if (cfg.multiple) {
@@ -563,7 +567,7 @@ function choicesOf(select: HTMLSelectElement): Choice[] {
   const out: Choice[] = [];
   for (const node of select.children) {
     // A flat option carries its group and that group's place itself (dom.ts select: a person's rank).
-    const add = (o: HTMLOptionElement, group?: string, off = false) => { if (!o.hidden) out.push({value: o.value, label: o.textContent || o.value, group: group ?? o.dataset.group,
+    const add = (o: HTMLOptionElement, group?: string, off = false) => { if (!o.hidden && o.dataset.searchOnly === undefined) out.push({value: o.value, label: o.textContent || o.value, group: group ?? o.dataset.group,
       ...(o.dataset.groupOrder === undefined ? {} : {groupOrder: Number(o.dataset.groupOrder)}), hint: o.dataset.hint, divider: o.dataset.divider !== undefined, disabled: o.disabled || off}); };
     if (node instanceof HTMLOptionElement) add(node);
     else if (node instanceof HTMLOptGroupElement) for (const o of node.children) add(o as HTMLOptionElement, node.label, node.disabled);
@@ -574,17 +578,40 @@ function choicesOf(select: HTMLSelectElement): Choice[] {
 const labelOf = (select: HTMLSelectElement) =>
   (select.id && document.querySelector(`label[for="${CSS.escape(select.id)}"]`)?.textContent?.trim()) || select.getAttribute('aria-label') || select.name || 'Choose';
 
+const selectLookups = new WeakMap<HTMLSelectElement, () => PickerConfig['lookup']>();
+
+export function selectSearch(select: HTMLSelectElement, lookup: () => PickerConfig['lookup']) {
+  selectLookups.set(select, lookup);
+  return () => { if (current?.anchor === select) current.close(); };
+}
+
 function openFor(select: HTMLSelectElement, query = '') {
   if (select.disabled || select.multiple) return;
   const host = select.parentElement || document.body;
-  openPicker(select, host, {label: labelOf(select), choices: choicesOf(select), multiple: false, selected: new Set([select.value]), query,
+  const choices = choicesOf(select), lookup = selectLookups.get(select)?.();
+  openPicker(select, host, {label: labelOf(select), choices, multiple: false, selected: new Set([select.value]), query,
     ...(select.dataset.pickerKey ? {key: select.dataset.pickerKey} : {}),
-    onPick: value => { if (select.value === value) return; select.value = value; select.dispatchEvent(new Event('input', {bubbles: true})); select.dispatchEvent(new Event('change', {bubbles: true})); }});
+    lookup, lookupMore: Boolean(lookup), onPick: value => {
+      if (select.value === value) return;
+      if (selectLookups.has(select)) {
+        for (const option of Array.from(select.options)) if (option.dataset.searchOnly !== undefined) option.remove();
+        const choice = choices.find(c => c.value === value);
+        if (choice && !Array.from(select.options).some(option => option.value === value)) {
+          const option = new Option(choice.label, value);
+          option.dataset.searchOnly = '';
+          select.add(option);
+        }
+      }
+      select.value = value;
+      select.dispatchEvent(new Event('input', {bubbles: true}));
+      select.dispatchEvent(new Event('change', {bubbles: true}));
+    }});
 }
 
-// On a phone a short list is best in the system's own picker unless the field opts into the shared picker; everything else opens the searchable list.
+// On a phone a short list is best in the system's own picker unless the field opts into the shared picker or searches
+// beyond its own options; everything else opens the searchable list.
 const nativeHere = (select: HTMLSelectElement) => select.dataset.native !== undefined
-  || (select.dataset.picker === undefined && matchMedia('(pointer: coarse)').matches && phoneQuery.matches && select.options.length <= LONG_LIST);
+  || (select.dataset.picker === undefined && !selectLookups.has(select) && matchMedia('(pointer: coarse)').matches && phoneQuery.matches && select.options.length <= LONG_LIST);
 
 // A select too narrow for its choice ends in "…" (CSS); pointing at it or focusing it shows the whole choice as a
 // tooltip. The choice itself is already what a screen reader reads. Only a tooltip set here is ever removed.

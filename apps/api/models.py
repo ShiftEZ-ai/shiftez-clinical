@@ -110,6 +110,7 @@ class Organisation(Record, Base):
     name: Mapped[str] = mapped_column(String(160))
     timezone: Mapped[str] = mapped_column(String(80), default="Asia/Riyadh")
     week_start: Mapped[int] = mapped_column(Integer, default=6)  # Python: Monday=0
+    share_people_between_departments: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     input_revision: Mapped[int] = mapped_column(Integer, default=1)
     availability_revision: Mapped[int] = mapped_column(Integer, default=1)
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
@@ -1995,7 +1996,7 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
                 job.prepare_read_projections()
 
     def prepare_read_projections(job, *, result_projections=None):
-        from .serialization import (JOB_RESULT_VISIBILITY, job_read_metadata, job_result_metadata,
+        from .serialization import (JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY, job_read_metadata, job_result_metadata,
                                     refresh_job_result_projection, job_result_with_reconciliation)
         from packages.domain.generation_outcome import unvalidated_checkpoint
 
@@ -2013,6 +2014,10 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
             metadata = {**metadata, 'input_snapshot': refreshed['input_snapshot'],
                         **({'result': refreshed['result'], JOB_RESULT_VISIBILITY: refreshed.get(JOB_RESULT_VISIBILITY, True)}
                            if frozen.get('generation_manifest') else {})}
+            if JOB_GENERATION_CURRENCY in refreshed:
+                metadata[JOB_GENERATION_CURRENCY] = refreshed[JOB_GENERATION_CURRENCY]
+            else:
+                metadata.pop(JOB_GENERATION_CURRENCY, None)
             if refreshed.get('_generation_authority_pending'):
                 metadata['_generation_authority_pending'] = True
             else:

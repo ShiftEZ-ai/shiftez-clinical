@@ -1406,9 +1406,11 @@ def test_a_dated_default_view_seen_once_makes_the_next_first_open_wait_and_draw_
 
 
 def test_an_explicit_preset_clears_an_earlier_condition(browser, live_server, h):
-    """Review #18: Home's "Person without a rank" opens People filtered to Active people without a rank; a "Status is
-    not Active" condition left from an earlier visit no longer hides them."""
-    h.configure('people', {'display_name': 'Newcomer Without Clinics', 'active': True})
+    """Home's "Person without a rank" clears a condition that hides current members without a current rank."""
+    person = h.configure('people', {'display_name': 'Newcomer Without Clinics', 'active': True})['record']
+    rank = h.configure('categories', {'name': 'Ended rank', 'starts_on': '2020-01-01', 'ends_on': '2026-10-03'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': person['id'], 'category_id': rank['id'],
+                                                    'starts_on': '2020-01-01'})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
     try:
         main = page.locator('#main')

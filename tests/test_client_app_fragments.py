@@ -214,7 +214,7 @@ const document={visibilityState:'visible',querySelector:()=>null,querySelectorAl
 const refreshes=[],refresh=async(_,scopes)=>{refreshes.push([...scopes]);};
 const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
 const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
-  loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,renderPage=nothing,listen=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,renderPage=nothing,listen=nothing,
   applyDriftInputs=nothing;
 let liveTick;const window={setInterval:fn=>{liveTick=fn;}};
 const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
@@ -256,7 +256,7 @@ const document={visibilityState:'visible',querySelector:()=>null,querySelectorAl
 const refreshes=[],refresh=async(_,scopes)=>{refreshes.push([...scopes]);};
 const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
 const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
-  loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,renderPage=nothing,listen=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,renderPage=nothing,listen=nothing,
   applyDriftInputs=nothing;
 let liveTick;const window={setInterval:fn=>{liveTick=fn;}};
 const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
@@ -411,6 +411,66 @@ console.log(JSON.stringify({afterHeld,inPlaceWhileOpen,differentRota,navRefresh,
         'afterClose': {'loads': 3, 'dirty': False},
         'unhydratedLoad': {'loads': 4, 'hydrated': True},
         'replayedAfterClose': {'held': False, 'refreshes': [['catalogue']]},
+    }, got
+
+
+def test_people_only_live_pulse_forgets_kept_replies_without_forgetting_own_or_held_pulses(client_modules):
+    """Issue 803: a non-own people-only live change on Home (pulse.activity unchanged) forgets kept replies even though
+    Home does not redraw for people; own-actor changes do not spuriously forget kept replies, and a held pulse under an
+    open dialog forgets only when applied."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    api = (client_modules / 'api.js').read_text(encoding='utf-8')
+    own = cut(api, r'\n(const ownKeys = new Set\(\);)\n') + cut(api, r'\n(export const ownChange = .*?;)\n').replace('export ', '')
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+  deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,
+  burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
+const view='home',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
+  autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
+  checkSettled=new Map(),BADGE_SOURCES={},paths={home:{live:['catalogue']},schedule:{live:['workspace','catalogue','people']}};
+let dialogOpen=false;
+const savingNow=()=>false,editingNow=()=>false;
+const document={visibilityState:'visible',querySelector:sel=>dialogOpen&&sel.includes('dialog')?{}:null,querySelectorAll:()=>[]};
+const refreshes=[],forgot=[];
+const refresh=async(_,scopes)=>{refreshes.push(scopes?[...scopes]:null);};
+const forgetReads=(scopes,changes)=>{forgot.push({scopes:scopes?[...scopes]:null,changes:changes?changes.map(c=>({scope:c.scope,id:c.id})):null});};
+const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
+const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  loadNavBadges=nothing,boot=nothing,showConnection=(ok,e)=>{if(!ok&&e)throw e;},flushPulse=nothing,redraw=nothing,
+  renderPage=nothing,listen=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing;
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + own + merge + defer + busy + on_pulse + r"""
+const pulse=changes=>({activity:5,input_revision:1,availability_revision:1,roles:['coordinator'],changes});
+// 1. Own-actor people change (unchanged activity): neither redraws nor forgets kept replies.
+ownKeys.add('k-own');
+await onPulse(pulse([{scope:'people',id:'p1',command:'k-own'}]));
+const afterOwn={forgot:forgot.splice(0),refreshes:refreshes.splice(0)};
+// 2. Non-own people-only change on Home (unchanged activity): forgets kept replies without redrawing Home.
+await onPulse(pulse([{scope:'people',id:'p2'}]));
+const afterForeignPeople={forgot:forgot.splice(0),refreshes:refreshes.splice(0)};
+// 3. Mixed own + non-own change with unchanged activity: forgets only the non-own change.
+await onPulse(pulse([{scope:'people',id:'p1',command:'k-own'},{scope:'people',id:'p3'}]));
+const afterMixed={forgot:forgot.splice(0),refreshes:refreshes.splice(0)};
+// 4. Held pulse under open dialog: does not forget while held, forgets when replayed after dialog closes.
+dialogOpen=true;
+await onPulse(pulse([{scope:'catalogue',id:'people'},{scope:'people',id:null}]));
+const whileHeld={held:!!deferredPulse,forgot:forgot.splice(0),refreshes:refreshes.splice(0)};
+dialogOpen=false;
+await onPulse(deferredPulse);
+const afterReplay={held:!!deferredPulse,forgot:forgot.splice(0),refreshes:refreshes.splice(0)};
+console.log(JSON.stringify({afterOwn,afterForeignPeople,afterMixed,whileHeld,afterReplay}));""")
+    assert got == {
+        'afterOwn': {'forgot': [], 'refreshes': []},
+        'afterForeignPeople': {'forgot': [{'scopes': ['people'], 'changes': [{'scope': 'people', 'id': 'p2'}]}], 'refreshes': []},
+        'afterMixed': {'forgot': [{'scopes': ['people'], 'changes': [{'scope': 'people', 'id': 'p3'}]}], 'refreshes': []},
+        'whileHeld': {'held': True, 'forgot': [], 'refreshes': []},
+        'afterReplay': {'held': False, 'forgot': [{'scopes': ['catalogue', 'people'], 'changes': [{'scope': 'catalogue', 'id': 'people'}, {'scope': 'people', 'id': None}]}], 'refreshes': [['catalogue']]},
     }, got
 
 

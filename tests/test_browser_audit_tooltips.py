@@ -392,7 +392,7 @@ def test_pointer_help_never_opens_or_stays_once_the_pointer_has_left(browser, li
           b.textContent='Next';b.addEventListener('click',()=>{const n=b.cloneNode(true);b.replaceWith(n);n.focus();});
           document.querySelector('#main').prepend(b);}""")
         tip = page.get_by_role('tooltip')
-        page.clock.pause_at(page.evaluate('Date.now()') + 1000)
+        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
         # Clicked, the control is redrawn under the resting pointer and keeps focus: its hover help waits out the delay.
         page.locator('#clicked-help').click()
         page.mouse.move(5, 5)

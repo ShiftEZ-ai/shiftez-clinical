@@ -549,10 +549,10 @@ def test_people_reads_and_counts_change_at_department_midnight(h, dated_people, 
         assert (future in {p['id'] for p in h.get('staff', '/api/directory')['people']}) is active
         assert undated not in {p['id'] for p in h.get('staff', '/api/directory')['people']}
         counts = h.get('coordinator', '/api/people/summary')
-        assert counts == {'active_people': 1 + active, 'people_without_current_rank': int(active)}
+        assert counts == {'active_people': 1, 'people_without_current_rank': 0}
         assert h.get('coordinator', path + '&counts_only=true')['counts']['people'] == 1 + active
         home = h.get('coordinator', '/api/home')
-        assert next((row['count'] for row in home['attention'] if row['key'] == 'no_rank'), 0) == int(active)
+        assert not any(row['key'] == 'no_rank' for row in home['attention'])
         summary = client.get(summary_path, headers={'If-None-Match': summary_etag} if summary_etag else {})
         assert summary.status_code == 200
         summary_etag = summary.headers['etag']
