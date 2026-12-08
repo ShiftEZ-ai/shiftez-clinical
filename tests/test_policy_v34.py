@@ -334,10 +334,13 @@ class ImporterV34Tests(unittest.TestCase):
             ('failed checks', 'pull_request', 'refs/pull/1/merge', True,
              {'checks': 'failure'}, {'checks', 'ci-gate'}),
             ('qualified affected unit', 'pull_request', 'refs/pull/1/merge', True, {}, {'checks', 'ci-gate'}),
+            ('failed lane', 'pull_request', 'refs/pull/1/merge', True, {'pr-lane': 'failure'}, {'ci-gate'}),
         )
         for default, (label, event, ref, admitted, overrides, expected) in (
                 (default, case) for default in ('dev', 'main') for case in cases):
             ref = ref.replace('refs/heads/dev', 'refs/heads/' + default)
+            if event == 'pull_request':
+                expected = expected | {'pr-lane'}
             if default == 'main' and label in {'dispatch on default', 'schedule on default'}:
                 expected = expected | {'browser-coverage'}
             with self.subTest(case=label, default=default):
@@ -365,12 +368,15 @@ class ImporterV34Tests(unittest.TestCase):
                         "github.event_name == 'workflow_dispatch'": event == 'workflow_dispatch',
                         "github.ref == 'refs/heads/main'": ref == 'refs/heads/main',
                         "github.event_name != 'schedule'": event != 'schedule',
+                        "github.event_name == 'pull_request'": event == 'pull_request',
+                        "github.event_name != 'pull_request'": event != 'pull_request',
                         "vars.HOSTED_CI_ENABLED == 'true'": True,
                         "github.event.repository.private": False,
                         "always()": True,
                         "cancelled()": False,
                         "needs['nightly-budget'].result == 'success'": results.get('nightly-budget') == 'success',
                         "needs['nightly-budget'].outputs.admitted == 'true'": admitted,
+                        "needs['pr-lane'].result == 'success'": results.get('pr-lane') == 'success',
                         "needs.checks.result == 'success'": results.get('checks') == 'success',
                         "needs.browser.result == 'success'": results.get('browser') == 'success',
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
@@ -450,7 +456,7 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(gate['name'], 'ci-gate')
         self.assertEqual(gate['if'], 'always()')
         producers = ('checks', 'static', 'unit', 'browser')
-        self.assertCountEqual(gate['needs'], ('nightly-budget', 'pr-unit', *producers))
+        self.assertCountEqual(gate['needs'], ('nightly-budget', 'pr-lane', 'pr-unit', *producers))
         step = next(step for step in gate['steps'] if step.get('id') == 'producers')
         self.assertNotIn('if', step)
         self.assertEqual(step['shell'], 'python')
@@ -564,6 +570,7 @@ class ImporterV34Tests(unittest.TestCase):
                 budget_outputs = {} if admitted is None else {'admitted': admitted, 'reason': budget_reason}
                 all_needs = dict(needs, **{
                     'nightly-budget': {'result': budget, 'outputs': budget_outputs}, 'pr-unit': {'result': 'skipped'},
+                    'pr-lane': {'result': 'success' if event == 'pull_request' else 'skipped'},
                 })
                 env, output, summary = (Path(directory) / name for name in ('env', 'output', 'summary'))
                 result = subprocess.run(
@@ -592,6 +599,7 @@ class ImporterV34Tests(unittest.TestCase):
         step = next(s for s in gate['steps'] if s.get('id') == 'producers')
         valid = {
             'nightly-budget': {'result': 'skipped'},
+            'pr-lane': {'result': 'success'},
             'checks': {'result': 'success', 'outputs': {'pr_unit_only': 'true', 'unit_count': '1', 'browser_count': '0'}},
             'static': {'result': 'success'},
             'unit': {'result': 'skipped'},
@@ -617,6 +625,9 @@ class ImporterV34Tests(unittest.TestCase):
             ('pull_request', 'main', {'browser': {'result': 'failure'}}, False),
             ('pull_request', 'main', {'unit': {'result': 'success'}}, False),
             ('pull_request', 'main', {'static': {'result': 'skipped'}}, False),
+            ('pull_request', 'main', {'pr-lane': {'result': 'failure'}}, False),
+            ('pull_request', 'main', {'pr-lane': {'result': 'cancelled'}}, False),
+            ('pull_request', 'main', {'pr-lane': {'result': 'skipped'}}, False),
         )
         for event, target, override, passes in cases:
             with self.subTest(event=event, target=target, override=override), \
@@ -684,7 +695,9 @@ class ImporterV34Tests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, '-I', '-c', step['run']],
                     env={**os.environ, 'GITHUB_EVENT_NAME': event, 'GITHUB_REF': ref, 'PR_TARGET': '',
-                         'DEFAULT_BRANCH': 'main', 'NEEDS_JSON': json.dumps(valid | override),
+                         'DEFAULT_BRANCH': 'main', 'NEEDS_JSON': json.dumps(valid | {
+                             'pr-lane': {'result': 'success' if event == 'pull_request' else 'skipped'},
+                         } | override),
                          'GITHUB_ENV': str(environment), 'GITHUB_OUTPUT': str(output)},
                     capture_output=True, text=True, timeout=10,
                 )
@@ -723,7 +736,7 @@ class ImporterV34Tests(unittest.TestCase):
         )
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         expected_jobs = {
-            'ci.yml': {'checks', 'static', 'ci-gate'},
+            'ci.yml': {'pr-lane', 'checks', 'static', 'ci-gate'},
             'ci-tests.yml': {'tests'},
             'working-policy.yml': {'policy'},
         }
@@ -838,13 +851,12 @@ class ImporterV34Tests(unittest.TestCase):
                     setup['run'].splitlines(),
                 )
             if name == 'ci.yml':
-                # A label added by a person must not start a new run and cancel the running one, and marking a
-                # draft ready must not run the same head again (drafts already run CI on opened and synchronize).
-                # Edits must recheck the pull request body.
+                # Label changes recheck lane admission. Edits recheck the PR body.
+                # Drafts already run CI on opened and synchronize.
                 self.assertEqual(doc['on']['pull_request']['types'],
-                                 ['opened', 'synchronize', 'reopened', 'edited'])
+                                 ['opened', 'synchronize', 'reopened', 'edited', 'labeled', 'unlabeled'])
                 self.assertEqual(jobs['nightly-budget']['permissions'], {'actions': 'read', 'contents': 'read'})
-                self.assertEqual(jobs['checks']['needs'], 'nightly-budget')
+                self.assertEqual(jobs['checks']['needs'], ['nightly-budget', 'pr-lane'])
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')
                 self.assertIn('.trusted-controls/.github/scripts/trusted_ci.py" plan', plan['run'])
                 unit = jobs['pr-unit']
@@ -887,6 +899,9 @@ class ImporterV34Tests(unittest.TestCase):
                     elif name == 'ci.yml' and job_id == 'ci-gate':
                         # Its artifact downloads share the browser stall (issue 856). See DELIVERY.md.
                         self.assertEqual(job.get('timeout-minutes'), '10')
+                    elif name == 'ci.yml' and job_id == 'pr-lane' and job_id not in measured[name]:
+                        # The new lane check has a two-minute cap before its first hosted sample.
+                        self.assertEqual(job.get('timeout-minutes'), '2')
                     elif job_id not in measured.get(name, {}):
                         # A new job keeps the default cap until the timing sample measures it.
                         self.assertEqual(job.get('timeout-minutes'), '10',

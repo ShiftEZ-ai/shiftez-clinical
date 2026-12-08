@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import subprocess
@@ -34,6 +35,57 @@ import xml.etree.ElementTree as ET
 LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 
 import pytest
+
+
+@pytest.mark.parametrize(("labels", "open_prs", "error"), [
+    (["lane:delivery-ci", "priority"], 3, None),
+    (["lane:delivery-ci"], 4, "lane:delivery-ci has 4 open pull requests (cap 3)"),
+    (["priority"], 3, "Apply exactly one configured lane:<name> label"),
+    (["lane:unconfigured"], 3, "Apply exactly one configured lane:<name> label"),
+    (["lane:delivery-ci", "lane:qa"], 3, "Apply exactly one configured lane:<name> label"),
+    (["lane:delivery-ci", "Lane:qa"], 3, "Apply exactly one configured lane:<name> label"),
+    (["lane:delivery-ci"], 0, "Could not read the pull request lane and open count"),
+    (["lane:delivery-ci"], None, "Could not read the pull request lane and open count"),
+])
+def test_lane_cap_reads_current_labels_and_counts_in_one_request(tmp_path, monkeypatch, labels, open_prs, error):
+    import yaml
+
+    workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+    workflow = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)
+    job = workflow["jobs"]["pr-lane"]
+    steps = job["steps"]
+    lane = next(step for step in steps if step.get("name") == "Enforce the pull request lane cap")
+    checkout = next(step for step in steps if step.get("with", {}).get("path") == ".trusted-controls")
+    assert job["if"].startswith("github.event_name == 'pull_request'")
+    assert job["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert lane["working-directory"] == ".trusted-controls"
+    assert checkout["with"]["ref"] == "refs/heads/${{ github.event.repository.default_branch }}"
+    assert steps.index(checkout) < steps.index(lane)
+    assert "continue-on-error" not in lane
+
+    # Exercise the same loader and checked-in settings used by the protected workflow.
+    fixture_scripts = tmp_path / ".github/scripts"
+    fixture_scripts.mkdir(parents=True)
+    shutil.copyfile(HELPERS / "ci_settings.py", fixture_scripts / "ci_settings.py")
+    shutil.copyfile(HELPERS.parent / "ci-settings.json", fixture_scripts.parent / "ci-settings.json")
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/repo")
+    monkeypatch.setenv("PR_NUMBER", "7")
+    current = {"state": "OPEN", "labels": {"nodes": [{"name": name} for name in labels],
+                                          "pageInfo": {"hasNextPage": False}}}
+    repository = {"pullRequest": current, "lane0": {"totalCount": open_prs}, "lane1": {"totalCount": 0}}
+    response = json.dumps({"data": {"repository": repository}}).encode()
+    failure = subprocess.CalledProcessError(1, "gh") if open_prs is None else None
+    with patch.object(subprocess, "check_output", return_value=response, side_effect=failure) as api:
+        outcome = pytest.raises(SystemExit, match=re.escape(error)) if error else contextlib.nullcontext()
+        with outcome:
+            exec(compile(lane["run"], "ci.yml lane step", "exec"), {})
+    api.assert_called_once()
+    command = api.call_args.args[0]
+    assert command[:3] == ["gh", "api", "graphql"]
+    assert 'lane0: pullRequests(first: 1, states: OPEN, labels: ["lane:delivery-ci"]) { totalCount }' in command[4]
+    assert command[5:] == ["-f", "owner=example", "-f", "repo=repo", "-F", "number=7"]
 
 
 @pytest.mark.parametrize("title", [

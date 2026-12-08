@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard r52. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r53. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -44,6 +44,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Every PR has one owner until merge or closure. The lane acts on a red run within 1 h and finishes or closes its
   open PRs before opening new ones. Close an open PR whose issue is Done. A cancelled or skipped required check
   does not qualify the head.
+- Each PR carries exactly one `lane:<name>` label. The publisher applies the label before marking a PR ready.
+  The PR lane job reads the current label and open PR count from GitHub before test fan-out and enforces the cap in
+  `.github/ci-settings.json` from the protected default branch. Adding or removing a label starts a fresh PR run.
 - For the board check, run `python scripts/pr_hygiene.py <owner/repo>` under the repository App helper locally or with
   `GITHUB_TOKEN` in CI. It lists open PRs with a red result on the current head for over 1 h and no later push.
 - Issues and pull requests are used normally and are public. Outside issues are answered by role, never with private

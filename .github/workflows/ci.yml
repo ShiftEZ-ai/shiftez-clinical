@@ -39,15 +39,102 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: python3 -I .trusted-controls/.github/scripts/nightly_budget.py
+  pr-lane:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
+    name: PR lane
+    if: github.event_name == 'pull_request' && vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: refs/heads/${{ github.event.repository.default_branch }}
+        path: .trusted-controls
+        persist-credentials: false
+        submodules: false
+        lfs: false
+        sparse-checkout: |
+          .github/ci-settings.json
+          .github/scripts
+        sparse-checkout-cone-mode: false
+    - name: Enforce the pull request lane cap
+      working-directory: .trusted-controls
+      shell: python
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+        import sys
+
+        sys.path.insert(0, str(Path('.github/scripts').resolve()))
+        try:
+            from ci_settings import load_ci_settings
+
+            settings = load_ci_settings(Path.cwd())
+            cap = settings['pr_cap_per_lane']
+            lanes = settings['lanes']
+        except (ImportError, OSError, KeyError, ValueError):
+            raise SystemExit('Could not load the protected CI settings for lanes and pr_cap_per_lane') from None
+
+        lane_fields = {f'lane:{lane}': f'lane{index}' for index, lane in enumerate(lanes)}
+        # Read current labels and exact counts together, including counts beyond the API page size.
+        counts = '\n'.join(
+            f'{field}: pullRequests(first: 1, states: OPEN, labels: [{json.dumps(label)}]) {{ totalCount }}'
+            for label, field in lane_fields.items()
+        )
+        query = (
+            'query($owner: String!, $repo: String!, $number: Int!) {'
+            'repository(owner: $owner, name: $repo) {'
+            'pullRequest(number: $number) { state labels(first: 100) { nodes { name } pageInfo { hasNextPage } } }'
+            + counts + '}}'
+        )
+        owner, repo = os.environ['GITHUB_REPOSITORY'].split('/')
+        try:
+            result = subprocess.check_output(
+                ['gh', 'api', 'graphql', '-f', f'query={query}', '-f', f'owner={owner}',
+                 '-f', f'repo={repo}', '-F', f'number={os.environ["PR_NUMBER"]}'],
+                stderr=subprocess.DEVNULL, timeout=20,
+            )
+            repository = json.loads(result)['data']['repository']
+            pr = repository['pullRequest']
+            if pr['state'] != 'OPEN':
+                raise SystemExit('The pull request is closed')
+            if pr['labels']['pageInfo']['hasNextPage']:
+                raise SystemExit('The pull request has too many labels to verify its lane')
+            labels = [row['name'] for row in pr['labels']['nodes'] if row['name'].casefold().startswith('lane:')]
+            if len(labels) != 1 or labels[0] not in lane_fields:
+                raise SystemExit('Apply exactly one configured lane:<name> label to the pull request')
+            label = labels[0]
+            count = repository[lane_fields[label]]['totalCount']
+            if type(count) is not int or count < 1:
+                raise ValueError('Invalid open pull request count')
+        except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+            raise SystemExit('Could not read the pull request lane and open count from GitHub') from None
+        if count > cap:
+            raise SystemExit(f'{label} has {count} open pull requests (cap {cap}). Finish or close one before retrying.')
+        print(f'{label} has {count} open pull requests (cap {cap})')
   checks:
     environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Checks
     permissions:
       actions: read
       contents: read
-    needs: nightly-budget
+    needs: [nightly-budget, pr-lane]
     if: >-
       always() && !cancelled() && vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+      && (github.event_name != 'pull_request' || needs['pr-lane'].result == 'success')
       && (github.event_name != 'schedule' || needs['nightly-budget'].result == 'success'
           && needs['nightly-budget'].outputs.admitted == 'true')
     runs-on: ubuntu-24.04
@@ -628,6 +715,7 @@ jobs:
       TRUSTED_BOOTSTRAP: ${{ needs.checks.outputs.bootstrap }}
     needs:
     - nightly-budget
+    - pr-lane
     - checks
     - static
     - unit
@@ -662,8 +750,12 @@ jobs:
         from pathlib import Path
 
         needs = json.loads(os.environ["NEEDS_JSON"])
-        if set(needs) != {"nightly-budget", "checks", "static", "unit", "pr-unit", "browser"}:
+        if set(needs) != {"nightly-budget", "pr-lane", "checks", "static", "unit", "pr-unit", "browser"}:
             raise SystemExit("CI producer inventory changed")
+        lane = needs.pop("pr-lane")["result"]
+        expected_lane = "success" if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else "skipped"
+        if lane != expected_lane:
+            raise SystemExit(f"PR lane result was {lane}, expected {expected_lane}")
         budget = needs.pop("nightly-budget")
         pr_unit = needs.pop("pr-unit")
         checks = needs["checks"].get("outputs", {})
@@ -1134,6 +1226,8 @@ jobs:
     - synchronize
     - reopened
     - edited
+    - labeled
+    - unlabeled
   workflow_dispatch: {}
   # Workflow privacy lets only main-browser-sweep.yml call CI.
   workflow_call: {}
