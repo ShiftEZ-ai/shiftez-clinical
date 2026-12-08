@@ -145,6 +145,32 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
     }, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def _private_digest_value(value):
+    # ponytail: JSON states tuples as lists and sets as sorted lists, so only those container types can share a
+    # digest; frozen job inputs are JSON already. If a private input ever needs the distinction, digest pack() output.
+    if isinstance(value, (set, frozenset)):
+        return sorted(json.dumps(item, sort_keys=True, default=_private_digest_value) for item in value)
+    raise TypeError
+
+
+def in_memory_preparation_key(snapshot, options, feasibility_only, diagnostic_proposal, *, key=None):
+    """Identity of a prepared model reused within one process; None when it cannot be stated exactly.
+
+    The tenant scope is explicit, and semantic private inputs count even when a direct caller left the fingerprint
+    unchanged. `resume_key` is unchanged so persisted checkpoints keep their keys."""
+    organisation = snapshot.get('organisation') or {}
+    department = snapshot.get('department') or {}
+    workspace = snapshot.get('workspace') or {}
+    private = {name: snapshot[name] for name in sorted(SEMANTIC_PREPARATION_KEYS) if name in snapshot}
+    try:
+        private_digest = hashlib.sha256(json.dumps(
+            private, sort_keys=True, separators=(',', ':'), default=_private_digest_value).encode()).hexdigest()
+    except (TypeError, ValueError):
+        return None
+    return (organisation.get('id'), department.get('id') or workspace.get('department_id'), workspace.get('id'),
+            key or resume_key(snapshot, options, feasibility_only, diagnostic_proposal), private_digest)
+
+
 def checkpoint_strict_conflict(checkpoint, key, fingerprint):
     if checkpoint.get('key') != key:
         return None
