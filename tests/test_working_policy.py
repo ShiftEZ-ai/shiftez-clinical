@@ -739,6 +739,44 @@ def pytest_runtest_makereport(item, call):
         self.assertEqual(guard["run"],
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
 
+    def test_checks_plan_parses_trusted_workflows_for_a_new_test_file(self):
+        # A new PR test file makes the plan parse workflows. A cached core bundle sets no POLICY_YAML_PATH.
+        import yaml
+        workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        steps = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["checks"]["steps"]
+        runtime = next(step for step in steps if step.get("id") == "policy-python")
+        self.assertTrue(runtime["if"].startswith("github.event_name == 'pull_request' ||"))
+        plan = next(step for step in steps if step.get("id") == "plan")
+        self.assertEqual(plan["env"]["POLICY_PYTHON"], "${{ steps.policy-python.outputs.python }}")
+        invocation = ('"$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" plan'
+                      ' --base-sha "$BASE_SHA" --measurement "$MEASUREMENT"')
+        self.assertIn(invocation, plan["run"])
+        def git(*args, cwd=HELPERS, **options):
+            return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+                                  **options).stdout.strip()
+        base = git("rev-parse", "HEAD")
+        objects = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "objects"
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
+            repo = Path(scratch) / "candidate"
+            git("init", "-q", str(repo))
+            (repo / ".git/objects/info/alternates").write_text(str(objects) + "\n", encoding="utf-8")
+            index = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
+            git("read-tree", base, cwd=repo, env=index)
+            blob = git("hash-object", "-w", "--stdin", cwd=repo, input="def test_new_example():\n    assert True\n")
+            git("update-index", "--add", "--cacheinfo", f"100644,{blob},tests/test_new_example.py", cwd=repo, env=index)
+            tree = git("write-tree", cwd=repo, env=index)
+            candidate = git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit-tree", tree, "-p", base, "-m", "Fixture", cwd=repo)
+            driver = Path(scratch) / "plan_driver.py"
+            driver.write_text(f"import sys\nsys.path.insert(0, {str(HELPERS)!r})\nimport trusted_ci\n"
+                              "print(trusted_ci.pr_test_controls({'tests/test_new_example.py'}, *sys.argv[1:]))\n",
+                              encoding="utf-8")
+            script = plan["run"].replace(invocation, f'"{driver.as_posix()}" {base} {candidate}')
+            env = {key: value for key, value in os.environ.items() if key != "POLICY_YAML_PATH"}
+            env["POLICY_PYTHON"] = sys.executable
+            result = subprocess.run([git_bash(), "-e", "-c", script], cwd=repo, env=env, capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout), (0, "None\n"), result.stderr)
+
     def test_static_runs_context_budget_from_protected_controls_after_privacy(self):
         import yaml
         workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
@@ -1865,7 +1903,8 @@ class BootstrapControlTests(unittest.TestCase):
                                  " && steps.bootstrap.outputs.bootstrap != 'true'")
                 self.assertLess(plan_index, checks.index(packed))
                 self.assertLess(checks.index(packed), upload_index)
-                self.assertTrue(plan['run'].startswith('python3 -I -S "$GITHUB_WORKSPACE/.trusted-controls/'))
+                self.assertTrue(plan['run'].startswith('"${POLICY_PYTHON:-python3}" -I "$GITHUB_WORKSPACE/.trusted-controls/'))
+                self.assertEqual(plan['env']['POLICY_PYTHON'], '${{ steps.policy-python.outputs.python }}')
                 for name_after_plan in ('Install the committed runtime pins', 'Install hash-locked dependencies',
                                         'Build web assets and compiled client modules'):
                     self.assertIn(name_after_plan, [step.get('name') for step in checks[upload_index + 1:]])

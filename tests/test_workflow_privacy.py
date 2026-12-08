@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -45,7 +46,7 @@ class WorkflowPrivacyTests(unittest.TestCase):
         root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
         for path in sorted([*root.glob("*.yml"), *root.glob("*.yaml")]):
             with self.subTest(workflow=path.name):
-                workflow_privacy.check(path.read_text(encoding="utf-8"))
+                workflow_privacy.check(path.read_text(encoding="utf-8"), ".github/workflows/" + path.name)
 
     def test_review_verdict_uses_read_only_permissions_and_protected_controls(self):
         root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
@@ -174,6 +175,26 @@ class WorkflowPrivacyTests(unittest.TestCase):
                 }}}))
         with self.assertRaisesRegex(ValueError, "approved local path"):
             workflow_privacy.check("jobs: {test: {uses: ./.github/workflows/unreviewed.yml}}")
+
+    def test_only_the_main_browser_sweep_may_call_the_ci_pipeline(self):
+        caller = "jobs: {sweep: {uses: ./.github/workflows/ci.yml}}"
+        workflow_privacy.check(caller, workflow_privacy.PIPELINE_CALLER)
+        for path in (None, ".github/workflows/main-guard.yml", "main-browser-sweep.yml",
+                     ".github/workflows/main-browser-sweep.yaml"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "External/unreviewed reusable workflow"):
+                workflow_privacy.check(caller, path)
+        with self.assertRaisesRegex(ValueError, "approved local path"):
+            workflow_privacy.check(yaml.safe_dump({"jobs": {"checks": {
+                "runs-on": "ubuntu-24.04", "steps": [workflow_privacy.HOSTED_STEP, {"uses": "./.github/workflows/ci.yml"}]
+            }}}), workflow_privacy.PIPELINE_CALLER)
+        with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+            folder = Path(directory)
+            (folder / "main-browser-sweep.yml").write_text(caller, encoding="utf-8")
+            with patch.object(sys, "argv", ["workflow_privacy.py", str(folder)]):
+                workflow_privacy.main()
+                (folder / "other.yml").write_text(caller, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "External/unreviewed reusable workflow is forbidden: sweep"):
+                    workflow_privacy.main()
 
     def test_unpinned_or_invalid_actions_are_refused(self):
         for action in ("actions/checkout@v4", "actions/cache/restore@main", "actions/checkout@" + "a" * 39,
