@@ -58,7 +58,7 @@ from .services import agent_oauth
 from .services.leave_disclosure import disclose_leave
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
-from packages.web_assets import WEB, asset_url, available_bundle_version
+from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
 from .schema import supported_revision
 from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
@@ -177,6 +177,24 @@ def _chain_shutdown_signal(sig, frame, previous, loop):
         signal.raise_signal(sig)
 
 
+def legacy_web_client(request, route):
+    """Why a signed-in browser request counts as from a bundle older than the client header: "missing" or "malformed".
+    ponytail: Stage C1 of issue 2977. Delivery counts the legacy_web_client log lines and Stage C2 drops the legacy cookie
+    twins after 72 h at zero, then removes this. Limit: it counts every bundle built before the header (Stage A and B
+    builds too), so zero means no older tab at all. The value is never logged, and nothing here names a person."""
+    # Only script calls can send the header: browsers mark them Sec-Fetch-Dest "empty", so a print page or an image the
+    # page loads by URL is left out (no header at all still counts). EventSource cannot send headers either; the same
+    # tab's other reads carry them.
+    if (not request.state.database.has_session_cookie or not getattr(request.state, "session_authenticated", False)
+            or request.headers.get("sec-fetch-dest", "empty") != "empty"
+            or route == "/api/events" or not route.startswith(("/api/", "/auth/"))):
+        return None
+    sent = request.headers.getlist("x-rota-client")
+    if not sent:
+        return "missing"
+    return None if len(sent) == 1 and is_bundle_id(sent[0]) else "malformed"
+
+
 def create_app(settings: Settings | None = None, engine=None):
     settings = settings or Settings.from_env()
     settings.check(require_proxy=True)
@@ -190,7 +208,7 @@ def create_app(settings: Settings | None = None, engine=None):
     # Host-bound names come first and win when present. ponytail: the legacy twins (same value) keep pre-Stage-A tabs,
     # sign-ins started before the switch and a rollback to Stage A lossless (issue 2977). Until they go, a cookie planted
     # by a sibling host can still steer pre-Stage-A tabs and flows without a host return cookie, as before the switch.
-    # Stage C drops the legacy entries once pre-Stage-A bundles can be shown drained (needs a client build signal).
+    # Stage C2 drops the legacy entries once legacy_web_client (Stage C1) shows pre-Stage-A bundles drained.
     csrf_cookies = ("__Host-rota_csrf", "rota_csrf") if secure else ("rota_csrf",)
     oidc_return_cookies = (("__Host-rota_oidc_return", "/"), ("rota_oidc_return", "/auth")) if secure else (
         ("rota_oidc_return", "/auth"),)
@@ -388,6 +406,8 @@ def create_app(settings: Settings | None = None, engine=None):
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
+        if reason := legacy_web_client(request, path):
+            log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
@@ -1021,6 +1041,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
 
     def pulse_state(request, workspace_id=None, changes=None, job_ids=()):
+        from .services import pwa
         with transaction(engine) as db:
             actor = actor_for(request, db)
             authorize_live_scope(db, actor, workspace_id, job_ids)
@@ -1042,6 +1063,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id)))) or 0
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
+                    "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],
                     "department_id": actor.department_id, "changes": changes, **progress}
 
     @app.get("/api/pulse", response_model=s.LivePulse, response_model_exclude_unset=True)
@@ -1753,19 +1775,17 @@ def create_app(settings: Settings | None = None, engine=None):
                 fragments['department_content'] = fragment
                 versions['department_content'] = list_version('department_content', fragment)
             if counts_only:
-                # The checker count shares the catalogue projection.  The compact
-                # response only reports the requested kinds.
+                # Requested active counts can change independently of the in-force projection.
                 from .services import rule_catalogue
+                counts = {kind: sum(row.get('active') is not False for row in json.loads(fragments[kind]))
+                          for kind in requested_lists}
                 dependency = rule_catalogue.in_force_dependency_stamp(today, timezone, input_revision, versions)
-                from .services.conditional_reads import conditional_response, revision_etag
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
-                                    sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists), active_only, versions.get('people'),
-                                    dependency)
+                                    sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists),
+                                    active_only, versions.get('people'), dependency, counts)
                 cached = conditional_response(request, tag, cache_control="private, no-cache")
                 if isinstance(cached, Response):
                     return cached
-                counts = {kind: sum(row.get('active') is not False for row in json.loads(fragments[kind]))
-                          for kind in requested_lists}
                 projection = rule_catalogue.catalogue(db, actor, day=today, _stamp=dependency,
                                                       build_wait_seconds=settings.catalogue_build_wait_seconds,
                                                       in_force_only=True)

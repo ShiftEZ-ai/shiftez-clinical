@@ -612,6 +612,98 @@ console.log(JSON.stringify({directFocusTransferred, adopted, escapeReturnedToRep
     assert result['orphanClosed'] is True
 
 
+def test_a_toolbar_popover_waits_through_a_newer_build_for_its_new_button(client_modules):
+    """A view change sends the toolbar to a skeleton while the page builds; a second change starts a newer build before
+    the first is shown. The open popover waits through both and moves to the button of the page that is shown."""
+    result = run_node(client_modules, r"""
+const key = 'schedule:View settings';
+const btn1 = dom.el('button', {type: 'button', 'aria-label': 'View settings', 'data-focus-key': key}, 'Settings');
+btn1._rect = {left: 100, top: 40, right: 140, bottom: 72, width: 40, height: 32};
+const region = dom.el('div', {}, dom.el('div', {class: 'dt-toolbar'}, btn1));
+document.body.append(region);
+dom.popover(btn1, p => p.append(dom.el('button', {type: 'button'}, 'Layout option')), {label: 'View settings', key});
+const pop = document.querySelector('.popover');
+
+// The first build waits for the toolbar's new button and sends the old toolbar to a skeleton.
+dom.buildingPage(dom.el('div', {}));
+dom.awaitAdoptionOnShow('schedule:');
+region.replaceChildren(dom.el('div', {class: 'skeleton'}));
+// A newer build replaces it in renderPage's order: buildingPage(null) first (abandoning the first build's wait), then
+// the toolbar wait in the same synchronous step, then drawPage's await ensureCatalogues() microtask gap.
+dom.buildingPage(null);
+const waitToolbar = dom.awaitAdoptionPrefix('schedule:');
+await Promise.resolve();
+await Promise.resolve();
+const openAcrossNullGap = pop.isConnected;
+const page2 = dom.el('div', {});
+dom.buildingPage(page2);
+dom.awaitAdoptionOnShow('schedule:');
+await Promise.resolve();
+await Promise.resolve();
+const openWhileBuilding = pop.isConnected;
+
+// The newer page draws its toolbar and is shown.
+const btn2 = dom.el('button', {type: 'button', 'aria-label': 'View settings', 'data-focus-key': key}, 'Settings');
+btn2._rect = {left: 100, top: 40, right: 140, bottom: 72, width: 40, height: 32};
+page2.append(dom.el('div', {class: 'dt-toolbar'}, btn2));
+dom.adoptPopover(key, btn2);
+region.replaceChildren(page2);
+dom.buildingPage(null);
+waitToolbar();
+dom.closeOrphanPopover();
+await Promise.resolve();
+
+console.log(JSON.stringify({openAcrossNullGap, openWhileBuilding, openAfterShown: pop.isConnected, newExpanded: btn2.getAttribute('aria-expanded')}));
+""")
+    assert result == {'openAcrossNullGap': True, 'openWhileBuilding': True, 'openAfterShown': True, 'newExpanded': 'true'}
+
+
+def test_quiet_live_redraw_never_clobbers_live_planner_bar_or_body_skeleton(client_modules):
+    """A quiet live-update redraw that may yield to an open toolbar popover/dialog defers top-bar swaps until commit
+    and never replaces the live #main .planner-body with a skeleton, while explicit view changes still swap eagerly."""
+    from .test_client_app_fragments import cut, node
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    helpers = (
+        cut(source, r'\n(function commitPlannerBar\(serial, apply\) \{.*?\n\})\n')
+        + cut(source, r'\n(function swapStaleScheduleBody\(serial, target, nextKey, title, shape\) \{.*?\n\})\n')
+    )
+    got = node(r"""
+let quietRenderSerial = 0, deferredPlannerBar = null;
+const calls = [], replaced = [];
+const skeleton = (shape, label) => ({shape, label});
+const viewEl = {dataset: {viewKey: 'w1||list|edit'}};
+const staleBody = {
+  querySelector: s => s === '#schedule-view' ? viewEl : null,
+  replaceChildren: (...nodes) => replaced.push(nodes),
+};
+const document = {querySelector: s => s === '#main .planner-body' ? staleBody : null};
+const target = {contains: () => false};
+""" + helpers + r"""
+// 1. Quiet live redraw (serial 7): defers bar swap and skips skeleton replacement so a held-back redraw leaves live DOM intact.
+quietRenderSerial = 7;
+commitPlannerBar(7, () => calls.push('bar-7'));
+const quietSwappedSkeleton = swapStaleScheduleBody(7, target, 'w1||timeline|edit', 'Draft', 'timeline');
+const afterQuiet = {calls: [...calls], deferredSerial: deferredPlannerBar?.serial ?? null, quietSwappedSkeleton, replaced: replaced.length};
+
+// 2. If the quiet redraw commits (not held back), applying deferredPlannerBar runs the bar swap once.
+deferredPlannerBar.apply();
+const afterCommit = [...calls];
+
+// 3. Explicit user view change (serial 8, quietRenderSerial = 0): swaps bar and stale body skeleton immediately.
+quietRenderSerial = 0; deferredPlannerBar = null;
+commitPlannerBar(8, () => calls.push('bar-8'));
+const explicitSwappedSkeleton = swapStaleScheduleBody(8, target, 'w1||timeline|edit', 'Draft', 'timeline');
+console.log(JSON.stringify({afterQuiet, afterCommit, calls, explicitSwappedSkeleton, replaced}));
+""")
+    assert got == {
+        'afterQuiet': {'calls': [], 'deferredSerial': 7, 'quietSwappedSkeleton': False, 'replaced': 0},
+        'afterCommit': ['bar-7'],
+        'calls': ['bar-7', 'bar-8'],
+        'explicitSwappedSkeleton': True,
+        'replaced': [[{'shape': 'timeline', 'label': 'Loading Draft…'}]],
+    }, got
+
+
 def test_awaited_popover_adoption_survives_async_reload_and_cleans_up_on_abort(client_modules):
     result = run_node(client_modules, r"""
 const key = 'rotation-board:View settings';

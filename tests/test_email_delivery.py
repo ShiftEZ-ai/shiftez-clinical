@@ -161,6 +161,61 @@ def test_disabled_channels_create_no_email_children_or_provider_calls(h, monkeyp
     assert evidence(h) == []
 
 
+@pytest.mark.parametrize('sender', ['smtp', 'microsoft'])
+def test_delayed_email_fanout_uses_the_selected_transport_at_enqueue(h, monkeypatch, sender):
+    # Enabling the other sender must never let an item for this sender through.
+    mail = {'default_sender': sender, 'm365_tenant_id': 'synthetic-tenant', 'm365_client_id': 'synthetic-client'}
+    configuration(h, smtp_enabled=sender != 'smtp', m365_enabled=sender != 'microsoft', **mail)
+    _, off = source(h)
+    configuration(h, smtp_enabled=sender == 'smtp', m365_enabled=sender == 'microsoft', **mail)
+    _, on = source(h)
+    retry_write(h.app.state.engine, worker.dispatch_batch)
+    sent = []
+    monkeypatch.setattr(email, "send", lambda db, delivery, *args: sent.append(delivery.source_outbox_id))
+    assert dispatch(h) == {h.seed['department_id']}
+    assert sent == [on]
+    with transaction(h.app.state.engine) as db:
+        skipped = db.get(m.Outbox, off)
+        assert skipped.state == 'available_in_app' and skipped.payload['delivery_at_enqueue'][sender] is False
+
+
+def test_dispatch_checks_audited_enqueue_state_for_legacy_email(h, monkeypatch):
+    clock = [m.now()]
+    freeze_clock(monkeypatch, lambda: clock[0])
+    target = h.seed['department_id']
+
+    def settings(enabled):
+        current = h.get('admin', '/api/email/settings')
+        h.command('admin', 'email.settings', {'value': {**current['value'], 'smtp_enabled': enabled,
+                  'smtp_host': 'relay.example.test', 'sender_address': 'sender@example.test'},
+                  'reason': 'Change email delivery'}, target=target, revision=current['revision'])
+
+    settings(False)
+    clock[0] += timedelta(seconds=1)
+    _, off = source(h)
+    clock[0] += timedelta(seconds=1)
+    settings(True)
+    clock[0] += timedelta(seconds=1)
+    _, on = source(h)
+    # Simulate a child fanned out by the old worker, followed by a release with both source rows unstamped.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(email, '_switches_at_enqueue', lambda *_: {'smtp': True})
+        assert queued(h, off) == queued(h, on) == 1
+    with transaction(h.app.state.engine, write=True) as db:
+        for source_id in (off, on):
+            parent = db.get(m.Outbox, source_id)
+            parent.payload = {key: value for key, value in parent.payload.items() if key != 'delivery_at_enqueue'}
+    sent = []
+    monkeypatch.setattr(email, 'send', lambda db, delivery, *args: sent.append(delivery.source_outbox_id))
+    assert dispatch(h) == {target}
+    assert sent == [on]
+    with transaction(h.app.state.engine) as db:
+        skipped = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.source_outbox_id == off))
+        child = db.get(m.Outbox, skipped.outbox_id)
+        assert (skipped.state, skipped.error_code, child.state, child.attempts) == (
+            'draft', 'EMAIL_DISABLED_AT_ENQUEUE', 'available_in_app', 0)
+
+
 def test_missing_address_records_failed_recipient_without_provider_call(h, monkeypatch):
     configuration(h)
     _, parent_id = source(h)
@@ -701,7 +756,7 @@ def test_microsoft_event_without_organiser_address_is_a_draft_without_provider_f
 
 
 def test_legacy_smtp_event_cannot_borrow_another_organisers_connected_microsoft_mailbox(h, monkeypatch):
-    configuration(h)
+    configuration(h, m365_enabled=True, m365_tenant_id="synthetic-tenant", m365_client_id="synthetic-client")
     person_id = no_account_person(h, email_address="another-organiser@example.test")
     other_id = identity(h, "another_connected_organiser", ["coordinator"], person=person_id)
     row = event(h, event_type(h, also_email=True), organiser_ids=[person_id])
