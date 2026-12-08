@@ -1058,6 +1058,9 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           }catch(err){
             if(seq!==effectAsked||relSession!==sessionKey()||!d.body.isConnected||key!==JSON.stringify(w))return;
             if(sessionChanged(err)){d.close();return;}
+            // The server's check refuses an effect for a line it finds wrong: the check already says why beside the line,
+            // so there is no effect to show and nothing to retry.
+            if(err instanceof ApiError&&err.code==='RULE_CHECK_FAILED'){effectSec.remove();return;}
             effectBox.replaceChildren(failedNote(couldntLoad('the effect of this change'),err,()=>void fetchEffect(true)));
             if(!effectSec.isConnected)saysBox.after(effectSec);
           }
