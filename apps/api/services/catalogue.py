@@ -8,7 +8,7 @@ from typing import Any
 from pydantic import Field
 from sqlalchemy import JSON, Text, cast, event, inspect, literal, or_, select, union_all
 from packages.contracts import schemas as s
-from packages.domain.recurrence import expand
+from packages.domain.recurrence import MAX_PREVIEW_DAYS, series_edit_defaults
 from apps.api import models as m
 from apps.api.auth import _local_today, department_person, require_permission, require_role, person_access
 from apps.api.errors import INTEGRITY_CONFLICT_MESSAGE, Problem, require
@@ -308,8 +308,8 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         scoped(db, m.Location, value.location_id, actor)
         for service_id in value.definition.service_ids:
             scoped(db, m.Service, service_id, actor)
-        require(value.ends_on is None or (value.ends_on - value.starts_on).days <= 366, "SERIES_TOO_LONG", "A dated series version is bounded to one year")
-        expand(value.definition, value.starts_on, value.ends_on)
+        require(value.ends_on is None or (value.ends_on - value.starts_on).days <= MAX_PREVIEW_DAYS,
+                "SERIES_TOO_LONG", "A dated series version is bounded to one year")
 
 
 def reserved_person_short_codes(db, organisation_id, short_codes, *, excluding_id=None):
@@ -391,8 +391,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     row = scoped(db, CATALOGUES[kind], command.target_id, actor) if update else None
     if kind == 'recurring_series' and row and isinstance(payload.value.get('definition'), dict):
         definition = payload.value['definition']
-        payload.value = {**payload.value, 'definition': {
-            'usual_assignees_fixed': row.definition.get('usual_assignees_fixed', False), **definition}}
+        payload.value = {**payload.value, 'definition': {**series_edit_defaults(row.definition), **definition}}
     value = s.CATALOGUE_SCHEMAS[kind].model_validate(payload.value)
     require(not (db.info.get("bulk") and getattr(value, "notify", False)),
             "BULK_EXTERNAL_EFFECT", "Announcements that notify people must be sent individually")
@@ -451,6 +450,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         previous = {k: before[k] for k in s.CATALOGUE_SCHEMAS[kind].model_fields if k in before}
         if kind == 'recurring_series':
             previous['definition'] = {'usual_assignees_fixed': False, **previous['definition']}
+            if value.definition.time_overrides:
+                previous['definition'].setdefault('time_overrides', {})
         if kind == 'date_sets':
             # Undo must distinguish clearing metadata from an older client omitting it.
             previous['entries'] = [{'start_year': None, 'fixed_duration': False, **entry}
@@ -465,11 +466,19 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'recurring_series':
         from .series_conflicts import preview, pending_write
         from .leave_disclosure import overlap_labels
+        from .time_resolution import require_series_times
         series_context = series_context or db.info.get('bulk', {}).get('series_overlaps')
         overlap_preview = pending_write(series_context, value, row.id if row else None, command.expected_revision)
         if overlap_preview is None:
             require(series_context is None, 'STALE_PREVIEW', 'The pending series definitions changed; preview again', 409)
-            overlap_preview = preview(db, actor, value, row.id if row else None, disclose=False)
+            overlap_preview = preview(db, actor, value, row.id if row else None, disclose=False,
+                                      retained=resolved_occurrence is not None)
+        # The dedicated cancellation only removes one occurrence. Retained timing issues cannot be made worse.
+        if resolved_occurrence is None:
+            # A batch context holds the serialized preview, which omits clock-change fields at their defaults.
+            require_series_times(overlap_preview.get('unresolved_times', []), overlap_preview.get('invalid_duration_dates', []))
+            require(not overlap_preview.get('conflict_check_incomplete'), 'SERIES_OVERLAP_INCOMPLETE',
+                    'A recurring duty with unresolved timing prevents a complete conflict check', 409)
         acknowledgement = (series_context or {}).get('acknowledgement') or payload.overlap_acknowledgement
         if not (preview_only or resolved_occurrence or (series_context or {}).get('preview_only')
                 or not overlap_preview['conflicts'] or acknowledgement == overlap_preview['conflict_token']):

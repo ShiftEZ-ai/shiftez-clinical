@@ -2482,7 +2482,8 @@ def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_sour
                 row = {"target_id": original.get("target_id"), "result": "problem",
                        "before": _details(error).get("before", {}),
                        "after": _details(error).get("after", {}), "issues": [issue]}
-                if error.code in {"UNASSIGN_INVALID", "RELEASE_UNAVAILABLE_INVALID"}:
+                if error.code in {"UNASSIGN_INVALID", "RELEASE_UNAVAILABLE_INVALID",
+                                  "SERIES_TIME_UNRESOLVED", "SERIES_DURATION_INVALID"}:
                     row["_refusal_details"] = _details(error)
                 chosen = _chosen(value, index, [issue])
                 if chosen:

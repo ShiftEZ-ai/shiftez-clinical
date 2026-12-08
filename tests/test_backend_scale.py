@@ -234,7 +234,7 @@ def interactive_path_measurement(h, monkeypatch):
             serialized.append(row.id)
         return original_record(row, *args, **kwargs)
     monkeypatch.setattr(planning, 'record', recorded)
-    for name in ('expand', 'materialise_occurrence'):
+    for name in ('expand_dated', 'materialise_occurrence'):
         real = getattr(planning, name)
         def counted(*args, _real=real, _name=name, **kwargs):
             work[_name] += 1
@@ -335,7 +335,7 @@ def test_department_interactive_paths(interactive_paths_measurement, request):
     assert observations['publish_commands'] == 1, 'Publication executes one complete command, including its commit'
     assert observations['published']['publication_id']
     assert observations['created']['setup']['created'] == 768
-    expected_work = ([768], Counter(expand=30, materialise_occurrence=768),
+    expected_work = ([768], Counter(expand_dated=30, materialise_occurrence=768),
                      Counter(snapshot_inputs=1, external_sessions=768, external_assignments=2304))
     # Prepared writes and previews independently reconstruct the candidate in each transaction;
     # only the pure validation is reused, computed between transactions with no lock held.

@@ -276,7 +276,8 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
               const {instants}=await request<TimeResolveBatchResult>('/api/time/resolve',{method:'POST',question:true,
                 body:JSON.stringify({locals:batch})});
               if(!reads.current(mine))return;
-              batch.forEach((day,index)=>byLocal.set(day,instants[index]));
+              // Without include_unresolved the server refuses a clock-change time instead of returning null.
+              batch.forEach((day,index)=>{const at=instants[index];if(at)byLocal.set(day,at);});
             }
             candidates.forEach(({value})=>{value.start=byLocal.get(local(value.start));value.end=byLocal.get(local(value.end));});
             const checked=await request<LeaveFinding[]>('/api/bulk/leave-file/check',{method:'POST',question:true,

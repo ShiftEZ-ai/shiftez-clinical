@@ -2,15 +2,21 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from packages.contracts.schemas import SeriesDefinition
-from packages.domain.time import aware, local_stamp, local_midnight, merge_intervals, overlaps
+from packages.contracts.schemas import DutySeriesDefinition, SeriesDefinition
+from packages.domain.time import (LocalTimeChoiceMismatch, LocalTimeUnresolved, aware, local_stamp, local_midnight,
+                                  merge_intervals, overlaps)
 
 SERIES_STATE_FIELDS = ('closed', 'closure_reason', 'usual_assignee_unavailability')
 
 
+def series_edit_defaults(definition):
+    # Older clients omit these fields. An explicitly supplied empty override map clears it.
+    return {'usual_assignees_fixed': definition.get('usual_assignees_fixed', False),
+            'time_overrides': definition.get('time_overrides', {})}
+
+
 def stored_series_definition(definition):
-    # Missing flags in stored series predate the fixed-assignee default for new series.
-    return SeriesDefinition.model_validate({'usual_assignees_fixed': False, **definition})
+    return DutySeriesDefinition.model_validate({**series_edit_defaults(definition), **definition})
 
 
 def series_definition(shift):
@@ -345,27 +351,93 @@ def with_series_state(data, *, cache=False):
 MAX_PREVIEW_DAYS = 366
 
 def expand(definition: SeriesDefinition, starts_on: date, ends_on: date | None) -> list[dict]:
+    return [{'start': row['start'], 'end': row['end']} for row in expand_dated(definition, starts_on, ends_on)]
+
+
+def occurrence_timing(definition, day, by_day=None, excluded=None):
+    if by_day is None:
+        by_day = {timing.weekday: timing for timing in definition.days}
+    if excluded is None:
+        excluded = definition.excluded_dates
+    timing = by_day.get(day.weekday())
+    # Anchor is explicit, independent of today and the requested viewport.
+    week = (day - definition.anchor).days // 7
+    if timing is None or day in excluded or week % definition.interval_weeks:
+        return None
+    occurrence = definition.month_occurrence
+    if occurrence == -1 and (day + timedelta(days=7)).month == day.month:
+        return None
+    if occurrence is not None and occurrence != -1 and (day.day - 1) // 7 + 1 != occurrence:
+        return None
+    return timing
+
+
+def occurrence_endpoints(day, timing):
+    overnight = timing.end_time != '24:00' and timing.end_time < timing.start_time
+    return (('start', day, timing.start_time),
+            ('end', day + timedelta(days=overnight), timing.end_time))
+
+
+def expand_dated(definition: SeriesDefinition, starts_on: date, ends_on: date | None, time_issues=None,
+                 *, invalid_choice_dates=None) -> list[dict]:
     # An ongoing template has a bounded one-year preview; drafts pass their own end.
     ends_on = ends_on or starts_on + timedelta(days=MAX_PREVIEW_DAYS)
     if not 0 < (ends_on - starts_on).days <= MAX_PREVIEW_DAYS:
         raise ValueError(f"Recurrence preview is bounded to {MAX_PREVIEW_DAYS} days")
     by_day = {d.weekday: d for d in definition.days}
     excluded = set(definition.excluded_dates)
+    overrides = definition.time_overrides if isinstance(definition, DutySeriesDefinition) else {}
     results = []
     for offset in range((ends_on - starts_on).days):
         day = starts_on + timedelta(days=offset)
-        timing = by_day.get(day.weekday())
-        # Anchor is explicit, not calculated from today or the requested viewport.
-        week = (day - definition.anchor).days // 7
-        if timing is None or day in excluded or week % definition.interval_weeks:
+        timing = occurrence_timing(definition, day, by_day, excluded)
+        if timing is None:
             continue
-        occurrence = definition.month_occurrence
-        if occurrence == -1 and (day + timedelta(days=7)).month == day.month:
+        prior_issues = len(time_issues) if invalid_choice_dates is not None and time_issues is not None else None
+        try:
+            stamps = _occurrence_times(day, timing, definition.timezone, overrides.get(day.isoformat()), time_issues)
+        except LocalTimeChoiceMismatch:
+            if invalid_choice_dates is None:
+                raise
+            if prior_issues is not None:
+                del time_issues[prior_issues:]
+            invalid_choice_dates.add(day.isoformat())
             continue
-        if occurrence is not None and occurrence != -1 and (day.day - 1) // 7 + 1 != occurrence:
-            continue
-        start = local_stamp(day, timing.start_time, definition.timezone)
-        end_day = day + timedelta(days=1) if timing.end_time != "24:00" and timing.end_time < timing.start_time else day
-        end = local_stamp(end_day, timing.end_time, definition.timezone)
-        results.append({"start": start, "end": end})
+        if stamps is not None:
+            results.append({**stamps, 'occurrence_on': day})
     return results
+
+
+def _occurrence_times(day, timing, zone, override, time_issues):
+    stamps, unresolved, adjusted = {}, [], False
+    for field, local_day, clock in occurrence_endpoints(day, timing):
+        choice = getattr(override, field, None)
+        try:
+            stamps[field] = local_stamp(local_day, clock, zone)
+        except LocalTimeUnresolved as error:
+            unresolved.append((field, error))
+            if choice is not None:
+                stamps[field] = local_stamp(local_day, clock, zone, choice)
+            elif time_issues is None:
+                raise
+            else:
+                time_issues.append({'occurrence_on': day.isoformat(), 'field': field, 'time': error.details()})
+        else:
+            if choice is not None and choice != stamps[field]:
+                # The other endpoint can move on the same local date to keep the configured duty duration.
+                local = choice.astimezone(ZoneInfo(zone))
+                expected_day = local_day + timedelta(days=clock == '24:00')
+                if local.date() != expected_day or local.second or local.microsecond:
+                    raise LocalTimeChoiceMismatch()
+                stamps[field], adjusted = choice, True
+    if adjusted and not unresolved:
+        raise LocalTimeChoiceMismatch()
+    if len(stamps) != 2:
+        return None
+    if stamps['end'] <= stamps['start']:
+        if unresolved and time_issues is not None:
+            time_issues.extend({'occurrence_on': day.isoformat(), 'field': field, 'time': error.details()}
+                               for field, error in unresolved)
+            return None
+        raise ValueError('End must follow start; intervals are start-inclusive/end-exclusive')
+    return stamps

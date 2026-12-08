@@ -1,6 +1,6 @@
 import {probeValidity,el,icon,button,popover,menuItem,multiPick,field,plural,labelOf,formatDate,typeColour,WEEKDAYS,WEEKEND_DAYS,weekOrder,inlineCheck} from './dom.js';
 import {command,request} from './api.js';
-import {clashDialog,unsaved} from './double_booking.js';
+import {clashDialog,clashText,timingProblems,unsaved} from './double_booking.js';
 import {WEEKDAY_SHORT_LABELS as DAY,type SeriesOverlapBatchPreview} from './generated.js';
 import {dataTable,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing} from './table_menu.js';
@@ -74,6 +74,8 @@ async function acknowledged(steps:Step[]):Promise<{items:Step[];ack:{overlap_ack
     // Two pending rows clashing are listed under both: the dialog shows each clash once.
     const seen=new Set<string>(),found=p.items.flatMap(it=>it.conflicts.map(c=>({c,s:series[it.index]}))).filter(({c})=>{
       const key=[c.person_id,...[c.shift_id,c.other_shift_id||c.availability_id||''].sort()].join('|');if(seen.has(key))return false;seen.add(key);return true;});
+    const problems=p.items.flatMap(it=>timingProblems(it).map(word=>`${(series[it.index].payload.value as Row).name}: ${word}`));
+    if(problems.length)throw new Error([...problems,...found.map(({c})=>clashText(c))].join(' '));
     if(!found.length)return {items:steps,ack:{}};
     // An occurrence positively not yet a session (double_booking.ts `unsaved`) of a series in this change is cancelled
     // in the change: the date becomes an excluded date of its pending value (saved with it, checked again now). A saved

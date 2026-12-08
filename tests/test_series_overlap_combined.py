@@ -7,9 +7,10 @@ from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.domain.time import aware
 from tests.test_leave_disclosure import setting
 from tests.test_series_overlap_api import (
-    MONDAYS, PRIVATE, REASON, absence, candidate, preview, reviewed, save, state, value_of,
+    MONDAYS, PRIVATE, REASON, absence, candidate, future_series, preview, reviewed, save, state, value_of,
 )
 
 
@@ -70,6 +71,128 @@ def expect_acknowledged(h, rows, token, count):
             assert len(evidence['overlap_conflicts']) == count
             assert all(conflict['person_id'] == h.seed['people'][2]
                        for conflict in evidence['overlap_conflicts'])
+
+
+@pytest.mark.parametrize(('target', 'peer_kind'), [
+    ('correction', 'overlapping'), ('correction', 'disjoint'), ('restoration', 'overlapping'),
+    ('restoration', 'unresolved'),
+])
+def test_batch_checks_pending_peers_beyond_their_own_display_year(series_harness, target, peer_kind):
+    h = series_harness
+    autumn = '2027-11-07'
+    value = (future_series(h, '01:30', '03:30', corrected=True) if target == 'correction'
+             else future_series(h, '00:30', '02:30'))
+    original_value = {**value, 'definition': {**value['definition'], 'time_overrides': {},
+        'excluded_dates': ['2027-03-14', *([autumn] if target == 'restoration' else [])]}}
+    source = reviewed(h, original_value)
+    value['definition']['excluded_dates'] = ['2027-03-14']
+    peer_value = candidate(h, 'Synthetic earlier pending peer', weekday=6)
+    peer_value.update(starts_on='2025-01-06', ends_on=None, assignment_type_id=value['assignment_type_id'])
+    clock = {'overlapping': ('07:00', '09:00'), 'disjoint': ('15:00', '17:00'), 'unresolved': ('01:30', '03:30')}[peer_kind]
+    peer_value['definition'].update(anchor='2025-01-06',
+        timezone=value['definition']['timezone'] if peer_kind == 'unresolved' else 'UTC',
+        days=[{'weekday': 6, 'start_time': clock[0], 'end_time': clock[1]}],
+        excluded_dates=['2025-11-02'] if peer_kind == 'unresolved' else [])
+    peer = reviewed(h, peer_value)
+    peer_value['description'] = 'Synthetic metadata edit in the same batch'
+
+    separate = preview(h, value, source)
+    rows, values = [source, peer], [value, peer_value]
+    checked = combined(h, rows, values)
+    first, second = checked['items']
+    assert first['occurrences'] == separate['occurrences']
+    assert autumn not in {row['occurrence_on'] for row in first['occurrences'] + second['occurrences']}
+    dated = lambda item: [row['other_series_id'] for row in item['conflicts'] if row['occurrence_on'] == autumn]
+    assert dated(first) == dated(separate) == ([peer['id']] if peer_kind == 'overlapping' else [])
+    assert first.get('conflict_check_incomplete', False) == separate.get('conflict_check_incomplete', False) == (peer_kind == 'unresolved')
+    original = stored(h, rows)
+    token = checked['conflict_token']
+    if peer_kind == 'unresolved':
+        error = h.command('admin', 'bulk.apply', bulk_payload(rows, values, token), status=409)['error']
+        assert error['code'] == 'SERIES_OVERLAP_INCOMPLETE'
+        assert stored(h, rows) == original
+        return
+    if first['conflicts'] or second['conflicts']:
+        error = h.command('admin', 'bulk.apply', bulk_payload(rows, values), status=409)['error']
+        assert error['code'] == 'SERIES_OVERLAP_ACKNOWLEDGEMENT'
+        assert stored(h, rows) == original
+    applied = h.command('admin', 'bulk.apply', bulk_payload(rows, values, token))
+    assert applied['counts']['changed'] == 2
+    assert autumn not in stored(h, rows)[source['id']]['definition']['excluded_dates']
+
+
+@pytest.mark.parametrize('writer', ['single', 'bulk'])
+@pytest.mark.parametrize('repair', ['exclude', 'replace'])
+def test_saved_future_fold_choice_cannot_be_cleared_while_the_duty_still_needs_it(series_harness, writer, repair):
+    h = series_harness
+    autumn, following = '2027-11-07', '2027-11-14'
+    second_fold, first_fold = '2027-11-07T06:30:00Z', '2027-11-07T05:30:00Z'
+    source = reviewed(h, future_series(h, '01:30', '03:30', corrected=True))
+    peer = reviewed(h, candidate(h, 'Synthetic unrelated earlier series')) if writer == 'bulk' else None
+
+    def check(value):
+        if peer is None:
+            return preview(h, value, row=source)
+        peer_value = {**value_of(peer), 'description': 'Synthetic peer edit'}
+        batch = combined(h, [source, peer], [value, peer_value])
+        return {**batch['items'][0], 'conflict_token': batch['conflict_token']}
+
+    def persist(value, token=None, status=200):
+        if peer is None:
+            return save(h, value, row=source, token=token, status=status)
+        peer_value = {**value_of(peer), 'description': 'Synthetic peer edit'}
+        return h.command('admin', 'bulk.apply', bulk_payload([source, peer], [value, peer_value], token), status=status)
+
+    def materialised(name):
+        rota = h.command('coordinator', 'workspace.create', {'name': name, 'starts_on': autumn,
+            'ends_on': '2027-11-16', 'series_ids': [source['id']]})['workspace']
+        return {row['occurrence_on']: row for row in h.detail(rota)['shifts']}
+
+    baseline = check(value_of(source))
+    ordinary = baseline['occurrences']
+    assert ordinary and max(row['occurrence_on'] for row in ordinary) < autumn
+    clear = value_of(source)
+    clear['definition']['time_overrides'] = {}
+    checked = check(clear)
+    [issue] = checked.get('unresolved_times', [])
+    assert (issue['occurrence_on'], issue['field'], issue['time']['kind']) == (autumn, 'start', 'ambiguous')
+    assert checked['occurrences'] == ordinary
+    assert checked['conflict_token'] != baseline['conflict_token']
+    before = state(h)
+    rows = [source, peer] if peer is not None else [source]
+    original = stored(h, rows)
+    for token in (None, checked['conflict_token']):
+        error = persist(clear, token, status=409 if peer is not None else 422)['error']
+        assert error['code'] == 'SERIES_TIME_UNRESOLVED'
+        assert error['details'].get('unresolved_times', []) == [issue]
+        assert stored(h, rows) == original and state(h) == before
+
+    omitted = {**value_of(source), 'description': 'Synthetic legacy metadata edit'}
+    omitted['definition'].pop('time_overrides')
+    kept = check(omitted)
+    assert kept['occurrences'] == ordinary and kept.get('unresolved_times', []) == []
+    persist(omitted, kept['conflict_token'])
+    current = stored(h, rows)
+    source = current[source['id']]
+    if peer is not None:
+        peer = current[peer['id']]
+    assert aware(source['definition']['time_overrides'][autumn]['start']) == aware(second_fold)
+    retained = materialised('Synthetic retained fold choice')
+    assert set(retained) == {autumn, following} and aware(retained[autumn]['start']) == aware(second_fold)
+
+    fixed = value_of(source)
+    fixed['definition']['time_overrides'] = {autumn: {'start': first_fold}} if repair == 'replace' else {}
+    if repair == 'exclude':
+        fixed['definition']['excluded_dates'].append(autumn)
+    checked = check(fixed)
+    assert checked['occurrences'] == ordinary and checked.get('unresolved_times', []) == checked.get('invalid_duration_dates', []) == []
+    persist(fixed, checked['conflict_token'])
+    duties = materialised('Synthetic repaired fold choice')
+    assert following in duties and duties[following]['start'] == retained[following]['start']
+    if repair == 'exclude':
+        assert set(duties) == {following}
+    else:
+        assert set(duties) == {autumn, following} and aware(duties[autumn]['start']) == aware(first_fold)
 
 
 def test_combined_assignee_change_is_previewed_acknowledged_audited_and_undoable(series_harness):

@@ -1,9 +1,11 @@
 """All intervals are start-inclusive, end-exclusive. Dates end at local midnight."""
 from datetime import date, datetime, time, timedelta, timezone
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
+LOCAL_TIME_UNRESOLVED = "Ambiguous or nonexistent local wall time; use an explicit dated instant"
+LOCAL_TIME_CHOICE_MISMATCH = "The chosen time does not belong to this local time. Choose one of the times offered."
 _offset = timedelta(0)
 
 
@@ -44,20 +46,85 @@ def local_midnight(day: date, zone: str) -> datetime:
     return datetime.combine(day, time(), ZoneInfo(zone)).astimezone(UTC)
 
 
+def _local_candidates(local: datetime, zone: ZoneInfo) -> list[datetime]:
+    first = local.replace(tzinfo=zone)
+    second = first.replace(fold=1)
+    stamps = (first,) if first.utcoffset() == second.utcoffset() else (first, second)
+    instants = [stamp.astimezone(UTC) for stamp in stamps]
+    return sorted(stamp for stamp in instants if stamp.astimezone(zone).replace(tzinfo=None) == local)
+
+
+def local_minute_instants(day: date, zone: ZoneInfo):
+    midnight = datetime.combine(day, time())
+    for minute in range(24 * 60):
+        yield from _local_candidates(midnight + timedelta(minutes=minute), zone)
+
+
+def _time_option(instant: datetime, zone: ZoneInfo) -> dict:
+    local = instant.astimezone(zone)
+    offset = local.isoformat()[len(local.replace(tzinfo=None).isoformat()):]
+    return {'instant': instant.isoformat(), 'utc_offset': offset}
+
+
+class LocalTimeUnresolved(ValueError):
+    def __init__(self, local: datetime, zone: ZoneInfo, candidates: list[datetime]):
+        super().__init__(LOCAL_TIME_UNRESOLVED)
+        self.wall, self.zone, self.candidates = local, zone, candidates
+
+    @cached_property
+    def replacement(self) -> datetime:
+        # Each UTC offset is less than a day, so a forward transition skips at most two days.
+        minute = self.wall.replace(second=0, microsecond=0)
+        for _ in range(2 * 24 * 60):
+            minute += timedelta(minutes=1)
+            if candidates := _local_candidates(minute, self.zone):
+                return candidates[0]
+        raise ValueError(LOCAL_TIME_UNRESOLVED)
+
+    def accepts(self, choice: datetime) -> bool:
+        if self.candidates:
+            return choice in self.candidates
+        local = choice.astimezone(self.zone)
+        return not (local.second or local.microsecond) and (
+            local.date() == self.wall.date() or local.date() == self.replacement.astimezone(self.zone).date())
+
+    def details(self) -> dict:
+        result = {'date': self.wall.date().isoformat(), 'time': self.wall.strftime('%H:%M')}
+        if self.candidates:
+            return {**result, 'kind': 'ambiguous',
+                    'choices': [_time_option(stamp, self.zone) for stamp in self.candidates]}
+        replacement = self.replacement
+        local = replacement.astimezone(self.zone)
+        return {**result, 'kind': 'nonexistent', 'replacement': {
+            'date': local.date().isoformat(), 'time': local.strftime('%H:%M'),
+            **_time_option(replacement, self.zone)}}
+
+
+class LocalTimeChoiceMismatch(ValueError):
+    def __init__(self, unresolved=None):
+        super().__init__(LOCAL_TIME_CHOICE_MISMATCH)
+        self.unresolved = unresolved
+
+
 @lru_cache(maxsize=4096)
-def local_stamp(day: date, clock: str, zone: str) -> datetime:
-    """Normalize 24:00. Reject ambiguous/nonexistent local times rather than guess."""
+def local_stamp(day: date, clock: str, zone: str, choice: datetime | None = None) -> datetime:
+    """Resolve a wall time to UTC, requiring an explicit choice at a clock change."""
     if clock == "24:00":
         day, clock = day + timedelta(days=1), "00:00"
-    t = time.fromisoformat(clock)
-    naive = datetime.combine(day, t)
+    local = datetime.combine(day, time.fromisoformat(clock))
     z = ZoneInfo(zone)
-    first, second = naive.replace(tzinfo=z, fold=0), naive.replace(tzinfo=z, fold=1)
-    if first.utcoffset() != second.utcoffset():
-        raise ValueError("Ambiguous or nonexistent local wall time; use an explicit dated instant")
-    if first.astimezone(UTC).astimezone(z).replace(tzinfo=None) != naive:
-        raise ValueError("Nonexistent local wall time")
-    return first.astimezone(UTC)
+    candidates = _local_candidates(local, z)
+    choice = aware(choice) if choice is not None else None
+    if len(candidates) == 1:
+        if choice is not None and choice != candidates[0]:
+            raise LocalTimeChoiceMismatch()
+        return candidates[0]
+    error = LocalTimeUnresolved(local, z, candidates)
+    if choice is None:
+        raise error
+    if not error.accepts(choice):
+        raise LocalTimeChoiceMismatch(error)
+    return choice
 
 
 def effective(record, start: datetime, end: datetime, zone: str) -> bool:
@@ -85,13 +152,19 @@ def union_hours(intervals: list[tuple[datetime, datetime]]) -> float:
     return sum(duration_hours(a, b) for a, b in merge_intervals(intervals))
 
 
-def configured_duration_matches(definition: dict, start: datetime, end: datetime, zone: str) -> bool:
-    """Configured clocks define a complete duty; elapsed hours still govern rest/workload."""
+def configured_wall_duration(definition: dict) -> timedelta | None:
     timing = definition.get('default_timing')
     if not timing:
-        return True
+        return None
     a, b = (int(t[:2]) * 60 + int(t[3:]) for t in (timing['start_time'], timing['end_time']))
-    minutes = (b - a) % 1440 or 1440
+    return timedelta(minutes=(b - a) % 1440 or 1440)
+
+
+def configured_duration_matches(definition: dict, start: datetime, end: datetime, zone: str) -> bool:
+    """Configured clocks define a complete duty; elapsed hours still govern rest/workload."""
+    duration = configured_wall_duration(definition)
+    if duration is None:
+        return True
     local = ZoneInfo(zone)
     span = aware(end).astimezone(local).replace(tzinfo=None) - aware(start).astimezone(local).replace(tzinfo=None)
-    return span.total_seconds() == minutes * 60
+    return span == duration

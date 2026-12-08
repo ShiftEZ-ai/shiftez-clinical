@@ -3029,6 +3029,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           if(action)said.append(' ',action);
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
           if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();
+        if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);
         if(hadFocus&&submit.isConnected&&(!document.activeElement||document.activeElement===document.body))submit.focus({preventScroll:true});}
     });body.append(form);
 }

@@ -72,7 +72,7 @@ function leaveClashes(found:TimelineConflict[]){
  *  `read` may return several commands (the same record for many people): each is previewed and saved with its own
  *  fingerprint, in turn, and `names` labels each one in the preview. `finalize` adds what only the save carries (a
  *  recurring session's double-booking acknowledgement), so it never changes the previewed values. */
-export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],names?:()=>string[],finalize:(c:Command)=>Command=c=>c,onSaved?:(result:SavedConfiguration)=>void){
+export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],names?:()=>string[],finalize:(c:Command)=>Command=c=>c,onSaved?:(result:SavedConfiguration)=>void,series?:{confirmed:(token:string)=>Promise<boolean>;refused:(error:unknown)=>boolean}){
   const output=el('div',{class:'configuration-impact-output','aria-live':'polite'});
   const many=()=>{const r=read();return Array.isArray(r)?r:[r];};
   let captured='',previews:PreviewBinding[]=[],harmless=false;
@@ -118,7 +118,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   };
   // Calculated as the form is filled in (once it is valid, after a short pause), in every form layout; the button
   // asks again on demand. Save stays refused until the impact shown matches the current values.
-  let running:Promise<void>|null=null,timer=0;
+  let running:Promise<void>|null=null,timer=0,inputVersion=0;
   const run=async(asked:boolean)=>{
     if(!(asked?form.reportValidity():probeValidity(form)))return;
     if(running){await running;if(captured===JSON.stringify(many()))return;}
@@ -131,7 +131,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   const calculate=button('Calculate again',()=>run(true),'secondary',{class:'icon-button bare','aria-label':'Calculate again','data-tip':'Calculate again'});
   calculate.replaceChildren(icon('reset'));
   async function calculateNow(){
-    const values=many(),body=JSON.stringify(values),labels=names?.()||[];calculate.disabled=true;captured='';previews=[];harmless=false;
+    const version=inputVersion,values=many(),body=JSON.stringify(values),labels=names?.()||[];calculate.disabled=true;captured='';previews=[];harmless=false;
     if(!values.length){output.replaceChildren(note('Choose at least one person first.','warning'));calculate.disabled=false;return;}
     // The result never shrinks the form under the pointer (an armed button above would move away): the space it
     // took is kept until the values change. Checking is one line, like the plainest result.
@@ -140,7 +140,14 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     try{
       const results=[];
       for(const value of values)results.push(await request<any>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)}));
-      if(JSON.stringify(many())!==body){output.replaceChildren(note('Calculating again for the values just changed. Nothing has been saved.'));soon();return;}
+      const current=()=>version===inputVersion&&JSON.stringify(many())===body;
+      if(current()&&series){
+        const matched=await series.confirmed(results[0].conflict_token);
+        if(current()&&!matched){
+          output.replaceChildren(note('Double bookings could not be confirmed for this calculation. Calculate again before saving.','warning'));return;
+        }
+      }
+      if(!current()){output.replaceChildren(note('Calculating again for the values just changed. Nothing has been saved.'));soon();return;}
       if(results.some(r=>r.cover_preview&&r.partial)){
         output.replaceChildren(note('The full duty impact could not be checked. Nothing has been saved.','warning'));return;}
       captured=body;previews=results.map(({source_fingerprint,staffing_approval_required})=>({source_fingerprint,staffing_approval_required}));
@@ -156,7 +163,10 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
         // One labelled section per record, every one shown (a record with nothing to review says so in one line).
         results.forEach((r,i)=>{const part=el('section',{class:'configuration-impact-record'},el('h4',{},labels[i]||`Record ${i+1}`));show(r,part);output.append(part);});
       }
-    }catch(error){output.replaceChildren(note((error as Error).message,'error',error));}
+    }catch(error){
+      if(version!==inputVersion||body!==JSON.stringify(many()))return;
+      series?.refused(error);output.replaceChildren(note((error as Error).message,'error',error));
+    }
     finally{calculate.disabled=false;}
   }
   form.append(el('section',{class:'span-2 form-section configuration-impact'},el('h3',{class:'sr-only'},'Review configuration consequences'),
@@ -166,6 +176,8 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     output.style.removeProperty('min-height');
     if(captured){captured='';previews=[];output.replaceChildren(note('Values changed: working out the impact again.'));}soon();};
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
+  // A peer has changed outside this form: even an identical proposal needs the new catalogue fingerprint.
+  form.addEventListener('configuration-inputs-changed',()=>{inputVersion++;captured='';previews=[];harmless=false;soon();});
   soon();  // a form that opens valid (an edit) shows its impact without a click
   return async()=>{
     // The form's busy Save (dom.ts formInto) says the step it is on, as the status line here does: checking, then saving.
@@ -175,7 +187,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       // last keystroke): work it out now. A harmless result for exactly these values saves on this same click; anything
       // to read (a new conflict or warning, a partial check) is shown first and needs a second click.
       busyAs(submit,'Checking impact…');window.clearTimeout(timer);await run(true);
-      const current=captured===JSON.stringify(many())&&previews.length===values.length;
+      const current=captured===JSON.stringify(values)&&captured===JSON.stringify(many())&&previews.length===values.length;
       // Not worked out (the check itself says why, e.g. a server rule such as the one-year limit): no second, generic error.
       if(!current){output.scrollIntoView({block:'nearest'});throw new Error('');}
       if(!harmless)throw new Error('Check the configuration impact above, then save.');}
@@ -194,7 +206,9 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
         clashes.push(...saved?.rotation_leave_conflicts||[]);
         onSaved?.(saved);
       }
-      catch(e){if(values.length===1)throw e;captured='';previews=[];leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);}
+      catch(e){if(series?.refused(e)){inputVersion++;captured='';previews=[];harmless=false;
+          output.replaceChildren(note('The impact needs to be checked again.','warning'));}
+        if(values.length===1)throw e;captured='';previews=[];leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);}
     }
     leaveClashes(clashes);
     return {count:n,staffingMessage};

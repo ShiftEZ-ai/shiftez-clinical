@@ -1264,6 +1264,11 @@ def location_validity_findings(data, location_id, start, end):
         yield "LOCATION_INACTIVE", "A location or parent resource is inactive"
 
 
+def maximum_duration_minutes(definition):
+    """A stored duty type's elapsed limit, read without revalidating the rest of its definition."""
+    return definition.get("maximum_duration_minutes", TypeDefinition.model_fields["maximum_duration_minutes"].default)
+
+
 def validate_session_setup(data, shift, shifts, definition, add):
     """Assignment-independent checks shared by validation and solver preflight."""
     zone = data['organisation']['timezone']
@@ -1290,8 +1295,7 @@ def validate_session_setup(data, shift, shifts, definition, add):
         add('CONFIGURED_DURATION_REQUIRED', 'Book the complete configured duration; configure a shorter duty type instead', sid)
     if sid in focus and definition.get('session_unit_basis', 'fixed') != 'fixed':
         add('FIXED_SESSION_UNITS_REQUIRED', 'Update this duty type to count session units per complete assignment', sid)
-    if duration_hours(start, end) * 60 > definition.get(
-            "maximum_duration_minutes", TypeDefinition.model_fields["maximum_duration_minutes"].default):
+    if duration_hours(start, end) * 60 > maximum_duration_minutes(definition):
         add("DURATION_LIMIT", "Session exceeds the assignment type's maximum duration", sid)
     try:
         # Independently valid limits can conflict across versions. Validate
@@ -1960,8 +1964,7 @@ def weakens_type_staffing(before, after):
     from packages.contracts.schemas import RequirementSegment
 
     def spans(definition):
-        end_of_duty = definition.get('maximum_duration_minutes',
-                                     TypeDefinition.model_fields['maximum_duration_minutes'].default)
+        end_of_duty = maximum_duration_minutes(definition)
         open_cover = is_open_extra_cover(definition)
         defaults = RequirementSegment.model_fields
         return [(row.get('from_minute', defaults['from_minute'].default),

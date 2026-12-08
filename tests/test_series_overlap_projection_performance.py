@@ -236,11 +236,11 @@ def test_disjoint_batch_preview_bounds_peer_expansion_and_deduplicates_dates(h, 
     expanded_days, availability_windows = [], []
     original_series, original_availability = planning.series_occurrences, availability_patterns.expand
 
-    def bounded_series(data, template, definition, start, stop):
+    def bounded_series(data, template, definition, start, stop, **options):
         if template.id == peer_id:
             assert (stop - start).days <= 8, 'Disjoint candidates must not expand the intervening decade'
             expanded_days.extend(start + timedelta(days=offset) for offset in range((stop - start).days))
-        return original_series(data, template, definition, start, stop)
+        return original_series(data, template, definition, start, stop, **options)
 
     def bounded_availability(db, departments, people, lo, hi, zone):
         assert (hi - lo).days <= 4, 'Recurring availability must use the same bounded candidate windows'
