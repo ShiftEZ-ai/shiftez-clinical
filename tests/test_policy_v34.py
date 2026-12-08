@@ -185,13 +185,18 @@ class ImporterV34Tests(unittest.TestCase):
             self.assertFalse(policy.removal_only(json.dumps(old).encode(),json.dumps(changed).encode()))
 
     def test_nightly_requires_19_free_jobs(self):
-        for running, admitted in ((0, True), (93, True), (94, False), (180, False)):
+        for running, admitted in ((0, True), (63, True), (64, False), (150, False)):
             with self.subTest(running=running):
                 self.assertEqual(nightly_budget.can_start(running), admitted)
 
+    def test_nightly_limit_is_the_measured_peak_less_the_other_repository_margin(self):
+        self.assertEqual(nightly_budget.MEASURED_JOB_PEAK, 160)
+        self.assertEqual(nightly_budget.OTHER_REPOSITORY_MARGIN, 10)
+        self.assertEqual(nightly_budget.JOB_LIMIT,
+                         nightly_budget.MEASURED_JOB_PEAK - nightly_budget.OTHER_REPOSITORY_MARGIN)
+
     def test_nightly_reserve_matches_the_single_wave_tier3_fan_out(self):
         settings = json.loads((Path(__file__).resolve().parents[1] / 'ci/bootstrap-settings.json').read_text(encoding='utf-8'))
-        self.assertEqual(nightly_budget.JOB_LIMIT, 180)
         self.assertEqual(nightly_budget.NIGHTLY_JOBS, 1 + settings['unit_shards'] + settings['browser_shards'])
 
     def test_nightly_reads_running_jobs_concurrently_against_one_deadline(self):

@@ -6,7 +6,15 @@ from pathlib import Path
 import subprocess
 from time import monotonic
 
-JOB_LIMIT = 180
+# ponytail: measured, not documented. GitHub documents 20 to 500 concurrent standard hosted jobs by plan
+# (https://docs.github.com/en/actions/reference/limits, "Job concurrency limits for GitHub-hosted runners").
+# From 7 Dec 03:00 to 8 Dec 09:00 UTC (issue 3173), at most 160 jobs of this repository ran at once, and jobs below
+# their matrix caps waited minutes for a runner while 151 to 160 ran. The census counts only this repository, so the
+# limit is that peak less a margin for jobs in other organisation repositories. Upgrade path: when the owner's
+# organisation settings or Support confirm the account limit and other repositories' use, switch to that value.
+MEASURED_JOB_PEAK = 160
+OTHER_REPOSITORY_MARGIN = 10
+JOB_LIMIT = MEASURED_JOB_PEAK - OTHER_REPOSITORY_MARGIN
 # Static checks plus one Unit and one Browser job per shard in ci/bootstrap-settings.json.
 NIGHTLY_JOBS = 87
 CENSUS_SECONDS = 40
