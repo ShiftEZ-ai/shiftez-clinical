@@ -13,7 +13,8 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-INSTALL = "timeout --kill-after=30 600 python -m playwright install-deps chromium"
+INSTALL = 'timeout --kill-after=30 "$attempt_seconds" python -m playwright install-deps chromium'
+LOOP = "for ((attempt = 1; attempt <= attempts; attempt++)); do"
 STOP = "sudo pkill -KILL -x apt-get || true; sudo pkill -KILL -x dpkg || true"
 REPAIR = "sudo dpkg --configure -a || true"
 
@@ -612,11 +613,33 @@ def test_a_failed_fetch_falls_back_without_failing_checks(tmp_path, failing, mes
 def test_browser_system_dependencies_are_bounded_and_retried():
     script = install_script()
     assert INSTALL + " && break" in script
-    assert "for attempt in 1 2 3; do" in script
+    assert LOOP in script
     # A stalled attempt's apt-get child survives the timeout and holds the apt lock; it is stopped before the repair.
     assert 'if [ "$attempt" != 1 ]; then ' + STOP + "; " + REPAIR + "; fi" in script
-    assert 'if [ "$attempt" = 3 ]; then' in script and "exit 1" in script
+    assert 'if [ "$attempt" = "$attempts" ]; then' in script and "exit 1" in script
     assert "Acquire::Retries" in script and "Acquire::http::Timeout" in script
+
+
+def install_budget():
+    """The attempt count and per-attempt bound, read from their one definition in the install step."""
+    match = re.search(r"^attempts=(\d+) attempt_seconds=(\d+)$", install_script(), re.MULTILINE)
+    assert match, "the install step defines attempts and attempt_seconds on one line"
+    return int(match[1]), int(match[2])
+
+
+def test_every_browser_install_attempt_and_a_p95_shard_fit_the_job_limit():
+    # Issue 1458: a fallback install that uses every attempt to its bound, each with its kill allowance, must still
+    # leave the slowest measured p95 browser shard time to run its tests and upload evidence inside the job limit.
+    # Configuration arithmetic only: every operand is a configured bound or the committed sample, never a clock.
+    attempts, attempt_bound = install_budget()
+    kill_after = int(re.search(r'timeout --kill-after=(\d+) "\$attempt_seconds"', install_script())[1])
+    job = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["tests"]
+    limit = re.fullmatch(r"\$\{\{ inputs\.suite == 'unit' && \d+ \|\| (\d+) \}\}", job["timeout-minutes"])
+    sample = json.loads((ROOT / ".github/ci-timings.json").read_text(encoding="utf-8"))["jobs"]["browser"]
+    shard_p95 = max(event["p95_seconds"] for event in sample["events"].values())
+    assert limit and attempts >= 1 and attempt_bound > 0
+    install_worst_case = attempts * (attempt_bound + kill_after)
+    assert install_worst_case + shard_p95 <= int(limit[1]) * 60
 
 
 def run_browser_install(tmp_path, *, image="matching", with_debs=True, dpkg_status=0):
@@ -671,7 +694,7 @@ def test_the_offline_set_is_planned_by_apt_not_raw_dpkg():
     # Issue 1842: raw dpkg unpacked a bundled runtime package upgrade after refusing its paired data package, and the
     # half-configured pair broke the online fallback too. APT orders the pair or refuses the set untouched.
     script = install_script()
-    offline = script[:script.index("for attempt in 1 2 3; do")]
+    offline = script[:script.index(LOOP)]
     assert "dpkg -i" not in offline and "--auto-deconfigure" not in offline
     # The bundle is APT's archive directory for this call, or --no-download would drop every named .deb.
     assert ('sudo apt-get install -y --no-download --no-remove --no-install-recommends \\\n'
@@ -687,8 +710,11 @@ def test_the_offline_set_is_planned_by_apt_not_raw_dpkg():
 def test_the_install_loop_retries_and_repairs(tmp_path, behaviour, repairs, code):
     bash, timeout = shutil.which("bash"), shutil.which("timeout")
     assert bash and timeout, "bash and coreutils timeout are on every hosted runner"
+    attempts, _ = install_budget()
+    # Each attempt after the first starts with a repair, so the step's attempt count caps the repairs a case sees.
+    repairs = min(repairs, attempts - 1)
     loop = install_script()
-    loop = loop[loop.index("for attempt in 1 2 3; do"):]
+    loop = loop[loop.index("attempts="):]
     stand_in = (loop.replace(INSTALL, f"timeout --kill-after=1 1 bash -c '{behaviour}'")
                 .replace(STOP, "echo stop-leftovers").replace(REPAIR, "echo dpkg-repair"))
     run = subprocess.run([bash, "-c", stand_in], cwd=tmp_path, capture_output=True, text=True, timeout=60)
@@ -696,7 +722,7 @@ def test_the_install_loop_retries_and_repairs(tmp_path, behaviour, repairs, code
     assert run.stdout.count("dpkg-repair") == repairs, run.stdout
     assert run.stdout.count("stop-leftovers\ndpkg-repair") == repairs, run.stdout
     if code:
-        assert "did not install in 3 attempts" in run.stdout
+        assert f"did not install in {attempts} attempts" in run.stdout
 
 
 def test_the_shard_evidence_upload_is_retried_once():

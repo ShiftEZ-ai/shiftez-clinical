@@ -234,21 +234,27 @@ export function joinRun<K>(runs:Map<K,Promise<unknown>>,key:K,run:()=>unknown,sl
   const t=slow&&setTimeout(slow,SLOW_AFTER),p=Promise.resolve().then(run).finally(()=>{clearTimeout(t||undefined);runs.delete(key);});
   runs.set(key,p);return p;
 }
+const phases=new WeakMap<HTMLButtonElement,(label?:string)=>void>();
+/** One status per action: a busy button says the step it is on ("Checking impact…" while a save first works out its
+ *  impact); no label puts back its own busy label once the work itself starts. A button that is not busy is left alone. */
+export function busyAs(b:HTMLButtonElement|null,label?:string){if(b)phases.get(b)?.(label);}
 /** A button doing its work: at once aria-busy and disabled (no double press); after 300 ms a spinner replaces its icon
  *  and its label reads "Applying…". The returned function restores it (after the 400 ms minimum). The label is read
  *  when the spinner shows, not at the press: one rewritten meanwhile (settings arriving) is kept, never put back.
  *  Releasing twice restores once. */
 export function busy(b:HTMLButtonElement,label?:string):()=>Promise<void>{
   b.setAttribute('aria-busy','true');b.disabled=true;
-  let before:ChildNode[]=[];const spin=node('span','spinner');spin.setAttribute('aria-hidden','true');
-  const t=delayed(()=>{before=[...b.childNodes];b.classList.add('is-busy');b.replaceChildren(spin,label??(b.dataset.busy||busyLabel(b.textContent||'')));});
+  let before:ChildNode[]=[],own='',step:string|undefined;const spin=node('span','spinner');spin.setAttribute('aria-hidden','true');
+  const put=(text:string)=>b.replaceChildren(spin,text,...(time.isConnected?[time]:[]));
+  const t=delayed(()=>{before=[...b.childNodes];own=label??(b.dataset.busy||busyLabel(b.textContent||''));b.classList.add('is-busy');put(step??own);});
+  const phase=(to?:string)=>{step=to;if(b.firstChild===spin)put(to??own);};phases.set(b,phase);
   // SW-12: work past SLOW_AFTER says how long it has run ("Publishing… · 0:12"), the same clock as elapsed(), for every
   // long action (submit, publish, apply, approve) from this one place.
   const start=Date.now(),time=node('span','elapsed-time');time.setAttribute('aria-hidden','true');
   const timer=setInterval(()=>{const ms=Date.now()-start;if(ms<SLOW_AFTER||b.firstChild!==spin||!b.isConnected)return;
     if(!time.isConnected)b.append(time);time.textContent=' · '+clock(ms);},1000);  // hidden: the button's name stays its label
   let done:Promise<void>|undefined;
-  return ()=>done??=(async()=>{clearInterval(timer);await t.end();if(b.firstChild===spin)b.replaceChildren(...before);b.classList.remove('is-busy');b.removeAttribute('aria-busy');b.disabled=false;})();
+  return ()=>done??=(async()=>{if(phases.get(b)===phase)phases.delete(b);clearInterval(timer);await t.end();if(b.firstChild===spin)b.replaceChildren(...before);b.classList.remove('is-busy');b.removeAttribute('aria-busy');b.disabled=false;})();
 }
 
 /** The sign-in card fades out (~150 ms) over the app frame that replaced it. */
