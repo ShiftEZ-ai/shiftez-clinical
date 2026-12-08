@@ -12,21 +12,30 @@ function preference(line?:RuleLine):Preference|undefined{
   return line?.numbers.apply?line.settings?.[kind] as Preference|undefined:undefined;
 }
 
+/** Where each saved group sits now (undefined: removed). Add group appends and Remove group takes one out, so a
+ *  removal is found by its words and any other group keeps its place (changed in place when its words differ). */
+function groupPlaces(was:string[],now:string[]):(number|undefined)[]{
+  let removals=Math.max(0,was.length-now.length),next=0;
+  return was.map(words=>removals&&words!==now[next]?(removals--,undefined):next++);
+}
+
 export function staffingCombinationChanges(before:RuleLine|undefined,after:RuleLine|undefined,text:GroupText):string[]{
-  const was=preference(before),now=preference(after),oldRows=was?.combinations||[],newRows=now?.combinations||[];
-  const key=(row:number[])=>row.join(','),composition=(row:number[])=>row.flatMap((count,i)=>count?[`${count} ${groupName(i)}`]:[]).join(' + ');
-  const oldOrder=new Map(oldRows.map((row,i)=>[key(row),i])),newOrder=new Map(newRows.map((row,i)=>[key(row),i]));
-  const groupChanges=Array.from({length:Math.max(was?.groups.length||0,now?.groups.length||0)},(_,i)=>{
-    const a=was?.groups[i],b=now?.groups[i],name=`Group ${groupName(i)}`;
-    if(!a&&b)return `Added ${name} (${text(b)})`;
-    if(a&&!b)return `Removed ${name} (${text(a)})`;
-    return a&&b&&text(a)!==text(b)?`${name} changed: ${text(a)} → ${text(b)}`:'';
-  }).filter(Boolean);
+  const was=preference(before),now=preference(after),oldGroups=(was?.groups||[]).map(text),newGroups=(now?.groups||[]).map(text);
+  const oldRows=was?.combinations||[],newRows=now?.combinations||[],places=groupPlaces(oldGroups,newGroups);
+  // A combination is the same when it asks the same counts of the same groups, wherever their columns moved.
+  const key=(row:number[],place:(i:number)=>number|undefined)=>row.flatMap((count,i)=>count?[`${place(i)??'gone'}:${count}`]:[]).join(',');
+  const composition=(row:number[])=>row.flatMap((count,i)=>count?[`${count} ${groupName(i)}`]:[]).join(' + ');
+  const oldKeys=oldRows.map(row=>key(row,i=>places[i])),newKeys=newRows.map(row=>key(row,i=>i));
+  const placed=new Set(places);
+  const groupChanges=[...oldGroups.flatMap((words,i)=>{const at=places[i];
+      return at===undefined?[`Removed Group ${groupName(i)} (${words})`]
+        :words!==newGroups[at]?[`Group ${groupName(at)} changed: ${words} → ${newGroups[at]}`]:[];}),
+    ...newGroups.flatMap((words,i)=>placed.has(i)?[]:[`Added Group ${groupName(i)} (${words})`])];
   return [...groupChanges,...newRows.flatMap((row,i)=>{
-    const old=oldOrder.get(key(row));
-    return old===undefined?[`Added combination ${i+1} (${composition(row)})`]
+    const old=oldKeys.indexOf(newKeys[i]);
+    return old<0?[`Added combination ${i+1} (${composition(row)})`]
       :old!==i?[`Combination ${old+1} (${composition(row)}) moved to ${ordinal(i+1)}`]:[];
-  }),...oldRows.flatMap((row,i)=>newOrder.has(key(row))?[]:[`Removed combination ${i+1} (${composition(row)})`])];
+  }),...oldRows.flatMap((row,i)=>newKeys.includes(oldKeys[i])?[]:[`Removed combination ${i+1} (${composition(row)})`])];
 }
 
 export function staffingCombinationEditor(line:RuleLine,fields:ConditionField[],text:GroupText,editable:boolean,changed:()=>void){

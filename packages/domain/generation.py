@@ -13,15 +13,16 @@ from zoneinfo import ZoneInfo
 import time
 import uuid
 from packages.contracts.rule_catalogue import GREEDY_NOT_APPLIED
-from packages.contracts.schemas import GENERATION_SCOPE_CAPABILITY
+from packages.contracts.schemas import GENERATION_SCOPE_CAPABILITY, STAFFING_COMBINATION_KIND
 from . import leadership
 from .duty_runs import CODES as DUTY_RUN_CODES
 from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
-from .validation import coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, person_free, TrialPresence, within_dates
+from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
+from .conditions import scope_segments
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
 from .supervision_levelling import levelled_order, session_spread_policies
 from .participation import presence_intervals
@@ -35,7 +36,7 @@ from .rule_lines import protected_transition_conflicts, protected_transition_sid
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 
 # 43: reject proposals that introduce or worsen missing supervision.
-# 45: try more candidates when an advisory staffing combination is not yet met.
+# 45: try more candidates when an advisory staffing combination is not yet met, once per way of meeting it.
 ALGORITHM_VERSION = "bounded-greedy-45"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
@@ -578,6 +579,30 @@ def deficit_score(validation):
             combination_ranks[key] = max(combination_ranks[key], detail['combination_rank'])
     totals[stage_index['desired']] += sum(combination_ranks.values())
     return tuple(round(v, 6) for v in totals)
+
+
+def combination_met(validation, shift_id):
+    """This session meets the first combination of every staffing preference that applies to it (no finding)."""
+    return not any(f['code'] == STAFFING_COMBINATION_TARGET and f['shift_id'] == shift_id
+                   for f in finding_observations(validation))
+
+
+def combination_profile(data, rules, limits, shift, pid, a, b):
+    """What a candidate gives one session's staffing combinations: where each preference credits them, where they
+    match each of its groups, where each participant limit counts them (person-dated changes inside the session split
+    the segments), and how they take part. Two candidates with the same profile change that session's combination
+    findings, and meet its limits, in the same way. None: they match no group of a preference that applies here."""
+    profile, useful = [], False
+    for scope, groups in rules:
+        grouped = tuple(tuple(scope_segments(data, group, pid, shift, a, b)) for group in groups)
+        credited = tuple(scope_segments(data, scope, pid, shift, a, b)) if any(
+            m for segments in grouped for *_, m in segments) else ()
+        useful = useful or any(m for *_, m in credited)
+        profile.append((credited, grouped))
+    if not useful:
+        return None
+    return (participation_for(data, pid, shift, a, b), tuple(profile),
+            tuple(tuple(scope_segments(data, scope, pid, shift, a, b)) for scope in limits))
 
 
 def _sweep_modes(baseline):
@@ -1227,6 +1252,16 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     stages = sorted({stage for stage, _ in stage_people} | {stage for stage, _, _ in round_people}, reverse=True) or [None]
     overflow_rules = {p['id']: p for p in data['policies'] if p['status'] == 'active' and p['definition']['rule'].get('overflow_maximum', 0)}
     passes = [False, True] if overflow_rules else [False]
+    combination_rules, participant_limits = defaultdict(list), defaultdict(list)
+    for policy in data['policies']:
+        if policy['status'] == 'active' and policy['definition']['rule']['kind'] == STAFFING_COMBINATION_KIND:
+            definition = policy['definition']
+            combination_rules[policy['department_id']].append((definition['scope'], session_scope(definition['scope']),
+                [{'conditions': group} for group in definition['rule']['groups']]))
+    for policy in data['_counted_policies']:
+        if policy['status'] == 'active' and policy['definition']['rule']['kind'] == 'maximum_participants':
+            scope = policy['definition']['scope']
+            participant_limits[policy['department_id']].append((scope, session_scope(scope)))
     def retain_cover_policy(finding, policy, _):
         finding['_scoped_cover_policy'] = policy
 
@@ -1437,6 +1472,14 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         and (p['definition']['rule'].get('aggregation', 'assignment') == 'assignment'
                              or shift['service_ids'])]
         single_seat = _open_single_seat(recheck.prepared, shift, a, b, single_seat_windows, session_caps)
+        # The staffing preferences and participant limits that may apply to this session (a superset is safe: it
+        # only splits profiles). A profile that met a limit here stays at it: the session only gains people.
+        department = data['types'][shift['assignment_type_id']]['department_id']
+        shift_combinations = [(scope, groups) for scope, selector, groups in combination_rules.get(department, ())
+                              if any(m for *_, m in scope_segments(recheck.prepared, selector, None, shift, a, b))]
+        shift_limits = [scope for scope, selector in participant_limits.get(department, ())
+                        if shift_combinations and any(m for *_, m in scope_segments(recheck.prepared, selector, None, shift, a, b))]
+        profiles, full_profiles = {}, set()
         for _seat in range(100):
             if interrupted():
                 timed_out = True
@@ -1448,6 +1491,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 break
             chosen = None
             best_trial = None
+            # Profiles with an unblocked trial at this seat: another candidate with the same profile meets this
+            # session's combinations no better, and the order already prefers the earlier one.
+            spent_profiles = set()
             quota_need = {}
             a, b = aware(shift['start']), aware(shift['end'])
             zone = data['organisation']['timezone']
@@ -1568,11 +1614,24 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             for pid, overtime in candidates:
                 if pid in current_ids:
                     continue
+                profile = None
+                if combination_needed:
+                    if pid not in profiles:
+                        profiles[pid] = combination_profile(recheck.prepared, shift_combinations, shift_limits,
+                                                            shift, pid, a, b)
+                    profile = profiles[pid]
+                    # Once a trial improves, only a candidate who could meet this session's combinations differently
+                    # can beat it; the first improving trial wins everything else, as without combinations.
+                    if chosen and (profile is None or profile in spent_profiles):
+                        continue
                 # A resident/intern shortfall cannot be filled by another rank.
                 # Reuse the exact scoped-cover selector; retain broader trials
                 # for other cover kinds and for matching personal quotas.
-                fills_demand = (combination_needed or pid in quota_need
-                                or any(can_fill_cover(f, shift, pid) for f in coverage_needed))
+                fills_cover = pid in quota_need or any(can_fill_cover(f, shift, pid) for f in coverage_needed)
+                # Someone tried only for the combinations repeats a trial already made with their profile.
+                if not fills_cover and (profile in spent_profiles or profile in full_profiles):
+                    continue
+                fills_demand = profile is not None or fills_cover
                 if not fills_demand and not open_first_places:
                     continue
                 if interrupted():
@@ -1652,6 +1711,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     participant['team_lead'] = True
                 for index, _, updated in lead_edits:
                     shift['participants'][index] = updated
+                unblocked, full = False, bool(pairings)
                 for supervisor_id in pairings:
                     if interrupted():
                         timed_out = True
@@ -1673,6 +1733,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                             not set(overflow_rules[f['rule_id']]['definition']['rule']['overflow_category_ids']).intersection(
                                 categories_for(data, pid, aware(f['start']), aware(f['end']))) for f in overflow)):
                         blockers.extend(overflow)
+                    unblocked = unblocked or not blockers
+                    full = full and bool(blockers) and all(
+                        f['code'] in OVER_MAXIMUM and f['shift_id'] == shift['id'] for f in blockers)
                     score = deficit_score(result)
                     improves_place = open_first_places and supervisor_id in tier_pairs and not displaced
                     if not blockers and (stage_progress(before_score, score, strict_first)
@@ -1692,7 +1755,12 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     shift['participants'][index] = p
                 for other, prior in displaced:
                     other['participants'].append(prior)
-                if chosen and (not combination_needed or not any(best_trial[0])):
+                if profile is not None and unblocked:
+                    spent_profiles.add(profile)
+                elif profile is not None and full:
+                    full_profiles.add(profile)
+                # Nothing beats a trial that meets this session's first combination.
+                if chosen and (not combination_needed or combination_met(chosen[2], shift['id'])):
                     break
             if chosen is None:
                 break
