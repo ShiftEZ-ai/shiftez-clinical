@@ -75,6 +75,24 @@ def test_type_versions_undo_stale_and_effective_dates(pg):
     assert not pg.get('staff', f"/api/people/{pg.seed['people'][1]}/card")['contacts']
 
 
+def test_departments_keep_independent_history_for_the_same_seeded_contact_type(pg):
+    other = second_department(pg)
+    contact_id = next(row['id'] for row in s.DEFAULT_CONTACT_TYPES if row['legacy_field'] == 'work_phone')
+    departments = {'admin': pg.seed['department_id'], 'separate-admin': other}
+    names = {'admin': 'Synthetic local phone', 'separate-admin': 'Synthetic separate phone'}
+    for role, name in names.items():
+        row = next(t for t in pg.get(role, '/api/contact-types')['contact_types'] if t['id'] == contact_id)
+        assert row['revision'] == 1
+        value = {key: row[key] for key in s.ContactTypeInput.model_fields}
+        saved = pg.configure('contact_types', {**value, 'name': name}, contact_id, row['revision'], role=role)['record']
+        assert (saved['name'], saved['revision']) == (name, 2)
+
+    for role, department in departments.items():
+        version, = pg.get(role, f'/api/catalogues/contact_types/{contact_id}/history')['versions']
+        assert (version['department_id'], version['object_revision'], version['snapshot']['name']) == (
+            department, 2, names[role])
+
+
 def audit_contains_sample_pager(rows):
     # A pager can also occur inside an identifier or timestamp without leaking a value.
     audit = re.sub(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b', '', json.dumps(rows), flags=re.I)
