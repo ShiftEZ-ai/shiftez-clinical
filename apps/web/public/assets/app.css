@@ -133,13 +133,14 @@
 :root{font-family:var(--font);font-size:14px;color:var(--ink);background:var(--bg);font-synthesis:none;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;caret-color:var(--accent);scrollbar-color:var(--line-2) transparent}
 /* The window scrolls under a sticky top bar and status footer (and action bars): whatever the browser scrolls into view
    (focus, find, anchors) stops clear of them (WCAG 2.4.11). The heights are measured by dom.ts trackStatusFooter. */
-html{scroll-padding-block:calc(var(--topbar-height,var(--top-h)) + 8px) calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + 8px)}
+html{--scroll-pad-top:calc(var(--topbar-height,var(--top-h)) + 8px);--scroll-pad-bottom:calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + 8px);scroll-padding-block:var(--scroll-pad-top) var(--scroll-pad-bottom)}
 /* A control in one of those bars sits in that padding for good: its scroll box is shifted by the padding into the clear
    area, so focusing it (Tab) never scrolls the page to an end; a bar scrolled away is still brought back into view. */
-.topbar *{scroll-margin-block:calc(-8px - var(--topbar-height,var(--top-h))) calc(var(--topbar-height,var(--top-h)) + 8px)}
-.app-footer *{scroll-margin-block:calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + 8px) calc(-8px - var(--status-footer-height,36px) - var(--bottom-actions-height,0px))}
+.topbar *{scroll-margin-block:calc(-1 * var(--scroll-pad-top)) var(--scroll-pad-top)}
+.app-footer *{scroll-margin-block:var(--scroll-pad-bottom) calc(-1 * var(--scroll-pad-bottom))}
+.page-planner .view-legend:not(.side-panel *,.wk-session-key *) *{scroll-margin-block:calc(var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + 8px) calc(-8px - var(--bottom-actions-height,0px) - var(--sticky-key-height,0px))}
 /* Not inside a list or panel opened in a bar (the Drafts picker): it scrolls itself and keeps its own margins. */
-:is(.topbar,.app-footer) :is(.picker,.popover,[role=listbox],[role=menu],[role=dialog],dialog) *{scroll-margin-block:0}
+:is(.topbar,.app-footer,.page-planner .view-legend) :is(.picker,.popover,[role=listbox],[role=menu],[role=dialog],dialog) *{scroll-margin-block:0}
 body{margin:0;background:var(--bg);color:var(--ink);line-height:1.5;overflow-wrap:break-word}
 button,a,input,select,textarea,summary{touch-action:manipulation}
 /* A choice cut short by its width ends in an ellipsis; picker.ts adds the full text as a tooltip. */

@@ -15,6 +15,15 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   focus, colour never the only signal, light/dark/system themes, desktop and phone, WCAG 2.2 AA.
 - A major new screen starts from an approved mockup.
 
+### Scope for the current phase
+
+- **Mobile and phone viewports:** Support the schedule and main daily views only (schedule, duties and colleagues, inbox
+  and announcements, requests and swaps, calendar sync; see Phone scope below). Configuration, rules authoring and
+  auto-scheduling are desktop-only in the current phase: do not design, build or add mobile-only layouts or phone
+  browser tests for those workflows.
+- **Language and direction:** Arabic and RTL support are deferred to a later phase; do not add new Arabic or RTL work
+  in the current phase.
+
 ## Visual contract
 
 - Cool neutral surfaces (#F8FAFC page, white cards, slate text), one teal accent.
