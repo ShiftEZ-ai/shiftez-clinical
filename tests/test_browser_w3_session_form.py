@@ -10,6 +10,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .test_people_picker import other_department_people
 from .test_browser import browser, live_server, sign_in, navigate, save_dialog, open_session  # noqa: F401
+from .test_browser import open_rota
 
 pytestmark = pytest.mark.browser
 OVERTIME = re.compile('^Overtime — ')
@@ -60,10 +61,10 @@ def test_participant_switches_are_inline_and_persist(browser, live_server, h):
 
 
 def test_read_only_role_sees_no_session_editing(browser, live_server, h):
-    h.shift(h.workspace())
+    workspace = h.shift(h.workspace())['workspace']
     context, page = sign_in(browser, live_server, 'auditor')
     try:
-        navigate(page, 'planner')
+        open_rota(page, workspace['id'])
         open_session(page)
         expect(page.get_by_role('button', name='Edit session', exact=True)).to_have_count(0)
         expect(page.get_by_role('checkbox', name=OVERTIME)).to_have_count(0)
