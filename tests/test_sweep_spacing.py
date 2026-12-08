@@ -101,11 +101,11 @@ def test_a_continuous_push_stream_still_sweeps_about_hourly():
         return {"jobs": [{"name": "Main browser sweep / Checks", "started_at": started, "conclusion": "success"}]
                 if started else []}
 
-    def sleep(seconds):
+    def advance(seconds):
         clock["now"] += timedelta(seconds=seconds)
 
     while clock["now"] < end:
-        if sweep_spacing.decide(api, current, now=lambda: clock["now"], sleep=sleep):
+        if sweep_spacing.decide(api, current, now=lambda: clock["now"], sleep=advance):
             swept[current] = clock["now"]
             clock["now"] += sweep_minutes
         finished.add(current)
