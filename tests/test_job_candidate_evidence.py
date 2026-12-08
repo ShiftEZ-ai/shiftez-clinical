@@ -715,6 +715,60 @@ def test_scoped_candidate_writers_do_not_read_frozen_input(cp_sat_engine, backen
     assert JOB_GENERATION_CURRENCY not in worker.json.dumps(h.get('coordinator', f'/api/jobs/{job_id}?full=true'))
 
 
+@pytest.mark.parametrize('engine_name', ['legacy', 'cp_sat'])
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_unscoped_candidate_writers_are_stamped_and_do_not_read_frozen_input(request, backend, engine_name,
+                                                                            monkeypatch):
+    from packages.domain import cp_sat
+
+    # Every real request freezes an engine, so an unscoped job is stamped without scope or role bindings.
+    h = request.getfixturevalue('cp_sat_engine' if engine_name == 'cp_sat' else backend)
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']['id']
+    engine = h.app.state.engine
+    native = engine_name == 'cp_sat'
+    reads = {'stage_candidate': [], **({'checkpoint': []} if native else {})}
+
+    def observe(connection, _cursor, statement, *_args):
+        phase = connection.info.get('rota_write', {}).get('context', {}).get('job_phase')
+        if phase in reads and statement.lstrip().startswith('SELECT'):
+            reads[phase].append(statement)
+
+    def proposal(snapshot):
+        assert snapshot['generation_engine'] == engine_name
+        assert 'generation_scope' not in snapshot and 'generation_role_bindings' not in snapshot
+        return {'status': 'candidate_with_gaps', 'input_fingerprint': snapshot['fingerprint'],
+                'additions': [], 'removals': [], 'validation': worker.evaluate(snapshot)}
+
+    def solve(snapshot, *, checkpoint, **_kwargs):
+        result = proposal(snapshot)
+        checkpoint({'key': 'candidate', 'result': result, 'has_solution': True})
+        return result
+
+    if native:
+        # Drain the pending incumbent through the explicit checkpoint writer after candidate staging.
+        inactive_monitor = SimpleNamespace(start=lambda: None, join=lambda: None)
+        monkeypatch.setattr(worker, 'threading',
+                            SimpleNamespace(Event=Event, Lock=Lock, Thread=lambda **_: inactive_monitor))
+        monkeypatch.setattr(cp_sat, 'generate', solve)
+    event.listen(engine, 'before_cursor_execute', observe)
+    try:
+        assert worker.process_one(engine, settings=h.settings,
+                                  scheduler=None if native else lambda snapshot, **_: proposal(snapshot))
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe)
+
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'succeeded' and worker.validated_proposal(job.result, job.input_fingerprint)
+        assert job.read_metadata[JOB_GENERATION_CURRENCY] == digest({})
+    assert all(reads.values())
+    assert {phase: [sql for sql in statements if re.search(r'jobs\.input_snapshot\b', sql)]
+            for phase, statements in reads.items()} == {phase: [] for phase in reads}
+    assert JOB_GENERATION_CURRENCY not in worker.json.dumps(h.get('coordinator', f'/api/jobs/{job_id}?full=true'))
+
+
 @pytest.mark.parametrize('change', ['requester', 'role_binding', 'rebound', 'build', 'attempt', 'fingerprint'])
 def test_scoped_candidate_writers_refuse_changed_authority_or_lease(h, monkeypatch, change):
     from apps.api.snapshots import generation_role_bindings
