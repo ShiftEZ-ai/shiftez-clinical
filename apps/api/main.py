@@ -2732,12 +2732,13 @@ def create_app(settings: Settings | None = None, engine=None):
             adjusted = [r["policy_id"] for r in workspace.rule_adjustments or []]
             originals = {p.id: record(p) for p in db.scalars(select(m.Policy).where(m.Policy.id.in_(adjusted)))} if adjusted else {}
             from .services.read_projections import cached as cached_projection, CANONICAL_AUDIENCE
+            from .services.rule_masks import rule_masks
             from .services.workspace_reads import rule_map_content_stamp
             prepared = {}
             def build_map(_):
                 data = domain_snapshot(db, workspace, include_fairness=False, mandatory_rules=False, rule_map_bindings=True)
                 prepared['data'] = data
-                return rule_map(data, originals)
+                return rule_map(data, originals, masks=rule_masks(db, workspace))
             # One body per rota content for every planner who can open it; the viewer's names, proposals and
             # check status are added below on copies, so the shared value is never changed.
             shared = cached_projection(db, [workspace.id], 'rule_map', {workspace.id: rule_map_content_stamp(db, workspace)},
