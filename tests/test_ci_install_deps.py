@@ -630,14 +630,16 @@ def install_budget():
 def test_every_browser_install_attempt_and_a_p95_shard_fit_the_job_limit():
     # Issue 1458: a fallback install that uses every attempt to its bound, each with its kill allowance, must still
     # leave the slowest measured p95 browser shard time to run its tests and upload evidence inside the job limit.
-    attempts, seconds = install_budget()
+    # Configuration arithmetic only: every operand is a configured bound or the committed sample, never a clock.
+    attempts, attempt_bound = install_budget()
     kill_after = int(re.search(r'timeout --kill-after=(\d+) "\$attempt_seconds"', install_script())[1])
     job = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["tests"]
     limit = re.fullmatch(r"\$\{\{ inputs\.suite == 'unit' && \d+ \|\| (\d+) \}\}", job["timeout-minutes"])
     sample = json.loads((ROOT / ".github/ci-timings.json").read_text(encoding="utf-8"))["jobs"]["browser"]
-    shard = max(event["p95_seconds"] for event in sample["events"].values())
-    assert limit and attempts >= 1 and seconds > 0
-    assert attempts * (seconds + kill_after) + shard <= int(limit[1]) * 60
+    shard_p95 = max(event["p95_seconds"] for event in sample["events"].values())
+    assert limit and attempts >= 1 and attempt_bound > 0
+    install_worst_case = attempts * (attempt_bound + kill_after)
+    assert install_worst_case + shard_p95 <= int(limit[1]) * 60
 
 
 def run_browser_install(tmp_path, *, image="matching", with_debs=True, dpkg_status=0):
