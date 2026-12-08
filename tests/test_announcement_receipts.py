@@ -51,6 +51,26 @@ def seen(h, content_ids, role="staff"):
     return h.command(role, "department_content.seen", {"ids": content_ids})
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_catalogue_etag_changes_when_an_older_receipt_is_read(h, monkeypatch):
+    freeze_clock(monkeypatch)
+    older = notice(h, {'roles': ['staff']})
+    newer = notice(h, {'roles': ['staff']}, importance='must_acknowledge', name='Required notice')
+    required = seen(h, [newer['id']])['receipts'][newer['id']]
+    h.command('staff', 'notification.acknowledge', {'reason': 'Synthetic acknowledgement'},
+              required['id'], required['revision'])
+    client = h.client('coordinator')
+    path = '/api/catalogues?include=department_content'
+    first = client.get(path)
+    assert first.status_code == 200
+    read = seen(h, [older['id']])['receipts'][older['id']]
+    assert read['revision'] <= required['revision']
+    response = client.get(path, headers={'If-None-Match': first.headers['etag']})
+    assert response.status_code == 200
+    updated = next(row for row in response.json()['department_content'] if row['id'] == older['id'])
+    assert updated['receipts']['read'] == 1
+
+
 def test_get_content_does_not_write_receipts_notifications_or_daily_reconciliation(h):
     row = notice(h, {"roles": ["staff"]}, notify=True)
     engine = h.app.state.engine

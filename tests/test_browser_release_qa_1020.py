@@ -147,10 +147,15 @@ def test_auditor_requests_empty_state_and_audit_log_words(browser, live_server, 
     adversarial(h)
     context, page = sign_in(browser, live_server, 'auditor', viewport={'width': 1440, 'height': 900})
     try:
-        # Requests stays for auditors; its empty state fits the person facts they read, never "Ask for leave".
+        # Requests stays for auditors; All requests uses neutral empty copy (never "Ask for leave" or "No person facts
+        # waiting"), while Waiting for approval scopes to waiting person facts.
         navigate(page, 'requests')
-        expect(page.locator('#main').get_by_role('heading', name='No person facts waiting', exact=True)).to_be_visible()
+        expect(page.locator('#main').get_by_role('heading', name='No requests yet', exact=True)).to_be_visible()
+        expect(page.locator('#main').get_by_role('heading', name='No person facts waiting', exact=True)).to_have_count(0)
         expect(page.locator('#main').get_by_text('Ask for leave')).to_have_count(0)
+        page.locator('#main .dt-saved').click()
+        page.get_by_role('menuitemradio', name=re.compile('^Waiting for approval')).click()
+        expect(page.locator('#main').get_by_role('heading', name='No person facts waiting', exact=True)).to_be_visible()
         navigate(page, 'system/audit')
         main = page.locator('#main')
         expect(main.locator('.audit-text').filter(has_text='changed the members of a tag').first).to_be_visible()

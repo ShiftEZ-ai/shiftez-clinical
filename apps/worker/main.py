@@ -391,9 +391,11 @@ def recipients_of(db, event, publication, roles, identities=None):
         identities = {i.id: i for i in db.scalars(select(m.Identity).where(m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
     staff_cache = None
     if event.kind == "swap" and event.payload.get("open_offer_step"):
+        from apps.api.auth import _local_today
         from apps.api.services.swaps import staff_identity
         department = db.get(m.Department, event.department_id)
         staff_cache = {m.Identity: identities, m.Department: {department.id: department}, "roles": roles,
+                       "today": _local_today(db, department.id),
                        m.Person: {p.id: p for p in db.scalars(select(m.Person).where(m.Person.id.in_(people)))}}
     return {iid for iid, identity in identities.items() if roles[iid] & {"coordinator", "approver"}
             or (event.kind == "review" and "programme_lead" in roles[iid])

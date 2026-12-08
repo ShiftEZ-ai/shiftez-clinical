@@ -198,6 +198,13 @@ function dueFact(ctx:Context,step:Row):HTMLElement|string{
   const when=`${formatDay(step.due_at,zone(ctx))} ${formatTime(step.due_at,zone(ctx))}`;
   return Date.parse(step.due_at)<=Date.now()?el('span',{class:'overdue'},icon('alert'),`Overdue since ${when}`):`due ${when}`;
 }
+/** Review help ("About this review"): names the changes that require submitting again, and leads with the out-of-date
+ *  sentence when `stale_inputs` holds. */
+export const reviewHelpText=(stale?:boolean):string=>[
+  stale?'Rules, people or availability changed after it was submitted, so it can’t be approved. Decisions stay recorded. The coordinator reopens it, checks it and submits it again.':'',
+  'If the rota’s people, their availability or a mandatory rule change after it is submitted, it must be submitted again. A change to an advisory rule keeps the review, and the approver rechecks its scores.',
+].filter(Boolean).join(' ');
+
 export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
   const progress=data.review_progress;
   if(!progress?.route)return note('Review steps are recorded when a rota is submitted. Previous approvals remain in its history.');
@@ -214,13 +221,13 @@ export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
   const facts=factLine([named?String(progress.route.name):'',mode,progress.steps.length>1?`Step ${progress.steps.indexOf(step)+1} of ${progress.steps.length}`:'',
     selfApproved(step)?badge('Self-approved','warn'):String(step.label||''),`${step.approved_count??0} of ${step.approvals_required??1} approvals`,dueFact(ctx,step)],'review-facts');
   // Out of date, not cancelled: every decision stays recorded; the coordinator's reopen, check and resubmit renews it.
-  const help=helpButton('About this review',[progress.stale_inputs?'Rules, people or availability changed after it was submitted, so it can’t be approved. Decisions stay recorded. The coordinator reopens it, checks it and submits it again.':'',
-    'Changes after submitting always need a new approval.'].filter(Boolean).join(' '),'review-help');
+  const help=helpButton('About this review',reviewHelpText(progress.stale_inputs),'review-help');
   help.addEventListener('click',e=>e.preventDefault());  // in a multi-step strip's <summary>: opens its help, never toggles the table
   const head=(tag:'div'|'summary')=>el(tag,{class:'review-head'},el('strong',{},'Review'),help,facts);
+  const swap=progress.stale_inputs&&data.swap_id?outdatedSwap(ctx,String(data.swap_id)):'';
   // One step: one line. Several steps: their table opens on demand (open while a step waits for review).
-  if(progress.steps.length===1)return el('div',{class:'panel review-strip'},head('div'),rules||'');
-  return el('details',{class:'panel review-strip',open:!!progress.pending_step},head('summary'),rules||'',
+  if(progress.steps.length===1)return el('div',{class:'panel review-strip'},head('div'),swap,rules||'');
+  return el('details',{class:'panel review-strip',open:!!progress.pending_step},head('summary'),swap,rules||'',
     table(['Step','Reviewed by','Approvals','Deadline','State'],progress.steps.map((step:Row)=>[
       step.label,roleLabel(String(step.role)),`${step.approved_count} of ${step.approvals_required}${selfApproved(step)?' · Self-approved':''}`,step.due_at?dateUnits([formatDate(step.due_at,zone(ctx)),formatTime(step.due_at,zone(ctx))]):'After previous step',
       step.complete?'Complete':step.escalated?`Escalated to ${step.escalation_role}`:progress.pending_step?.key===step.key?(progress.stale_inputs?'On hold · needs resubmitting':statusLabel('submitted')):'Not yet open'])));
@@ -487,9 +494,21 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
       async reason=>{await command('swap.withdraw',{reason},row.id,row.revision);notify(declining?'Offer declined.':'Swap withdrawn.');await ctx.refresh();},
       declining?'Decline offer':'Withdraw',undefined,true)});
   }
-  if(permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&open)menu.push({label:'Decline swap',icon:'close',danger:true,run:()=>confirmAction('Decline swap request','Close this request without changing published duties. Both people are told.',async reason=>{
-    await command('swap.reject',{reason},row.id,row.revision);notify('Swap declined.');await ctx.refresh();},'Decline swap')});
+  if(permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&open)menu.push({label:'Decline swap',icon:'close',danger:true,run:()=>declineSwap(ctx,row)});
   return {buttons:out,menu};
+}
+/** Declining also archives the swap's unpublished rota change (issue 2740), so nothing is left to overlap the next swap. */
+const declineSwap=(ctx:Context,row:Row)=>confirmAction('Decline swap request','Close this request without changing published duties. Both people are told.',async reason=>{
+  await command('swap.reject',{reason},row.id,row.revision);notify('Swap declined.');await ctx.refresh();},'Decline swap');
+/** Issue 2740: a swap's rota change whose review went out of date (approved leave, say) is said in words, not only in
+ *  the "?" help, with its one way out beside it for those who may decline it. A coordinator may still reopen and resubmit
+ *  it unchanged when it still fits; any edit stops it matching what both people agreed. */
+function outdatedSwap(ctx:Context,swapId:string):HTMLElement{
+  const decline=permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
+    ?button('Decline swap',async()=>declineSwap(ctx,(await get<{swap:Row}>('/api/swaps/'+encodeURIComponent(swapId))).swap),'secondary small'):null;
+  const said=note('Something changed after this swap was sent, such as approved leave, so it can’t be approved as it is. Decline the swap to close it and archive this change; both duties stay as published and the two people can agree a new swap.','warning');
+  if(decline)said.append(' ',decline);
+  return said;
 }
 
 /** D5: a published rota offers Urgent only while the rota route in force has urgent steps (maintenance: the route's

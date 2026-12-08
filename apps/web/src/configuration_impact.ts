@@ -2,6 +2,7 @@ import {probeValidity,el,button,icon,iconButton,popover,note,notify,table,plural
 import {request,command} from './api.js';
 import type {Command,CatalogueConflictDetails,TimelineConflict} from './generated.js';
 import {routeHash} from './routes.js';
+import {busyAs} from './loading.js';
 import {dockPanel} from './side_panel.js';
 import type {Row} from './types.js';
 
@@ -179,16 +180,18 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   form.addEventListener('configuration-inputs-changed',()=>{inputVersion++;captured='';previews=[];harmless=false;soon();});
   soon();  // a form that opens valid (an edit) shows its impact without a click
   return async()=>{
-    const values=many();
+    // The form's busy Save (dom.ts formInto) says the step it is on, as the status line here does: checking, then saving.
+    const values=many(),submit=form.querySelector<HTMLButtonElement>('button[type=submit][aria-busy]');
     if(!previews.length||JSON.stringify(values)!==captured){
       // Save before the impact was shown (or while it was still being worked out, as on a slow server right after the
       // last keystroke): work it out now. A harmless result for exactly these values saves on this same click; anything
       // to read (a new conflict or warning, a partial check) is shown first and needs a second click.
-      window.clearTimeout(timer);await run(true);
+      busyAs(submit,'Checking impact…');window.clearTimeout(timer);await run(true);
       const current=captured===JSON.stringify(values)&&captured===JSON.stringify(many())&&previews.length===values.length;
       // Not worked out (the check itself says why, e.g. a server rule such as the one-year limit): no second, generic error.
       if(!current){output.scrollIntoView({block:'nearest'});throw new Error('');}
       if(!harmless)throw new Error('Check the configuration impact above, then save.');}
+    busyAs(submit);
     let n=0;const clashes:TimelineConflict[]=[];let staffingMessage='';
     for(const [i,value] of values.entries()){
       // Each saved record changes the shared inputs, so later records are re-checked just before saving: the only

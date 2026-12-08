@@ -30,6 +30,11 @@ PROGRAMME_CATALOGUES = frozenset({"rotation_types", "programmes", "cohorts", "ro
                                   "programme_calendar_entries", "rotation_templates"})
 
 
+def is_department_content_write(kind, payload):
+    return (kind in {"catalogue.create", "catalogue.update", "catalogue.bulk_update", "catalogue.undo_create"}
+            and payload.get("catalogue") == "department_content")
+
+
 def omitted_update_fields(value, saved):
     """Carry forward stored fields that were absent from the validated request."""
     return {key: saved[key] for key in type(value).model_fields if key in saved and key not in value.model_fields_set}
@@ -153,8 +158,10 @@ def history(db, actor, kind, row, reason, *, snapshot_extra=None):
 
 def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, cohort_programmes=None):
     """Capture one lifecycle state for a batch after a single defaults/update flush."""
-    db.execute(update(m.Department).where(m.Department.id == actor.department_id)
-               .values(catalogue_revision=m.Department.catalogue_revision + 1).execution_options(autoflush=False))
+    # Content has its own row revisions. Advancing the shared counter would invalidate saved rota checks.
+    if not (entries and all(isinstance(row, m.DepartmentContent) for _, row, _ in entries)):
+        db.execute(update(m.Department).where(m.Department.id == actor.department_id)
+                   .values(catalogue_revision=m.Department.catalogue_revision + 1).execution_options(autoflush=False))
     bulk = db.info.get("bulk")
     if not bulk or immediate:
         db.flush()

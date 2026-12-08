@@ -634,6 +634,69 @@ def test_status_etag_and_roles(h):
         h.get(role, url(w), status=403)
 
 
+def test_planners_share_one_rule_map_body_and_keep_their_own_names_and_proposals(h, monkeypatch):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from apps.api.services import read_projections
+    from packages.domain import rule_map as mapping
+
+    workload = h.policy({'kind': 'max_hours', 'hours': 12, 'window_days': 7})
+    replacement = h.command('coordinator', 'policy.create', {
+        'name': 'Hours replacement', 'owner': 'Test policy owner', 'source': 'Waiting replacement',
+        'starts_on': '2020-01-01', 'definition': {'rule': {'kind': 'max_hours', 'hours': 10, 'window_days': 7},
+                                                  'scope': {}, 'severity': 'mandatory', 'replaces_id': workload['id']},
+    })['record']
+    w, _ = base(h)
+    w = h.command('coordinator', 'workspace.rule_adjust', {'policy_id': workload['id'], 'mode': 'set', 'amount': 8,
+                  'reason': 'Workload agreed for this rota'}, w['id'], w['revision'])['workspace']
+    planners = ('coordinator', 'admin', 'approver', 'auditor')
+    builds = []
+    original = mapping.rule_map
+    monkeypatch.setattr(mapping, 'rule_map', lambda *args, **kwargs: builds.append(1) or original(*args, **kwargs))
+
+    shared = {role: h.client(role).get(url(w)) for role in planners}
+    assert len(builds) == 1, 'The second and later planners read the first one\'s body'
+    assert len({response.headers['etag'] for response in shared.values()}) == len(planners)
+    with transaction(h.app.state.engine) as db:
+        [stored] = db.query(m.WorkspaceReadProjection).filter_by(workspace_id=w['id'], kind='rule_map').all()
+        assert stored.audience == read_projections.CANONICAL_AUDIENCE
+        body = stored.value
+    # Only rota content is stored: names, proposals and check status are added per viewer on copies.
+    assert not {'status', 'short_days', 'proposal'} & {key for rule in body['rules'] for key in rule}
+    assert all('by_name' not in (rule['adjusted'] or {}) for rule in body['rules'])
+    assert all('by_name' not in marker for marker in body['markers'])
+
+    # Each planner's response is exactly what an uncached, per-viewer build gives.
+    with monkeypatch.context() as uncached:
+        uncached.setattr(read_projections, 'cached', lambda db, ids, kind, stamps, build, **_: {i: build(i) for i in ids})
+        for role in planners:
+            expected = h.client(role).get(url(w)).json()
+            actual = shared[role].json()
+            assert {k: v for k, v in actual.items() if k != 'elapsed_ms'} == {
+                k: v for k, v in expected.items() if k != 'elapsed_ms'}, role
+            assert entry(actual, workload['id'])['proposal']['policy_id'] == replacement['id']
+    builds.clear()
+
+    # A background check saves a new `evaluated_at`: the ETag moves, the shared body does not.
+    tag = shared['approver'].headers['etag']
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, w['id'])
+        row.validation = {**row.validation, 'evaluated_at': '2030-01-01T00:00:00+00:00'}
+    rechecked = h.client('approver').get(url(w), headers={'if-none-match': tag})
+    assert rechecked.status_code == 200 and rechecked.headers['etag'] != tag
+    assert builds == []
+
+    # Rota content and rule changes rebuild it at once.
+    w = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
+    assert entry(h.get('admin', url(w)), workload['id'])['sessions'] == [0, 1, 2, 3] and len(builds) == 1
+    w = h.command('coordinator', 'workspace.rule_adjust', {'policy_id': workload['id'], 'mode': 'set', 'amount': 6,
+                  'reason': 'Tighter for this rota'}, w['id'], w['revision'])['workspace']
+    assert entry(h.get('approver', url(w)), workload['id'])['number']['value'] == 6 and len(builds) == 2
+    h.policy({'kind': 'max_hours', 'hours': 90})
+    h.get('coordinator', url(w))
+    assert len(builds) == 3
+
+
 def test_why_panel_rows(h):
     a, b, c = h.seed['people']
     general = h.policy({'kind': 'max_hours', 'hours': 48})
