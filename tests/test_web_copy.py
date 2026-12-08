@@ -147,3 +147,15 @@ def test_announcement_toggle_help_copy_matches_switch_off_behaviour():
     forms = source('forms.ts')
     assert 'Switch off to hide it from everyone while keeping it in history.' in forms
     assert 'without deleting it' not in forms
+
+
+def test_review_help_uses_plain_words_not_review_inputs_or_resubmission():
+    from .web_strings import web_literals
+    forbidden = re.compile(r'\b(review\s+inputs?|resubmissions?)\b', re.IGNORECASE)
+    hits = [
+        (name, line, value[:100])
+        for name, values in web_literals().items()
+        for line, value in values
+        if forbidden.search(value)
+    ]
+    assert not hits, f'jargon in client copy: {hits}'

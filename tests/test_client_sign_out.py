@@ -197,4 +197,4 @@ def test_sign_out_tears_down_background_job_checks_in_app():
     for token in ('stopPanelPoll', 'checkDueTimer', 'checkSettleTimer', 'recheckTimer', 'burstTimer', 'streamTimer'):
         assert token in forget, f'{token} must be cleared in forgetSession()'
     assert 'panelLoad.then(r=>{reloadScheduling=r;},e=>{if(!sessionChanged(e))reportError(e);})' in src
-    assert 'inboxPulse(pulse.unread).catch(e=>{if(!sessionChanged(e))reportError(e);})' in src
+    assert 'inboxPulse(pulse.unread,pulse.push_enabled===true).catch(e=>{if(!sessionChanged(e))reportError(e);})' in src

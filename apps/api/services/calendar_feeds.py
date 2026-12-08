@@ -10,6 +10,7 @@ from apps.api.errors import require
 from apps.api.models import now as utc_now
 from packages.domain.reports import calendar_feed, publication_duty_ids
 from packages.domain.time import local_midnight
+from . import pwa
 from .common import expected
 
 digest = lambda token: hashlib.sha256(token.encode()).hexdigest()
@@ -71,6 +72,7 @@ def feed_command(db, actor, command):
 
 
 def feed_calendar(db, token):
+    require(pwa.system(db)[0].calendar_feeds_enabled, "NOT_FOUND", "Calendar not found", 404)
     feed = db.scalar(select(m.CalendarFeed).where(m.CalendarFeed.token_hash == digest(token), m.CalendarFeed.revoked.is_(False)))
     identity = db.get(m.Identity, feed.identity_id) if feed else None
     from apps.api.auth import current_roles

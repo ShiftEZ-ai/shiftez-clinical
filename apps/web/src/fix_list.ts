@@ -1,11 +1,11 @@
 import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningContext,type GroupState} from './groups_view.js';
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
-import {get,keptRead,ApiError,type KeptReadOptions} from './api.js';
+import {get,keptRead,ApiError,sessionChanged,type KeptReadOptions} from './api.js';
 import {CHECK_AGAIN,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {addDays,isClosed} from './planner_logic.js';
 import {skeleton,swap,clock} from './loading.js';
-import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,fetchViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
+import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,readViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
 import {treeMatches,lineMatches} from './conditions.js';
 import type {Row} from './types.js';
 import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListDetail,FixListLean,FixListSummary,RotaReviewItem,RotaItemDecision} from './generated.js';
@@ -470,10 +470,15 @@ const rankOf=(c:FixCause,sort:FixView['sort'])=>sort?.[0]==='new'?(c.new?0:1):0;
  *  Search, Filter by people, Group: Level / Rule, Sort: Checks cleared / Newest, then All checks as a built-in view),
  *  the rota-wide gate, the levels, and with a view on, "Outside this view". Read-only without `act`. Phones too (D10). */
 export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPageHooks){
-  const [list,saved]=await Promise.all([h.read&&!h.planning?.group_version_id?h.read():readFixList(workspaceId,h.planning?.group_version_id),fetchViews<FixView>('fix-list').catch(()=>[] as SavedView<FixView>[])]);
+  const [list,savedOutcome]=await Promise.all([h.read&&!h.planning?.group_version_id?h.read():readFixList(workspaceId,h.planning?.group_version_id),readViews<FixView>('fix-list')]);
   // maintenance: with scheduling groups, the list opens grouped by them (Mine to fix · Linked · Other groups · No group).
   const planning=planningOf(list)||h.planning||null,grouped=!!planning&&attributed(list.causes),plain:FixView={filters:{},conditions:null,group:grouped?'scheduling':'',sort:null};
-  let views=saved,activeId='',view:FixView={...plain},q='';
+  let views:SavedView<FixView>[]=savedOutcome.status==='unavailable'?[]:savedOutcome.data,viewsError:unknown=savedOutcome.status==='unavailable'?savedOutcome.error:null,activeId='',view:FixView={...plain},q='';
+  const retryViews=()=>{void readViews<FixView>('fix-list',views).then(outcome=>{
+    if(!alive(bar.root))return;
+    if(outcome.status==='unavailable'){viewsError=outcome.error;bar.sync();return;}
+    viewsError=null;views=outcome.data;bar.sync();
+  }).catch(e=>{if(!sessionChanged(e))throw e;});};
   const body=el('div',{class:'fix-body'}),key=h.key=legend('Key');
   const active=()=>views.find(v=>v.id===activeId);
   const inView=(c:FixCause,f:FilterState=stateOf(view))=>causeMatches(c,f,h.personFacts);
@@ -520,8 +525,9 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
   const same=(d:FixView)=>JSON.stringify([d.filters||{},d.conditions||null,d.group||'',d.sort||null])===JSON.stringify([view.filters,view.conditions||null,view.group,view.sort]);
   const bar=collectionToolbar({label:'Fix list',key:'fix-list',
     saved:{name:()=>active()?.name||'',defaultName:()=>'Fix list',dirty:()=>!!active()&&!same(active()!.definition),
+      unavailable:()=>viewsError?{error:viewsError,retry:retryViews}:null,
       items:close=>savedViewItems<FixView>({key:'fix-list',noun:'causes',saved:views,activeId,current:()=>({...view}),dirty:d=>!same(d),
-        apply:take,done:(next,id)=>{views=next;activeId=id;draw();},close,shareable:h.shareable,
+        apply:take,done:(next,id)=>{views=next;viewsError=null;activeId=id;draw();},close,shareable:h.shareable,
         builtins:[{label:'Fix list',on:!activeId,apply:()=>take(null)},{label:'All checks',on:false,apply:h.checks}]})},
     search:{value:'',label:'Search the fix list',placeholder:'Person, clinic or rule',onInput:v=>{q=v;},apply:search},
     // The shared Filter (conditionFilter) over the people facts a cause reaches (Rank, Programme, Tag).

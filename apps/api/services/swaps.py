@@ -12,10 +12,10 @@ from packages.domain.participation import presence_intervals, replaced_participa
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, overlaps
 from packages.domain.validation import (authority_intervals, effective_type_definition, evaluate,
-                                        participation_start_day, qualified_supervisor, resource_sessions,
-                                        workload_predecessors, workload_selected)
+                                        participation_start_day, person_active_on, qualified_supervisor,
+                                        resource_sessions, workload_predecessors, workload_selected)
 from apps.api import models as m
-from apps.api.auth import Actor, current_roles, department_roles, require_role
+from apps.api.auth import Actor, _local_today, current_roles, department_roles, require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.snapshots import (domain_snapshot, snapshot_hash, workspace_shifts, frozen_series_states,
@@ -23,6 +23,7 @@ from apps.api.snapshots import (domain_snapshot, snapshot_hash, workspace_shifts
 from .access import SWAP_AUTOMATION_ISSUER
 from .leave_disclosure import staff_overlap_labels
 from .common import scoped, expected, outbox, supersede_outbox, neutral_rota_name
+from .people import active_people_on
 from .person_record import require_person
 
 OPEN_STATES = {"offered", "counteroffered", "accepted", "reviewing"}
@@ -190,6 +191,7 @@ def read_command_result(actor, result):
 
 
 def staff_identity(db, identity_id, person_id, department_id, cache=None):
+    """A live staff sign-in whose person is active today; each duty's own dates are judged by the validator."""
     if cache is None:
         rows = db.execute(select(m.Identity, m.Person, m.Department, m.Organisation)
             .join(m.Person, m.Person.id == m.Identity.person_id)
@@ -205,7 +207,9 @@ def staff_identity(db, identity_id, person_id, department_id, cache=None):
         person = cache[m.Person].get(person_id)
         department = cache[m.Department][department_id]
     return bool(identity and not identity.disabled and identity.person_id == person_id
-                and person and person.active and person.organisation_id == department.organisation_id
+                and person and person.organisation_id == department.organisation_id
+                and person_active_on(person.active, person.inactive_from,
+                                     cache["today"] if cache is not None else _local_today(db, department_id))
                 and "staff" in (cache["roles"].get(identity_id, ()) if cache is not None
                                 else current_roles(db, identity_id, department_id)))
 
@@ -427,6 +431,7 @@ def list_cache(db, actor, rows, summaries=True):
     cache[m.Department] = {department.id: department}
     cache["zone"] = db.get(m.Organisation, actor.organisation_id).timezone
     cache["roles"] = department_roles(db, actor.department_id)
+    cache["today"] = _local_today(db, actor.department_id)
     cache["prepare_refusals"] = {event.swap_id: event for event in db.scalars(select(m.SwapEvent).where(
         m.SwapEvent.swap_id.in_([r.id for r in rows if r.status == "accepted" and r.workspace_id is None]),
         m.SwapEvent.action == "prepare_refused").order_by(m.SwapEvent.created_at, m.SwapEvent.seq))}
@@ -663,13 +668,13 @@ def nobody_reason(failures):
 def eligible_staff(db, publication, assignment_id, expires_at, kind, *, failures=None, stop_after_first=False):
     """Freeze the invitation audience once, sharing one validator context across all current staff."""
     department = db.get(m.Department, publication.department_id)
-    roles = department_roles(db, department.id)
+    roles, today = department_roles(db, department.id), _local_today(db, department.id)
     pairs = list(db.execute(select(m.Identity, m.Person).join(m.Person, m.Person.id == m.Identity.person_id).where(
         m.Identity.id.in_([iid for iid, names in roles.items() if "staff" in names]),
-        m.Identity.disabled.is_(False), m.Person.active.is_(True),
+        m.Identity.disabled.is_(False), active_people_on(today),
         m.Person.organisation_id == department.organisation_id)))
     cache = {m.Department: {department.id: department}, m.Identity: {i.id: i for i, _ in pairs},
-             m.Person: {p.id: p for _, p in pairs}, "roles": roles}
+             m.Person: {p.id: p for _, p in pairs}, "roles": roles, "today": today}
     proposer = db.get(m.Assignment, assignment_id).person_id
     people = {p.id for i, p in pairs if p.id != proposer and staff_identity(db, i.id, p.id, department.id, cache)}
     if not people:
@@ -808,7 +813,8 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
                     .order_by(m.Person.display_name, m.Person.id)))
     cache = {m.Identity: {identity.id: identity for identity, _ in bindings},
              m.Person: {person.id: person for _, person in bindings},
-             m.Department: {actor.department_id: department}, "roles": roles}
+             m.Department: {actor.department_id: department}, "roles": roles,
+             "today": _local_today(db, actor.department_id)}
     # Apply the command's eligibility predicate before limiting; one role/identity read for the whole department.
     people = list({person.id: person for identity, person in bindings
                    if staff_identity(db, identity.id, person.id, actor.department_id, cache)}.values())[:501]
