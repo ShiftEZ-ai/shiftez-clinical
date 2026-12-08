@@ -13,6 +13,7 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 from . import audiences
 from .common import expected, scoped, outbox
+from .conditional_reads import row_revision_stamp
 from .independence import today
 
 log = logging.getLogger(__name__)
@@ -174,6 +175,16 @@ def mark_read(db, actor, rows):
         m.Notification.read_at.is_(None)).values(read_at=moment))
     return {row.content_id: record(row) for row in db.scalars(select(receipt).where(
         receipt.content_id.in_(ids), receipt.identity_id == actor.identity_id))}
+
+
+def catalogue_stamp(db, department_id, limit):
+    """Keep the list and its receipt currency in the same database snapshot."""
+    content, receipt = m.DepartmentContent, m.AnnouncementReceipt
+    # Include the first overflow row so a response cannot return 304 when the list crosses its limit.
+    versions = (select(content.id, content.revision).where(content.department_id == department_id)
+                .order_by(content.id).limit(limit + 1).cte())
+    receipts = select(receipt.id, receipt.revision).join(versions, versions.c.id == receipt.content_id)
+    return tuple(db.execute(select(row_revision_stamp(db, select(versions)), row_revision_stamp(db, receipts))).one())
 
 
 def counts(db, actor, rows):
