@@ -2200,20 +2200,25 @@ def create_app(settings: Settings | None = None, engine=None):
                 actor = actor_for(request, db, write=True)
                 queued = jobs.queue_planner_preview(db, actor, command)
             return JSONResponse(json_value(queued), status_code=202)
-        def operation(db):
-            actor = actor_for(request, db, write=True)
-            return disclose_leave(db, actor, planner_tools.preview(db, actor, command))
-        if engine.dialect.name == 'postgresql':
-            # The trial rolls back its writes. One snapshot keeps admission and both
-            # views consistent without acquiring the instance-wide writer.
-            trial = engine.execution_options(isolation_level='REPEATABLE READ')
-            try:
-                return JSONResponse(retry_write(trial, operation, serialize=False))
-            except OperationalError as exc:
-                if getattr(exc.orig, 'sqlstate', None) in {'40001', '40P01'}:
-                    raise DatabaseWriteTimeout() from None
-                raise
-        return JSONResponse(retry_write(engine, operation))
+        from .services.planning_preparation import prepare_then_replay
+        postgres = engine.dialect.name == 'postgresql'
+        # The trial rolls back its writes. One snapshot per pass keeps admission and both views
+        # consistent without the instance-wide writer; SQLite needs its writer for each short pass.
+        trial = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
+
+        def attempt(plan, replay):
+            def operation(db):
+                actor = actor_for(request, db, write=True)
+                result = planner_tools.preview(db, actor, command, plan, replay=replay)
+                return disclose_leave(db, actor, result) if replay else None
+            # Checks compute between passes, so neither row locks nor the writer wait on them.
+            return retry_write(trial, operation, attempts=1, serialize=not postgres)
+        try:
+            return JSONResponse(prepare_then_replay(command.kind, attempt))
+        except OperationalError as exc:
+            if postgres and getattr(exc.orig, 'sqlstate', None) in {'40001', '40P01'}:
+                raise DatabaseWriteTimeout() from None
+            raise
 
     @app.get("/api/workspaces/{workspace_id}/compare")
     def workspace_comparison(workspace_id: str, other_id: str, request: Request,
