@@ -392,6 +392,8 @@ def overtime_cap_ids(data):
     catalogue_keys = set()
     for policy, source in roots:
         queued.append(policy['id'])
+        # A live zero copy with a transient id still answers for the policy it was drawn from.
+        queued.extend((policy.get('_source_policy_id'), source.get('_source_policy_id')))
         queued.extend(policy['definition'].get('merged_ids') or [])
         queued.append(policy['definition'].get('replaces_id'))
         source_rule = source.get('definition', {}).get('rule', {})

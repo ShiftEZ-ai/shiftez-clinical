@@ -615,3 +615,193 @@ def test_job_history_preserves_optional_extra_cover_counts_and_complete_outcome(
 @pytest.mark.postgres
 def test_job_history_preserves_optional_extra_cover_counts_postgres(pg):
     test_job_history_preserves_optional_extra_cover_counts_and_complete_outcome(pg)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('unfilled', ['open', 'gap'])
+def test_empty_extra_cover_lead_floor_follows_unfilled_choice_postgres(pg, unfilled):
+    test_empty_extra_cover_type_floors_follow_unfilled_choice(pg, 'lead', unfilled)
+
+
+LATE_DAY = '2026-10-05'
+
+
+def _late_extra_cover_draft(h, duty_type=None, offer=None):
+    """One open extra-cover duty that only an overtime volunteer can fill."""
+    duty_type = duty_type or extra_type(h)
+    person = h.seed['people'][0]
+    h.policy({'kind': 'allocation_overtime', **(offer or {})}, {'person_id': person}, severity='advisory')
+    draft = h.shift(h.workspace('Synthetic late extra-cover limit'), typ=duty_type['id'], people=[],
+                    start=f'{LATE_DAY}T08:00:00+02:00', end=f'{LATE_DAY}T12:00:00+02:00')['workspace']
+    return draft, person
+
+
+def _stored_baseline(h, draft):
+    from apps.api.workspace_baselines import latest, verify
+
+    with transaction(h.app.state.engine) as db:
+        return verify(latest(db, draft['id']))
+
+
+def _draft_rule_snapshots(h, draft):
+    """Generation reads drafts both with and without their draft-rule recheck."""
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, draft['id'])
+        return {rules: domain_snapshot(db, workspace, mandatory_rules=rules) for rules in (False, True)}
+
+
+def _assert_volunteer_fills(h, draft, person):
+    for data in _draft_rule_snapshots(h, draft).values():
+        for engine in (greedy_generate, cp_sat_generate):
+            result = engine(copy.deepcopy(data), 2)
+            assert [row['participant']['person_id'] for row in result['additions']] == [person], result
+
+
+def _assert_extra_cover_stays_open(h, draft):
+    for rules, data in _draft_rule_snapshots(h, draft).items():
+        # A converted source keeps a projection-only carrier under its own id; evaluated rows stay unique.
+        ids = [row['id'] for row in data['policies'] if not row.get('_v2_source_projection_only')]
+        assert len(ids) == len(set(ids)), rules
+        for engine in (greedy_generate, cp_sat_generate):
+            result = engine(copy.deepcopy(data), 2)
+            assert result['status'] == 'candidate_feasible', (rules, result)
+            assert result['additions'] == [] and result['validation']['valid'], (rules, result)
+            assert result['summary']['open_extra_cover_places_count'] == 1
+
+
+def _late_zero_cap(h, person, kind):
+    from .test_live_zero_limits import tighten
+
+    scope = {'person_id': person}
+    quota = {'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'metric': 'duties', 'overtime': 'only'}
+    if kind == 'quota_maximum':
+        return h.policy({'kind': 'block_quota', **quota, 'comparison': 'maximum', 'amount': 0}, scope)
+    if kind == 'quota_range':
+        return h.policy({'kind': 'block_quota', **quota, 'comparison': 'range', 'amount': 0, 'maximum_amount': 0},
+                        scope)
+    if kind in {'max_duties', 'max_hours'}:
+        return h.policy({'kind': kind, 'hours' if kind == 'max_hours' else 'maximum': 0}, scope)
+    if kind == 'workload_limit':
+        from .test_rule_catalogue_api import line, person as person_scope
+        from .test_rule_catalogue_v2_api import proposed
+
+        conversion = proposed(h)
+        h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent conversion review'},
+                  conversion['id'], conversion['revision'])
+        zero = line(who=person_scope(person), numbers={'max': {'value': 0, 'level': 'mandatory'}},
+                    settings={'block_quota': quota})
+        waiting = h.command('coordinator', 'rule.propose', {'catalogue_id': 'workload_limit', 'catalogue_version': 2,
+            'lines': [zero], 'reason': 'Synthetic overtime prohibition'})['record']
+        return h.command('approver', 'policy.activate', {'reason': 'Independent prohibition review'},
+                         waiting['id'], waiting['revision'])['record']
+    # Consecutive zeros remain stored legacy input; authoring still requires a positive maximum.
+    weekend = {'weekend_start': 0, 'weekend_days': 1} if kind == 'max_consecutive_weekends' else {}
+    source = h.policy({'kind': kind, 'maximum': 1, **weekend}, scope)
+    tighten(h, source, {'kind': kind, 'maximum': 0})
+    return source
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('kind', ['quota_maximum', 'quota_range', 'max_duties', 'max_hours', 'max_consecutive_days',
+                                  'max_consecutive_weekends', 'workload_limit'])
+def test_late_zero_limit_closes_extra_cover_overtime_with_or_without_draft_rules(h, kind):
+    draft, person = _late_extra_cover_draft(h)
+    captured = _stored_baseline(h, draft)
+    _assert_volunteer_fills(h, draft, person)
+    cap = _late_zero_cap(h, person, kind)
+    _assert_extra_cover_stays_open(h, draft)
+    for data in _draft_rule_snapshots(h, draft).values():
+        assert any(row.get('_source_policy_id', row['id']) == cap['id'] for row in data['policies'])
+    # The live prohibition binds every read; the stored draft baseline never absorbs it.
+    assert _stored_baseline(h, draft) == captured
+    assert cap['id'] not in {row['id'] for row in captured['policies']}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_tightened_required_overtime_cap_keeps_its_lineage_at_zero(h):
+    from packages.domain.generation import overtime_cap_ids
+    from .test_live_zero_limits import tighten
+
+    person = h.seed['people'][0]
+    cap = h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'metric': 'duties',
+                    'comparison': 'maximum', 'amount': 2, 'overtime': 'only'}, {'person_id': person})
+    draft, _ = _late_extra_cover_draft(h, offer={'required_policy_ids': [cap['id']]})
+    captured = _stored_baseline(h, draft)
+    _assert_volunteer_fills(h, draft, person)
+    tighten(h, cap, {'kind': 'block_quota', 'amount': 0})
+    _assert_extra_cover_stays_open(h, draft)
+    for rules, data in _draft_rule_snapshots(h, draft).items():
+        live, = [row for row in data['policies'] if row.get('_live_zero')
+                 and row.get('_source_policy_id') == cap['id']]
+        assert live['definition']['rule']['amount'] == 0
+        caps = overtime_cap_ids(data)
+        assert {cap['id'], live['id']} <= caps, rules
+        # A live zero copy without its captured positive version still answers for the required cap.
+        alone = {**data, 'policies': [row for row in data['policies'] if row['id'] != cap['id']]}
+        assert cap['id'] in overtime_cap_ids(alone), rules
+    assert _stored_baseline(h, draft) == captured
+
+
+def _end_credential(h, person, credential):
+    from sqlalchemy import select
+
+    reason = {'reason': 'Synthetic credential ended after the draft was captured'}
+    with transaction(h.app.state.engine) as db:
+        if credential == 'eligibility':
+            row = db.scalar(select(m.Eligibility).where(
+                m.Eligibility.person_id == person, m.Eligibility.service_id == h.seed['services'][0],
+                m.Eligibility.withdrawn.is_(False)).order_by(m.Eligibility.starts_on))
+            kind = 'eligibility.end'
+        else:
+            row = db.scalar(select(m.CapabilityGrant).where(
+                m.CapabilityGrant.person_id == person, m.CapabilityGrant.capability_id == h.seed['capability'],
+                m.CapabilityGrant.revoked.is_(False)).order_by(m.CapabilityGrant.starts_on))
+            kind = 'grant.revoke'
+        target, revision = row.id, row.revision
+    h.command('credentialer', kind, {'ends_on': '2026-10-04', **reason}, target, revision)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('credential', ['eligibility', 'grant'])
+def test_live_credential_end_closes_extra_cover_overtime(h, credential):
+    duty_type = extra_type(h, requirements=[{'minimum': 1, 'maximum': 1, 'capabilities': [
+        {'capability_id': h.seed['capability'], 'minimum': 1}]}])
+    draft, person = _late_extra_cover_draft(h, duty_type)
+    captured = _stored_baseline(h, draft)
+    _assert_volunteer_fills(h, draft, person)
+    _end_credential(h, person, credential)
+    _assert_extra_cover_stays_open(h, draft)
+    assert _stored_baseline(h, draft) == captured
+
+
+def test_live_overlay_never_writes_its_inputs_or_the_stored_baseline(h):
+    from apps.api.snapshots import snapshot_inputs
+    from apps.api.workspace_baselines import latest, live_safety_inputs, verify
+    from .test_live_zero_limits import tighten
+
+    person = h.seed['people'][0]
+    positive = h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+                         'metric': 'duties', 'comparison': 'maximum', 'amount': 2, 'overtime': 'only'},
+                        {'person_id': person})
+    draft, _ = _late_extra_cover_draft(h, offer={'required_policy_ids': [positive['id']]})
+    captured = _stored_baseline(h, draft)
+    tighten(h, positive, {'kind': 'block_quota', 'amount': 0})
+    late = _late_zero_cap(h, person, 'quota_range')
+    _end_credential(h, person, 'eligibility')
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, draft['id'])
+        frozen = verify(latest(db, draft['id']))
+        current = snapshot_inputs(db, db.get(m.Organisation, h.seed['organisation_id']))
+        before = copy.deepcopy((frozen, current))
+        for include, current_rules in ((False, False), (True, False), (True, True)):
+            result = live_safety_inputs(db, workspace, frozen, current=current, include_mandatory=include,
+                                        current_mandatory=current_rules)
+            assert (frozen, current) == before, (include, current_rules)
+            sources = {row.get('_source_policy_id') for row in result['policies'] if row.get('_live_zero')}
+            assert {positive['id'], late['id']} <= sources, (include, current_rules)
+            assert result['eligibilities'] == current['eligibilities']
+        foreign = {**current, 'organisation': {**current['organisation'], 'id': str(uuid.uuid4())}}
+        with pytest.raises(ValueError, match='another organisation'):
+            live_safety_inputs(db, workspace, frozen, current=foreign)
+        assert (frozen, current) == before
+    assert _stored_baseline(h, draft) == captured
