@@ -36,6 +36,13 @@ MAIN_BROWSER_SWEEP = {"reason": "main-browser-sweep"}
 MAIN_BROWSER_SWEEP_SHARDS = 36
 MAIN_BROWSER_SWEEP_WORKFLOW = ".github/workflows/main-browser-sweep.yml"
 UNRELATED_BASE = "the PR base is not an ancestor of the main commit running the selector"
+# Shard weights only balance shards, and plans and verdicts read main's copy, so a PR changing them runs the
+# tests that can read them (pr_unit_selection) rather than the full inventory.
+SHARD_WEIGHTS = "ci/hosted-durations.json"
+# No CI step installs this lock. Its content reaches tests only through code that reads every lock file: the
+# dependency snapshot helper (a CI helper, see pipeline_readers) and the build identity digest below.
+TOOL_LOCK = "requirements/audit-tool.lock"
+LOCK_DIGEST = "apps/api/services/catalogue_proof_identity.py"
 PR_UNIT_TARGET_SECONDS = 60
 PR_UNIT_HEAVY_SECONDS = 280
 PR_UNIT_NODE_BUCKETS = 2
@@ -284,6 +291,12 @@ def affected_files(changed, files, *, exact_base=False, release_base=None):
 
 def pr_test_controls(changed, base, candidate):
     """The first changed test control as "path (why)", or None."""
+    control = pr_test_control(changed, base, candidate)
+    return control and f"{control[0]} ({control[1]})"
+
+
+def pr_test_control(changed, base, candidate):
+    """The first changed test control as (path, why), or None."""
     if not changed:
         return None
     inventory = policy.control_inventory(base)
@@ -291,13 +304,13 @@ def pr_test_controls(changed, base, candidate):
         try:
             before, after = policy.read_file(base, path), policy.read_file(candidate, path)
             if path.startswith("tests/") and after is None:
-                return f"{path} (deleted test file)"
+                return path, "deleted test file"
             tier, reason = policy.tier(path, before, after, inventory)
         except ValueError:
             # Working Policy refuses unreadable controls independently.
-            return f"{path} (unreadable)"
+            return path, "unreadable"
         if tier == 1:
-            return f"{path} ({reason})"
+            return path, reason
     return None
 
 
@@ -322,21 +335,41 @@ def quarantine_removal_files(base, candidate):
     return QUARANTINE_GUARDS | {node.partition("::")[0] for node in removed}
 
 
+def full_cause(rule, paths=()):
+    """One reason a PR runs the full unit inventory: a fixed rule and the changed paths that triggered it."""
+    return {"rule": rule, "paths": sorted(paths)}
+
+
 def full_unit_causes(changed, scope, labels):
-    """Every path-level reason a PR runs the full unit inventory, one "kind: paths" line each."""
+    """Every path-level reason a PR runs the full unit inventory."""
     kinds = {
-        "CI control or protected path": lambda path: policy.protected(path.encode()),
-        "lockfile": lambda path: path.endswith((".lock", ".lock.json", "-lock.json")),
+        "CI control or protected path": lambda path: policy.protected(path.encode()) and path != SHARD_WEIGHTS,
+        "lockfile": lambda path: path.endswith((".lock", ".lock.json", "-lock.json")) and path != TOOL_LOCK,
         "generated contracts (generated.ts)": lambda path: Path(path).name == "generated.ts",
         "pytest configuration (conftest.py)": lambda path: Path(path).name == "conftest.py",
     }
-    causes = ["full-ci label"] if any(label["name"] == "full-ci" for label in labels) else []
+    causes = [full_cause("full-ci label")] if any(label["name"] == "full-ci" for label in labels) else []
     if QUARANTINE_RETIRED in changed and QUARANTINE not in changed:
-        causes.append(f"quarantine ledger changed without its registry: {QUARANTINE_RETIRED}")
+        causes.append(full_cause("quarantine ledger changed without its registry", [QUARANTINE_RETIRED]))
     for kind, matches in kinds.items():
-        if paths := sorted(path for path in scope if matches(path)):
-            causes.append(f"{kind}: {', '.join(paths)}")
+        if paths := [path for path in scope if matches(path)]:
+            causes.append(full_cause(kind, paths))
     return causes
+
+
+def pipeline_readers(candidate, files):
+    """Unit tests in the candidate that name a CI helper module: CI helpers read SHARD_WEIGHTS and TOOL_LOCK."""
+    helpers = sorted({Path(path).stem for path in policy.git("ls-tree", "-r", "--name-only", candidate,
+                                                             ".github/scripts", "ci").decode().splitlines()
+                      if path.endswith(".py")})
+    try:
+        found = policy.git("grep", "-l", "-w", "-E", "|".join(map(re.escape, helpers)), candidate, "--", "tests")
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        found = b""
+    paths = {line.partition(":")[2] for line in found.decode().splitlines()}
+    return {path for path in paths & files if not Path(path).name.startswith("test_browser")}
 
 
 @contextlib.contextmanager
@@ -351,46 +384,77 @@ def revision_tree(revision):
 
 
 def pr_unit_files(changed, files, *, base, candidate, trusted_sha, labels=()):
+    return pr_unit_selection(changed, files, base=base, candidate=candidate, trusted_sha=trusted_sha,
+                             labels=labels)[0]
+
+
+def pr_unit_selection(changed, files, *, base, candidate, trusted_sha, labels=()):
+    """The PR's unit test files and every reason (full_cause) it runs the full unit inventory instead."""
     scope = changed - {QUARANTINE, QUARANTINE_RETIRED}
     causes = full_unit_causes(changed, scope, labels)
     owners, ownership_base = None, None
     if not causes:
         drift = ownership_drift(policy.git, base, trusted_sha)
-        # Log only the base and the differing path; the selector commit is in the job's outputs.
+        # The plan records the base; the selector commit is in the job's outputs.
         if drift == UNRELATED_BASE:
-            causes.append(f"{UNRELATED_BASE}: {base}")
+            causes.append(full_cause(UNRELATED_BASE))
         elif drift is not None:
             # The base is trusted history, so its tests are read as data by the trusted selector.
             print(f"PR unit selection: reading test ownership from PR base {base}; "
                   f"main differs first at {drift}")
             ownership_base = base
-    if not causes and (control := pr_test_controls(scope, base, candidate)):
-        causes.append(f"test configuration or control: {control}")
+    if not causes and (control := pr_test_control(scope - {SHARD_WEIGHTS}, base, candidate)):
+        path, why = control
+        causes.append(full_cause(f"test configuration or control ({why})", [path]))
     if not causes:
         retirements = quarantine_removal_files(base, candidate) if QUARANTINE in changed else set()
         if retirements is None or not retirements <= files:
-            causes.append(f"quarantine removal is not a verified retirement: {QUARANTINE}")
+            causes.append(full_cause("quarantine removal is not a verified retirement", [QUARANTINE]))
         elif scope:
             selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
             options = {"direct_only": True, "optional_unowned": {path for path in scope if path.endswith(".md")}}
+
+            unit_files = {path for path in files if not Path(path).name.startswith("test_browser")}
+            # No test names the tool lock; the tests of its readers own it instead.
+            owned_scope = sorted(scope - {TOOL_LOCK} | ({LOCK_DIGEST} if TOOL_LOCK in scope else set()))
+
+            def owned(**root):
+                def full(paths):
+                    found = selector["direct_test_owners"](paths, files, **root, **options)
+                    return found, found is None or isinstance(found, set) and unit_files <= found
+
+                found, widened = full(owned_scope)
+                if not widened:
+                    return found, None
+                # The selector does not return the path it could not own, or whose shared fixture reaches every
+                # unit file; read each path again quietly to name it in the receipt.
+                with contextlib.redirect_stdout(io.StringIO()):
+                    path = next((path for path in owned_scope if full([path])[1]), None)
+                return found, [path] if path else []
+
+            widened = None
             if ownership_base is None:
-                owners = selector["direct_test_owners"](sorted(scope), files, **options)
+                owners, widened = owned()
             else:
                 try:
                     with revision_tree(ownership_base) as root:
-                        owners = selector["direct_test_owners"](sorted(scope), files, root=root, **options)
+                        owners, widened = owned(root=root)
                 except (OSError, tarfile.TarError, subprocess.CalledProcessError) as error:
-                    causes.append(f"PR base tree unreadable ({type(error).__name__}): {ownership_base}")
+                    causes.append(full_cause(f"PR base tree unreadable ({type(error).__name__})"))
             if owners is None and not causes:
-                causes.append("unresolved direct test ownership (see the selector line above)")
+                causes.append(full_cause("unresolved direct test ownership", widened))
+            elif widened is not None:
+                causes.append(full_cause("owners of a changed path include every unit file", widened))
         else:
             owners = set()
         if owners is not None:
             if not isinstance(owners, set) or not owners <= files:
                 raise ValueError("Could not verify affected test ownership for the pull request")
             owners = owners | retirements
+            if scope & {SHARD_WEIGHTS, TOOL_LOCK}:
+                owners |= pipeline_readers(candidate, files)
     for cause in causes:
-        print(f"PR unit selection: FULL ({cause})")
+        print(f"PR unit selection: FULL ({cause['rule']}{': ' if cause['paths'] else ''}{', '.join(cause['paths'])})")
     if owners is None:
         print("PR unit selection: full inventory (explicit selection, shared input or unresolved ownership)")
         owners = files
@@ -398,7 +462,7 @@ def pr_unit_files(changed, files, *, base, candidate, trusted_sha, labels=()):
     unit = {path for path in required if not Path(path).name.startswith("test_browser")}
     if not unit or not unit <= files:
         raise ValueError("Pull request unit selection is missing required test files")
-    return unit
+    return unit, causes
 
 
 def test_inventory():
@@ -520,8 +584,9 @@ def plan(base, measurement, *, pr_unit_only=False):
             raise ValueError("Unit-only planning requires a qualified default-branch pull request")
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
         changed = pr_changed_files(base, candidate, policy.git)
-        selected_files = pr_unit_files(changed, set(files), base=base, candidate=candidate, trusted_sha=trusted_sha,
-                                       labels=event["pull_request"]["labels"])
+        selected_files, result["full_unit_causes"] = pr_unit_selection(
+            changed, set(files), base=base, candidate=candidate, trusted_sha=trusted_sha,
+            labels=event["pull_request"]["labels"])
     elif sweep:
         selected_files = {path for path in files if Path(path).name.startswith("test_browser")}
     elif event is not None and not context["bootstrap"]:
