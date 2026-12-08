@@ -1,4 +1,5 @@
 """Notifications speak to the reader and name the current navigation destination."""
+from datetime import date
 from types import SimpleNamespace as NS
 import pytest
 from packages.contracts import schemas as s
@@ -102,18 +103,24 @@ def test_open_offer_notifications_remain_generic_after_recipient_claims(kind, st
 @pytest.mark.parametrize('step', ['offered', 'taken'])
 def test_open_offer_audience_requires_current_active_staff_binding(step):
     department = NS(id='department', organisation_id='organisation')
-    people = [NS(id=pid, active=pid != 'inactive', organisation_id='elsewhere' if pid == 'foreign' else 'organisation')
-              for pid in ('active', 'inactive', 'foreign', 'disabled', 'auditor', 'outside')]
-    identities = {pid: NS(id=pid, person_id=pid, disabled=pid == 'disabled') for pid in
-                  ('active', 'inactive', 'foreign', 'disabled', 'auditor', 'outside')}
+    organisation = NS(id='organisation', timezone='UTC')
+    # A dated leaver stays staff until the local start of the inactive date; a past date has ended it.
+    inactive_from = {'leaving': date(9999, 1, 1), 'left': date(2000, 1, 1)}
+    names = ('active', 'inactive', 'leaving', 'left', 'foreign', 'disabled', 'auditor', 'outside')
+    people = [NS(id=pid, active=pid in {'active', 'foreign', 'disabled', 'auditor', 'outside'},
+                 inactive_from=inactive_from.get(pid),
+                 organisation_id='elsewhere' if pid == 'foreign' else 'organisation') for pid in names]
+    identities = {pid: NS(id=pid, person_id=pid, disabled=pid == 'disabled') for pid in names}
     identities.update({'unbound': NS(id='unbound', person_id=None, disabled=False),
                        'coordinator': NS(id='coordinator', person_id='inactive', disabled=False),
                        'approver': NS(id='approver', person_id=None, disabled=False)})
     roles = {iid: frozenset([iid if iid in {'auditor', 'coordinator', 'approver'} else 'staff']) for iid in identities}
     event = NS(kind='swap', department_id=department.id, payload={
-        'person_ids': ['active', 'inactive', 'foreign', 'disabled', 'auditor', None], 'open_offer_step': step})
-    db = NS(get=lambda model, key: department, scalars=lambda query: people)
-    assert worker.recipients_of(db, event, None, roles, identities) == {'active', 'coordinator', 'approver'}
+        'person_ids': ['active', 'inactive', 'leaving', 'left', 'foreign', 'disabled', 'auditor', None],
+        'open_offer_step': step})
+    db = NS(get=lambda model, key: organisation if model is worker.m.Organisation else department,
+            scalars=lambda query: people, info={})
+    assert worker.recipients_of(db, event, None, roles, identities) == {'active', 'leaving', 'coordinator', 'approver'}
 
 
 def test_request_and_weekly_notifications_point_to_requests():
