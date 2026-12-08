@@ -13,6 +13,7 @@ from packages.domain.rota_summary import normalized_check, normalized_score
 from packages.domain.serialization import PLAIN, json_default, json_value
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS, coupled_witness, unvalidated_checkpoint
+from packages.domain.input_manifest import digest
 
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
@@ -23,6 +24,7 @@ CANDIDATE_EVIDENCE_REF = 'candidate_evidence_ref'
 CANDIDATE_EVIDENCE_VERSION = 1
 GENERATION_RECOVERY_MARKER = '_checkpoint_recovery'
 JOB_RESULT_VISIBILITY = '_result_visible'
+JOB_GENERATION_CURRENCY = '_generation_currency'
 JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
                     'generation_scope', 'generation_scope_source', 'run_context', 'currency_hint', 'input_manifest',
                     'quota_policy_limit', 'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
@@ -484,6 +486,13 @@ def job_result_metadata(result, *, include_error_detail=False):
     return value
 
 
+def generation_currency_inputs(snapshot):
+    if 'generation_scope' not in snapshot and 'generation_role_bindings' not in snapshot:
+        return {}
+    return {key: snapshot[key] for key in ('generation_scope', 'generation_scope_source', 'generation_role_bindings')
+            if key in snapshot}
+
+
 def job_read_metadata(snapshot, result):
     # Always recorded (None when not recoverable), so a detail read never reloads the frozen input to find it again.
     from .services.generation_sequence import BINDING
@@ -500,6 +509,10 @@ def job_read_metadata(snapshot, result):
     value = {'input_snapshot': {key: snapshot[key] for key in JOB_INPUT_FIELDS if key in snapshot
                                 and (snapshot[key] is not None or key in ('generation_engine', 'run_context'))},
              'result': result_value}
+    currency = generation_currency_inputs(snapshot)
+    # Every generation request freezes its engine. Other jobs and engine-less legacy rows get no stamp.
+    if snapshot.get('generation_engine') is not None or currency:
+        value[JOB_GENERATION_CURRENCY] = digest(currency)
     if result is not None:
         value[JOB_RESULT_VISIBILITY] = not unvalidated_checkpoint(result)
     if snapshot.get('_generation_authority_pending'):
