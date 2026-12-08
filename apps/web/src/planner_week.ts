@@ -575,7 +575,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
         !time||!head.some(x=>x.key==='duty')?el('span',{class:'sr-only'},`${s.type_snapshot.name}, ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`):null,
         el('span',{class:'ag-what'},el('strong',{},...itemNodes(head,key,()=>'ag-part').flatMap((n,i)=>i?[' · ',n]:[n]),isClosed(s)?' · closed':''),line.length?el('small',{class:'clamp-2',...(full?{'aria-hidden':'true'}:{})},...line.flatMap((n,i)=>i?[' · ',n]:[n])):null,boxes,
           full?el('span',{class:'sr-only'},[...itemWords(parts.filter(x=>x!==time&&!HEAD.has(x.key))),...(on('people')?[full]:[])].join(' · ')):null,
-          notice?el('small',{class:'ag-leave'},notice):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
+          notice?el('small',{class:'ag-leave'},notice):own&&s.leave_status_unknown?el('small',{class:'ag-leave unknown'},'Leave status unavailable'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
         open?markOpen(key,el('span',{class:'ag-open'},`${open} open`),el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'1 open'))
           :o.data&&!isClosed(s)&&!told&&roleGap(o.data,s.id,cover.get(s.id))?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(roleGap(o.data,s.id,cover.get(s.id)) as 'lead'|'role'):broken.has(s.id)&&!told?agIssue(s):null);
       // Open places, rule issues and closures are written on the item; the key explains its colour (Colour by) and marks.

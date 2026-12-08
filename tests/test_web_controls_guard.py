@@ -83,7 +83,7 @@ RATCHET = {
     # fixlist-live-fixes). fix_list.ts: lane FIXLIST; schedule_export.ts: lane LABEL.
     ('popup aria', 'app.ts'): 8, ('popup aria', 'bulk_change.ts'): 1, ('popup aria', 'fairness.ts'): 1,
     ('popup aria', 'fix_list.ts'): 1, ('popup aria', 'issue_marker.ts'): 1, ('popup aria', 'planner_week.ts'): 1,
-    ('popup aria', 'published_changes.ts'): 1, ('popup aria', 'rule_line_reach.ts'): 1, ('popup aria', 'schedule_export.ts'): 1,
+    ('popup aria', 'rule_line_reach.ts'): 1, ('popup aria', 'schedule_export.ts'): 1,
     ('popup aria', 'score.ts'): 1, ('popup aria', 'score_check.ts'): 7, ('popup aria', 'table_view.ts'): 2,
 }
 

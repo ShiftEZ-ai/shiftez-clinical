@@ -324,7 +324,16 @@ def _edges(source, text, modules, namespaces, *, index_compiled_reads):
                             depend(value)
                         continue
                 opaque = True
+    if index_compiled_reads and source.startswith("tests/") and suite(source) == "unit":
+        # Unit helpers take the module by name, as in node(client_modules, 'requests.js', ...). Browser tests
+        # quote modules they load in the page; web_tests already owns those through mentions.
+        reads.update(_quoted_compiled_modules(text))
     return targets, opaque, reads
+
+
+def _quoted_compiled_modules(text):
+    """Every quoted 'm.js' in the source text, overlapping matches included; LazyGraph finds them by spelling m."""
+    return {name for _, name in re.findall(r"(?=(['\"])([^'\"\\\s/]+\.js)\1)", text)}
 
 
 def _ancestors(source, paths, texts):
@@ -346,19 +355,70 @@ def _indexes_compiled_reads(source, test_readers_only):
     return not test_readers_only and not source.endswith("/conftest.py")
 
 
+GRAPH_WORKERS = min(os.cpu_count() or 1, 8)
+PARALLEL_GRAPH_MIN_SOURCES = 32
+
+
+def _edges_batch(batch):
+    """_edges for each source in a batch, or None where it raised; the parent re-raises that error in order."""
+    found = {}
+    for source, text in batch["texts"].items():
+        try:
+            targets, is_opaque, reads = _edges(
+                source, text, batch["modules"], set(batch["namespaces"]),
+                index_compiled_reads=_indexes_compiled_reads(source, batch["test_readers_only"]))
+            found[source] = [sorted(targets), is_opaque, sorted(reads)]
+        except Exception:
+            found[source] = None
+    return found
+
+
+def _parallel_edges(texts, modules, namespaces, test_readers_only, workers):
+    """Successful _edges results from worker processes; empty when too small to pay off or workers fail.
+
+    Workers run this script with --graph-batch rather than multiprocessing: hosted CI loads the selector with
+    runpy.run_path, whose functions cannot be pickled, and ast.parse holds the GIL, so threads only wait on pipes.
+    """
+    if workers < 2 or len(texts) < PARALLEL_GRAPH_MIN_SOURCES or not sys.executable:
+        return {}
+    from concurrent.futures import ThreadPoolExecutor
+
+    sources = list(texts)
+    shared = {"modules": modules, "namespaces": sorted(namespaces), "test_readers_only": test_readers_only}
+
+    def scan(index):
+        batch = json.dumps({**shared, "texts": {source: texts[source] for source in sources[index::workers]}})
+        result = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "--graph-batch"],
+                                input=batch.encode(), capture_output=True, check=True)
+        return json.loads(result.stdout)
+
+    try:
+        with ThreadPoolExecutor(workers) as pool:
+            batches = list(pool.map(scan, range(workers)))
+    except Exception as error:  # Any worker or transport fault keeps the serial scan, which owns every answer.
+        print(f"Import graph: parallel scan unavailable ({type(error).__name__}); scanning serially", file=sys.stderr)
+        return {}
+    return {source: (set(found[0]), found[1], set(found[2]))
+            for batch in batches for source, found in batch.items() if found is not None and source in texts}
+
+
 @lru_cache(maxsize=2)
-def _graph(root, signature, test_readers_only):
+def _graph(root, signature, test_readers_only, workers=None):
     # Repeated replay queries share parsing; edits, additions and deletions invalidate it.
     paths, texts, modules, namespaces = _sources(root, signature, test_readers_only)
+    scanned = _parallel_edges(texts, modules, namespaces, test_readers_only,
+                              GRAPH_WORKERS if workers is None else workers)
     reverse, opaque, compiled_readers = {}, set(), {}
     for source, text in texts.items():
-        targets, is_opaque, reads = _edges(source, text, modules, namespaces,
-                                           index_compiled_reads=_indexes_compiled_reads(source, test_readers_only))
-        for target in targets | _ancestors(source, paths, texts):
+        # Sources a worker could not scan run here, in order, so the first failure raises exactly as before.
+        targets, is_opaque, reads = scanned.get(source) or _edges(
+            source, text, modules, namespaces, index_compiled_reads=_indexes_compiled_reads(source, test_readers_only))
+        # Sorted, so worker and serial scans insert keys in one order and build byte-identical graphs.
+        for target in sorted(targets | _ancestors(source, paths, texts)):
             reverse.setdefault(target, set()).add(source)
         if is_opaque:
             opaque.add(source)
-        for module in reads:
+        for module in sorted(reads):
             compiled_readers.setdefault(module, set()).add(source)
     return reverse, texts, opaque, compiled_readers
 
@@ -373,7 +433,8 @@ class LazyGraph:
 
     An import names each module component as an identifier, except the importer's own ancestor packages, which
     _ancestors adds from paths. The parser applies NFKC to identifiers, so the search does too. Loader and
-    plugin strings may hide a name, so their sources always parse. A compiled read needs a literal call name.
+    plugin strings may hide a name, so their sources always parse. A compiled read needs a literal call name or
+    a quoted module name.
     tests/test_affected_lazy_graph.py proves these answers equal _graph's on the repository.
     """
 
@@ -422,7 +483,8 @@ class LazyGraph:
     def compiled_readers(self, module):
         """Like _graph's compiled_readers.get(module, set())."""
         if module not in self._readers:
-            self._readers[module] = {source for source in self._spelling(COMPILED_READ_CALLS)
+            # A quoted 'm.js' spells m itself.
+            self._readers[module] = {source for source in self._spelling((*COMPILED_READ_CALLS, module))
                                      if _indexes_compiled_reads(source, self.test_readers_only)
                                      and module in self._source(source)[2]}
         return set(self._readers[module])
@@ -1288,6 +1350,9 @@ def local_workers(extra=()):
 
 
 def main(argv):
+    if argv == ["--graph-batch"]:
+        sys.stdout.write(json.dumps(_edges_batch(json.loads(sys.stdin.buffer.read()))))
+        return 0
     argv, run, extra = (argv[:argv.index("--run")], True, argv[argv.index("--run") + 1:]) if "--run" in argv else (argv, False, [])
     if argv[:1] == ['--diagnostic-ci']:
         parser = argparse.ArgumentParser(allow_abbrev=False)
