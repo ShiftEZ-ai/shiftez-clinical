@@ -88,6 +88,63 @@ console.log(JSON.stringify({
     }
 
 
+def test_tab_alert_and_app_badge_follow_push_switches(client_modules):
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    pwa = (client_modules / 'pwa.js').read_text(encoding='utf-8')
+    show_unread = cut(app, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
+    inbox_pulse = cut(app, r'\n(async function inboxPulse\(unread, pushEnabled\) \{.*?\n\})\n')
+    tab_alerts = cut(pwa, r'\nexport (const tabAlertsOn = .*?;)\n')
+    set_badge = cut(pwa, r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
+    apply_pulse = cut(app, r'\n\s*(if \(typeof pulse.unread === .number.\)\s+void inboxPulse\(pulse.unread, pulse.push_enabled === true\)'
+                           r'\.catch\(.*?\}\);)')
+    got = node(
+        "globalThis.document={cookie:'',hidden:false};"
+        "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
+        f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
+        r"""
+const {freshInboxAlerts,beginInboxRise,takeInboxArrivals,failInboxRise}=n;
+let inboxAlerts=freshInboxAlerts(),seenUnread=null,tabPushEnabled=false,wanted=true,pushOnDevice=false,release,reads=0;
+let session=0;const sessionKey=()=>session;
+const navBadges={},unreadCount=n=>n,applyNavBadges=()=>{},badges=[],alerts=[],view='inbox';
+const document={hidden:true},Notification={permission:'granted'},window={Notification};
+const tabAlertsWanted=()=>wanted,pushOnHere=()=>pushOnDevice;
+// Each read names a new message, so only the switches (not repeat suppression) can hold an alert back.
+const freshBackground=async()=>({notifications:[{title:'Update',id:String(++reads)}]});
+const sessionChanged=()=>false,reportError=e=>{throw e;};  // An unexpected failure fails the check.
+const worker={showNotification:async title=>alerts.push(title)};
+let getRegistration=async()=>worker;
+const navigator={setAppBadge:async n=>badges.push(n),clearAppBadge:async()=>badges.push(0),
+  serviceWorker:{getRegistration:()=>getRegistration()}};
+""" + '\n'.join([show_unread, inbox_pulse, tab_alerts, set_badge]) + r"""
+function applyPulse(pulse){""" + apply_pulse + r"""}
+applyPulse({unread:0});                       // A mixed-version server omits the switch.
+await inboxPulse(1,false);                     // The inbox count still rises.
+const off={bell:navBadges.inbox,alerts:alerts.length};
+await inboxPulse(1,true);                      // Re-enabling does not replay the muted rise.
+await inboxPulse(2,true);
+wanted=false;
+await inboxPulse(3,true);
+wanted=true;pushOnDevice=true;
+await inboxPulse(4,true);
+pushOnDevice=false;
+const waiting=new Promise(ready=>{getRegistration=()=>new Promise(resolve=>{release=resolve;ready();});});
+const pending=inboxPulse(5,true);
+await waiting;
+await inboxPulse(5,false);                     // The shutdown arrives before the browser call.
+release(worker);
+await pending;
+const changing=new Promise(ready=>{getRegistration=()=>new Promise(resolve=>{release=resolve;ready();});});
+const previousAccount=inboxPulse(6,true);
+await changing;
+session++;                                     // Sign-in moved the session before the account's state was reset.
+await inboxPulse(5,true);                      // The new account also allows alerts.
+release(worker);
+await previousAccount;
+console.log(JSON.stringify({off,bell:navBadges.inbox,badges,alerts,reads}));""")
+    assert got == {'off': {'bell': 1, 'alerts': 0}, 'bell': 5, 'badges': [0, 0, 1, 2, 3, 4, 5, 0, 6, 5],
+                   'alerts': ['Update'], 'reads': 6}
+
+
 def test_model_proven_stop_hides_continue_search(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     allowed = cut(source, r'const continuationAllowed\s*=\s*(.*?);')
@@ -744,14 +801,15 @@ def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(cli
     assert 'setUnreadBaseline(p.unread)' in boot_src and 'showUnread(p.unread)' in boot_src
     assert "'notification.ack', 'notification.acknowledge', 'notification.ack_all', 'notification.unack'" in source
     assert "'notification.read'" not in source
-    inbox_pulse = cut(source, r'\n(async function inboxPulse\(unread\) \{.*?\n\})\n')
+    inbox_pulse = cut(source, r'\n(async function inboxPulse\(unread, pushEnabled\) \{.*?\n\})\n')
     got = node(
         "globalThis.document={cookie:'',hidden:false};"
         "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
         f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
         r"""
 const {freshInboxAlerts, setInboxBaseline, beginInboxRise, takeInboxArrivals, failInboxRise} = n;
-let inboxAlerts = freshInboxAlerts(), seenUnread = null;
+let inboxAlerts = freshInboxAlerts(), seenUnread = null, tabPushEnabled = false;
+const sessionKey = () => 0;
 const view = 'home', shownCounts = [], toasts = [], calls = [];
 const showUnread = count => shownCounts.push(count);
 const tabAlertsOn = () => false, runShown = () => false, navigate = () => {};
@@ -761,8 +819,8 @@ const freshBackground = path => new Promise(resolve => calls.push({path, resolve
 // Start-up baseline recorded at 0, then two rises arrive before the first /api/notifications read resolves.
 setInboxBaseline(inboxAlerts, 0);
 seenUnread = inboxAlerts.seen;
-const p1 = inboxPulse(1);
-const p2 = inboxPulse(2);
+const p1 = inboxPulse(1, true);
+const p2 = inboxPulse(2, true);
 const sentWhilePending = calls.map(({path}) => path);
 calls[0].resolve({notifications: [{id: '1', title: 'First'}], unread_total: 1});
 calls[1].resolve({notifications: [{id: '2', title: 'Second'}, {id: '1', title: 'First'}], unread_total: 2});

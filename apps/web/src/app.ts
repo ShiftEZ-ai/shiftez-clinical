@@ -792,7 +792,8 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   trackStatusFooter(null);
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;forgetNames();
   inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;
-  deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;inboxAlerts=freshInboxAlerts();seenUnread=null;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
+  deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
+  setBadge(0);
   document.querySelector('#toast-tray')?.replaceChildren();
   directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;
   retiredRules=null;effectiveSources={};retiredVisit++;
@@ -10975,7 +10976,7 @@ function listen(){
       if(rotated)listen();else window.dispatchEvent(new CustomEvent('session-expired'));});});
 }
 window.addEventListener('job-subscriptions-changed',()=>{if(me)listen();});
-window.addEventListener('session-expired',()=>{stream?.close();stream=null;watchPanelJob('');});
+window.addEventListener('session-expired',()=>{stream?.close();stream=null;watchPanelJob('');tabPushEnabled=false;setBadge(0);});
 let lastPoll=0,deferredPulse:Row|null=null;
 /** Two pulses as one: the newer state with both pulses' changes (either naming none: everything changed). */
 // Bounded: past 64 distinct changes (a form open through a long import) it becomes one full refresh.
@@ -11005,23 +11006,33 @@ window.setInterval(()=>{
 },10_000);
 // The live stream carries the unread count: the bell follows it, and a new arrival shows a message in the app, or a
 // desktop alert when the tab is in the background and alerts are on (Account menu).
-let inboxAlerts=freshInboxAlerts(),seenUnread:number|null=null;
+let inboxAlerts=freshInboxAlerts(),seenUnread:number|null=null,tabPushEnabled=false;
 function setUnreadBaseline(unread:number|null){setInboxBaseline(inboxAlerts,unread);seenUnread=inboxAlerts.seen;}
-/** The bell and the app icon say the server's unread total (unreadCount); the app icon's number is the bell's (D30). */
-function showUnread(unread:number){if(unread)navBadges.inbox=unreadCount(unread);else delete navBadges.inbox;applyNavBadges();setBadge(unread);}
-async function inboxPulse(unread:number){
+/** The bell says the server's unread total (unreadCount); the app icon mirrors it while server push is enabled (D30). */
+function showUnread(unread:number){
+  if(unread)navBadges.inbox=unreadCount(unread);else delete navBadges.inbox;
+  applyNavBadges();setBadge(tabPushEnabled?unread:0);
+}
+async function inboxPulse(unread:number,pushEnabled:boolean){
+  const session=sessionKey();
+  tabPushEnabled=pushEnabled;
   showUnread(unread);
   const alerts=inboxAlerts,rise=beginInboxRise(alerts,unread);seenUnread=alerts.seen;
   if(!rise)return;
   // A rise never reuses an older notification read; a failed read leaves the rise unseen for the next pulse.
-  const reply=await freshBackground<{notifications:Row[];unread_total?:number}>('/api/notifications').catch(e=>{failInboxRise(alerts,rise.seq,unread,rise.before);if(inboxAlerts===alerts)seenUnread=alerts.seen;throw e;});
-  if(inboxAlerts!==alerts)return;
+  const reply=await freshBackground<{notifications:Row[];unread_total?:number}>('/api/notifications').catch(e=>{
+    if(session===sessionKey()){failInboxRise(alerts,rise.seq,unread,rise.before);if(inboxAlerts===alerts)seenUnread=alerts.seen;}
+    throw e;
+  });
+  if(inboxAlerts!==alerts||session!==sessionKey())return;
   const arrivals=takeInboxArrivals(alerts,rise.seq,unread,reply);
   seenUnread=alerts.seen;
   if(!arrivals.length)return;
-  if(document.hidden&&tabAlertsOn()){
+  if(document.hidden&&tabAlertsOn(pushEnabled&&tabPushEnabled)){
     const worker=await navigator.serviceWorker?.getRegistration().catch(()=>undefined);
     for(const item of arrivals){
+      // The account, the tab's visibility or the server's push switch may change while the browser call runs.
+      if(inboxAlerts!==alerts||session!==sessionKey()||!document.hidden||!tabAlertsOn(tabPushEnabled))return;
       const options={body:String(item.message||''),tag:'rota-'+item.id,icon:'/api/pwa/apple-touch-icon.png'};
       if(worker)await worker.showNotification(String(item.title),options);else new Notification(String(item.title),options);
     }
@@ -11057,7 +11068,7 @@ async function onPulse(given?:Row){
     // An older refresh may have marked the connection healthy again. The reconnect still owes a fresh draw.
     if(reconnecting)redrawOwed=true;
     if(seenActivity!==null&&pulse.activity<seenActivity)return;
-    noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread).catch(e=>{if(!sessionChanged(e))reportError(e);});const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
+    noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread,pulse.push_enabled===true).catch(e=>{if(!sessionChanged(e))reportError(e);});const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
     // Someone else moved a rota, swap or request: refresh once (the first poll only records the starting point).
     const moved=seenActivity!==null&&pulse.activity!==seenActivity;
     // A pulse that overtakes this page's own save waits for the save's reply (which names the value it leads to).

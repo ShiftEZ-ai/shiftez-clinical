@@ -92,13 +92,14 @@ def subscribe(h, role='staff', endpoint='https://fcm.googleapis.com/opaque-capab
     return h.command(role, 'push.subscribe', payload), private, payload
 
 
-def event(h, kind='availability', **payload):
+def event(h, kind='availability', *, fan_out=True, **payload):
     with transaction(h.app.state.engine, write=True) as db:
         row = m.Outbox(department_id=h.seed['department_id'], kind=kind, event_key=m.uid(),
                        payload={'person_id': h.seed['people'][0], 'actor_id': h.seed['identities']['coordinator'], **payload})
         db.add(row); db.flush()
         event_id = row.id
-        worker.dispatch_batch(db)
+        if fan_out:
+            worker.dispatch_batch(db)
     return event_id
 
 
@@ -174,7 +175,21 @@ def test_api_role_permissions_use_authoritative_catalogue(h, role):
     h.get(login, '/api/me/notification-preferences')
     h.command(login, 'notification.preferences.update', {'department_id': h.seed['department_id'], 'reason': 'Choose own channels'}, revision=1)
     h.get(login, '/api/admin/notifications/policy', status=200 if role == 'admin' else 403)
-    h.get(login, '/api/operator/pwa', status=200 if role == 'operator' else 403)
+    system = h.get(login, '/api/operator/pwa', status=200 if role == 'operator' else 403)
+    changed = h.command(login, 'pwa.system.update', {'calendar_feeds_enabled': False, 'reason': 'Pause calendar feeds'},
+                        revision=1, status=200 if role == 'operator' else 403)
+    history = h.get(login, '/api/operator/pwa/history', status=200 if role == 'operator' else 403)
+    if role == 'operator':
+        assert system['settings']['calendar_feeds_enabled'] is True
+        assert h.get(login, '/api/operator/pwa')['settings']['calendar_feeds_enabled'] is False
+        latest = history['versions'][0]
+        assert (latest['id'], latest['actor_id'], latest['reason'], latest['definition']['calendar_feeds_enabled']) == (
+            changed['version_id'], h.seed['identities'][login], 'Pause calendar feeds', False)
+    with transaction(h.app.state.engine) as db:
+        audit = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == 'pwa.system.update'))
+        assert bool(audit) == (role == 'operator')
+        if audit:
+            assert audit.actor_id == h.seed['identities'][login]
     h.command(login, 'notification.policy.update', {'department_id': h.seed['department_id'], 'reason': 'Policy permission'}, revision=1,
               status=200 if role == 'admin' else 403)
 
@@ -269,6 +284,70 @@ def test_send_reprojects_privacy_and_uses_no_database_transaction(ready, monkeyp
     destination = h.get('staff', '/api/notifications/' + observed[0]['notification_id'] + '/destination')
     assert destination['notification']['id'] == observed[0]['notification_id']
     h.get('approver', '/api/notifications/' + observed[0]['notification_id'] + '/destination', status=404)
+
+
+@pytest.mark.parametrize('switch', ['system', 'department'])
+def test_outbox_created_while_push_is_off_cannot_send_after_reenable(ready, monkeypatch, switch):
+    h = ready
+    subscribe(h)
+    from .clock_support import freeze_clock
+    clock = [m.now()]
+    freeze_clock(monkeypatch, lambda: clock[0])
+
+    def set_push(enabled, revision):
+        if switch == 'system':
+            h.command('operator', 'pwa.system.update', {'enabled': enabled, 'reason': 'Change push delivery'},
+                      revision=revision)
+        else:
+            h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'],
+                      'push_enabled': enabled, 'reason': 'Change push delivery'}, revision=revision)
+
+    assert h.get('staff', '/api/pulse')['push_enabled'] is True
+    on = event(h, fan_out=False)
+    clock[0] += timedelta(seconds=1)
+    set_push(False, 2)
+    assert h.get('staff', '/api/pulse')['push_enabled'] is False
+    clock[0] += timedelta(seconds=1)
+    off = event(h, fan_out=False)
+    clock[0] += timedelta(seconds=1)
+    set_push(True, 3)
+    assert h.get('staff', '/api/pulse')['push_enabled'] is True
+    retry_write(h.app.state.engine, worker.dispatch_batch)
+    calls = []
+    monkeypatch.setattr(transport, 'post', lambda *args: calls.append(args) or (201, None))
+    assert delivery.dispatch_pending(h.app.state.engine, h.settings) == {h.seed['department_id']}
+    assert len(calls) == 1
+    with transaction(h.app.state.engine) as db:
+        push, = db.scalars(select(m.PushDelivery))
+        assert push.source_outbox_id == on and db.get(m.Outbox, push.outbox_id).state == 'sent'
+        skipped = db.get(m.Outbox, off)
+        assert skipped.state == 'available_in_app' and skipped.payload['delivery_at_enqueue']['push'] is False
+        assert db.scalar(select(m.Notification.id).where(m.Notification.outbox_id == off))
+
+
+def test_claim_discards_legacy_push_fanned_out_from_an_off_period(ready, monkeypatch):
+    h = ready
+    subscribe(h)
+    from .clock_support import freeze_clock
+    clock = [m.now()]
+    freeze_clock(monkeypatch, lambda: clock[0])
+    h.command('operator', 'pwa.system.update', {'enabled': False, 'reason': 'Stop push delivery'}, revision=2)
+    clock[0] += timedelta(seconds=1)
+    old = event(h, fan_out=False)
+    with transaction(h.app.state.engine, write=True) as db:
+        parent = db.get(m.Outbox, old)
+        parent.payload = {key: value for key, value in parent.payload.items() if key != 'delivery_at_enqueue'}
+    clock[0] += timedelta(seconds=1)
+    h.command('operator', 'pwa.system.update', {'enabled': True, 'reason': 'Resume push delivery'}, revision=3)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(pwa, 'push_enabled_at_enqueue', lambda *_: True)
+        retry_write(h.app.state.engine, worker.dispatch_batch)
+    assert claims(h) == []
+    with transaction(h.app.state.engine) as db:
+        push, = db.scalars(select(m.PushDelivery))
+        child = db.get(m.Outbox, push.outbox_id)
+        assert push.source_outbox_id == old
+        assert (child.state, child.attempts, push.failure_code) == ('superseded', 0, 'PUSH_DISABLED_AT_ENQUEUE')
 
 
 def test_provider_timeout_keeps_stored_ceiling_and_bounds_transport(ready, monkeypatch):

@@ -1041,6 +1041,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
 
     def pulse_state(request, workspace_id=None, changes=None, job_ids=()):
+        from .services import pwa
         with transaction(engine) as db:
             actor = actor_for(request, db)
             authorize_live_scope(db, actor, workspace_id, job_ids)
@@ -1062,6 +1063,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id)))) or 0
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
+                    "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],
                     "department_id": actor.department_id, "changes": changes, **progress}
 
     @app.get("/api/pulse", response_model=s.LivePulse, response_model_exclude_unset=True)
