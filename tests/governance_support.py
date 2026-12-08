@@ -4,6 +4,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
 
+# Every parent outbox row records the delivery switches at enqueue (issue 2499); the seed has all delivery off.
+DELIVERY_OFF = {'smtp': False, 'microsoft': False, 'push': False}
+
 
 def identity(h, username, roles, person=None, department=None):
     with transaction(h.app.state.engine, write=True) as db:
