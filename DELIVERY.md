@@ -558,7 +558,10 @@ rules and sessions before increasing slot limits or running larger rotas.
   includes first-commit-to-main lead time and where it waited.
 - Proposal reconciliation uses the department's existing diagnostic time. The deployment setting
   `ROTA_PROPOSAL_SUBSET_SEARCH_PERCENT` in `apps/api/settings.py` reserves part of that time for finding a safe subset.
-- PR runs cancel superseded runs for the same PR. The current CI workflow groups other events by run ID.
+- PR runs cancel superseded runs for the same PR. After each push to `main`, `conflict-cancel.yml` cancels a PR CI
+  run when GitHub reports its own PR's current head as `CONFLICTING`. That head cannot merge, and its `ci-gate`
+  does not pass after the cancel. Unknown mergeability, or a head with open PRs into another base, keeps the run.
+  The current CI workflow groups other events by run ID.
   After cutover, only the Tier 2 guard coalesces runs among main, tag and deploy workflows. Push privacy and
   other per-event screening use a unique run group with cancellation off. Matrix limits cap test jobs within a
   run, and GitHub queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and

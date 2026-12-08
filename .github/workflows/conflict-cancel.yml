@@ -1,0 +1,40 @@
+name: Conflict cancel
+'on':
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  cancel:
+    name: Cancel runs on conflicting pull request heads
+    if: vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - name: Check out the pushed helper
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.sha }}
+        fetch-depth: 1
+        persist-credentials: false
+        submodules: false
+        lfs: false
+        sparse-checkout: .github/scripts/conflict_cancel.py
+        sparse-checkout-cone-mode: false
+    - name: Cancel CI runs whose pull request head now conflicts with the base
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BASE_BRANCH: ${{ github.ref_name }}
+      run: python3 -I .github/scripts/conflict_cancel.py
