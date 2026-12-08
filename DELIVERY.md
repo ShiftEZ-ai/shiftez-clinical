@@ -80,7 +80,6 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 ## Release branches
 - Cut release tags from `main`. Freeze the cut to safety, privacy and data-loss fixes. Use a temporary release
   branch only for an urgent fix to a shipped version and delete it after that fix ships.
-- Finish v0.1.1 on its existing release branch (see § Deviations).
 
 ## Checks
 ### Three-tier target
@@ -457,7 +456,6 @@ rules and sessions before increasing slot limits or running larger rotas.
 | Scheduled production backups and quarterly restore evidence | The initial production alpha uses an approved pre-release snapshot and an initial restore rehearsal. Scheduled backups and quarterly production restore evidence apply after the alpha. | 2026-12-09 |
 | Backups on a second host, encrypted at rest | Owner decision, 4 Dec 2026: during the alpha, snapshots stay on the production host and are not separately encrypted. Losing that host loses the data and its snapshots together. Moving copies off the host and encrypting them is the next backup step, before staff are invited. | 2026-12-09 |
 | Nightly quarantine reporting | Separate nightly reporting for retained quarantine is tracked in issue 1003. Its implementation started on 8 Dec in a separate change. The scheduled nightly runs from 4 to 6 Dec were cancelled, and their causes are fixed on `main`. Proof waits for the first hosted nightly run after the issue 1003 change lands. | 2026-12-10 |
-| Releases cut from `main` | v0.1.1 finishes on `release/v0.1.1` because its fixes and candidate tags are already there. Each fix lands on `main` first and reaches the release branch by PR, except when `main` has diverged too far for cherry-picking. Scope stays frozen to safety, privacy and data-loss fixes. | When v0.1.1 ships, review 2026-12-09 |
 | Tier 1 PR gate, review timing, verdict enforcement and required checks | The App publisher requires a critical GO before the first push and posts it before arming. GitHub requires Working Policy, `ci-gate` and code scanning. `ci-gate` enforces critical review verdicts from PR comments. The ruleset-required `review-verdict` check bound to the independent reviewer App is pending (issue 2261). Exact merge-candidate and scan evidence is tracked in issue 2354. | 2026-12-09 |
 | Critical-path scope | The current critical list includes dependencies or install scripts and broad API and infrastructure paths. The publisher also retains a PR's critical classification when its current diff shrinks. Reconcile the definition and the enforced list in issue 2261. | 2026-12-09 |
 | Ready PRs on first publish | The project opens a draft when a change is still unfinished. The draft provides CI feedback before it is marked ready and armed. | 2026-12-09 |
