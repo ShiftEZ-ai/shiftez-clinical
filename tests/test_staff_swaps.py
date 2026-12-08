@@ -841,6 +841,68 @@ def test_joiner_cannot_take_a_duty_before_their_rank_starts(h):
     assert [f['code'] for f in refusal['error']['details']['findings']] == ['NOT_ELIGIBLE']
 
 
+@pytest.mark.parametrize('zone', ['Etc/GMT-10', 'Etc/GMT+10'])  # ten hours ahead of UTC, then ten hours behind
+def test_leaving_cutover_uses_the_department_local_day_not_the_utc_day(h, monkeypatch, zone):
+    from packages.domain.time import local_midnight
+    leaver, leaving = h.seed['people'][1], date(2026, 10, 5)
+    identity(h, 'staff_two', ['staff'], leaver)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = zone
+    cutoff = local_midnight(leaving, zone)
+    instants = (cutoff - timedelta(seconds=1), cutoff)
+    # At one of these instants the UTC day and the local day fall on opposite sides of the leaving date.
+    assert any((moment.date() < leaving) != (moment < cutoff) for moment in instants)
+    w = fast_workspace(h, 'Local leaving cutover', '2026-10-03', '2026-10-06')
+    for start in (cutoff - timedelta(hours=4), cutoff):
+        w = fast_shift(h, w, start.isoformat(), (start + timedelta(hours=4)).isoformat())['workspace']
+    pid = fast_publish(h, w)['publication_id']
+    shifts = h.get('coordinator', '/api/publications/' + pid)['snapshot']['shifts']
+    before, after = [s['participants'][0]['id'] for s in sorted(shifts, key=lambda s: aware(datetime.fromisoformat(s['start'])))]
+    _date_leaving(h, leaver, leaving)
+
+    def give(assignment_id, status):
+        return h.command('staff', 'swap.offer', {'publication_id': pid, 'assignment_id': assignment_id, 'kind': 'give',
+            'recipient_person_id': leaver, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
+            'reason': 'Duty beside the local leaving cutover'}, status=status)
+
+    assert give(before, 200)['swap']['recipient_person_id'] == leaver  # ends at local midnight
+    refusal = give(after, 422)['error']  # starts at local midnight
+    assert refusal['code'] == 'SWAP_INELIGIBLE'
+    assert [f['code'] for f in refusal['details']['findings']] == ['NOT_ELIGIBLE']
+    for moment, active in zip(instants, (True, False)):
+        freeze_clock(monkeypatch, moment)
+        monkeypatch.setattr(auth, 'now', lambda moment=moment: moment)
+        h.clients.clear()  # sign in again at the frozen time
+        assert h.get('staff_two', '/api/me')['staff_swap_access'] is active
+
+
+@pytest.mark.parametrize('step,side', [('accept', 'recipient'), ('counteroffer', 'recipient'), ('counteroffer', 'proposer'),
+                                       ('confirm', 'recipient'), ('confirm', 'proposer'),
+                                       ('prepare', 'recipient'), ('prepare', 'proposer')])
+def test_leaving_date_saved_mid_swap_refuses_each_later_step(h, step, side):
+    pid, first, second, _ = source_pair(h)
+    proposer, recipient = h.seed['people'][:2]
+    # The recipient would take the 4 October duty and the proposer the 5 October return duty.
+    person, leaving = (recipient, date(2026, 10, 4)) if side == 'recipient' else (proposer, date(2026, 10, 5))
+    kind = 'give' if side == 'recipient' and step != 'counteroffer' else 'exchange'
+    counter = {'assignment_id': second, 'reason': 'I offer this exact duty'}
+    row = offered(h, pid, first, kind=kind)
+    if step in {'confirm', 'prepare'}:
+        row = (transition(h, row, 'accept', 'staff_two') if kind == 'give' else
+               transition(h, row, 'counteroffer', 'staff_two', counter))['swap']
+    if step == 'prepare':
+        row = transition(h, row, 'confirm')['swap']
+    _date_leaving(h, person, leaving)
+    refusal = {'accept': lambda: transition(h, row, 'accept', 'staff_two', status=422),
+               'counteroffer': lambda: transition(h, row, 'counteroffer', 'staff_two', counter, status=422),
+               'confirm': lambda: transition(h, row, 'confirm', status=422),
+               'prepare': lambda: transition(h, row, 'prepare', 'coordinator', status=422)}[step]()['error']
+    # Participants get the swap eligibility refusal; the coordinator's draft gets the full validator result.
+    assert refusal['code'] == ('SWAP_INVALID' if step == 'prepare' else 'SWAP_INELIGIBLE')
+    assert {f['code'] for f in refusal['details']['findings']} & {'NOT_ELIGIBLE', 'PERSON_INACTIVE'}
+    assert h.get('coordinator', '/api/swaps/' + row['id'])['swap']['status'] == row['status']
+
+
 def test_recipient_options_batch_eligibility_at_department_scale_and_deduplicate_people(h):
     source_pair(h)
     identity(h, 'staff_alias', ['admin'], h.seed['people'][1])
