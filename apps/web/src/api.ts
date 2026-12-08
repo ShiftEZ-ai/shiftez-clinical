@@ -44,6 +44,12 @@ function csrf():string {
   }
 }
 const SESSION_HEADER='X-Session-Id',SESSION_LOCK='rota.session-renewal';
+/** This bundle's identity: its asset directory, the same name the server's pulse sends as `build` (stale_bundle.ts). */
+export const OWN_BUILD=new URL('.',import.meta.url).pathname.split('/').filter(Boolean).pop()||'';
+/** ponytail: every same-origin API and session call names this bundle, so the server can count signed-in requests from
+ *  bundles built before it (issue 2977, Stage C1). Limit: it only tells such bundles apart; it is not an identity or a
+ *  trust signal. Stage C2 drops it with the legacy CSRF and sign-in return cookie twins once the count holds at zero. */
+export const clientHeaders=(init?:HeadersInit)=>{const headers=new Headers(init);headers.set('X-Rota-Client',OWN_BUILD);return headers;};
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
 function sessionLock<T>(run:()=>Promise<T>,signal?:AbortSignal){
@@ -111,7 +117,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const generation=sessionGeneration,reading=question||readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
-  const headers=new Headers(options.headers);headers.set('Accept','application/json');
+  const headers=clientHeaders(options.headers);headers.set('Accept','application/json');
   if(reading&&binding)headers.set(SESSION_HEADER,binding.id);
   // A JSON command or form; a FormData body sets its own multipart boundary and a File its own type (branding images).
   if(typeof options.body==='string'&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
@@ -543,7 +549,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
     ?back('catalogue.update',{catalogue:'tags',value:{...p.value,active:false},...(x.added?.length?{members:{add:[],remove:x.added}}:{}),reason:'Undo'},x.record)
     :[{kind:'catalogue.bulk_update',payload:{catalogue:p.catalogue,items:[{id:x.record.id,revision:x.record.revision}],active:false,reason:'Undo'}}]):[]}),
   // A tag's metadata and membership were one save: their inverse must also commit together.
-  'catalogue.update':(p,x)=>({said:'Saved',undo:x?.previous_value?back('catalogue.update',{catalogue:p.catalogue,value:x.previous_value,
+  'catalogue.update':(p,x)=>x?.staffing_proposal?staffingProposalUndo(x):({said:'Saved',undo:x?.previous_value?back('catalogue.update',{catalogue:p.catalogue,value:x.previous_value,
     ...(p.catalogue==='tags'&&(x.removed?.length||x.added?.length)?{members:{add:x.removed||[],remove:x.added||[]}}:{}),reason:'Undo'},x.record):[]}),
   // Many records: one bulk command puts them all back (one transaction, one rate-limit hit, refused as a whole if any
   // record changed since).
@@ -624,14 +630,16 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'policy.create':(p,x)=>({said:'Rule proposed',done:p?.definition?.replaces_id?'Change withdrawn.':'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
   // Calendar entries added on the way stay (they are not rules): then only the proposals could be undone, so none is.
   'policy.group':(_,x)=>({said:'Rules proposed',done:(x?.records||[]).length===1?'Proposal withdrawn.':`${(x?.records||[]).length} proposals withdrawn.`,undo:x?.calendar_entries?[]:(x?.records||[]).flatMap((r:Row)=>back('policy.decline',{reason:WITHDRAWN},r))}),
-  'policy.activate':(_,x)=>activationUndo(x?.record?[x.record]:[],x?.replaced,served(x)),
+  'policy.activate':(_,x)=>x?.staffing_decision?{said:'Staffing change approved',undo:served(x)}
+    :activationUndo(x?.record?[x.record]:[],x?.replaced,served(x)),
   // SW3-B-16 (D42): a retirement is undone by retiring what it brought back, then restoring the rule (the server refuses
   // a restore while a rule it replaced is in force). One still waiting for other approvers changed nothing: no Undo.
   'policy.retire':(_,x)=>({said:'Rule retired',done:'Retirement undone: the rule applies again.',
     undo:x?.approval&&!x.approval.complete?[]:x?.undo?served(x):[...(x?.restored||[]).flatMap((r:Row)=>back('policy.retire',{reason:'Undo retirement'},r)),...back('policy.restore',{reason:'Undo retirement'},x?.record)]}),
   // A catalogue rule's proposal is withdrawn by Undo (as a legacy policy.create is); a declined or withdrawn proposal
   // comes back waiting for approval (policy.restore_proposal keeps its independent approval).
-  'rule.propose':(_,x)=>({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
+  'rule.propose':(_,x)=>x?.staffing_proposal?staffingProposalUndo(x)
+    :({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
   // Only a catalogue rule's: the legacy Rules page sends declines inside its own flows (a corrected proposal, its own
   // Undo), where a decline ends the undo batch rather than offering a second Undo.
   'policy.decline':(p,x)=>({said:p?.reason===WITHDRAWN?'Proposal withdrawn':'Proposal declined',done:'The proposal is waiting for approval again.',undo:x?.record?.kind==='catalogue'?back('policy.restore_proposal',{reason:'Undo'},x.record):[]}),
@@ -663,6 +671,11 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // Once a confirmed swap is prepared into a rota change (automatically), it is withdrawn or declined instead.
   ...Object.fromEntries(['swap.reject','swap.withdraw','swap.accept','swap.counteroffer','swap.confirm'].map(k=>[k,(_:unknown,x:any)=>({said:'Swap updated',undo:x?.swap?.workspace_id?[]:back('swap.undo',{reason:'Undo'},x?.swap)})])),
 };
+const staffingProposalUndo=(reply:unknown):Undo=>({said:'Staffing change sent for approval',done:'Staffing proposal withdrawn.',undo:served(reply)});
+export function staffingApprovalWaiting(reply:any):boolean{
+  return !!(reply?.staffing_proposal||reply?.staffing_proposals?.length||
+    reply?.items?.some((row:any)=>row.results?.some(staffingApprovalWaiting)));
+}
 // A rule's new version names the version it replaces (a catalogue version in merged_ids, a legacy one in replaces_id):
 // undoing it brings that one back.
 const replacesVersion=(r:Row)=>!!r.definition?.replaces_id||r.definition?.rule?.kind==='catalogue'&&!!r.definition?.merged_ids?.length;
@@ -869,22 +882,42 @@ export const reprobeWorkers=(proof:string)=>{if(proof!==workersProof){workersPro
  *  just died), so the status shown is the joined job's own (rule_check_api.ts checkingWords), never this alone. */
 export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking?:boolean}|null,job?:{status?:string}|null)=>
   validation?.scope==='command_changes'||!!summary?.checking||!!job&&['queued','running'].includes(String(job.status));
-export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean}={}):Promise<J|null>{
+/** A read failure caused by a dropped connection, timeout or transient gateway error (safe to retry). */
+export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_UNAVAILABLE'||e.code==='READ_TIMEOUT'
+  ||(e.code==='UNEXPECTED_RESPONSE'&&!(e.status>=400&&e.status<500))||[502,503,504].includes(e.status));
+export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
   // status read is only the fallback, so it backs off (every → 2× … ≤ 10 s) instead of asking each second for minutes.
+  // Transient network/gateway drops retry with bounded backoff and wake on reconnect instead of aborting a live job.
   const generation=sessionGeneration,release=watchJob(job.id);
   let wakeWait:(()=>void)|null=null;
   const onReset=()=>{wakeWait?.();};
   sessionResets.add(onReset);
-  try{for(let n=0;['queued','running'].includes(job.status);n++){
+  const waitFor=(ms:number,reconnect=false)=>new Promise<void>(done=>{
+    const off=()=>{window.clearTimeout(t);window.removeEventListener?.('jobs-changed',onJobs);
+      if(reconnect){window.removeEventListener?.('online',finish);window.removeEventListener?.('server-health',onHealth);}
+      wakeWait=null;};
+    const finish=()=>{off();done();};
+    const onJobs=(event?:Event)=>{const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;if(ids&&!ids.includes(job.id))return;finish();};
+    const onHealth=(event?:Event)=>{if((event as CustomEvent)?.detail==='ok')finish();};
+    const t=window.setTimeout(finish,ms);
+    wakeWait=finish;
+    window.addEventListener?.('jobs-changed',onJobs);
+    if(reconnect){window.addEventListener?.('online',finish);window.addEventListener?.('server-health',onHealth);}
+  });
+  let transientSince=0,transientAttempts=0,delay=every;
+  try{for(let n=0;['queued','running'].includes(job.status);){
     if(generation!==sessionGeneration||stop?.())return null;
-    await new Promise<void>(done=>{const wake=(event?:Event)=>{const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;if(ids&&!ids.includes(job.id))return;window.clearTimeout(t);window.removeEventListener?.('jobs-changed',wake);wakeWait=null;done();},
-      t=window.setTimeout(()=>wake(),Math.min(every*2**n,Math.max(every,10_000)));
-      wakeWait=()=>{window.clearTimeout(t);window.removeEventListener?.('jobs-changed',wake);wakeWait=null;done();};
-      window.addEventListener?.('jobs-changed',wake);});
+    await waitFor(delay,transientAttempts>0);
     if(generation!==sessionGeneration||stop?.())return null;
-    try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status')).job;}
-    catch(e){if(generation!==sessionGeneration||sessionChanged(e))return null;throw e;}
+    try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status',{fresh:true})).job;
+      transientSince=0;transientAttempts=0;n++;delay=Math.min(every*2**n,Math.max(every,10_000));}
+    catch(e){if(generation!==sessionGeneration||sessionChanged(e))return null;
+      if(!transientRead(e))throw e;
+      const now=Date.now();if(!transientSince)transientSince=now;
+      const wait=Math.min(every*2**transientAttempts++,Math.max(every,10_000));
+      if(now-transientSince+wait>retryWindowMs)throw e;
+      delay=wait;continue;}
     if(generation!==sessionGeneration||stop?.())return null;
     seen?.(job);}
   return job;}finally{sessionResets.delete(onReset);release();}
@@ -992,7 +1025,7 @@ const rotatedNow=()=>{try{localStorage.setItem(ROTATED,String(Date.now()));}catc
 /** The caller holds the session lock while the server replaces the pair and the browser installs it. */
 async function refreshSession(expected:string|null,signal:AbortSignal){
   const token=csrf();if(!token||signal.aborted)return;
-  const headers=new Headers({'X-CSRF-Token':token,Accept:'application/json'});
+  const headers=clientHeaders({'X-CSRF-Token':token,Accept:'application/json'});
   if(expected)headers.set(SESSION_HEADER,expected);
   const response=await fetch('/auth/refresh',{method:'POST',signal,headers,credentials:'same-origin',cache:'no-store'});
   const id=response.headers.get(SESSION_HEADER),current=csrf();
@@ -1031,7 +1064,7 @@ async function recoverRotation(before:SessionBinding,generation:number,owner?:Ab
       if(!currentSession()||!token||token===before.csrf)return false;
       if(token===sessionBinding?.csrf)return true;
       const proof=await fetch('/auth/session',{method:'HEAD',signal,credentials:'same-origin',cache:'no-store',
-        headers:{[SESSION_HEADER]:before.id,'X-CSRF-Token':token}});
+        headers:clientHeaders({[SESSION_HEADER]:before.id,'X-CSRF-Token':token})});
       if(!proof.ok||proof.headers.get(SESSION_HEADER)!==before.id||!currentSession()||csrf()!==token)return false;
       sessionBinding={id:before.id,csrf:token};return true;
     },signal);
@@ -1079,15 +1112,75 @@ export function logout():Promise<SignOutResult>{
   return signOutRun=Promise.race([run,late]).finally(()=>{clearTimeout(timer);signOutRun=null;signingOut=false;});
 }
 export async function instant(local:string):Promise<string>{return (await get<{instant:string}>(`/api/time/resolve?local=${encodeURIComponent(local)}`)).instant;}
+/** Extract a safe filename from Content-Disposition, preferring RFC 5987 UTF-8 `filename*=`. */
+export function contentDispositionFilename(header:string|null):string{
+  if(!header)return '';
+  const clean=(raw:string)=>raw.replace(/[\x00-\x1f\x7f]/g,'').replace(/[\\/]+/g,'-').trim();
+  const ext=/filename\*\s*=\s*(?:UTF-8|utf-8)'[^']*'("?)([^";\r\n]+)\1/i.exec(header);
+  if(ext){
+    try{const decoded=clean(decodeURIComponent(ext[2]));if(decoded)return decoded;}
+    catch{/* malformed percent-encoding: fall through to ASCII filename */}
+  }
+  const quoted=/filename\s*=\s*"((?:[^"\\]|\\.)*)"/i.exec(header);
+  if(quoted){const name=clean(quoted[1].replace(/\\(.)/g,'$1'));if(name)return name;}
+  const bare=/filename\s*=\s*([^;\r\n]+)/i.exec(header);
+  if(bare){const name=clean(bare[1]);if(name)return name;}
+  return '';
+}
+export type BinaryDownloadOptions={method?:'GET'|'POST';body?:unknown;signal?:AbortSignal};
+export type BinaryDownloadResult={blob:Blob;filename:string;contentType:string};
+/** Request a binary/file download (GET or JSON POST with CSRF and session rotation recovery). */
+export async function downloadBlob(path:string,options:BinaryDownloadOptions={},replayed=false):Promise<BinaryDownloadResult>{
+  const generation=sessionGeneration,method=options.method||'GET',binding=path.startsWith('/api/')?sessionBinding:null;
+  const headers=clientHeaders();
+  if(binding)headers.set(SESSION_HEADER,binding.id);
+  let body:string|undefined;
+  if(options.body!==undefined){body=JSON.stringify(options.body);headers.set('Content-Type','application/json');}
+  if(!readMethod(method))headers.set('X-CSRF-Token',csrf());
+  const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The download was cancelled.',0);};
+  let response:Response;
+  try{response=await track(fetch(path,{method,body,headers,credentials:'same-origin',cache:'no-store',signal:options.signal}));}
+  catch{
+    requireSession(generation);left();
+    recordError(`${method} ${path.split('?')[0]} · no response`,'network');
+    throw new ApiError('READ_UNAVAILABLE','Connection lost. The server could not be reached.',0);
+  }
+  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));
+  if(!response.ok){
+    const text=await response.text().catch(()=>'');
+    requireSession(generation);left();
+    let payload:any={};
+    try{payload=JSON.parse(text);}catch{payload={};}
+    const error=payload?.error||(response.status>=500?{code:'SERVER_ERROR',message:'The service had a problem. Try again in a moment.'}:{code:'EXPORT_FAILED',message:'Export failed'});
+    const csrfFailed=response.status===403&&error.code==='CSRF_FAILED'&&!readMethod(method);
+    const expired=response.status===401&&error.code==='SESSION_EXPIRED';
+    if(!replayed&&binding&&(expired||csrfFailed)&&!signingOut){
+      const renewed=await recoverRotation(binding,generation,options.signal,csrfFailed);
+      requireSession(generation);left();
+      if(renewed)return downloadBlob(path,options,true);
+    }
+    recordError(`${method} ${path.split('?')[0]} · ${response.status} ${error.code}`,'network');
+    if(csrfFailed&&!path.startsWith('/auth/')&&!signingOut){
+      window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
+      throw new ApiError(error.code,'Your sign-in needs renewing. Sign in again to continue the download.',response.status,error.details);
+    }
+    if(!signingOut&&response.status===401)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
+    const retryAfter=response.headers.get('Retry-After');
+    const details=retryAfter?{...(error.details&&typeof error.details==='object'&&!Array.isArray(error.details)?error.details:{}),retry_after:retryAfter}:error.details;
+    const list:{field?:string;code?:string;message?:string}[]=Array.isArray(error.details)?error.details:[];
+    const own=(v:{code?:string})=>v.code==='value_error'||v.code==='assertion_error';
+    const detailText=list.map(v=>own(v)?plainWords(v.message):detailWords(v)).filter(Boolean).join('; ');
+    const said=list.length&&list.every(own)&&detailText?detailText:`${error.message}${detailText?' '+detailText:''}`;
+    throw new ApiError(error.code,READ_PLAIN[error.code]||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload?.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,details);
+  }
+  const blob=await response.blob();
+  requireSession(generation);left();
+  return {blob,filename:contentDispositionFilename(response.headers.get('content-disposition')),contentType:response.headers.get('content-type')||blob.type};
+}
 /** Saves a server export; with no filename the server's Content-Disposition name is used. */
 export async function download(path:string,filename=''){
-  const generation=sessionGeneration;
-  let response:Response;
-  try{response=await track(fetch(path,{credentials:'same-origin',cache:'no-store'}));}catch(e){requireSession(generation);throw e;}
-  requireSession(generation);
-  if(!response.ok){const data=await response.json();requireSession(generation);throw new Error(data.error?.message||'Export failed');}
-  const blob=await response.blob();requireSession(generation);
-  const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=filename||/filename="([^"]+)"/.exec(response.headers.get('content-disposition')||'')?.[1]||'export';anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const result=await downloadBlob(path);
+  const url=URL.createObjectURL(result.blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=filename||result.filename||'export';anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 /** Module state that belongs to the signed-in person (staged Sheet cells, kept selections, cached limits): each module
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */

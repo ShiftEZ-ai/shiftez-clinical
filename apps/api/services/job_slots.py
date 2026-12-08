@@ -29,12 +29,16 @@ def active_slot_counts(now, *, department_id=None):
     return query
 
 
+def check_slot_limit(settings):
+    """Checks running at once. A single slot is shared. With two or more, checks leave capacity for a candidate job."""
+    return max(1, settings.worker_interactive_slots - 1)
+
+
 def queued_job_admission(now, settings):
     """The read-side poll and the serialized claim use the same admission limits."""
     short = Job.kind.in_(SHORT_KINDS)
     slots = active_slot_counts(now).cte('active_worker_slots')
-    # A single slot is shared. With two or more, checks leave capacity for a candidate job.
-    check_limit = max(1, settings.worker_interactive_slots - 1)
+    check_limit = check_slot_limit(settings)
     interactive_open = select(slots.c.interactive < settings.worker_interactive_slots).scalar_subquery()
     long_solve_open = select(slots.c.long_solve < settings.worker_long_solve_slots).scalar_subquery()
     check_open = select(slots.c.checks < check_limit).scalar_subquery()

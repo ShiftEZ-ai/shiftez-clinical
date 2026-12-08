@@ -346,7 +346,7 @@ def safety_scope_inputs(data, selector):
             return held[1]
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
-                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache')}}
+                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
     if cache is not None:
         cache['_current_safety_scope_view'] = data, view
     return view
@@ -1230,7 +1230,16 @@ def cover_trigger_ids(data, rule, shift, person_ids):
     end = start + timedelta(microseconds=1)
     data = safety_scope_inputs(data, rule)
     bindings = data.get('staffing_role_bindings')
-    return {pid for pid in person_ids if evaluate(tree, rule_holds(data, pid, shift, start, end, role_bindings=bindings))}
+    cache = data.get('_cover_trigger_cache')
+    # A run owns the cache. The policy tree and duty stay alive with their identity-keyed results.
+    matches = cache.setdefault((id(tree), id(shift), start), (tree, shift, {}))[2] if cache is not None else {}
+    triggers = set()
+    for pid in person_ids:
+        if pid not in matches:
+            matches[pid] = evaluate(tree, rule_holds(data, pid, shift, start, end, role_bindings=bindings))
+        if matches[pid]:
+            triggers.add(pid)
+    return triggers
 
 
 def supervisor_condition(rule):
@@ -1348,7 +1357,7 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, ext
     Reach readers may add transitive rule boundaries without preparing the same scope again per segment.
     """
     from .validation import (categories_for, category_scope_ids, every_day_all_day, person_scope_ids,
-                             scope_intervals, session_matches)
+                             scope_intervals, scope_intervals_exist, session_matches)
     data = safety_scope_inputs(data, scope)
     tree = {'match': 'all', 'conditions': _requirements(scope)} if rotation_at is not None else scope_tree(scope)
     if a is not None and b is not None and a >= b:
@@ -1370,7 +1379,7 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, ext
                 or not conditions_match(data, tree, person_id, shift, lo, hi)):
             return False
         if shift is None or shift.get('_date_projection'):
-            return all(scope_intervals(data, {k: scope[k]}, person_id, lo, hi)
+            return all(scope_intervals_exist(data, {k: scope[k]}, person_id, lo, hi)
                        for k in ('programme_id', 'rotation_type_id') if scope.get(k))
         return session_matches(data, scope, shift) and (
             lo < hi if every_day_all_day(scope) else bool(scope_intervals(data, scope, person_id, lo, hi)))

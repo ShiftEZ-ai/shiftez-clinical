@@ -332,7 +332,7 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     reusable = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
     assert ci["checks"]["outputs"]["artifact_attempt"] == "${{ github.run_attempt }}"
     source = "${{ needs.checks.outputs.artifact_attempt }}"
-    for job in ("unit", "browser"):
+    for job in ("unit", "pr-unit", "browser"):
         assert ci[job]["with"]["artifact_attempt"] == source
         assert ci[job]["with"]["shard_plan"] == "${{ needs.checks.outputs.shard_plan }}"
     assert ci["checks"]["outputs"]["shard_plan"] == "${{ steps.shard-plan.outputs.encoded }}"
@@ -371,8 +371,13 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
     assert transport["if"] == "env.SHARD_LOCAL_WEB != 'true' || inputs.suite == 'browser'"
     build = next(step for step in steps if step.get("name") == "Build web inputs on the shard")
-    assert build["if"] == local_web
+    needs_web = ("inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true' "
+                 "|| steps.shard-features.outputs.web_scan_version != '2'")
+    assert build["if"] == f"({local_web}) && ({needs_web})"
     assert build["run"].splitlines() == ["python scripts/build_web.py", "python scripts/compiled_client.py stamp"]
+    setup = next(step for step in steps if step.get("name") == "Check Postgres and retain runner/setup evidence")
+    assert setup["env"]["NEEDS_WEB_BUILD"] == "${{ " + needs_web + " }}"
+    assert 'if [ "$NEEDS_WEB_BUILD" = true ]; then\n  python scripts/compiled_client.py\nfi' in setup["run"]
     for job in ("unit", "browser"):
         assert ci[job]["permissions"] == shards["permissions"]
     for job in (*ci.values(), shards):
@@ -443,6 +448,15 @@ def test_default_branch_unit_shard_restores_the_plan_without_artifact_transport(
     assert output.read_text().splitlines() == [f"plan={restored}"]
     with pytest.raises(subprocess.CalledProcessError):
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env={**env, "SHARD_PLAN": ""}, check=True)
+
+
+def test_unit_only_first_shard_receives_the_sealed_checks_plan():
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
+    step = next(step for step in workflow["jobs"]["tests"]["steps"] if step.get("id") == "shard-inputs")
+    # Other first unit shards re-plan; a unit-only shard reuses the plan that ci-gate re-derives.
+    assert step["env"]["INCLUDE_PLAN"] == (
+        "${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' "
+        "&& (inputs.suite != 'unit' || inputs.shard != 1 || inputs.pr_unit_only) }}")
 
 
 @pytest.mark.parametrize(("suite", "local_web", "include_plan", "expected"), [

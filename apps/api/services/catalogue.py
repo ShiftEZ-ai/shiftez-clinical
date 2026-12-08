@@ -336,8 +336,34 @@ def person_short_code_taken(short_code):
     return Problem(409, "SHORT_CODE_TAKEN", f"Short code {short_code} is already used by another person")
 
 
+_ACTIVE_CODE_ERRORS = {
+    "assignment_types": ("DUTY_CODE_TAKEN", "Duty", "duty type"),
+    "services": ("SERVICE_CODE_TAKEN", "Service", "service"),
+    "locations": ("LOCATION_CODE_TAKEN", "Location", "location"),
+}
+
+
+def _check_active_short_code(db, actor, kind, value, row):
+    code = value.short_code
+    department = actor.department_id
+    if not code or not value.active or not (db.get(m.Department, department).display_settings or {}).get(
+            "avoid_duplicate_codes", True):
+        return
+    model = CATALOGUES[kind]
+    candidates = list(db.scalars(select(model).where(
+        model.department_id == department, model.active.is_(True),
+        model.short_code == code, model.id != (row.id if row else ""))))
+    if db.info.get("bulk"):
+        candidates.extend(other for other in set(db.new) | set(db.dirty) if isinstance(other, model))
+    # A query can return an object whose pending edit no longer matches its stored values.
+    clash = any(other not in db.deleted and other is not row and other.department_id == department
+                and other.active and other.short_code == code for other in candidates)
+    error, label, noun = _ACTIVE_CODE_ERRORS[kind]
+    require(not clash, error, f"{label} short code {code} is already used by an active {noun} in this department", 422)
+
+
 def write_catalogue(db, actor, command, update=False, *, preview_only=False, resolved_occurrence=None,
-                    series_context=None, permission=None):
+                    series_context=None, permission=None, staffing_proposal=None, proposal_only=False):
     payload = CatalogueWrite.model_validate(command.payload)
     require(payload.catalogue in CATALOGUES, "UNKNOWN_CATALOGUE", "Unsupported catalogue")
     kind = payload.catalogue
@@ -355,7 +381,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     elif kind in {"people", "department_content", "tags"} and not score_check_add:
         require_role(actor, "admin", "coordinator")
     elif not score_check_add:
-        require_role(actor, "admin")
+        require_role(actor, "approver" if kind == "assignment_types" and staffing_proposal is not None else "admin")
     if db.info.get("bulk") and kind != "people":
         db.flush()
     clear_owner = "owner_identity_id" in payload.model_fields_set
@@ -471,18 +497,21 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                 for person in (*db.dirty, *db.deleted)):
             # Release the stored code before another person claims it under the unique index.
             db.flush()
-    if kind == "assignment_types" and value.short_code and value.active and \
-            (db.get(m.Department, actor.department_id).display_settings or {}).get("avoid_duplicate_codes", True):
-        candidates = list(db.scalars(select(m.AssignmentType).where(
-            m.AssignmentType.department_id == actor.department_id, m.AssignmentType.active.is_(True),
-            m.AssignmentType.short_code == value.short_code, m.AssignmentType.id != (row.id if row else ""))))
-        if db.info.get("bulk"):
-            candidates.extend(other for other in set(db.new) | set(db.dirty) if isinstance(other, m.AssignmentType))
-        clash = next((other for other in candidates if other not in db.deleted and other is not row
-                      and other.department_id == actor.department_id and other.active and
-                      other.short_code == value.short_code), None)
-        require(clash is None, "DUTY_CODE_TAKEN",
-                f"Duty short code {value.short_code} is already used by an active duty type in this department", 422)
+    if kind in _ACTIVE_CODE_ERRORS:
+        _check_active_short_code(db, actor, kind, value, row)
+    staffing_reduction = False
+    if kind == 'assignment_types' and row:
+        from packages.domain.validation import weakens_type_staffing
+        from . import duty_staffing
+
+        staffing_reduction = weakens_type_staffing(row.definition, value.definition.model_dump(mode='json'))
+        if staffing_proposal is not None:
+            require(staffing_reduction and staffing_proposal.snapshot['value'] == value.model_dump(mode='json'),
+                    'STALE_REVISION', 'The proposed staffing change no longer matches this duty type', 409)
+        elif staffing_reduction and not preview_only:
+            return duty_staffing.propose(db, actor, row, value, payload.reason)
+    require(not proposal_only, 'STAFFING_PROPOSAL_NOT_REQUIRED',
+            'Save this duty type directly. Its staffing limits are not reduced.', 409)
     changes = {"added": [], "removed": []}
     add, remove = set(), set()
     if payload.members:
@@ -542,6 +571,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             'overlap_acknowledged': bool(overlap_preview['conflicts'] and not resolved_occurrence),
             **({'resolved_occurrence': str(resolved_occurrence)} if resolved_occurrence else {}),
         }
+    if staffing_proposal is not None:
+        snapshot_extra = {'staffing_proposal_id': staffing_proposal.id}
     history(db, actor, kind, row, payload.reason, snapshot_extra=snapshot_extra)
     if kind == 'assignment_types' and row.definition.get('lead') and (not update or not before['definition'].get('lead')):
         from .scoring_defaults import seed as seed_scoring_defaults
@@ -579,6 +610,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     return {"record": {**record(row), **local_contacts}, "previous_value": previous, "affected_count": affected,
             **undo, **(changes if kind == "tags" else {}),
             **conflict_details,
+            **({'staffing_approval_required': True} if preview_only and staffing_reduction else {}),
             "message": "Configuration saved. Existing publications are preserved; current compliance is evaluated separately."
                        + (' Warning: ' + ' '.join(dict.fromkeys(f['message'] for f in rotation_conflicts)) if rotation_conflicts else '')}
 
@@ -804,17 +836,23 @@ def bulk_catalogue(db, actor, command):
         from .series_conflicts import prepare_writes, write_item
         series_context = prepare_writes(db, actor, [write_item(db, actor, part) for part in commands],
                                         payload.overlap_acknowledgement)
-    saved, previous, affected = [], [], 0
+    saved, previous, proposals, inverse, affected = [], [], [], [], 0
     for single in commands:
         written = write_catalogue(db, actor, single, update=True, series_context=series_context)
         affected += written.get('affected_count', 1)
-        saved.append(written["record"])
-        previous.append(written["previous_value"])
-    undo = {'item_kind': 'catalogue.update', 'reason': payload.reason,
-        **({'undo_of': db.info['receipt_id']} if db.info.get('receipt_id') else {}),
-        'items': [{'target_id': row['id'], 'expected_revision': row['revision'],
-            'payload': {'catalogue': payload.catalogue, 'value': before, 'reason': payload.reason}}
-            for row, before in zip(saved, previous)]}
+        if proposal := written.get('staffing_proposal'):
+            proposals.append(proposal)
+            undo_command = written['undo']
+            inverse.append({**{key: val for key, val in undo_command.items() if key != 'kind'},
+                            'item_kind': undo_command['kind']})
+            continue
+        row, before = written['record'], written['previous_value']
+        saved.append(row)
+        previous.append(before)
+        inverse.append({'target_id': row['id'], 'expected_revision': row['revision'],
+            'payload': {'catalogue': payload.catalogue, 'value': before, 'reason': payload.reason}})
+    undo = {'item_kind': 'catalogue.update', 'reason': payload.reason, 'items': inverse,
+        **({'undo_of': db.info['receipt_id']} if db.info.get('receipt_id') else {})}
     if payload.catalogue == 'recurring_series':
         from .bulk import _series_undo_acknowledgement
         undo.update(_series_undo_acknowledgement(db, actor, undo))
@@ -827,7 +865,9 @@ def bulk_catalogue(db, actor, command):
             row['effective_active'] = person_active_on(row['active'], cutoff, today)
     return {"records": saved, "previous_values": previous, "affected_count": affected,
             "undo": {"kind": "bulk.apply", "payload": undo},
-            "message": f"{len(saved)} record{'s' if len(saved) != 1 else ''} updated."}
+            **({'staffing_proposals': proposals} if proposals else {}),
+            "message": f"{len(saved)} record{'s' if len(saved) != 1 else ''} updated."
+                       + (f" {len(proposals)} sent for independent staffing approval." if proposals else "")}
 
 
 def bulk_membership(db, actor, command):

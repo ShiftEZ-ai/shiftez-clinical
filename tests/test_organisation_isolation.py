@@ -40,7 +40,7 @@ EXPIRING_CREDENTIALS_PATH = "/api/home/expiring-credentials"
 READS = ("/api/me", "/api/home", EXPIRING_CREDENTIALS_PATH, "/api/workspaces", "/api/jobs", "/api/directory",
          "/api/content", "/api/requests", "/api/requests/all", "/api/access", "/api/audit", "/api/notifications",
          "/api/calendar", "/api/publications",
-         "/api/swaps", "/api/wishes", "/api/availability", "/api/catalogues", "/api/policies", "/api/rotation-board",
+         "/api/swaps", "/api/wishes", "/api/availability?start=2026-10-01&end=2026-11-01", "/api/catalogues", "/api/policies", "/api/rotation-board",
          "/api/schedule/sessions", "/api/events?once=true")
 EFFECTIVE = {"starts_on": date(2020, 1, 1), "active": True}
 
@@ -210,6 +210,36 @@ def content(h, prefix, service, location, typ, person, marker):
     h.process_jobs()
     return {"workspace": w["id"], "shift": shift, "request": request["id"], "notice": notice["id"], "feed": feed,
             "job": job["id"]}
+
+
+def test_staffing_proposal_access_is_department_scoped(tenants):
+    from .test_duty_staffing_approval import PENDING, decide, duty_type, edit, save
+
+    h, _, _, _ = tenants
+    duty = duty_type(h)
+    proposal = save(h, duty, edit(duty))['staffing_proposal']
+    assert h.get(OTHER + 'approver', PENDING)['proposals'] == []
+    assert h.get(OTHER + 'admin', f"{PENDING}?duty_type_id={duty['id']}", status=404)['error']['code'] == 'NOT_FOUND'
+    assert decide(h, proposal, OTHER + 'approver', status=404)['error']['code'] == 'NOT_FOUND'
+    assert save(h, duty, edit(duty), kind='rule.propose', role=OTHER + 'admin', status=404)['error']['code'] == 'NOT_FOUND'
+    assert h.get('staff', PENDING, status=403)['error']['code'] == 'FORBIDDEN'
+    assert h.get('approver', PENDING)['proposals'][0]['proposal'] == proposal
+
+
+def test_shared_rule_map_body_stays_with_its_rota(tenants):
+    h, _, other, _ = tenants
+    a = h.seed['people'][0]
+    h.policy({'kind': 'max_hours', 'hours': 40, 'window_days': 7}, {'person_id': a})
+    w = h.workspace('Shared rule map (test)')
+    w = h.shift(w, people=[a])['workspace']
+    path = f"/api/workspaces/{w['id']}/rule-map"
+    shared = h.client('coordinator').get(path)
+    assert shared.status_code == 200 and a in shared.text
+    for role in ('admin', 'coordinator', 'approver', 'auditor'):
+        response = h.client(OTHER + role).get(path)
+        assert response.status_code == 404 and a not in body(response) and w['id'] not in body(response)
+    for role in ('staff', 'operator'):
+        assert h.client(role).get(path).status_code == 403
 
 
 def test_historical_rule_audit_does_not_resolve_out_of_department(tenants):

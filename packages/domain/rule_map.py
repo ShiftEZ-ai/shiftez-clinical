@@ -3,22 +3,25 @@ snapshot and asks the one evaluator (active_rules and the validator's scope test
 Work is shared: sessions are grouped by what a scope can see of them, and each person-side scope is read once per person."""
 
 import json
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from packages.contracts.schemas import safety_rule
+from packages.contracts.schemas import safety_direction, safety_rule
 from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_session_lines, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
 from .time import aware, local_midnight
 from .recurrence import inactive, usual_assignee_ids
 from .validation import ALL_DAYS, NOT_PERSON_RULES, ancestor_ids, category_scope_ids, every_day_all_day, index_person_rows, named_people, person_active_end, person_scope_ids, policy_applies, restricted_intervals, scope_intervals, session_scope, within_dates
 
 # The one number each rule kind has: (field, unit, which way is stricter). A rota may change these numbers.
-NUMBERS = {'min_rest': ('hours', 'hours', 'higher'), 'max_hours': ('hours', 'hours', 'lower'),
+NUMBERS = {'min_rest': ('hours', 'hours', None), 'max_hours': ('hours', 'hours', 'lower'),
            'max_duties': ('maximum', 'duties', 'lower'), 'max_consecutive_days': ('maximum', 'days', 'lower'),
-           'max_consecutive_duty_days': ('maximum', 'days', 'lower'), 'rest_after_duty_run': ('hours', 'hours', 'higher'),
-           'max_consecutive_weekends': ('maximum', 'weekends', 'lower'), 'minimum_cover': ('minimum', 'people', 'higher'),
-           'maximum_participants': ('maximum', 'people', 'lower'), 'travel_buffer': ('minutes', 'minutes', 'higher'),
+           'max_consecutive_duty_days': ('maximum', 'days', None), 'rest_after_duty_run': ('hours', 'hours', None),
+           'max_consecutive_weekends': ('maximum', 'weekends', 'lower'), 'minimum_cover': ('minimum', 'people', None),
+           'maximum_participants': ('maximum', 'people', None), 'travel_buffer': ('minutes', 'minutes', 'higher'),
            'block_quota': ('amount', None, None), 'spread_evenly': ('maximum_gap', 'gap', 'lower')}
+NUMBERS = {kind: (field, unit, {'min': 'lower', 'max': 'higher'}.get(safety_direction(kind, field), direction))
+           for kind, (field, unit, direction) in NUMBERS.items()}
 NUMERIC_LIMITS = {'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'}
 COVERAGE = {'minimum_cover', 'maximum_participants'}
 SESSION_KEYS = ('service_id', 'service_ids', 'location_id', 'assignment_type_id')
@@ -27,40 +30,54 @@ CLOCK_KEYS = ('weekdays', 'start_time', 'end_time')
 
 def weakens_safety(policy, entry):
     """Admission, historical adjustment projection and reach markers share the same stricter direction."""
+    return adjustment_safety_reason(policy, entry) is not None
+
+
+def adjustment_safety_reason(policy, entry):
+    """Why a saved adjustment cannot be projected, if its binding is missing or safety forbids it."""
+    if entry['mode'] == 'clear':
+        return None
     definition = policy['definition']
-    if entry.get('line_id') and definition['rule']['kind'] == 'catalogue':
-        rule = definition['rule']
-        line = next((line for line in rule.get('lines') or []
-                     if line.get('_source_identity', line['id']) == entry['line_id'] and entry.get('number') in line['numbers']), None)
-        if line is None:
-            return True  # A missing binding cannot authorize a historical relaxation.
-        definition = {**definition, 'rule': {**rule, 'lines': [{**line,
-            'numbers': {entry['number']: line['numbers'][entry['number']]}}]}}
-    if not safety_rule(definition) or entry['mode'] == 'clear':
-        return False
-    if entry['mode'] == 'off':
-        return True
-    if definition['rule']['kind'] == 'catalogue':
+    rule = definition['rule']
+    kind = rule['kind']
+    if entry.get('line_id'):
+        if kind != 'catalogue':
+            return 'The department rule no longer has this line.'
         from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
-        rule = definition['rule']
+
+        key = entry.get('number')
         line = next((line for line in rule.get('lines') or []
-                     if line.get('_source_identity', line['id']) == entry.get('line_id')), None)
-        if line is not None and entry.get('number') in line.get('numbers', {}):
-            slot = slot_for_number(catalogue_entry(rule['id'], rule.get('catalogue_version', 1)), entry['number'], rule,
-                                   line, line['numbers'])
-            if entry.get('person_id') and slot['kind'] in NOT_PERSON_RULES:
-                return True  # A person split stops counting that person against the original number, so the cap rises.
-            # A scoped number compares in its slot's own direction; a whole-rule entry stays refused below.
-            field, _, direction = NUMBERS.get(slot['kind'], (None, None, None))
-            original = line['numbers'][entry['number']].get('value')
-            if not slot['field'] or slot['field'] != field or direction is None or original is None:
-                return True
-            return entry['amount'] < original if direction == 'higher' else entry['amount'] > original
-    field, _, direction = NUMBERS.get(definition['rule']['kind'], (None, None, None))
-    if field is None:
-        return True
-    amount, original = entry['amount'], definition['rule'][field]
-    return amount < original if direction == 'higher' else amount > original
+                     if line.get('_source_identity', line['id']) == entry['line_id'] and key in line['numbers']), None)
+        if line is None:
+            return 'The department rule no longer has this line number.'
+        slot = slot_for_number(catalogue_entry(rule['id'], rule.get('catalogue_version', 1)), key, rule, line, line['numbers'])
+        kind, field = slot['kind'], slot['field']
+        if not safety_rule(definition, catalogue_slot=slot):
+            return None
+        if entry.get('person_id') and kind in NOT_PERSON_RULES:
+            # Splitting the line would stop counting this person against the original limit.
+            return 'This rule counts people together, so an adjustment must apply to everyone on the line.'
+        original = line['numbers'][key].get('value')
+    else:
+        if not safety_rule(definition):
+            return None
+        field = NUMBERS.get(kind, (None, None, None))[0]
+        original = rule.get(field)
+    if entry['mode'] == 'off':
+        return 'A rota adjustment cannot switch off a safety rule.'
+    if kind == 'team_lead_requirement':
+        # A split piece loses the captured and live lead bounds a draft merges, so counts change only in the department rule.
+        return 'Change team lead counts in the department rule.'
+    direction = safety_direction(kind, field)
+    if kind == 'spread_evenly' and field == NUMBERS[kind][0]:
+        # Spread can be advisory and keeps both revisions, so it is outside the safety merge direction table.
+        direction = {'lower': 'min', 'higher': 'max'}[NUMBERS[kind][2]]
+    amount = entry['amount']
+    if direction is None or amount is None:
+        return 'This safety rule has no adjustable limit here.'
+    if original is not None and (amount < original if direction == 'max' else amount > original):
+        return 'This adjustment would weaken the department safety rule.'
+    return None
 
 
 def numeric_limit(rule):
@@ -106,7 +123,6 @@ def rule_number(rule):
 def _binding_values(data, a, b, zone):
     """Changed numbers from the check's resolved policies, indexed by source and slot."""
     from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
-    from packages.contracts.schemas import safety_direction
 
     captured, effective = data.get('_rule_map_policies', ((), ()))
     if not effective:
@@ -730,13 +746,23 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     plain = mapped(unreplaced, set(replaced_by) & live)
     sources = {p['id']: p for p in raw} | originals
     stored_adjustments = {r['policy_id']: r for r in ws.get('rule_adjustments') or [] if not r.get('line_id')}
-    adjustments = {r['policy_id']: r for r in stored_adjustments.values()
-                   if r['policy_id'] not in sources or not weakens_safety(sources[r['policy_id']], r)}
+    refused = {pid: reason for pid, r in stored_adjustments.items()
+               if pid in sources and (reason := adjustment_safety_reason(sources[pid], r))}
+    adjustments = {pid: r for pid, r in stored_adjustments.items() if pid not in refused}
+
+    def shown_adjustment(policy_id):
+        saved = stored_adjustments.get(policy_id)
+        if saved is None:
+            return None
+        status = {'applied': False, 'unapplied_reason': refused[policy_id]} if policy_id in refused else {}
+        return {**{key: saved.get(key) for key in ('mode', 'amount', 'by', 'at')}, **status}
+
     names = {p['id']: p['name'] for p in policies} | {i: p['name'] for i, p in originals.items()}
     rules, entries = [], {}
     for p in policies + [originals[i] for i, r in adjustments.items() if r['mode'] == 'off' and i in originals and i not in live]:
+        adjusted = shown_adjustment(p['id'])
         if p['definition']['rule']['kind'] == 'catalogue':
-            entry = entries[p['id']] = _catalogue_entry(data, p, [c for c in copies if c['id'] == p['id']], found, line_people, dated, ws, adjustments, p['id'] not in live, originals.get(p['id'], p), bindings)
+            entry = entries[p['id']] = _catalogue_entry(data, p, [c for c in copies if c['id'] == p['id']], found, line_people, dated, ws, adjusted, p['id'] not in live, originals.get(p['id'], p), bindings)
             rules.append(entry)
             continue
         definition, off = p['definition'], p['id'] not in live
@@ -751,7 +777,6 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             source_id = binding_sources.get(ident, ident)
             binding = _one_changed(bindings.get((source_id, None, slot)) for slot in slots)
         before = originals.get(p['id'], p)
-        adjusted = stored_adjustments.get(p['id'])
         gone = {pid: m & ~masks.get(pid, 0) for pid, m in plain.get(p['id'], ({}, {}, 0))[1].items()}
         entry = entries[p['id']] = {
             'id': p['id'], 'name': p['name'], 'kind': rule['kind'], 'severity': effective_severity(rule['kind'], definition.get('severity')),
@@ -761,8 +786,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             'block': [definition['rule']['starts_on'], definition['rule']['ends_on']] if definition['rule']['kind'] == 'block_quota' else None,
             'number': number, 'department_value': (rule_number(before['definition']['rule']) or {}).get('value'),
             'binding_value': binding,
-            'adjusted': {'mode': adjusted['mode'], 'amount': adjusted.get('amount'), 'by': adjusted.get('by'), 'at': adjusted.get('at'),
-                         **({'applied': False} if p['id'] not in adjustments else {})} if adjusted else None,
+            'adjusted': adjusted,
             'off': off, 'workspace_only': definition.get('workspace_id') == ws['id'],
             'overrides': list(definition.get('overrides') or []), 'overridden_by': replaced_by.get(p['id'], []),
             'named': {**named(data, definition), 'dated': bool(dated(p) != full)},
@@ -829,7 +853,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     return {'days': days, 'shifts': [s['id'] for s in shifts], 'rules': rules, 'markers': markers}
 
 
-def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjustments, off, original, bindings):
+def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off, original, bindings):
     """A catalogue rule in the rule map: one entry, its lines (dated within the rota) and what each line's copies reach."""
     from packages.contracts.rule_catalogue import catalogue_entry
     rule = p['definition']['rule']
@@ -838,7 +862,11 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjustments, 
     names = [named(data, c['definition']) for c in mine]
     pick = lambda key: list(dict.fromkeys(v for n in names for v in n[key]))  # noqa: E731
     weekdays = sorted({d for n in names for d in (n['weekdays'] if n['weekdays'] is not None else range(7))})
-    scoped = [r for r in ws.get('rule_adjustments') or [] if r['policy_id'] == p['id'] and r.get('line_id')]
+    scoped = []
+    for entry in ws.get('rule_adjustments') or []:
+        if entry['policy_id'] == p['id'] and entry.get('line_id'):
+            reason = adjustment_safety_reason(original, entry)
+            scoped.append({**entry, 'applied': reason is None, 'unapplied_reason': reason})
     shown_rule = original['definition']['rule'] if scoped else rule
     lines = shown_rule.get('lines') or []
     displayed_lines = [{**line, 'binding_value': _one_changed(
@@ -849,7 +877,6 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjustments, 
     display_index = {copy.get('template_line', {}).get('line'): shown[index]
                      for copy in mine if copy.get('template_line')
                      for index, line in enumerate(lines) if line.get('id') == copy['template_line'].get('id') and index in shown}
-    adjusted = adjustments.get(p['id'])
     return {'id': p['id'], 'name': p['name'], 'kind': 'catalogue', 'catalogue_id': catalogue['id'],
             **({'_display_source_ids': p['_display_source_ids']} if p.get('_display_source_ids') else {}),
             'severity': 'mandatory' if any(c['definition']['severity'] == 'mandatory' for c in mine) else 'advisory', 'strength': None,
@@ -859,7 +886,7 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjustments, 
             'binding_value': displayed_lines[0]['binding_value'] if number and displayed_lines else None,
             'scoped_adjustments': scoped,
             'department_value': (rule_number(original['definition']['rule']) or {}).get('value'), 'off': off, 'workspace_only': False, 'overrides': [], 'overridden_by': [],
-            'adjusted': {'mode': adjusted['mode'], 'amount': adjusted.get('amount'), 'by': adjusted.get('by'), 'at': adjusted.get('at')} if adjusted else None,
+            'adjusted': adjusted,
             'named': {'people': pick('people'), 'services': pick('services'), 'locations': pick('locations'), 'types': pick('types'),
                       'weekdays': None if set(weekdays) == ALL_DAYS or not weekdays else weekdays,
                       'dated': any(dated(line) != dated({}) for line in lines)},
@@ -986,6 +1013,18 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
     scope_people, session_cache, path_cache, count_cache, goal_cache, out = {}, {}, {}, {}, {}, {}
     clinic_grants = {department_id: _clinic_grants(view, department_id) for department_id in {copy['department_id'] for copy in counted}}
     comparison_groups, area_cache = None, {}
+
+    def copy_span(copy):
+        first = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
+        last = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
+        return first, last
+    segment_cuts, segment_people = {}, {}
+    if not loaded:
+        for copy in counted:
+            if within_dates(copy, a, b, zone):
+                segment_cuts.setdefault((json.dumps(copy['definition']['scope'], sort_keys=True), copy['department_id']),
+                                        set()).update(copy_span(copy))
+        segment_cuts = {group: sorted(bounds) for group, bounds in segment_cuts.items()}
     for copy in counted:
         if not within_dates(copy, a, b, zone):
             continue
@@ -1005,31 +1044,48 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
         if key not in scope_people:
             listed = _listed(scope)
             clinic_people, _ = _skill_context(view, scope, copies, clinic_grants[copy['department_id']])
-            found = {}
-            first = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
-            last = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
             present = memberships.get(copy['department_id'], {})
             candidates = present.keys() if listed is None else present.keys() & listed
-            for pid in candidates:
-                if workspace_members is not None and pid not in workspace_members:
-                    continue
-                end = min(last, active_ends[pid])
-                if first >= end:
-                    continue
-                if pid not in dates:
-                    dates[pid] = change_points(view, pid, a, active_ends[pid])
-                paths = set()
-                cuts = [first, *(point for point in dates[pid] if first < point < end), end]
-                for lo, hi in zip(cuts, cuts[1:]):
-                    if any(within_dates(member, lo, hi, zone) for member in present[pid]):
-                        contexts = (_scope_duty_contexts(view, [scope], pid, lo, hi, copy['department_id'])
-                                    if pid in clinic_people else [(lo, hi, None)])
-                        for start, end, duty in contexts:
-                            if scope_matches_throughout(view, scope, pid, duty, start, end):
-                                if display_tree:
-                                    paths.update(matched_paths(display_tree, rule_holds(view, pid, duty, start, end), display_bucket))
-                                found.setdefault(pid, set()).update(paths)
-            scope_people[key] = found
+
+            def people_between(first, last):
+                found = {}
+                for pid in candidates:
+                    if workspace_members is not None and pid not in workspace_members:
+                        continue
+                    end = min(last, active_ends[pid])
+                    if first >= end:
+                        continue
+                    if pid not in dates:
+                        dates[pid] = change_points(view, pid, a, active_ends[pid])
+                    paths = set()
+                    cuts = [first, *(point for point in dates[pid] if first < point < end), end]
+                    for lo, hi in zip(cuts, cuts[1:]):
+                        if any(within_dates(member, lo, hi, zone) for member in present[pid]):
+                            contexts = (_scope_duty_contexts(view, [scope], pid, lo, hi, copy['department_id'])
+                                        if pid in clinic_people else [(lo, hi, None)])
+                            for start, end, duty in contexts:
+                                if scope_matches_throughout(view, scope, pid, duty, start, end):
+                                    if display_tree:
+                                        paths.update(matched_paths(display_tree, rule_holds(view, pid, duty, start, end), display_bucket))
+                                    found.setdefault(pid, set()).update(paths)
+                return found
+            first, last = copy_span(copy)
+            if loaded:
+                scope_people[key] = people_between(first, last)
+            else:
+                # Rule editor preview: copies sharing a who on overlapping dates share each span between their date
+                # boundaries. People's own dated facts still split every span at their change points.
+                group = (key[0], copy['department_id'])
+                bounds = segment_cuts[group]
+                memo_key = (group, display_key, json.dumps(display_bucket, sort_keys=True, default=str))
+                found = {}
+                for n in range(bisect_left(bounds, first), bisect_left(bounds, last)):
+                    piece = (memo_key, bounds[n], bounds[n + 1])
+                    if piece not in segment_people:
+                        segment_people[piece] = people_between(bounds[n], bounds[n + 1])
+                    for pid, paths in segment_people[piece].items():
+                        found.setdefault(pid, set()).update(paths)
+                scope_people[key] = found
         row = {'line_id': line.get('id'), 'line': line.get('line'), 'slot': line.get('slot'), 'kind': rule['kind'],
                'bucket': [list(atom) for atom in bucket], 'number': rule_number(rule), 'people': [], 'clinics': [], 'places': [], 'sessions': []}
         if source:

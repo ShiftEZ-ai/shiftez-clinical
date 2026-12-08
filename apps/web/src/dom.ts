@@ -3,7 +3,7 @@ import {adoptPicker,closeOrphanPicker,openPicker,LONG_LIST} from './picker.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
+import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm} from './date_picker.js';
 import {busy,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
@@ -1795,6 +1795,8 @@ export function notify(message: string, tone = 'success', action?: {label:string
 }
 /** What an Undo did; a draft's Undo offers Redo (SW3-A-06), whose own message then offers Undo again. */
 export function notifyUndone(done:Undone,message:string|[before:string,name:string,after:string]){
+  if(done.some(step=>staffingApprovalWaiting(step.result))){
+    notify('Staffing changes from Undo are waiting for independent approval.','info');return;}
   const w=redoable(done);
   notify(typeof message==='string'?message:message[0]+isolate(message[1])+message[2],
     'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined);}
@@ -2851,7 +2853,7 @@ export function keepFocus(old:Element,swap:()=>void){
   swap();
   if(!had||had.isConnected||document.activeElement&&document.activeElement!==document.body)return;
   const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)],next=found[sameControl(key!,found.map(controlKey))];
-  if(!next)return;next.focus({preventScroll:true});
+  if(!next)return;dismissedHover=next;returningFocus=true;try{next.focus({preventScroll:true});}finally{returningFocus=false;}
   if(caret!==null&&textInput(next))try{next.setSelectionRange(caret,caret);}catch{/* a type without a caret */}
 }
 /** One Tab stop across a vertical list of controls (DESIGN.md roving focus): the active item keeps tabindex="0",

@@ -129,3 +129,9 @@ def test_rule_info_buttons_use_shared_help_button():
     assert not re.search(r"el\('button',[^)]*'rc-info'", src)
     assert len(re.findall(r"helpButton\([^)]*'rc-info'", src)) == 2
 
+
+def test_rules_header_duty_staffing_approvals_uses_compact_icon():
+    """Both Rules headers wrap Duty staffing approvals in compact() with an icon so it carries an SVG and shrinks at 1024 px."""
+    for name in ('app.ts', 'rules_tree.ts'):
+        src = (SRC / name).read_text(encoding='utf-8')
+        assert re.search(r"compact\(button\('Duty staffing approvals',[^\n]+\),'clock'\)", src), name

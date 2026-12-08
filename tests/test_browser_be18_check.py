@@ -274,3 +274,221 @@ def test_all_checks_opened_just_after_the_pages_own_check_shows_that_check(h, br
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+def test_undo_on_hand_edit_settles_footer_after_dropped_status_poll_and_sse_reconnect(h, browser, live_server):
+    """Issue 3092: Undo on a hand edit followed by a dropped connection on the job-status poll and SSE stream while the
+    check is still running (then finishes on the server) must recover without showing 'Check stopped' or leaving
+    'Checking the rota' stuck, and must release Submit once the check lands."""
+    from .test_browser_planner import two_people_week
+    w = two_people_week(h, 'Undo drop recovery')
+    worker_up(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        page.route('**/health/service', lambda route: route.fulfill(status=200, json={'status': 'ok'}))
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        chips = page.locator('.wk-grid button.pchip.draggable')
+        expect(chips).to_have_count(2)
+        # Hand edit: remove one assignment, then let its whole-rota check settle first.
+        chips.nth(1).click(button='right')
+        page.get_by_role('menuitem', name=re.compile('^Remove')).click()
+        expect(chips).to_have_count(1)
+        for _ in range(4):
+            if not process_one(h.app.state.engine):
+                break
+        footer = page.locator('.app-footer')
+        progress = footer.locator('[data-check-line]').filter(has_text=CHECK_WORDS)
+        expect(progress).to_have_count(0, timeout=20000)
+
+        # First /status poll reports running (so footer shows "Checking the rota"), then the next poll + SSE drop
+        # while the check is still in flight on the server.
+        state = {'polls': 0, 'dropped': 0, 'drop_on': False}
+
+        def route_status(route):
+            state['polls'] += 1
+            if state['polls'] == 1:
+                resp = route.fetch()
+                body = resp.json()
+                body['job'] = {**body['job'], 'status': 'running', 'delta': None}
+                state['drop_on'] = True
+                return route.fulfill(response=resp, json=body)
+            if state['drop_on']:
+                state['dropped'] += 1
+                return route.abort('failed')
+            return route.continue_()
+
+        page.route(re.compile(r'.*/api/jobs/[^/?]+/status$'), route_status)
+        page.route(re.compile(r'/api/events(\?|$)'), lambda route: route.abort('failed') if state['drop_on'] else route.continue_())
+
+        # Click toolbar Undo on the hand edit.
+        undo_btn = page.locator('.planner-bar [data-undo-edit]')
+        expect(undo_btn).not_to_have_attribute('aria-disabled', 'true')
+        with page.expect_response(lambda r: r.request.method == 'POST' and COMMANDS.match(r.url)
+                                  and (r.request.post_data_json or {}).get('kind') == 'workspace.undo'):
+            undo_btn.click()
+        expect(chips).to_have_count(2)
+        expect(progress).to_contain_text('Checking the rota', timeout=20000)
+        submit = page.locator('.planner-bar').get_by_role('button', name='Submit for review…', exact=True)
+        expect(submit).to_have_attribute('aria-disabled', 'true')
+
+        # Wait for at least two dropped status polls BEFORE the server finishes the check:
+        # awaitJob must retry transient connection drops instead of aborting on the first drop and showing "The check stopped".
+        wait_until(page, lambda: state['dropped'] >= 2, 'awaitJob did not retry after a dropped status poll')
+        expect(page.locator('#main .check-stopped')).to_have_count(0)
+        expect(progress).to_contain_text('Checking the rota')
+        # Now the server finishes the check and connectivity returns.
+        assert process_one(h.app.state.engine)
+        with transaction(h.app.state.engine) as db:
+            ws = db.get(m.Workspace, w['id'])
+            assert not (ws.validation or {}).get('scope')
+        state['drop_on'] = False
+        expect(progress).to_have_count(0, timeout=20000)
+        expect(page.locator('#main .check-stopped')).to_have_count(0)
+        expect(footer).not_to_contain_text('Check stopped')
+        expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=20000)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_undo_check_settles_after_dropped_settle_redraw_and_missed_worker_pulse(h, browser, live_server):
+    """Issue 3092: when the server finishes the Undo whole-rota check, the worker completion SSE pulse arrives while
+    autoChecking still holds the job, and settle()'s redraw hits a connection drop on /api/workspaces (keeping the old
+    'Checking the rota' footer on screen), the footer must recover once connectivity returns instead of staying stuck."""
+    from .test_browser_planner import two_people_week
+    w = two_people_week(h, 'Undo missed settle recovery')
+    worker_up(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        page.route('**/health/service', lambda route: route.fulfill(status=200, json={'status': 'ok'}))
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        chips = page.locator('.wk-grid button.pchip.draggable')
+        expect(chips).to_have_count(2)
+        chips.nth(1).click(button='right')
+        page.get_by_role('menuitem', name=re.compile('^Remove')).click()
+        expect(chips).to_have_count(1)
+        for _ in range(4):
+            if not process_one(h.app.state.engine):
+                break
+        footer = page.locator('.app-footer')
+        progress = footer.locator('[data-check-line]').filter(has_text=CHECK_WORDS)
+        expect(progress).to_have_count(0, timeout=20000)
+
+        # Hold /status at 'running' while the server completes the job so the worker's SSE pulse arrives while
+        # autoChecking && checkJob are still active. Then strip complete_check delta so settle() calls forgetSchedule()
+        # and redraw() must re-read /api/workspaces, which drops once (keeping the old 'Checking the rota' DOM on screen).
+        state = {'drop_list': False, 'dropped': 0, 'hold_status': True, 'running_polls_after_done': 0, 'done': False}
+
+        def status_without_delta(route):
+            resp = route.fetch()
+            body = resp.json()
+            if state['hold_status']:
+                if state['done']:
+                    state['running_polls_after_done'] += 1
+                body['job'] = {**body['job'], 'status': 'running', 'delta': None}
+            else:
+                body['job'] = {**body['job'], 'delta': None}
+            return route.fulfill(response=resp, json=body)
+
+        def drop_list(route):
+            if state['drop_list']:
+                state['dropped'] += 1
+                return route.abort('failed')
+            return route.continue_()
+
+        page.route(re.compile(r'.*/api/jobs/[^/?]+/status$'), status_without_delta)
+        page.route(re.compile(r'.*/api/workspaces\?limit=50&offset=0$'), drop_list)
+
+        undo_btn = page.locator('.planner-bar [data-undo-edit]')
+        expect(undo_btn).not_to_have_attribute('aria-disabled', 'true')
+        with page.expect_response(lambda r: r.request.method == 'POST' and COMMANDS.match(r.url)
+                                  and (r.request.post_data_json or {}).get('kind') == 'workspace.undo'):
+            undo_btn.click()
+        expect(chips).to_have_count(2)
+        expect(progress).to_contain_text('Checking the rota', timeout=20000)
+        submit = page.locator('.planner-bar').get_by_role('button', name='Submit for review…', exact=True)
+        expect(submit).to_have_attribute('aria-disabled', 'true')
+
+        # Finish the check on the server; wait until the SSE completion pulse has woken /status at least once
+        # (proving onPulse received and handled the worker completion pulse while autoChecking held checkJob).
+        state['done'] = True
+        assert process_one(h.app.state.engine)
+        wait_until(page, lambda: state['running_polls_after_done'] >= 1,
+                   'SSE worker completion pulse did not arrive while check was running')
+
+        # Let the terminal status read land (without delta) while /api/workspaces drops so settle()'s redraw fails
+        # in keep mode and leaves the old 'Checking the rota' footer with a running clock on screen.
+        state['drop_list'] = True
+        state['hold_status'] = False
+        page.evaluate("() => window.dispatchEvent(new CustomEvent('jobs-changed', {detail: null}))")
+        expect(page.locator('#main > .stale-banner')).to_be_visible(timeout=20000)
+        expect(progress).to_contain_text('Checking the rota')
+
+        # Connectivity returns and a live pulse / reconnect arrives: the footer must settle and release Submit.
+        state['drop_list'] = False
+        page.evaluate("() => window.dispatchEvent(new Event('online'))")
+        expect(progress).to_have_count(0, timeout=10000)
+        expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=10000)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_undo_check_settles_when_fresh_rota_read_arrives_while_status_poll_is_stalled(h, browser, live_server):
+    """Issue 3092: if the Undo check's /status poll is stalled on a half-open dropped socket after the server has
+    already finished the check, a fresh workspace read (e.g. via live pulse or view refresh) with validation_current=true
+    must immediately clear 'Checking the rota' and release Submit instead of keeping checkJob's running clock stuck."""
+    from .test_browser_planner import two_people_week
+    w = two_people_week(h, 'Undo stalled status poll')
+    worker_up(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        page.route('**/health/service', lambda route: route.fulfill(status=200, json={'status': 'ok'}))
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        chips = page.locator('.wk-grid button.pchip.draggable')
+        expect(chips).to_have_count(2)
+        chips.nth(1).click(button='right')
+        page.get_by_role('menuitem', name=re.compile('^Remove')).click()
+        expect(chips).to_have_count(1)
+        for _ in range(4):
+            if not process_one(h.app.state.engine):
+                break
+        footer = page.locator('.app-footer')
+        progress = footer.locator('[data-check-line]').filter(has_text=CHECK_WORDS)
+        expect(progress).to_have_count(0, timeout=20000)
+
+        # First /status poll reports 'running' (showing "Checking the rota · m:ss"), then subsequent /status polls hang
+        # (simulating a half-open TCP connection after a host network drop).
+        polls = {'count': 0, 'stalled': False}
+
+        def stall_status(route):
+            polls['count'] += 1
+            if polls['count'] == 1:
+                resp = route.fetch()
+                body = resp.json()
+                body['job'] = {**body['job'], 'status': 'running', 'delta': None}
+                return route.fulfill(response=resp, json=body)
+            polls['stalled'] = True
+            return None  # keep hanging until unroute_all
+
+        page.route(re.compile(r'.*/api/jobs/[^/?]+/status$'), stall_status)
+
+        undo_btn = page.locator('.planner-bar [data-undo-edit]')
+        expect(undo_btn).not_to_have_attribute('aria-disabled', 'true')
+        with page.expect_response(lambda r: r.request.method == 'POST' and COMMANDS.match(r.url)
+                                  and (r.request.post_data_json or {}).get('kind') == 'workspace.undo'):
+            undo_btn.click()
+        expect(chips).to_have_count(2)
+        expect(progress).to_contain_text('Checking the rota', timeout=20000)
+        submit = page.locator('.planner-bar').get_by_role('button', name='Submit for review…', exact=True)
+        expect(submit).to_have_attribute('aria-disabled', 'true')
+
+        wait_until(page, lambda: polls['stalled'], 'status poll never entered stalled state')
+        # Finish the check on the server; then trigger a normal live pulse refresh (offline->online reconnect).
+        assert process_one(h.app.state.engine)
+        page.evaluate("() => { window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online')); }")
+        expect(progress).to_have_count(0, timeout=10000)
+        expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=10000)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()

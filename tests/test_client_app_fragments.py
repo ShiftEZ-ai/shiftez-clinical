@@ -273,6 +273,89 @@ console.log(JSON.stringify({beforePulse,onRequests,afterFirstNav,afterSecondNav}
     }, got
 
 
+def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_until_popover_closes_or_navigation(client_modules):
+    """Regression for PR 3098: while a Filter popover holds a non-own catalogue pulse on the loaded Schedule, an in-place
+    Schedule redraw keeps already-hydrated catalogues without reading /api/catalogues, while navigating to another route
+    or rota, closing the popover, or hydrating unhydrated catalogues still refreshes them."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    hydrated_fn = cut(source, r'\n(const hydrated = .*?;)\n')
+    current_fn = cut(source, r'\n(const cataloguesCurrent = .*?;)\n')
+    needs_fn = cut(source, r'\n(const needsDeferredCatalogues = .*?;)\n')
+    keep_fn = cut(source, r'\n(const keepHeldCatalogues = .*?;)\n')
+    ensure_fn = cut(source, r'\n(function ensureCatalogues\(\) \{.*?\n\})\n')
+    draw_gate = cut(source, r'\n\s*(const keepScheduleCatalogues = .*?;\n\s*try \{\n\s*if \(needsDeferredCatalogues\(\) && !keepHeldCatalogues\(keepScheduleCatalogues\)\)\n\s*await ensureCatalogues\(\);)')
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+  deferredPulse=null,seenActivity=5,catalogues={_versions:{policies:'v1'}},catalogueDirty=0,catalogueClean=0,hydrating=null,
+  inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now();
+let view='schedule',routeParts=[],workspaceId='w1',workspaceListOffset=0,plannerMemo={id:'w1',offset:0};
+let popoverOpen=true;
+const LIST_SCOPES=['catalogue','people','rules','access'],LIST_ROLES=['coordinator'],missingCatalogueIds=new Set();
+const permits=()=>true,ownChange=()=>false,savingNow=()=>false,editingNow=()=>false;
+const opsBusy=false,connected=true,refreshSkipped=false,autoChecking=false,checkJob=null,autoCheckKey='',
+  renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),checkSettled=new Map(),BADGE_SOURCES={},
+  paths={schedule:{live:['workspace','catalogue','people']},home:{live:[]},people:{live:['people','catalogue']}};
+const document={visibilityState:'visible',querySelector:sel=>popoverOpen&&sel.includes('.popover')?{}:null,querySelectorAll:()=>[]};
+const refreshes=[],listLoads=[];
+const refresh=async(_,scopes)=>{refreshes.push(scopes?[...scopes]:null);};
+const loadLists=async full=>{const d=catalogueDirty;listLoads.push(full);catalogueClean=Math.max(catalogueClean,d);catalogues={_versions:{policies:'v2'}};return true;};
+const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
+const noticeNewVersion=nothing,inboxPulse=nothing,heldAlready=()=>false,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=(ok,e)=>{if(!ok&&e)throw e;},flushPulse=nothing,redraw=nothing,
+  renderPage=nothing,listen=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing;
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + merge + defer + busy + hydrated_fn + current_fn + needs_fn + keep_fn + ensure_fn + on_pulse + r"""
+async function drawCatalogues({keep,reuseFor,serial}){
+""" + draw_gate + r"""
+  }catch(e){throw e;}
+}
+// 1. Non-own catalogue pulse arrives while Filter popover is open: pulse is held, catalogues marked dirty.
+await onPulse({activity:6,input_revision:2,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null}]});
+// 10 s replay while popover stays open still holds it.
+await onPulse(deferredPulse);
+const afterHeld={held:!!deferredPulse,refreshes:refreshes.length,loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 2. In-place Schedule redraw (filter change while popover is open) reads nothing and preserves dirty flag.
+await drawCatalogues({keep:true,reuseFor:10,serial:10});
+const inPlaceWhileOpen={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 3. Switching to a different rota (even before popover closes) refreshes catalogues.
+workspaceId='w2';
+await drawCatalogues({keep:true,reuseFor:11,serial:11});
+const differentRota={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 4. Dirty again while popover open on w2, then navigating (reuseFor=0) refreshes catalogues.
+plannerMemo={id:'w2',offset:0};
+await onPulse({activity:7,input_revision:3,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null}]});
+await drawCatalogues({keep:true,reuseFor:0,serial:12});
+const navRefresh={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 5. Dirty again while popover open, then popover closes -> in-place redraw refreshes immediately.
+await onPulse({activity:8,input_revision:4,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null}]});
+popoverOpen=false;
+await drawCatalogues({keep:true,reuseFor:13,serial:13});
+const afterClose={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 6. Unhydrated catalogues always load even during an in-place Schedule redraw while busy.
+popoverOpen=true;catalogues={people:[]};
+await drawCatalogues({keep:true,reuseFor:14,serial:14});
+const unhydratedLoad={loads:listLoads.length,hydrated:hydrated()};
+// 7. Replaying held pulse after popover closes triggers refresh.
+popoverOpen=false;
+await onPulse(deferredPulse);
+const replayedAfterClose={held:!!deferredPulse,refreshes:refreshes.slice()};
+console.log(JSON.stringify({afterHeld,inPlaceWhileOpen,differentRota,navRefresh,afterClose,unhydratedLoad,replayedAfterClose}));""")
+    assert got == {
+        'afterHeld': {'held': True, 'refreshes': 0, 'loads': 0, 'dirty': True},
+        'inPlaceWhileOpen': {'loads': 0, 'dirty': True},
+        'differentRota': {'loads': 1, 'dirty': False},
+        'navRefresh': {'loads': 2, 'dirty': False},
+        'afterClose': {'loads': 3, 'dirty': False},
+        'unhydratedLoad': {'loads': 4, 'hydrated': True},
+        'replayedAfterClose': {'held': False, 'refreshes': [['catalogue']]},
+    }, got
+
+
 def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
@@ -565,6 +648,52 @@ console.log(JSON.stringify({
     assert got['amendment_chosen_when_open']['chosen'] == 'amd'
     assert got['ignores_non_draft'] == {'chosen': None, 'order': [], 'reads': ['/api/workspaces?limit=50&offset=0']}
     assert got['no_permission'] == {'chosen': None, 'order': [], 'reads': []}
+
+
+def test_worker_completion_pulse_does_not_advance_seen_activity_before_check_settles(client_modules):
+    """Issue 3092: when onPulse skips a worker completion pulse because autoChecking is still waiting on that job, it
+    must not prematurely advance seenActivity before settle() succeeds; otherwise a dropped status read or redraw leaves
+    reconnect/periodic pulses seeing moved=false and never refreshing the stuck footer."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+  deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
+const view='schedule',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='w1',
+  autoCheckKey='w1:4:pending',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
+  checkSettled=new Map(),BADGE_SOURCES={},paths={schedule:{live:['workspace']},home:{live:[]}};
+let autoChecking=true,checkJob={id:'job-1',key:'w1:4:pending',status:'running',since:0,w:{id:'w1'}};
+const savingNow=()=>false,editingNow=()=>false,checkViewDraft=()=>'w1',ownChange=()=>false;
+const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:()=>[]};
+const refreshes=[],refresh=async()=>{refreshes.push(seenActivity);};
+const nothing=()=>{},sessionKey=()=>1,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
+const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,
+  renderPage=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing;
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + merge + defer + busy + on_pulse + r"""
+// 1. Worker completion pulse arrives while autoChecking is still awaiting job-1 (not settled yet).
+await onPulse({activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],
+  changes:[{scope:'workspace',id:'w1',job_id:'job-1'}]});
+const afterInFlight={seenActivity,refreshes:refreshes.length,recorded:checkJob.activity??null};
+// 2. Suppose job-1's status read dropped and did not settle; reconnect pulse arrives with activity 6, changes null.
+autoChecking=false;checkJob=null;
+await onPulse({activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null});
+const afterReconnect={seenActivity,refreshes:refreshes.length};
+// 3. Once a job IS in checkSettled, its completion pulse skips and advances seenActivity so no second refresh runs.
+checkSettled.set('job-2',Date.now());
+await onPulse({activity:7,input_revision:1,availability_revision:1,roles:['coordinator'],
+  changes:[{scope:'workspace',id:'w1',job_id:'job-2'}]});
+const afterSettled={seenActivity,refreshes:refreshes.length};
+console.log(JSON.stringify({afterInFlight,afterReconnect,afterSettled}));""")
+    assert got['afterInFlight'] == {'seenActivity': 5, 'refreshes': 0, 'recorded': 6}, got
+    assert got['afterReconnect'] == {'seenActivity': 6, 'refreshes': 1}, got
+    assert got['afterSettled'] == {'seenActivity': 7, 'refreshes': 1}, got
 
 
 def test_fresh_background_starts_a_new_read_while_an_earlier_read_is_in_flight(client_modules):

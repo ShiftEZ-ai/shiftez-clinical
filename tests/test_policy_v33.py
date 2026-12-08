@@ -109,35 +109,65 @@ class V33Tests(unittest.TestCase):
         with self.assertRaises(ValueError):privacy.check(yaml.safe_dump(doc))
     def test_workflow_cache_event_boundaries(self):
         workflows=HELPERS.parent/'workflows' if (HELPERS.parent/'workflows').is_dir() else HELPERS
-        restores, saves, keys = set(), {}, set()
-        for name in ('ci.yml','ci-tests.yml'):
-            doc=yaml.load((workflows/name).read_text(),Loader=yaml.BaseLoader)
+        caches = {}
+        for name in ('ci.yml', 'ci-tests.yml'):
+            doc = yaml.load((workflows / name).read_text(), Loader=yaml.BaseLoader)
             for job_name, job in doc['jobs'].items():
-                for step in (s for s in job.get('steps',[]) if s.get('uses','').startswith('actions/cache')):
-                    self.assertNotIn('restore-keys',step['with'])
-                    keys.add(step['with']['key'])
-                    action=step['uses'].split('@')[0]
-                    job_id = (name, job_name)
-                    if action == 'actions/cache/restore':
-                        self.assertNotIn(job_id, restores)
-                        self.assertEqual(step['if'], "steps.affected-scope.outputs.scope == ''"
-                                         " && !(github.event_name == 'pull_request'"
-                                         " && github.event.pull_request.base.ref == github.event.repository.default_branch"
-                                         " && steps.plan.outputs.browser_count == '0'"
-                                         " && steps.plan.outputs.unit_count != '0')")
-                        restores.add(job_id)
-                    else:
-                        self.assertEqual(action, 'actions/cache/save')
-                        self.assertNotIn(job_id, saves)
-                        saves[job_id] = step['if']
-        self.assertEqual(restores, {('ci.yml', 'checks')})
-        self.assertEqual(saves, {('ci.yml', 'checks'): "(github.event_name == 'push' || github.event_name == 'schedule' "
-                                "|| github.event_name == 'workflow_dispatch') && github.ref == "
-                                "format('refs/heads/{0}', github.event.repository.default_branch) && "
-                                "steps.dependency-cache.outputs.cache-hit != 'true'"})
-        self.assertEqual(keys, {"public-ci-${{ runner.os }}-${{ runner.arch }}-"
-                                "${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', "
-                                "'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}"})
+                for step in (s for s in job.get('steps', []) if s.get('uses', '').startswith('actions/cache')):
+                    action = step['uses'].split('@')[0].removeprefix('actions/cache/')
+                    family = step['with']['key'].split('${{', 1)[0]
+                    identity = (name, job_name, action, family)
+                    self.assertNotIn(identity, caches)
+                    if (action, family) != ('restore', 'tsbuildinfo-v1-'):
+                        self.assertNotIn('restore-keys', step['with'])
+                    caches[identity] = step
+        self.assertEqual(set(caches), {
+            ('ci.yml', 'checks', 'restore', 'public-ci-'), ('ci.yml', 'checks', 'save', 'public-ci-'),
+            ('ci.yml', 'checks', 'restore', 'ci-core-bundle-v1-'), ('ci.yml', 'checks', 'save', 'ci-core-bundle-v1-'),
+            ('ci-tests.yml', 'tests', 'restore', 'ci-core-bundle-v1-'),
+            ('ci.yml', 'static', 'restore', 'tsbuildinfo-v1-'), ('ci.yml', 'static', 'save', 'tsbuildinfo-v1-'),
+        })
+        protected_save = ("(github.event_name == 'push' || github.event_name == 'schedule' "
+                          "|| github.event_name == 'workflow_dispatch') && github.ref == "
+                          "format('refs/heads/{0}', github.event.repository.default_branch)")
+        wheel_restore = caches['ci.yml', 'checks', 'restore', 'public-ci-']
+        wheel_save = caches['ci.yml', 'checks', 'save', 'public-ci-']
+        wheel_key = ("public-ci-${{ runner.os }}-${{ runner.arch }}-"
+                     "${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', "
+                     "'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}")
+        self.assertEqual(wheel_restore['with']['key'], wheel_key)
+        self.assertEqual(wheel_save['with'], wheel_restore['with'])
+        self.assertEqual(wheel_restore['if'], "steps.affected-scope.outputs.scope == ''"
+                         " && !(github.event_name == 'pull_request'"
+                         " && github.event.pull_request.base.ref == github.event.repository.default_branch"
+                         " && steps.plan.outputs.browser_count == '0'"
+                         " && steps.plan.outputs.unit_count != '0')")
+        self.assertEqual(wheel_save['if'], protected_save
+                         + " && steps.dependency-cache.outputs.cache-hit != 'true' && env.CI_CORE_INPUTS != 'true'")
+        core_restore = caches['ci.yml', 'checks', 'restore', 'ci-core-bundle-v1-']
+        core_save = caches['ci.yml', 'checks', 'save', 'ci-core-bundle-v1-']
+        shard_restore = caches['ci-tests.yml', 'tests', 'restore', 'ci-core-bundle-v1-']
+        lock_paths = ('requirements/build.lock', 'requirements/test.lock', 'requirements/postgres.lock',
+                      'requirements/hosted-lint.lock', 'requirements/ci-runtimes.json', 'package-lock.json')
+        for step, root in ((core_restore, '.trusted-controls'), (core_save, 'candidate'), (shard_restore, 'candidate')):
+            lock_hash = "${{ hashFiles(" + ', '.join(f"'{root}/{path}'" for path in lock_paths) + ") }}"
+            self.assertEqual(step['with'], {
+                'path': '${{ runner.temp }}/ci-core-bundle.tar.zst',
+                'key': 'ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-' + lock_hash
+                       + "-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}",
+            })
+        self.assertEqual(core_save['if'], protected_save + " && steps.select.outputs.measurement != 'true'"
+                         " && steps.core-bundle-cache.outputs.cache-hit != 'true'")
+        ts_restore = caches['ci.yml', 'static', 'restore', 'tsbuildinfo-v1-']
+        ts_save = caches['ci.yml', 'static', 'save', 'tsbuildinfo-v1-']
+        ts_prefix = ("tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-"
+                     "${{ hashFiles('candidate/package-lock.json', 'candidate/apps/web/tsconfig.json') }}-")
+        self.assertEqual(ts_save['with'], {
+            'path': '${{ runner.temp }}/tsbuildinfo/web.tsbuildinfo', 'key': ts_prefix + '${{ github.sha }}',
+        })
+        self.assertEqual(ts_restore['with'], {**ts_save['with'], 'restore-keys': ts_prefix})
+        self.assertEqual(ts_save['if'], protected_save + " && steps.select.outputs.measurement != 'true'"
+                         " && steps.tsbuildinfo-cache.outputs.cache-hit != 'true'")
         doc = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(doc['on']['push']['branches'], ['release/*'])
         ordinary = "always() && !cancelled() && needs.checks.result == 'success'"

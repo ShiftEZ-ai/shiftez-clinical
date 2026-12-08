@@ -19,8 +19,8 @@ from apps.api.auth import department_person, require_role
 from apps.api.errors import VALUE_INVALID_MESSAGE, Problem, integrity_problem, require, safe_message, validation_issues
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import snapshot_hash
-from .common import CATALOGUES, PROGRAMME_CATALOGUES, scoped
-from .audit_log import event_action, subject_detail
+from .common import CATALOGUES, PROGRAMME_CATALOGUES, is_department_content_write, scoped
+from .audit_log import NO_BULK_CHANGES_REASON, event_action, subject_detail, withdrawal_inverse
 from .workspace_access import audit_envelope
 
 
@@ -54,7 +54,7 @@ def _payload(kind, payload, reason):
 
 
 def _source_record(row, actor, db, kind=None):
-    if isinstance(row, m.RequestRecord) and row.kind == 'absence_report':
+    if isinstance(row, m.RequestRecord):
         from .availability import absence_report_record
         return absence_report_record(row, actor, db)
     if isinstance(row, m.Job):
@@ -71,11 +71,7 @@ def _source_record(row, actor, db, kind=None):
         contacts, _ = legacy_values(db, actor, {row.id: row})
         return {**base, **contacts[row.id]}
     exclude = PRIVATE | {'validation'} if isinstance(row, m.Workspace) and 'session_creation' in db.info.get('bulk', {}) else PRIVATE
-    result = record(row, exclude=exclude)
-    if isinstance(row, m.RequestRecord):
-        from .availability import request_decision_reason
-        result['decision_reason'] = request_decision_reason(actor, row)
-    return result
+    return record(row, exclude=exclude)
 
 
 def _target(db, actor, cls, target, kind=None, payload=None, *, include_withdrawn=False):
@@ -117,6 +113,10 @@ def _target(db, actor, cls, target, kind=None, payload=None, *, include_withdraw
 
 
 def _model(kind, payload):
+    from . import duty_staffing
+
+    if duty_staffing.handles(kind, payload):
+        return m.AssignmentType if kind == 'rule.propose' else None
     if not kind:
         return CATALOGUES.get(payload.get("catalogue"))
     if kind.startswith("shift.") or kind == "issues.resolve":
@@ -766,15 +766,17 @@ def _authorize_undo(db, actor, value):
     require(reverse and reverse.get("kind") == "bulk.apply", "BULK_UNDO_UNAVAILABLE", "This change has no reversible operations", 409)
     stored = s.BulkApply.model_validate(reverse["payload"]).model_dump(mode="json", exclude_none=True)
     stored.pop("selection", None)
-    require(value == stored, "BULK_UNDO_CHANGED", "Use the complete Undo returned by this change's receipt", 409)
+    safe = withdrawal_inverse(db, source)
+    projected = s.BulkApply.model_validate(safe).model_dump(mode="json", exclude_none=True) if safe else None
+    if projected is not None:
+        projected.pop("selection", None)
+    require(value == stored or value == projected, "BULK_UNDO_CHANGED", "Use the complete Undo returned by this change's receipt", 409)
     if not own_change:
         _, required = _policy_undo_requirements(db, actor, stored.get("items", []))
         require(required > 1, "FORBIDDEN", "Only the person who made this change can undo it", 403)
-    from .audit_log import withdrawal_inverse
-
-    if projected := withdrawal_inverse(source.result):
+    if projected is not None:
         value["reason"] = projected["reason"]
-        value["items"][:] = s.BulkApply.model_validate(projected).model_dump(mode="json", exclude_none=True)["items"]
+        value["items"][:] = projected["items"]
     return source.id
 
 
@@ -1195,6 +1197,8 @@ def _reverse(command, before, reply, reason):
         return [{"item_kind": undo["kind"], "target_id": undo.get("target_id", after.get("id")),
                  "expected_revision": undo.get("expected_revision", after.get("revision")),
                  "payload": undo.get("payload", {})}]
+    if reply.get('staffing_decision'):
+        return []
     kind, payload = command.kind, command.payload
     base = {"target_id": after.get("id", command.target_id), "expected_revision": after.get("revision")}
     reverse, data = None, {"reason": reason}
@@ -1571,7 +1575,8 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
                and before.get(k) != current.get(k)}
     status = "unchanged" if (not (reversible_count or irreversible_count) or
                              before and not changed and not related) else "ready"
-    if any(_public_row(reply).get("status") == "proposed" and command.kind.endswith(".propose")
+    if any(reply.get('staffing_proposal') or reply.get('staffing_proposals')
+           or _public_row(reply).get("status") == "proposed" and command.kind.endswith(".propose")
            or reply.get("approval") and not reply["approval"]["complete"] for command, reply in zip(commands, result)):
         status = "waiting"
     return {"target_id": item.get("target_id") or current.get("id"), "result": status,
@@ -1853,6 +1858,7 @@ def _prepare_approval_context(db, actor, value, plan, settings):
         return
     from apps.api.commands import authorization_command, authorize_command_context
     from packages.domain.rule_lines import fact_policy
+    from . import duty_staffing
     from .policies import require_context_receipts, RULE_CHECK_REQUIRED_MESSAGE
     state = db.info["bulk"]
     state["max_items"] = _limits(db, actor, settings)["bulk_max_items"]
@@ -1865,14 +1871,16 @@ def _prepare_approval_context(db, actor, value, plan, settings):
         for item in [*entry["extra"], entry["item"]]:
             expanded, _ = _expand(db, actor, item, value)
             commands.extend((index, command) for command in expanded)
-    activations = [(index, command) for index, command in commands if _approval(command.kind)]
+    activations = [(index, command) for index, command in commands if _approval(command.kind)
+                   and not duty_staffing.handles(command.kind, command.payload)]
     indexes = sorted({index for index, _ in activations})
     if not activations:
         return
     contains_facts = False
     checking_feasibility = False
     try:
-        require(not any(_unchecked_input(c) for _, c in commands if not _approval(c.kind)),
+        require(not any(_unchecked_input(c) for _, c in commands
+                        if not _approval(c.kind) or duty_staffing.handles(c.kind, c.payload)),
                 "RULE_CHECK_REQUIRED", RULE_CHECK_REQUIRED_MESSAGE, 409, {"unchecked_bulk_inputs": True})
         pending, decisions, source_records, checked_records = [], [], {}, {}
         sources = state.setdefault("approval_sources", {})
@@ -2045,13 +2053,14 @@ def _undo_summary(value, items, rows):
             "reversible_count": reversible, "irreversible_count": irreversible}
 
 
-def _impactful(value, items):
+def _impactful(value, items, *, include_content=False):
     for item in items:
         try:
             intended = _intended_commands(item, value)
         except Problem:
             continue  # Invalid actions are reported by their own row, before any source access.
-        if any(kind.startswith(("catalogue.", "tag.", "shift.")) or kind == "issues.resolve" for kind, _ in intended):
+        if any((kind.startswith(("catalogue.", "tag.", "shift.")) or kind == "issues.resolve")
+               and (include_content or not is_department_content_write(kind, payload)) for kind, payload in intended):
             return True
     return False
 
@@ -2265,7 +2274,8 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
             continue
         item = items[row["index"]]
         kind, payload, changes = _commands(item, value)
-        if _metadata_only(row, kind, payload):
+        if _metadata_only(row, kind, payload) or (row["results"] and all(
+                is_department_content_write(**reply["authorization_command"]) for reply in row["results"])):
             continue
         potential.append(row)
         cls = _source_model(kind, payload, changes)
@@ -2511,12 +2521,12 @@ def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_sour
     return rows
 
 
-def read_reply(db, actor, result):
+def read_reply(db, actor, result, *, receipt=None):
     """Project executed results before adding labels to server-produced findings."""
     from .availability import project_absence_receipt
     from .leave_disclosure import bulk_overlap_labels
 
-    project_absence_receipt(db, actor, 'bulk.apply', result)
+    project_absence_receipt(db, actor, 'bulk.apply', result, receipt=receipt)
     return bulk_overlap_labels(db, actor, result)
 
 
@@ -2584,7 +2594,8 @@ def apply(db, actor, command, settings):
     resolve_issues = any(not key.isdigit() or choice not in {"shorten_anyway", "skip", "keep"}
                          for key, choice in resolutions.items())
     # A stored inverse still needs live impact checking when related records changed after its source receipt.
-    impactful = _impactful(value, items)
+    # Catalogue content retains the batch's row diagnostics without acquiring rota sources.
+    impactful = _impactful(value, items, include_content=True)
     creation_only = _session_creation(value, items)
     check_after_write = creation_only or bool(
         undo_source and impactful and not resolve_issues and not value.get("apply_ready_only"))
@@ -2753,7 +2764,7 @@ def apply(db, actor, command, settings):
                         if (item.get("item_kind") or item.get("kind")) in {
                             "eligibility.update_dates", "grant.update_dates", "membership.update_dates"}}
     executed = batch["authorization_commands"]
-    db.info["bulk_audit_reason"] = value["reason"] if executed else "No bulk changes applied"
+    db.info["bulk_audit_reason"] = value["reason"] if executed else NO_BULK_CHANGES_REASON
     item_kinds = {part["kind"] for part in executed}
     item_kinds.update(kind for pending in waiting.values() for _, item in pending
                       if (kind := item.get("item_kind") or item.get("kind") or value.get("item_kind")))

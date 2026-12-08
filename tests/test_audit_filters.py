@@ -136,6 +136,439 @@ def test_withdrawn_absence_audit_uses_a_fixed_reason_and_is_masked(h):
     assert undone['status'] == 'submitted' and undone['decision_reason'] is None
 
 
+def _legacy_overtime_withdrawal(h, note, *, layout=None, unrelated=None):
+    from apps.api.commands import idempotency_hash_input
+    from apps.api.serialization import record
+    from apps.api.snapshots import snapshot_hash
+    from packages.contracts import schemas as s
+    from .governance_support import identity
+    from .test_overtime_volunteer import decide, offer, offer_rule
+
+    author = identity(h, 'withdrawer', ['coordinator', 'auditor'])
+    offer_rule(h)
+    initial = decide(h, offer(h)['record'])['record']
+    template = decide(h, initial, 'withdraw', 'staff')['record']
+    request_id, fact_id = m.uid(), m.uid()
+    department = h.seed['department_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        source = db.get(m.RequestRecord, template['id'])
+        base = db.scalar(select(m.SchedulingFact).where(m.SchedulingFact.request_id == source.id))
+        request = m.RequestRecord(id=request_id, department_id=department, person_id=source.person_id,
+            kind=source.kind, start=source.start, end=source.end, status='withdrawn', private_reason='',
+            counts_as_unavailable=source.counts_as_unavailable,
+            created_by=author, decided_by=source.decided_by, decided_at=source.decided_at, decision_reason=note,
+            details={'withdrawn_by': author}, overtime={**source.overtime, 'withdrawn_facts': [fact_id]})
+        db.add(request)
+        db.flush()
+        fact = m.SchedulingFact(id=fact_id, department_id=department, request_id=request_id,
+            kind=base.kind, person_id=base.person_id, status='retired', starts_on=base.starts_on, ends_on=base.ends_on,
+            proposed_by=author, approved_by=base.approved_by, approved_at=base.approved_at, reason=base.reason,
+            data=base.data)
+        db.add(fact)
+        db.flush()
+        history = m.DefinitionHistory(department_id=department, kind='scheduling_fact', object_id=fact_id,
+            object_revision=fact.revision, snapshot=record(fact), actor_id=author, reason=note)
+        db.add(history)
+        withdrawn = record(request, exclude=('private_reason',))
+
+        def receipt(kind, result, who, reason, target, *, ident=None, payload_hash='0' * 64):
+            entry = m.CommandReceipt(id=ident or m.uid(), department_id=department, actor_id=who, command_kind=kind,
+                key=m.uid(), payload_hash=payload_hash, required_roles=['coordinator'], result=result)
+            db.add(entry)
+            event = m.AuditEvent(id=m.uid(), department_id=department, actor_id=who, action=kind, target_id=target,
+                reason=reason, detail={'receipt_id': entry.id}, correlation_id=m.uid())
+            db.add(event)
+            return entry, event
+
+        single, single_event = receipt('request.decide', {'record': withdrawn}, author, note, request_id)
+        _, approval_event = receipt('request.decide', {'record': {**withdrawn, 'status': 'approved',
+            'decision_reason': initial['decision_reason']}}, source.decided_by, initial['decision_reason'], request_id)
+        context = {'kind': 'request.decide', 'payload': {'decision': 'withdraw'}}
+        item = {'target_id': request_id, 'record': withdrawn, 'after': {'status': 'withdrawn', 'decision_reason': note},
+                'results': [{'record': withdrawn, 'authorization_command': context}]}
+        bulk_id = m.uid()
+        payload = {'items': [{'item_kind': 'request.undo', 'target_id': request_id,
+                    'expected_revision': request.revision, 'payload': {'reason': note}}],
+                   'undo_of': bulk_id, 'resolutions': {}, 'reason': 'Undo: ' + note}
+        result = {'items': [item], 'item_kinds': ['request.decide'], 'authorization_commands': [context],
+                  'undo': {'kind': 'bulk.apply', 'payload': payload}}
+        if layout:
+            item = {**item, 'index': 1, 'results': [{'record': withdrawn}],
+                    'before': {'status': 'approved', 'decision_reason': 'Synthetic independent overtime review'}}
+            configured = {**withdrawn, 'id': m.uid(), 'decision_reason': unrelated}
+            unbound = {'index': 0, 'target_id': configured['id'], 'record': configured,
+                       'after': {'status': 'withdrawn', 'decision_reason': unrelated}, 'results': [{'record': configured}]}
+            result.update(items=[unbound] if layout == 'divergent' else [], rows=[unbound, item])
+            result.pop('authorization_commands')
+        payload_hash = snapshot_hash(idempotency_hash_input(s.Command(kind='bulk.apply', payload=payload)))
+        bulk, bulk_event = receipt('bulk.apply', result, author, note, None, ident=bulk_id, payload_hash=payload_hash)
+        bulk_child = m.AuditEvent(id=m.uid(), department_id=department, actor_id=author, action='request.decide',
+            target_id=request_id, reason=note, detail={'receipt_id': bulk.id, 'batch_id': bulk.id}, correlation_id=m.uid())
+        db.add(bulk_child)
+        db.flush()
+        evidence = [(type(row), row.id, record(row)) for row in
+                    (single, single_event, approval_event, bulk, bulk_event, bulk_child, history)]
+        return request.person_id, request.id, fact.id, author, [single.key, bulk.key], evidence
+
+
+def test_home_rebuilds_a_legacy_recent_changes_projection_without_reasons(h, monkeypatch):
+    from apps.api.services import home
+    from .governance_support import second_department
+
+    note = 'Synthetic confidential archived dashboard wording'
+    person, request, _, _, _, evidence = _legacy_overtime_withdrawal(h, note)
+    other = second_department(h)
+    h.workspace('Synthetic Home projection anchor')
+    audit = [ident for model, ident, snapshot in evidence if model is m.AuditEvent
+             and snapshot['action'] == 'request.decide' and snapshot['reason'] == note]
+    build = home._home_uncached
+
+    def old_projection(*args, **kwargs):
+        value = build(*args, **kwargs)
+        for item in value['recent_changes']:
+            if item['id'] in audit:
+                item['reason'] = note
+        return value
+
+    roles = ('auditor', 'withdrawer')
+    # Versions 12 and 13 could store Home with recent_changes[*].reason; check the newest first so a missed bump
+    # fails on the stale read itself.
+    for legacy_version in (13, 12, 5):
+        with monkeypatch.context() as old:
+            old.setattr(home, '_HOME_PROJECTION_VERSION', legacy_version)
+            old.setattr(home, '_home_uncached', old_projection)
+            for role in roles:
+                assert note in json.dumps(h.get(role, '/api/home'))
+        for role in roles:
+            recent = h.get(role, '/api/home')['recent_changes']
+            assert set(audit) <= {item['id'] for item in recent}
+            assert all('reason' not in item for item in recent)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.AuditEvent(department_id=other, actor_id=h.seed['identities']['separate-admin'],
+            action='person.anonymise', target_id=person, reason='Synthetic completed erasure', detail={}, correlation_id=m.uid()))
+    for role in roles:
+        recent = h.get(role, '/api/home')['recent_changes']
+        assert set(audit) <= {item['id'] for item in recent}
+        assert note not in json.dumps(recent)
+    displayed = h.get('withdrawer', '/api/requests/all?id=' + request)
+    assert 'Synthetic independent overtime review' in {event['reason'] for event in displayed['history']}
+    with transaction(h.app.state.engine) as db:
+        assert all(db.get(m.AuditEvent, ident).reason == note for ident in audit)
+
+
+@pytest.mark.parametrize('layout', ['rows_only', 'divergent'])
+def test_legacy_row_alias_projects_only_a_receipt_bound_withdrawal(h, layout):
+    from apps.api.serialization import record
+    from .governance_support import second_department
+
+    note = 'Synthetic withdrawn child reason from the prior version'
+    unrelated = 'Synthetic configured decision field'
+    person, target, _, author, (_, key), evidence = _legacy_overtime_withdrawal(h, note, layout=layout, unrelated=unrelated)
+    other = second_department(h)
+    bulk_id, stored = next((ident, snapshot) for model, ident, snapshot in evidence
+                           if model is m.CommandReceipt and snapshot['command_kind'] == 'bulk.apply')
+    payload = stored['result']['undo']['payload']
+    unbound = stored['result']['rows'][0]
+
+    assert h.committed('withdrawer', key)['rows'][1]['after']['decision_reason'] == note
+    assert note not in export(h, 'people=false&actor_id=' + author, 'auditor').text
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.AuditEvent(department_id=other, actor_id=h.seed['identities']['separate-admin'],
+            action='person.anonymise', target_id=person, reason='Synthetic completed erasure', detail={}, correlation_id=m.uid()))
+    lookup = h.committed('withdrawer', key)
+    for reply in (lookup, h.command('withdrawer', 'bulk.apply', payload, key=key)):
+        row = next(item for item in reply['rows'] if item['target_id'] == target)
+        assert row['record']['decision_reason'] == row['after']['decision_reason'] == 'Request withdrawn'
+        assert row['results'][0]['record']['decision_reason'] == 'Request withdrawn'
+        assert row['before']['decision_reason'] == 'Synthetic independent overtime review'
+        assert reply['rows'][0] == unbound
+        if layout == 'divergent':
+            assert reply['items'] == [unbound]
+        assert note not in json.dumps(reply)
+    for role in ('auditor', 'withdrawer'):
+        filters = 'people=false&action=request&action=bulk&actor_id=' + author
+        assert events(h, filters + '&q=' + quote_plus(note), role) == []
+        assert note not in export(h, filters, role).text
+        reasons = {row['action']: row['reason'] for row in events(h, filters, role)}
+        assert reasons == {'request.decide': 'Request withdrawn', 'bulk.apply': 'Requests withdrawn'}
+    with transaction(h.app.state.engine) as db:
+        assert record(db.get(m.CommandReceipt, bulk_id)) == stored
+
+
+def test_legacy_withdrawal_wording_is_private_and_anonymisation_preserves_evidence(h):
+    from apps.api.serialization import record
+
+    note = 'Synthetic confidential withdrawal wording'
+    person_id, request_id, fact_id, author, keys, evidence = _legacy_overtime_withdrawal(h, note)
+    panel = '/api/requests/all?id=' + request_id
+    offer_history = '/api/people/' + person_id + '/scheduling-facts'
+    audit = 'people=false&action=request&action=bulk&actor_id=' + author
+    search_private = audit + '&q=' + quote_plus(note)
+    search_fixed = audit + '&q=Request+withdrawn'
+    filter_private = audit + '&filter=' + quote_plus(json.dumps({'conditions': {'conditions': [
+        {'field': 'reason', 'op': 'contains', 'value': note}]}}))
+
+    def assert_history(role, reason):
+        request = h.get(role, panel)
+        assert [event['reason'] for event in request['history'] if event['action'] == 'request.decide'].count(reason) == 2
+        assert any(event['reason'] == 'Synthetic independent overtime review' for event in request['history'])
+        offers = h.get(role, offer_history)['history']
+        assert next(offer for offer in offers if offer['id'] == fact_id)['reason'] == reason
+        assert (note in json.dumps([request, offers])) == (reason == note)
+
+    def assert_audit(role, reason):
+        assert len(events(h, audit, role)) == 3
+        for query in (audit, audit + '&fold=true', search_fixed if reason != note else search_private):
+            page = events(h, query, role)
+            assert page
+            assert all(event['reason'] == ('Requests withdrawn' if reason != note and event['action'] == 'bulk.apply'
+                                            else reason) for event in page)
+        assert bool(events(h, search_private, role)) == (reason == note)
+        assert bool(events(h, filter_private, role)) == (reason == note)
+        exported = list(csv.DictReader(io.StringIO(export(h, audit, role).text)))
+        assert len(exported) == 3
+        assert {row['reason'] for row in exported} == ({reason} if reason == note else {reason, 'Requests withdrawn'})
+        assert (note in export(h, filter_private, role).text) == (reason == note)
+
+    assert_history('staff', 'Request withdrawn')
+    assert_history('withdrawer', note)
+    assert_history('approver', 'Request withdrawn')
+    assert h.get('approver', '/api/requests/all?id=' + fact_id)['fact']['reason'] == 'Request withdrawn'
+    assert_audit('auditor', 'Request withdrawn')
+    assert_audit('withdrawer', note)
+    for key in keys:
+        assert note in json.dumps(h.committed('withdrawer', key))
+        assert h.committed('auditor', key) is None
+
+    person = next(row for row in h.get('admin', '/api/catalogues?include=people')['people'] if row['id'] == person_id)
+    person = h.configure('people', {'display_name': person['display_name'], 'active': False},
+                         person_id, person['revision'])['record']
+    h.command('admin', 'person.anonymise', {'reason': 'Remove former staff details'}, person_id, person['revision'])
+
+    h.get('staff', panel, status=401)
+    for role in ('approver', 'withdrawer'):
+        assert_history(role, 'Request withdrawn')
+    assert h.get('withdrawer', '/api/requests/all?id=' + fact_id)['fact']['reason'] == 'Request withdrawn'
+    for role in ('auditor', 'withdrawer'):
+        assert_audit(role, 'Request withdrawn')
+    single, bulk = [h.committed('withdrawer', key) for key in keys]
+    assert single['record']['decision_reason'] == 'Request withdrawn'
+    assert bulk['items'][0]['after']['decision_reason'] == 'Request withdrawn'
+    assert note not in json.dumps([single, bulk])
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, request_id).decision_reason == 'Request withdrawn'
+        for model, ident, stored in evidence:
+            assert record(db.get(model, ident)) == stored
+
+
+def test_completed_legacy_erasure_masks_withdrawal_on_request_reads_and_filters(h):
+    from apps.api.serialization import record
+    from .governance_support import second_department
+    from .test_leave_types import request_leave
+
+    note = 'Synthetic reason retained after an old erasure'
+    approval = 'Independent synthetic approval that Undo restores'
+    person_id, request_id, _, author, keys, evidence = _legacy_overtime_withdrawal(h, note)
+    leave = request_leave(h, role='withdrawer', person_id=person_id,
+                         start='2026-10-09T08:00:00+03:00', end='2026-10-09T12:00:00+03:00')['record']
+    approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': approval},
+                         leave['id'], leave['revision'])['record']
+    withdrawn = h.command('withdrawer', 'request.decide', {'decision': 'withdraw', 'reason': 'Withdraw synthetic leave'},
+                          leave['id'], approved['revision'])['record']
+    other_department = second_department(h)
+    role = 'withdrawer'
+
+    def bulk_rows(filters):
+        response = h.client(role).post('/api/bulk/rows', json={'selection': {'collection': 'requests',
+            'where': {'filters': {'id': [request_id], **filters}}}, 'columns': ['decision_reason']})
+        assert response.status_code == 200, response.text
+        return response.json()['rows']
+
+    assert bulk_rows({'decision_reason': [note]})[0]['decision_reason'] == note
+    with transaction(h.app.state.engine, write=True) as db:
+        person = db.get(m.Person, person_id)
+        person.active, person.display_name = False, 'Former synthetic staff member'
+        request = db.get(m.RequestRecord, request_id)
+        old_leave = db.get(m.RequestRecord, leave['id'])
+        old_leave.private_reason, old_leave.private_undo_note = '', None
+        old_leave.decision_reason = approval
+        old_leave.details = {**old_leave.details, 'withdrawn_approval': {
+            key: value for key, value in old_leave.details['withdrawn_approval'].items() if key != 'decision_reason'}}
+        db.add(m.AuditEvent(department_id=other_department, actor_id=h.seed['identities']['separate-admin'],
+            action='person.anonymise', target_id=person_id, reason='Synthetic historical erasure', detail={}, correlation_id=m.uid()))
+        assert request.decision_reason == note and request.details['withdrawn_by'] == author
+    panel = h.get(role, '/api/requests/all?id=' + request_id)
+    unified = h.get(role, '/api/requests/all?status=withdrawn')
+    basic = h.get(role, '/api/requests?status=withdrawn')
+    assert panel['item']['decision_reason'] == 'Request withdrawn'
+    assert next(row for row in unified['items'] if row['id'] == request_id)['decision_reason'] == 'Request withdrawn'
+    assert next(row for row in basic['requests'] if row['id'] == request_id)['decision_reason'] == 'Request withdrawn'
+    assert note not in json.dumps([panel, unified, basic])
+
+    assert bulk_rows({})[0]['decision_reason'] == 'Request withdrawn'
+    assert bulk_rows({'decision_reason': [note]}) == []
+    assert bulk_rows({'decision_reason': ['Request withdrawn']})[0]['id'] == request_id
+    assert events(h, 'people=false&q=' + quote_plus(note), role) == []
+    assert note not in export(h, role=role).text
+    assert all(note not in json.dumps(h.committed(role, key)) for key in keys)
+    assert h.get(role, '/api/requests/all?id=' + leave['id'])['item']['decision_reason'] == 'Request withdrawn'
+    restored = h.command(role, 'request.undo', {'reason': 'Restore the independently approved leave'},
+                         leave['id'], withdrawn['revision'])['record']
+    assert restored['status'] == 'approved' and restored['decision_reason'] == approval
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, request_id).decision_reason == note
+        for model, ident, stored in evidence:
+            assert record(db.get(model, ident)) == stored
+
+
+def test_saved_single_absence_decision_and_undo_apply_current_display(h):
+    from .test_published_changes import issued, leave_display
+
+    pub, shifts = issued(h)
+    leave_display(h, 'details')
+    note, document = 'Synthetic confidential report note', 'Synthetic confidential document reference'
+    report = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'category': 'sick',
+        'reason': 'Report an absence', 'note': note, 'document_reference': document})['record']
+    operations = []
+    for kind, payload, status in (
+        ('request.decide', {'decision': 'approve', 'reason': 'Approve the reported absence'}, 'approved'),
+        ('request.undo', {'reason': 'Undo the absence approval'}, 'submitted'),
+    ):
+        key, revision = m.uid(), report['revision']
+        reply = h.command('approver', kind, payload, report['id'], revision, key=key)
+        report = reply['record']
+        assert report['status'] == status
+        assert report['details']['note'] == note and report['details']['document_reference'] == document
+        assert h.committed('approver', key) == reply
+        assert h.committed('staff', key) is None and h.committed('auditor', key) is None
+        operations.append((kind, payload, status, key, revision, reply['receipt_id']))
+
+    leave_display(h, 'none')
+    own_key = m.uid()
+    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Withdraw the report'},
+              report['id'], report['revision'], key=own_key)
+    own = h.committed('staff', own_key)['record']['details']
+    assert own['note'] == note and own['document_reference'] == document
+    assert h.committed('approver', own_key) is None and h.committed('auditor', own_key) is None
+    for kind, payload, status, key, revision, receipt_id in operations:
+        recovered = h.committed('approver', key)
+        replayed = h.command('approver', kind, payload, report['id'], revision, key=key)
+        assert recovered == replayed
+        assert recovered['receipt_id'] == receipt_id and recovered['record']['status'] == status
+        assert not ({'absence_reason', 'note', 'document_reference'} & recovered['record']['details'].keys())
+        assert note not in json.dumps(recovered) and document not in json.dumps(recovered)
+        with transaction(h.app.state.engine) as db:
+            stored = db.get(m.CommandReceipt, receipt_id).result['record']['details']
+            assert stored['note'] == note and stored['document_reference'] == document
+
+    leave_display(h, 'type')
+    for kind, payload, _, key, revision, _ in operations:
+        recovered = h.committed('approver', key)
+        assert h.command('approver', kind, payload, report['id'], revision, key=key) == recovered
+        assert recovered['record']['details']['absence_reason'] == 'sick'
+        assert 'note' not in recovered['record']['details']
+        assert 'document_reference' not in recovered['record']['details']
+
+    leave_display(h, 'details')
+    for _, _, _, key, _, _ in operations:
+        details = h.committed('approver', key)['record']['details']
+        assert details['note'] == note and details['document_reference'] == document
+
+
+def test_saved_absence_rota_link_reapplies_current_report_disclosure(h):
+    from apps.api.serialization import record
+    from .test_published_changes import issued, leave_display
+
+    pub, shifts = issued(h)
+    leave_display(h, 'details')
+    note, document = 'Synthetic confidential rota-link note', 'Synthetic confidential rota-link document'
+    report = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'category': 'sick', 'reason': 'Report absence for linking',
+        'note': note, 'document_reference': document})['record']
+    approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve the reported absence'},
+                         report['id'], report['revision'])['record']
+    rota = h.workspace('Synthetic linked rota')
+    args = ('coordinator', 'request.link_rota', {'workspace_id': rota['id'], 'reason': 'Link the approved absence'},
+            report['id'], approved['revision'])
+    key = m.uid()
+    linked = h.command(*args, key=key)
+    assert linked['record']['workspace_id'] == rota['id']
+    assert linked['record']['details']['note'] == note and linked['record']['details']['document_reference'] == document
+
+    with transaction(h.app.state.engine) as db:
+        original = record(db.get(m.CommandReceipt, linked['receipt_id']))
+    leave_display(h, 'none')
+    recovered = h.committed('coordinator', key)
+    assert h.command(*args, key=key) == recovered
+    assert recovered['receipt_id'] == linked['receipt_id']
+    assert recovered['record']['workspace_id'] == rota['id'] and recovered['record']['status'] == 'approved'
+    assert not ({'absence_reason', 'note', 'document_reference'} & recovered['record']['details'].keys())
+    assert note not in json.dumps(recovered) and document not in json.dumps(recovered)
+    own = h.get('staff', '/api/requests/all?id=' + report['id'])['item']['details']
+    assert own['note'] == note and own['document_reference'] == document
+    assert h.committed('staff', key) is None and h.committed('auditor', key) is None
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, report['id']).workspace_id == rota['id']
+        assert record(db.get(m.CommandReceipt, linked['receipt_id'])) == original
+
+    leave_display(h, 'details')
+    details = h.committed('coordinator', key)['record']['details']
+    assert details['note'] == note and details['document_reference'] == document
+
+
+def test_saved_rows_only_absence_decision_reapplies_current_report_disclosure(h):
+    from copy import deepcopy
+    from .test_published_changes import issued, leave_display
+
+    publication, shifts = issued(h)
+    leave_display(h, 'details')
+    note, document = 'Synthetic rows-only report note', 'Synthetic rows-only report document'
+    report = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': publication,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'category': 'sick', 'reason': 'Synthetic report',
+        'note': note, 'document_reference': document})['record']
+    change = {'item_kind': 'request.decide', 'reason': 'Approve the reported absence',
+              'items': [{'target_id': report['id'], 'expected_revision': report['revision'],
+                         'payload': {'decision': 'approve'}}]}
+    key = m.uid()
+    applied = h.command('approver', 'bulk.apply', change)
+    new_id = m.uid()
+    with transaction(h.app.state.engine, write=True) as db:
+        receipt = db.get(m.CommandReceipt, applied['receipt_id'])
+        saved = deepcopy(receipt.result)
+        scoped, = saved.pop('items')
+        assert scoped['results'][0]['authorization_command']['kind'] == 'request.decide'
+        unbound = {**deepcopy(scoped), 'index': 1, 'target_id': m.uid()}
+        unbound['results'][0].pop('authorization_command')
+        saved.update(rows=[scoped, unbound], batch_id=new_id, receipt_id=new_id)
+        if inverse := saved.get('undo'):
+            inverse['payload']['undo_of'] = new_id
+        db.add(m.CommandReceipt(id=new_id, key=key, department_id=receipt.department_id, actor_id=receipt.actor_id,
+            command_kind=receipt.command_kind, payload_hash=receipt.payload_hash, required_roles=receipt.required_roles,
+            result=saved))
+        db.add(m.AuditEvent(department_id=receipt.department_id, actor_id=receipt.actor_id,
+            action='request.decide', target_id=report['id'], reason=change['reason'], correlation_id=new_id,
+            detail={'batch_id': new_id, 'receipt_id': new_id}))
+        db.add(m.AuditEvent(department_id=receipt.department_id, actor_id=receipt.actor_id,
+            action='bulk.apply', reason=change['reason'], correlation_id=new_id,
+            detail={'batch_id': new_id, 'receipt_id': new_id}))
+
+    for mode in ('none', 'details'):
+        leave_display(h, mode)
+        result = h.get('approver', '/api/commands/' + key)['result']
+        assert h.command('approver', 'bulk.apply', change, key=key) == result
+        scoped, unbound = result['rows']
+        assert scoped['record']['status'] == 'approved'
+        for record in (scoped['record'], scoped['results'][0]['record']):
+            details = record['details']
+            assert (details.get('note'), details.get('document_reference')) == (
+                (note, document) if mode == 'details' else (None, None))
+        assert note not in json.dumps(unbound) and document not in json.dumps(unbound)
+    h.get('auditor', '/api/commands/' + key, status=404)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.CommandReceipt, new_id).result == saved
+
+
 def test_legacy_absence_withdrawal_text_is_private_in_request_and_bulk_reads(h):
     from .test_published_changes import issued
     pub, shifts = issued(h)
@@ -494,6 +927,142 @@ def test_a_configuration_change_names_its_list_and_a_create_names_its_record(h):
     assert (changed['action'], changed['target_id'], changed['detail']['catalogue']) == ('catalogue.update', made['id'], 'location_types')
 
 
+@pytest.mark.parametrize(('already_undone', 'previous_status', 'layout'), [
+    (False, 'submitted', 'both'), (True, 'submitted', 'both'), (True, 'approved', 'both'),
+    (True, 'approved', 'rows_only')])
+def test_old_bulk_undo_reason_follows_withdrawal_erasure(h, already_undone, previous_status, layout):
+    from apps.api.commands import idempotency_hash_input
+    from apps.api.serialization import record
+    from apps.api.snapshots import snapshot_hash
+    from packages.contracts import schemas as s
+    from .governance_support import identity
+    from .test_leave_types import request_leave
+
+    author = identity(h, 'undo_author', ['coordinator', 'auditor'], person=h.seed['people'][2])
+    person = h.seed['people'][0]
+    request = request_leave(h, role='undo_author', person_id=person)['record']
+    target, department = request['id'], h.seed['department_id']
+    private = 'Synthetic original withdrawal wording'
+    independent = 'Synthetic independent review reason'
+    approval = 'Synthetic prior approval reason'
+    source_id, source_key, undo_id, undo_key, sibling_target, independent_target = (m.uid() for _ in range(6))
+    revision = request['revision'] + 1
+    inverse = {'kind': 'bulk.apply', 'payload': {
+        'items': [{'item_kind': 'request.undo', 'target_id': target,
+                   'expected_revision': revision, 'payload': {'reason': private}}],
+        'undo_of': source_id, 'resolutions': {}, 'reason': 'Undo: ' + private}}
+
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.RequestRecord, target)
+        row.status, row.decision_reason, row.decided_at = 'withdrawn', private, m.now()
+        row.details, row.revision = {'withdrawn_by': author}, revision
+        if previous_status == 'approved':
+            row.decided_by, row.decision_reason = h.seed['identities']['approver'], approval
+            row.details = {**row.details, 'withdrawn_approval': {'at': row.decided_at.isoformat(), 'absences': []}}
+        saved = record(row, exclude=('private_reason',))
+        item = {'index': 0, 'target_id': target, 'before': {'status': previous_status},
+                'after': {'status': 'withdrawn', **({'decision_reason': private} if previous_status == 'submitted' else {})},
+                'record': saved, 'results': [{'record': saved}]}
+        # Older receipts lacked the per-child command context. The linked event and saved transition remain.
+        forward = {'batch_id': source_id, 'receipt_id': source_id, 'items': [item] if layout == 'both' else [],
+                   'rows': [item], 'undo': inverse}
+
+        def evidence(ident, key, result, action, reason):
+            command = s.Command(kind='bulk.apply', payload=inverse['payload'])
+            receipt = m.CommandReceipt(id=ident, department_id=department, actor_id=author, command_kind='bulk.apply',
+                key=key, payload_hash=snapshot_hash(idempotency_hash_input(command)), required_roles=['coordinator'], result=result)
+            child, outer = [m.AuditEvent(department_id=department, actor_id=author, action=kind,
+                target_id=object_id, reason=reason, correlation_id=ident,
+                detail={'receipt_id': ident, 'batch_id': ident})
+                for kind, object_id in [(action, target), ('bulk.apply', None)]]
+            db.add_all([receipt, child, outer])
+            db.flush()
+            return [(type(value), value.id, record(value)) for value in (receipt, child, outer)]
+
+        retained = evidence(source_id, source_key, forward, 'request.decide', private)
+        if already_undone:
+            before = {'status': 'withdrawn', 'details': row.details}
+            after = {'status': previous_status, 'details': {}}
+            if previous_status == 'submitted':
+                before['decision_reason'], after['decision_reason'] = private, None
+                row.decision_reason, row.decided_at = None, None
+            row.status = previous_status
+            row.details, row.revision = {}, revision + 1
+            restored = record(row, exclude=('private_reason',))
+            child = {'record': restored}
+            item = {'index': 0, 'target_id': target, 'record': restored, 'results': [child],
+                    'before': before, 'after': after}
+            reverse = {'kind': 'bulk.apply', 'payload': {
+                'items': [{'item_kind': 'request.decide', 'target_id': target, 'expected_revision': revision + 1,
+                           'payload': {'decision': 'withdraw', 'reason': 'Undo: ' + private}}],
+                'undo_of': undo_id, 'resolutions': {}, 'reason': 'Undo: Undo: ' + private}}
+            sibling = {'index': 1, 'target_id': sibling_target, 'record': {'id': sibling_target, 'revision': 3},
+                       'results': [{'record': {'id': sibling_target, 'revision': 3}}]}
+            reverse['payload']['items'].append({'item_kind': 'catalogue.update', 'target_id': sibling_target,
+                'expected_revision': 3, 'payload': {'catalogue': 'locations', 'reason': 'Undo: ' + private}})
+            retained += evidence(undo_id, undo_key, {'batch_id': undo_id, 'receipt_id': undo_id,
+                'items': [item, sibling] if layout == 'both' else [],
+                'rows': [item, sibling], 'undo': reverse}, 'request.undo', 'Undo: ' + private)
+            for sibling_id, reason in ((sibling_target, 'Undo: ' + private), (independent_target, independent)):
+                event = m.AuditEvent(department_id=department, actor_id=author, action='catalogue.update',
+                    target_id=sibling_id, reason=reason, correlation_id=undo_id,
+                    detail={'receipt_id': undo_id, 'batch_id': undo_id})
+                db.add(event)
+                db.flush()
+                retained.append((m.AuditEvent, event.id, record(event)))
+        db.add(m.AuditEvent(department_id=department, actor_id=author, action='request.undo', target_id=target,
+            reason=independent, detail={}, correlation_id=m.uid()))
+
+    assert h.committed('undo_author', source_key)['undo'] == inverse
+    if already_undone:
+        assert private in json.dumps(h.committed('undo_author', undo_key))
+    assert private in json.dumps(events(h, 'people=false&q=' + quote_plus(private), 'undo_author'))
+    assert events(h, 'people=false&q=' + quote_plus(private)) == []
+
+    employee = next(row for row in h.get('admin', '/api/catalogues?include=people')['people'] if row['id'] == person)
+    employee = h.configure('people', {'display_name': employee['display_name'], 'active': False},
+                           person, employee['revision'])['record']
+    h.command('admin', 'person.anonymise', {'reason': 'Remove former staff details'}, person, employee['revision'])
+    for role in ('auditor', 'undo_author'):
+        assert events(h, 'people=false&q=' + quote_plus(private), role) == []
+        assert private not in export(h, role=role).text
+    panel = h.get('undo_author', '/api/requests/all?id=' + target)
+    assert private not in json.dumps(panel)
+    assert independent in {event['reason'] for event in panel['history']}
+    recovered = h.committed('undo_author', source_key)
+    assert private not in json.dumps(recovered)
+    operation = recovered['undo']['payload']['items'][0]
+    assert (operation['target_id'], operation['expected_revision']) == (target, revision)
+    if already_undone:
+        assert 'Undo: Requests withdrawn' in {event['reason'] for event in panel['history']}
+        for role in ('auditor', 'undo_author'):
+            # The enclosing event has no request target, so check both actions on the audit surface.
+            undo_events = [event for event in events(h, 'people=false', role)
+                           if event['detail'].get('receipt_id') == undo_id]
+            assert {(event['action'], event['target_id']): event['reason'] for event in undo_events} == {
+                ('bulk.apply', None): 'Undo: Requests withdrawn',
+                ('request.undo', target): 'Undo: Requests withdrawn',
+                ('catalogue.update', sibling_target): 'Undo: Requests withdrawn',
+                ('catalogue.update', independent_target): independent}
+        redo = h.committed('undo_author', undo_key)
+        assert private not in json.dumps(redo)
+        assert h.command('undo_author', 'bulk.apply', inverse['payload'], key=undo_key) == redo
+        if previous_status == 'approved':
+            assert redo['rows'][0]['record']['decision_reason'] == approval
+            assert redo['rows'][0]['results'][0]['record']['decision_reason'] == approval
+        assert redo['undo']['payload']['reason'] == 'Undo: Requests withdrawn'
+        assert [(op['target_id'], op['expected_revision'], op['payload']['reason'])
+                for op in redo['undo']['payload']['items']] == [
+                    (target, revision + 1, 'Requests withdrawn'), (sibling_target, 3, 'Requests withdrawn')]
+    else:
+        restored = h.command('undo_author', 'bulk.apply', recovered['undo']['payload'])
+        assert restored['items'][0]['record']['status'] == 'submitted'
+        assert private not in json.dumps(restored)
+    with transaction(h.app.state.engine) as db:
+        for model, ident, original in retained:
+            assert record(db.get(model, ident)) == original
+
+
 @pytest.mark.parametrize('withdrawer', ['staff', 'coordinator'])
 def test_on_behalf_legacy_withdrawal_wording_belongs_to_author(h, withdrawer):
     from .test_leave_types import request_leave
@@ -696,3 +1265,82 @@ def test_operator_reads_its_own_sign_ins_but_no_one_elses(h, role):
     assert {row['id'] for row in events(h, f'target_id={target}', role)} == expected
     exported = list(csv.reader(io.StringIO(export(h, f'target_id={target}', role).text)))
     assert {row[6] for row in exported[1:]} == expected
+
+
+@pytest.mark.parametrize('outcomes', [('staged',), ('skipped',), ('skipped', 'staged'), ('skipped', 'changed')],
+    ids=['unselected', 'skipped', 'mixed', 'with-execution'])
+def test_historical_stage_only_audit_uses_neutral_reason_even_after_expiry(h, outcomes):
+    from .test_leave_types import request_leave
+
+    request = request_leave(h)['record']
+    batch = m.uid()
+    actor, department = h.seed['identities']['staff'], h.seed['department_id']
+    private = 'Synthetic retained staging reason'
+    target = request['id']
+    reviewed = (request_leave(h, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['record']['id']
+                if 'changed' in outcomes else None)
+    with transaction(h.app.state.engine, write=True) as db:
+        stage = m.BulkStaged(department_id=department, owner_id=actor, status='expired',
+            expires_at=m.now() - timedelta(days=1), payload={})
+        db.add(stage)
+        db.flush()
+        items = [{'index': index, 'target_id': reviewed if outcome == 'changed' else target,
+                  'result': outcome, 'before': {}, 'after': {}, 'issues': []}
+                 for index, outcome in enumerate(outcomes)]
+        executed = [{'kind': 'request.decide', 'payload': {'decision': 'approve'}}] if 'changed' in outcomes else []
+        if executed:
+            actor = h.seed['identities']['approver']
+            stage.owner_id = actor
+            row = db.get(m.RequestRecord, reviewed)
+            row.status, row.decided_by, row.decision_reason = 'approved', actor, private
+            items[-1]['results'] = [{'authorization_command': executed[0],
+                'record': {'id': reviewed, 'kind': 'leave', 'status': 'approved'}}]
+            db.add(m.AuditEvent(department_id=department, actor_id=actor, action='request.decide',
+                target_id=reviewed, reason=private, correlation_id=batch, detail={'receipt_id': batch}))
+        saved = {'batch_id': batch, 'receipt_id': batch, 'count': sum(outcome != 'staged' for outcome in outcomes),
+                 'staged_count': sum(outcome != 'changed' for outcome in outcomes),
+                 'items': items, 'rows': items, 'staged': {'id': stage.id, 'payload': {}},
+                 'reviews': [], 'authorization_commands': executed, 'undo': None}
+        receipt = m.CommandReceipt(id=batch, actor_id=actor, department_id=department, command_kind='bulk.apply',
+            key=m.uid(), required_roles=['approver' if executed else 'staff'], payload_hash='0' * 64, result=saved)
+        event = m.AuditEvent(department_id=department, actor_id=actor, action='bulk.apply', reason=private,
+            correlation_id=batch, detail={'receipt_id': batch, 'batch_id': batch})
+        db.add_all([receipt, event])
+        db.flush()
+        event_id = event.id
+    q = 'people=false&q=' + quote_plus(private)
+    neutral = 'No bulk changes applied'
+    assert bool(events(h, q)) == bool(executed)
+    assert (private in export(h).text) == bool(executed)
+    assert (neutral in export(h).text) == (not executed)
+    assert {e['id']: e['reason'] for e in events(h, 'people=false')}[event_id] == (private if executed else neutral)
+    for search, count in ((private, 2 if executed else 0), (neutral, int(not executed))):
+        response = h.client('auditor').post('/api/bulk/rows', json={
+            'selection': {'collection': 'history', 'where': {'q': search}}, 'columns': ['reason']})
+        assert response.status_code == 200, response.text
+        assert response.json()['count'] == count
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.AuditEvent, event_id).reason == private
+        assert db.get(m.CommandReceipt, batch).result == saved
+
+
+def test_bulk_shift_receipt_preserves_configured_fields_named_like_request_metadata(h):
+    attributes = {'status': 'withdrawn', 'decision_reason': 'Synthetic configured wording',
+                  'created_by': 'Synthetic creator', 'person_id': 'Synthetic subject', 'decided_by': 'Synthetic reviewer'}
+    typ = h.configure('assignment_types', {'name': 'Configured duty fields', 'starts_on': '2020-01-01',
+        'definition': {'fields': [{'key': key, 'label': key, 'kind': 'text'} for key in attributes]}})['record']
+    draft = h.shift(h.workspace(), typ=typ['id'], people=[])['workspace']
+    shift, = h.detail(draft)['shifts']
+    payload = {key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end')}
+    payload.update(workspace_id=draft['id'], shift_id=shift['id'], participants=[], attributes=attributes)
+    change = {'reason': 'Edit synthetic configured fields', 'items': [{'item_kind': 'shift.update',
+        'target_id': draft['id'], 'expected_revision': draft['revision'], 'payload': payload}]}
+    key = m.uid()
+    fresh = h.command('coordinator', 'bulk.apply', change, key=key)
+    recovered = h.committed('coordinator', key)
+    replayed = h.command('coordinator', 'bulk.apply', change, key=key)
+    for result in (fresh, recovered, replayed):
+        assert next(row for row in result['delta']['shifts'] if row['id'] == shift['id'])['attributes'] == attributes
+        for view in ('items', 'rows'):
+            child = result[view][0]['results'][0]
+            assert next(row for row in child['shifts'] if row['id'] == shift['id'])['attributes'] == attributes

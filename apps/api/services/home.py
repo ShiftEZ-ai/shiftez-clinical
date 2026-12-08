@@ -22,19 +22,27 @@ from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
 from . import audit_log, availability, independence, reviews, schedule, scheduling_facts, published_operational
 from .independence import person_key, my_actions, active_permissions
 from .common import neutral_rota_name, rota_names
+from .conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
 from apps.api.settings import Settings
 from packages.domain.input_manifest import digest
 
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 12
+_HOME_PROJECTION_VERSION = 15
+
+
+def _pending_acknowledgements(actor, today):
+    content, receipt = m.DepartmentContent, m.AnnouncementReceipt
+    return select(content).outerjoin(receipt,
+        and_(receipt.content_id == content.id, receipt.identity_id == actor.identity_id)).where(
+            content.department_id == actor.department_id, content.kind == 'announcement', content.active.is_(True),
+            content.starts_on <= today, or_(content.ends_on.is_(None), content.ends_on > today),
+            content.importance == 'must_acknowledge', receipt.acknowledged_at.is_(None))
 
 
 def _home_stamp(db, actor, now):
     """Return a bounded invalidation stamp without aggregating every history row."""
-    latest_audit = db.scalar(select(func.max(m.AuditEvent.created_at)).where(
-        m.AuditEvent.department_id == actor.department_id))
     row = db.execute(select(m.Department.revision, m.Department.catalogue_revision,
                             m.Organisation.revision, m.Organisation.input_revision,
                             m.Organisation.availability_revision, m.Organisation.timezone)
@@ -47,6 +55,11 @@ def _home_stamp(db, actor, now):
     from .rota_summary import validation_job_stamp
     # Dated grants start and expire at the department's midnight.
     today = now.astimezone(ZoneInfo(row.timezone)).date()
+    content = m.DepartmentContent
+    pending = _pending_acknowledgements(actor, today).with_only_columns(content.id, content.revision)
+    latest_audit, acknowledgement_stamp = db.execute(
+        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending))
+        .where(m.AuditEvent.department_id == actor.department_id)).one()
     delegation_edge = review_refresh_at = None
     if actor.roles & reviews.REVIEW_ROLES:
         W, G, D = m.Workspace, m.ReviewDelegation, m.ReviewDecision
@@ -61,9 +74,9 @@ def _home_stamp(db, actor, now):
         delegation_edge, review_refresh_at = db.execute(
             select(func.max(edge), func.min(future)).where(G.department_id == actor.department_id,
                 G.revoked.is_(False), or_(G.delegate_id == actor.identity_id, G.id.in_(used)))).one()
-    stamp = (*row, latest_audit, today, delegation_edge, review_refresh_at,
+    stamp = (*row, latest_audit, acknowledgement_stamp, today, delegation_edge, review_refresh_at,
              validation_job_stamp(db, department_id=actor.department_id))
-    return stamp, review_refresh_at
+    return stamp, review_refresh_at, acknowledgement_stamp != EMPTY_ROW_REVISION_STAMP
 
 
 def rota_strip(db, actor, start, end, limit, offset):
@@ -134,9 +147,8 @@ def expiring_credentials(db, actor):
                        for kind, item_id, end, size, person_id, _ in rows]}
 
 
-def _home_uncached(db, actor, *, max_days, now=None):
+def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
     org = db.get(m.Organisation, actor.organisation_id)
-    now = m.now() if now is None else now
     review_expires_at = None
     today = now.astimezone(ZoneInfo(org.timezone)).date()
     dept = actor.department_id
@@ -348,20 +360,14 @@ def _home_uncached(db, actor, *, max_days, now=None):
                                           and_(S.status == "counteroffered", S.proposer_person_id == actor.person_id)))
         add(15, "my_swaps", count(S, *for_me), sample=swap_sample(db, dept, for_me))
 
-    from . import audiences
-    C, Receipt = m.DepartmentContent, m.AnnouncementReceipt
-    acknowledgements = select(C).outerjoin(Receipt,
-        and_(Receipt.content_id == C.id, Receipt.identity_id == actor.identity_id)).where(
-            C.department_id == dept, C.kind == "announcement", C.active.is_(True), C.starts_on <= today,
-            or_(C.ends_on.is_(None), C.ends_on > today), C.importance == "must_acknowledge",
-            Receipt.acknowledged_at.is_(None))
-    pending_acknowledgements = 0
-    if db.scalar(select(acknowledgements.exists())):
-        acknowledgements = audiences.visible_content(db, actor, today, acknowledgements)
-        pending_acknowledgements = db.scalar(select(func.count()).select_from(acknowledgements.subquery())) or 0
-    add(12, "acknowledgements", pending_acknowledgements, sample=[{"content_id": content_id, "name": name}
-        for content_id, name in db.execute(acknowledgements.with_only_columns(C.id, C.name)
-            .order_by(C.name, C.id).limit(2))] if pending_acknowledgements else [])
+    if has_pending_acknowledgements:
+        from . import audiences
+        C = m.DepartmentContent
+        acknowledgements = audiences.visible_content(db, actor, today, _pending_acknowledgements(actor, today))
+        pending_count = db.scalar(select(func.count()).select_from(acknowledgements.subquery())) or 0
+        add(12, "acknowledgements", pending_count, sample=[{"content_id": content_id, "name": name}
+            for content_id, name in db.execute(acknowledgements.with_only_columns(C.id, C.name)
+                .order_by(C.name, C.id).limit(2))] if pending_count else [])
 
     current = lambda cls: and_(cls.department_id == dept, cls.starts_on <= today, or_(cls.ends_on.is_(None), cls.ends_on > today))
     if can("admin", "credentialer"):
@@ -403,7 +409,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
             func.row_number().over(partition_by=group, order_by=(E.created_at.desc(), E.seq.desc())).label("position"))\
             .where(E.department_id == dept, E.action.not_like('auth.%'), audit_log.authentication_read_scope(actor),
                    or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))).subquery()
-        recent = [{**record(e, exclude=("detail",)), "actor_display_name": name, "count": count,
+        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "count": count,
                    "action": ('request.undo' if e.action.endswith('.undo') else 'request.decide')
                              if e.detail.get('batch_id') else e.action} for e, name, count in db.execute(
             select(E, m.Identity.display_name, grouped.c.count).join(grouped, grouped.c.id == E.id)
@@ -447,8 +453,12 @@ def home(db, actor, *, settings=None):
     settings = settings or Settings()
     max_days = settings.workspace_read_max_days
     from .notification_audience import is_test_identity
-    revisions, review_refresh_at = _home_stamp(db, actor, now)
+    revisions, review_refresh_at, has_pending_acknowledgements = _home_stamp(db, actor, now)
     stamp = (_HOME_PROJECTION_VERSION, revisions, settings.publish_test_people_only, is_test_identity(actor))
+
+    def build():
+        return _home_uncached(db, actor, max_days=max_days, now=now,
+                              has_pending_acknowledgements=has_pending_acknowledgements)
 
     def response(value):
         data = dict(value)
@@ -461,8 +471,7 @@ def home(db, actor, *, settings=None):
     from .read_projections import cached_department, department_anchor, department_audience
     audience = department_audience(db, actor, ('home', max_days))
     if (anchor := department_anchor(db, actor.department_id)) is not None:
-        return response(cached_department(db, actor, 'home', digest([stamp, max_days]),
-                                          lambda: _home_uncached(db, actor, max_days=max_days, now=now),
+        return response(cached_department(db, actor, 'home', digest([stamp, max_days]), build,
                                           anchor=anchor, audience=audience))
     key = (actor.department_id, audience, stamp)
     with _HOME_CACHE_LOCK:
@@ -470,7 +479,7 @@ def home(db, actor, *, settings=None):
         if cached is not None:
             _HOME_CACHE.move_to_end(key)
             return response(deepcopy(cached))
-    value = _home_uncached(db, actor, max_days=max_days, now=now)
+    value = build()
     with _HOME_CACHE_LOCK:
         _HOME_CACHE[key] = deepcopy(value)
         _HOME_CACHE.move_to_end(key)

@@ -1,12 +1,13 @@
 from datetime import date, datetime
 from copy import deepcopy
 import logging
+import math
 from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.inspection import inspect
-from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, ProposalReconciliation,
-                                        SCHEDULE_DETAIL_FIELDS, WishSettings)
+from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, PRINT_MIN_SCALE_DEFAULT,
+                                        PRINT_MIN_SCALE_LIMITS, ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
 from packages.domain.time import aware
 from packages.domain.rota_summary import normalized_check, normalized_score
 from packages.domain.serialization import PLAIN, json_default, json_value
@@ -54,6 +55,11 @@ def json_strings(value):
         elif isinstance(part, str):
             found.add(part)
     return found
+
+
+def bulk_result_rows(result):
+    """Recorded bulk replies can populate the two result aliases independently."""
+    return (*(result.get('items') or ()), *(result.get('rows') or ()))
 
 
 def projection_json_value(value):
@@ -171,8 +177,17 @@ def _finish_record(table, value, row=None):
     if table == 'departments' and 'wish_settings' in value:
         value['wish_settings'] = WishSettings.model_validate(value['wish_settings'] or {}).model_dump(mode='json')
     if table == 'departments' and 'display_settings' in value:
+        ds = value['display_settings'] or {}
         value['autoschedule_animation'] = AutoscheduleAnimationSettings.model_validate(
-            (value['display_settings'] or {}).get('autoschedule_animation') or {}).model_dump(mode='json')
+            ds.get('autoschedule_animation') or {}).model_dump(mode='json')
+        raw_scale = ds.get('print_min_scale')
+        value['print_min_scale'] = (
+            float(raw_scale)
+            if isinstance(raw_scale, (int, float)) and not isinstance(raw_scale, bool)
+            and math.isfinite(float(raw_scale))
+            and PRINT_MIN_SCALE_LIMITS['minimum'] <= float(raw_scale) <= PRINT_MIN_SCALE_LIMITS['maximum']
+            else PRINT_MIN_SCALE_DEFAULT
+        )
     return value
 
 

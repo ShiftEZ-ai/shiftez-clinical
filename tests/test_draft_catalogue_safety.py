@@ -26,8 +26,12 @@ def staffing(h, minimum, maximum, *, target=None, supervision=None):
     definition = deepcopy(old['definition'])
     definition['requirements'][0].update(minimum=minimum, maximum=maximum, target=target)
     definition['supervision'] = supervision
-    return h.configure('assignment_types', {key: old[key] for key in ('name', 'description', 'starts_on')}
-                       | {'definition': definition}, old['id'], old['revision'])['record']
+    written = h.configure('assignment_types', {key: old[key] for key in ('name', 'description', 'starts_on')}
+                          | {'definition': definition}, old['id'], old['revision'])
+    if proposal := written.get('staffing_proposal'):
+        from .test_duty_staffing_approval import decide
+        return decide(h, proposal)['record']
+    return written['record']
 
 
 def finding(report, code, **detail):

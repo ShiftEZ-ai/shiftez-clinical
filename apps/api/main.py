@@ -1,5 +1,5 @@
 from .services import catalogue_proof_identity  # pins source before application modules are loaded
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
 import copy
@@ -58,7 +58,7 @@ from .services import agent_oauth
 from .services.leave_disclosure import disclose_leave
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
-from packages.web_assets import WEB, asset_url, available_bundle_version
+from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
 from .schema import supported_revision
 from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
@@ -177,6 +177,24 @@ def _chain_shutdown_signal(sig, frame, previous, loop):
         signal.raise_signal(sig)
 
 
+def legacy_web_client(request, route):
+    """Why a signed-in browser request counts as from a bundle older than the client header: "missing" or "malformed".
+    ponytail: Stage C1 of issue 2977. Delivery counts the legacy_web_client log lines and Stage C2 drops the legacy cookie
+    twins after 72 h at zero, then removes this. Limit: it counts every bundle built before the header (Stage A and B
+    builds too), so zero means no older tab at all. The value is never logged, and nothing here names a person."""
+    # Only script calls can send the header: browsers mark them Sec-Fetch-Dest "empty", so a print page or an image the
+    # page loads by URL is left out (no header at all still counts). EventSource cannot send headers either; the same
+    # tab's other reads carry them.
+    if (not request.state.database.has_session_cookie or not getattr(request.state, "session_authenticated", False)
+            or request.headers.get("sec-fetch-dest", "empty") != "empty"
+            or route == "/api/events" or not route.startswith(("/api/", "/auth/"))):
+        return None
+    sent = request.headers.getlist("x-rota-client")
+    if not sent:
+        return "missing"
+    return None if len(sent) == 1 and is_bundle_id(sent[0]) else "malformed"
+
+
 def create_app(settings: Settings | None = None, engine=None):
     settings = settings or Settings.from_env()
     settings.check(require_proxy=True)
@@ -187,6 +205,13 @@ def create_app(settings: Settings | None = None, engine=None):
     oidc_browser_cookie = "__Host-rota_oidc_browser" if secure else "rota_oidc_browser"
     oidc_reauth_cookie = "__Host-rota_oidc_reauthenticate" if secure else "rota_oidc_reauthenticate"
     oidc_logout_cookie = "__Host-rota_oidc_logout" if secure else "rota_oidc_logout"
+    # Host-bound names come first and win when present. ponytail: the legacy twins (same value) keep pre-Stage-A tabs,
+    # sign-ins started before the switch and a rollback to Stage A lossless (issue 2977). Until they go, a cookie planted
+    # by a sibling host can still steer pre-Stage-A tabs and flows without a host return cookie, as before the switch.
+    # Stage C2 drops the legacy entries once legacy_web_client (Stage C1) shows pre-Stage-A bundles drained.
+    csrf_cookies = ("__Host-rota_csrf", "rota_csrf") if secure else ("rota_csrf",)
+    oidc_return_cookies = (("__Host-rota_oidc_return", "/"), ("rota_oidc_return", "/auth")) if secure else (
+        ("rota_oidc_return", "/auth"),)
 
     def schema_ready(db):
         db.execute(text("SELECT 1"))
@@ -265,18 +290,25 @@ def create_app(settings: Settings | None = None, engine=None):
             with transaction(engine) as db:
                 actor_for(request, db, write=csrf)
 
-    def expire_host_csrf(response):
-        if secure:
-            response.delete_cookie("__Host-rota_csrf", path="/", secure=True, httponly=False, samesite="lax")
-
     def install_cookies(response, values, max_age=None):
         if max_age is None:
             max_age = session_cookie_max_age(values.get("cookie_expires_at", values["expires_at"]))
         options = {"secure": secure, "samesite": "lax", "path": "/", "max_age": max_age}
         response.set_cookie(cookie_name, values["token"], httponly=True, **options)
-        response.set_cookie("rota_csrf", values["csrf"], httponly=False, **options)
-        # On rollback, a stale host cookie would take precedence over the renewed legacy proof.
-        expire_host_csrf(response)
+        for name in csrf_cookies:
+            response.set_cookie(name, values["csrf"], httponly=False, **options)
+
+    def oidc_return_route(request):
+        # A present but invalid host cookie fails closed instead of falling back to a cookie another host can plant.
+        present = [name for name, _ in oidc_return_cookies if name in request.cookies]
+        return oidc.return_route(request.cookies[present[0]]) if present else ""
+
+    def set_oidc_return(response, route):
+        for name, path in oidc_return_cookies:
+            if route:
+                response.set_cookie(name, route, httponly=True, secure=secure, samesite="lax", path=path, max_age=300)
+            else:
+                response.delete_cookie(name, path=path, secure=secure, httponly=True, samesite="lax")
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -374,6 +406,8 @@ def create_app(settings: Settings | None = None, engine=None):
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
+        if reason := legacy_web_client(request, path):
+            log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
@@ -716,10 +750,10 @@ def create_app(settings: Settings | None = None, engine=None):
         end_session_url = oidc.logout_url(configured, "oidc", state) if institutional else None
         response = JSONResponse({"signed_out": True, **({"end_session_url": end_session_url} if institutional else {})})
         response.delete_cookie(cookie_name, path="/", secure=secure, httponly=True, samesite="lax")
-        response.delete_cookie("rota_csrf", path="/", secure=secure, samesite="lax")
-        expire_host_csrf(response)
+        for name in csrf_cookies:
+            response.delete_cookie(name, path="/", secure=secure, samesite="lax")
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         if institutional:
             # A late sign-in response must never undo explicit sign-out: subsequent sign-ins keep requiring fresh auth.
             response.set_cookie(oidc_reauth_cookie, "yes", path="/", secure=secure,
@@ -808,8 +842,8 @@ def create_app(settings: Settings | None = None, engine=None):
         response.set_cookie(oidc_browser_cookie, browser, httponly=True, secure=secure, samesite="lax", path="/", max_age=300)
         response.delete_cookie("rota_oidc_browser", path="/auth", secure=secure, httponly=True, samesite="lax")
         # The page the person was on (an in-app address, "#schedule/week"), so sign-in returns there like the built-in one.
-        if oidc.return_route(next):
-            response.set_cookie("rota_oidc_return", next, httponly=True, secure=secure, samesite="lax", path="/auth", max_age=300)
+        # A flow without one must not inherit an earlier flow's destination.
+        set_oidc_return(response, oidc.return_route(next))
         return response
 
     @app.get("/auth/callback")
@@ -876,13 +910,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 log.error("login_audit_unavailable", extra={"correlation_id": request.state.correlation_id,
                           "error_code": outcome})
             response = RedirectResponse("/?signin_error=" + public_error, status_code=303)
-            response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+            set_oidc_return(response, "")
             return response
         if values.get("department_required"):
             return RedirectResponse("/?" + urlencode({"signin_choice": state}), status_code=303)
-        response = RedirectResponse("/" + oidc.return_route(request.cookies.get("rota_oidc_return", "")), status_code=303)
+        response = RedirectResponse("/" + oidc_return_route(request), status_code=303)
         install_cookies(response, values)
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         return response
 
     @app.get("/auth/oidc/departments", response_model=s.OIDCDepartmentChoices)
@@ -907,9 +941,9 @@ def create_app(settings: Settings | None = None, engine=None):
         values = liveness_write(engine, redeem, context={"route": "auth.oidc_department"})
         response = JSONResponse(s.OIDCDepartmentSession(expires_at=values['expires_at'],
             display_name=values['display_name'],
-            return_to="/" + oidc.return_route(request.cookies.get("rota_oidc_return", ""))).model_dump(mode="json"))
+            return_to="/" + oidc_return_route(request)).model_dump(mode="json"))
         install_cookies(response, values)
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         return response
 
     @app.post("/auth/oidc/cancel")
@@ -920,7 +954,7 @@ def create_app(settings: Settings | None = None, engine=None):
             request.state.correlation_id, continuation=data.continuation), context={"route": "auth.oidc_cancel"})
         response = JSONResponse({"cancelled": True})
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         return response
 
     @app.get("/api/me")
@@ -1133,7 +1167,7 @@ def create_app(settings: Settings | None = None, engine=None):
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
         from .services.calendar import calendar
         from .services.conditional_reads import conditional_json
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
                              service_id, location_id, mode)
@@ -1186,7 +1220,7 @@ def create_app(settings: Settings | None = None, engine=None):
         `exclude`: publication or rota ids to leave out (the rota a draft amends).
         `session_id`: keep only the matching visible session in the window."""
         from .services import schedule_view
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= s.SCHEDULE_SESSIONS_MAX_DAYS, "VALUE_INVALID",
@@ -1463,7 +1497,10 @@ def create_app(settings: Settings | None = None, engine=None):
         return json.dumps(sorted(shared + policy_versions(db, actor, [record(row) for row in rows]),
                                  key=lambda row: row['id']), default=str, separators=(',', ':'))
 
-    def build_list(db, actor, kind, manages, today, people_scope: s.PeopleCatalogueScope = 'active'):
+    def catalogue_list_limit(kind):
+        return s.MAX_CATALOGUE_ROTATIONS if kind == 'rotations' else 2000
+
+    def build_list(db, actor, kind, manages, today, people_scope: s.PeopleCatalogueScope = 'active', *, content_stamp=None):
         from .auth import can_read_catalogue, can_read_rules
         if not can_read_catalogue(actor, kind) and (kind, people_scope) != ('people', 'organisation'):
             return []
@@ -1495,7 +1532,7 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
         query = query.where(catalogue_scope(db, actor, kind, cls))
-        limit = s.MAX_CATALOGUE_ROTATIONS if kind == "rotations" else 2000
+        limit = catalogue_list_limit(kind)
         if kind == "rotations":
             query = query.where(cls.ends_on >= today - relativedelta(months=12))
         # Stable order (by name, then id): an edited record keeps its place instead of moving to the end.
@@ -1506,7 +1543,16 @@ def create_app(settings: Settings | None = None, engine=None):
             # Rotation choices need labels for authorised trainees even before their first rank.
             query = query.join(m.Person, and_(m.Person.id == cls.person_id,
                 department_person(actor.organisation_id, actor.department_id))).add_columns(m.Person.display_name)
-        rows = list(db.execute(query)) if kind in {'events', 'programme_memberships'} else list(db.scalars(query))
+        if kind == 'department_content' and content_stamp is not None:
+            from .services.conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
+            versions = query.with_only_columns(cls.id, cls.revision).order_by(None).order_by(cls.id)
+            checked = db.execute(query.add_columns(row_revision_stamp(db, versions) == content_stamp)).all()
+            rows = [row for row, _ in checked]
+            # Compare in the row read's own database snapshot before caching a value under the earlier stamp.
+            matches = checked[0][1] if checked else content_stamp == EMPTY_ROW_REVISION_STAMP
+            require(len(rows) > limit or matches, 'CATALOGUE_BUSY', 'The catalogue is still updating; try again', 503)
+        else:
+            rows = list(db.execute(query)) if kind in {'events', 'programme_memberships'} else list(db.scalars(query))
         require(len(rows) <= limit, "CATALOGUE_LIMIT", "This catalogue exceeds the current bounded UI; pagination upgrade required", 409)
         if kind == 'events':
             return [{'id': row.id, 'name': row.heading, 'active': not row.cancelled} for row in rows]
@@ -1613,19 +1659,18 @@ def create_app(settings: Settings | None = None, engine=None):
                 versions['people'] = list_version('people', fragments['people'])
             from .services.training import led_programmes
             restricted = led_programmes(db, actor) is not None
-            receipt_stamp = None
+            content_stamp = receipt_stamp = None
             if manages and 'department_content' in lists:
-                receipt_stamp = tuple(db.execute(select(func.max(m.AnnouncementReceipt.revision),
-                    func.max(m.AnnouncementReceipt.created_at)).where(
-                    m.AnnouncementReceipt.content_id.in_(select(m.DepartmentContent.id).where(
-                        m.DepartmentContent.department_id == actor.department_id)))).one())
+                from .services import announcements
+                content_stamp, receipt_stamp = announcements.catalogue_stamp(
+                    db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
             cheap_tag = revision_etag("catalogues-v2", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
                                       (catalogue_revision, input_revision, organisation_revision, availability_revision,
-                                       timezone, today, restricted, receipt_stamp,
+                                       timezone, today, restricted, content_stamp, receipt_stamp,
                                        exception_identity_stamp(exception_identities)))
             if not counts_only:
                 cached = conditional_response(request, cheap_tag)
@@ -1638,6 +1683,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 key = (actor.department_id, tuple(sorted(actor.roles)), can_read_catalogue(actor, kind), reads_rules,
                        (actor.identity_id, actor.person_id) if restricted or kind == 'people' else None, kind)
                 current_stamp = (*stamp, today) if restricted or kind in {'people', 'rotations'} else stamp
+                if kind == 'department_content':
+                    current_stamp = (*current_stamp, content_stamp)
                 def cached():
                     with list_cache_lock:
                         hit = list_cache.get(key)
@@ -1652,7 +1699,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 hit, building, owner = cached()
                 if building is not None:
                     # Concurrent readers can reuse a prior fragment on timeout.
-                    # Person labels require the current stamp because access can change.
+                    # These lists must agree with the current validator even during a rebuild.
                     if building.wait(settings.catalogue_build_wait_seconds):
                         hit, _, owner = cached()
                     else:
@@ -1660,14 +1707,16 @@ def create_app(settings: Settings | None = None, engine=None):
                             hit = list_cache.get(key)
                             if hit is not None:
                                 list_cache.move_to_end(key)
-                        if hit is None or (kind in {'people', 'programme_memberships'} and hit[1] != current_stamp):
+                        if hit is None or (kind in {'people', 'programme_memberships', 'department_content'}
+                                           and hit[1] != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
                         response.headers["X-FMUC-Stale"] = "1"
                 if hit is None:
                     try:
                         with shared_scope(db, actor):
-                            fragment = json.dumps(build_list(db, actor, kind, manages, today), default=str, separators=(",", ":"))
+                            entries = build_list(db, actor, kind, manages, today, content_stamp=content_stamp)
+                            fragment = json.dumps(entries, default=str, separators=(",", ":"))
                         hit = (time.monotonic(), current_stamp, fragment, list_version(kind, fragment))
                         with list_cache_lock:
                             list_cache[key] = hit
@@ -1716,9 +1765,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services import announcements
                 entries = json.loads(fragments['department_content'])
                 content = list(db.scalars(select(m.DepartmentContent).where(
+                    m.DepartmentContent.department_id == actor.department_id,
                     m.DepartmentContent.id.in_([row['id'] for row in entries]))))
                 counts = announcements.counts(db, actor, content)
-                fragment = json.dumps([{**row, 'receipts': counts[row['id']]} for row in entries],
+                fragment = json.dumps([{**row, 'receipts': counts[row['id']]} for row in entries if row['id'] in counts],
                                       default=str, separators=(",", ":"))
                 fragments['department_content'] = fragment
                 versions['department_content'] = list_version('department_content', fragment)
@@ -1938,6 +1988,14 @@ def create_app(settings: Settings | None = None, engine=None):
             log.info("catalogue_preview_recapture", extra={"correlation_id": request.state.correlation_id})
             prepared = prepare()
         return evaluate_preview(build_preview(engine, prepared))
+
+    @app.get("/api/rules/duty-staffing-proposals")
+    def duty_staffing_proposals(request: Request, duty_type_id: s.ID | None = None):
+        from .services import duty_staffing
+
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return {"proposals": duty_staffing.pending(db, actor, duty_type_id)}
 
     @app.get("/api/catalogues/{kind}/{object_id}/history")
     def catalogue_history(kind: str, object_id: str, request: Request):
@@ -2673,15 +2731,20 @@ def create_app(settings: Settings | None = None, engine=None):
             began = time.perf_counter()
             adjusted = [r["policy_id"] for r in workspace.rule_adjustments or []]
             originals = {p.id: record(p) for p in db.scalars(select(m.Policy).where(m.Policy.id.in_(adjusted)))} if adjusted else {}
-            from .services.read_projections import cached as cached_projection
+            from .services.read_projections import cached as cached_projection, CANONICAL_AUDIENCE
             from .services.rule_masks import rule_masks
+            from .services.workspace_reads import rule_map_content_stamp
             prepared = {}
             def build_map(_):
                 data = domain_snapshot(db, workspace, include_fairness=False, mandatory_rules=False, rule_map_bindings=True)
                 prepared['data'] = data
                 return rule_map(data, originals, masks=rule_masks(db, workspace))
-            result = cached_projection(db, [workspace.id], 'rule_map', {workspace.id: tag},
-                                       build_map)[workspace.id]
+            # One body per rota content for every planner who can open it; the viewer's names, proposals and
+            # check status are added below on copies, so the shared value is never changed.
+            shared = cached_projection(db, [workspace.id], 'rule_map', {workspace.id: rule_map_content_stamp(db, workspace)},
+                                       build_map, audience=CANONICAL_AUDIENCE)[workspace.id]
+            result = {**shared, 'markers': [dict(marker) for marker in shared['markers']],
+                      'rules': [{**rule, 'adjusted': rule['adjusted'] and dict(rule['adjusted'])} for rule in shared['rules']]}
             # short_days only needs the rota's date window.  On a projection hit
             # this avoids loading the full snapshot altogether.
             data = prepared.get('data') or {'workspace': {'starts_on': workspace.starts_on},
@@ -3029,16 +3092,27 @@ def create_app(settings: Settings | None = None, engine=None):
         data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'])
         return data
 
+    @contextmanager
+    def duty_reader():
+        """Read the duties, their current attendance and their revision stamps in one snapshot."""
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
+        with transaction(reader) as db:
+            if not postgres:
+                db.execute(text('BEGIN'))
+            yield db
+
     @app.get("/api/publications/{publication_id}")
     def get_publication(publication_id: str, request: Request, response: Response):
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor)
             data = public_projection(actor, pub, db)
             from .services.schedule_view import publication_session_flags
-            data['shifts'] = publication_session_flags(db, actor, pub, data['shifts'],
-                data.get('timezone') or db.get(m.Organisation, actor.organisation_id).timezone)
+            organisation = db.get(m.Organisation, actor.organisation_id)
+            zone = data.get('timezone') or organisation.timezone
+            data['shifts'] = publication_session_flags(db, actor, pub, data['shifts'], zone)
             # Qualification evidence is retained in the immutable publication for audit,
             # but is not part of the read contract used by the schedule UI.  It can be
             # hundreds of times larger than the sessions themselves.
@@ -3046,10 +3120,10 @@ def create_app(settings: Settings | None = None, engine=None):
             data.get('workspace', {}).pop('fairness_qualification', None)
             from .services.published_operational import project
             operational = project(db, actor, [pub], [{**row, 'publication_id': pub.id} for row in data['shifts']],
-                data.get('timezone') or db.get(m.Organisation, actor.organisation_id).timezone,
-                pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
+                zone, pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
             from packages.domain.rota_summary import rota_summary
-            body = {"operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
+            body = {"current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
+                    "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
                     **({'summary': rota_summary(pub.validation)['issued_counts']}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
                     "original_validation": pub.validation if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
@@ -3106,7 +3180,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/publications/{publication_id}/coverage")
     def coverage(publication_id: str, request: Request, response: Response):
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor, options=(
@@ -3145,8 +3219,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.fairness import personal_goals
                 result['goals'] = personal_goals(result.get('goals', []), actor.person_id)
                 result["valid"] = result["error_count"] == 0
-            org = db.get(m.Organisation, actor.organisation_id)
-            return {"evaluation": result, "publication_id": pub.id, "availability_revision": org.availability_revision,
+            return {"evaluation": result, "publication_id": pub.id,
+                    "input_revision": org.input_revision, "availability_revision": org.availability_revision,
                     "as_of": m.now().isoformat(),
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance."}
 
@@ -3290,18 +3364,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 audience_values=('requests', representation))
         return JSONResponse(jsonable_encoder(body), headers=cached)
 
-    @app.get("/api/availability")
-    def availability_list(request: Request):
+    @app.get("/api/availability", response_model=s.AvailabilityList)
+    def availability_list(request: Request, start: date, end: date):
         with transaction(engine) as db:
-            actor = actor_for(request, db)
-            require_role(actor, "staff", "coordinator", "approver")
-            query = select(m.Availability).where(m.Availability.department_id == actor.department_id,
-                                                 availability.visible_record_clause())
-            if not actor.permits("coordinator", "approver"):
-                query = query.where(m.Availability.person_id == actor.person_id)
-            from .services.leave_types import names
-            return {"availability": names(db, actor.department_id,
-                [record(r, exclude=("private_reason",)) for r in db.scalars(query.order_by(m.Availability.start.desc()).limit(500))])}
+            return availability.list_for_window(db, actor_for(request, db), start, end)
 
     @app.get("/api/fairness/goals")
     def fairness_goals(request: Request, response: Response, workspace_id: str | None = None, who: str | None = Query(None, max_length=20000),
@@ -3480,6 +3546,14 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             return leave_balances.balances(db, actor, actor.person_id) if actor.person_id else []
+
+    @app.get('/api/requests/{request_id}/absence-replacement')
+    def absence_replacement(request: Request, request_id: s.ID):
+        from .services.published_changes import current_absence_replacements
+        with duty_reader() as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'coordinator')
+            return {'replace_action': current_absence_replacements(db, actor, [request_id]).get(request_id)}
 
     @app.get('/api/requests/{request_id}/leave-balances', response_model=list[s.LeaveBalance])
     def request_leave_balances(request_id: s.ID, request: Request):
@@ -4405,7 +4479,7 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
-        masked = audit_log.displayed_reason(db, actor, e)
+        query, masked = audit_log.with_displayed_reason(db, actor, query)
         shown = audit_log.summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
         if f['collection_filter'].search_options is not None:
             from .services.search import predicate
@@ -4740,7 +4814,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require(receipt is not None, "RECEIPT_NOT_FOUND", "No committed receipt was found for this operation key", 404)
             authorize_receipt(db, actor, receipt)
             return {"status": "committed", "result": receipt_result(receipt.command_kind, receipt.result,
-                                                                  db=db, actor=actor, settings=settings)}
+                                                                  db=db, actor=actor, settings=settings, receipt=receipt)}
 
     @app.get("/api/contracts")
     def contracts(request: Request):

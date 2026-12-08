@@ -156,7 +156,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         ARTIFACT_ATTEMPT: ${{ inputs.artifact_attempt }}
         SHARD_PLAN: ${{ inputs.shard_plan }}
-        INCLUDE_PLAN: ${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' && (inputs.suite != 'unit' || inputs.shard != 1) }}
+        INCLUDE_PLAN: ${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' && (inputs.suite != 'unit' || inputs.shard != 1 || inputs.pr_unit_only) }}
       run: |
         set -o pipefail
         inputs=()
@@ -225,7 +225,27 @@ jobs:
           echo '::error::Disposable shard PostgreSQL failed to become ready'
           exit 1
         fi
+    - name: Restore the prebuilt core CI bundle
+      id: core-bundle-cache
+      if: inputs.bootstrap != 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ runner.temp }}/ci-core-bundle.tar.zst
+        key: ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/build.lock', 'candidate/requirements/test.lock', 'candidate/requirements/postgres.lock', 'candidate/requirements/hosted-lint.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json') }}-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}
+    - name: Unpack the prebuilt core CI bundle
+      if: steps.core-bundle-cache.outputs.cache-hit == 'true'
+      run: |
+        tar --zstd -xf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp
+        bundle=/tmp/shiftez-ci-core
+        test -x "$bundle/public-ci-venv/bin/python3" && test -x "$bundle/node/bin/node" || exit 1
+        ln -sfnT "$bundle/node_modules" node_modules
+        printf '%s\n' "$bundle/public-ci-venv/bin" "$bundle/node/bin" >> "$GITHUB_PATH"
+        {
+          printf 'CI_PYTHON_TEMP=%s\n' "$bundle"
+          printf 'PLAYWRIGHT_BROWSERS_PATH=%s/public-ci-playwright\n' "$RUNNER_TEMP"
+        } >> "$GITHUB_ENV"
     - name: Install the committed runtime pins
+      if: steps.core-bundle-cache.outputs.cache-hit != 'true'
       run: |
         python_temp="$RUNNER_TEMP"
         if [ "$SUITE" = unit ]; then
@@ -237,13 +257,44 @@ jobs:
         echo "CI_PYTHON_TEMP=$python_temp" >> "$GITHUB_ENV"
         echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/public-ci-playwright" >> "$GITHUB_ENV"
     - name: Install hash-locked dependencies
+      if: steps.core-bundle-cache.outputs.cache-hit != 'true'
+      shell: bash
       run: |
+        retry_install() {
+          local label=$1 attempt log status
+          shift
+          log=$(mktemp "$RUNNER_TEMP/ci-install.XXXXXX")
+          for attempt in 1 2 3; do
+            if "$@" 2>&1 | tee "$log"; then
+              rm -f -- "$log"
+              return 0
+            else
+              status=$?
+            fi
+            if [ "$attempt" = 3 ] || ! grep -Eiq \
+              '^(ERROR:|npm error|npm ERR!).*(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|connection (reset|refused|aborted)|remote end closed|socket hang up|temporary failure|timed out|HTTP (error )?(429|5[0-9][0-9])|(429|5[0-9][0-9]) (Client|Server) Error|code E(429|5[0-9][0-9])|server returned code (429|5[0-9][0-9]))' "$log"; then
+              rm -f -- "$log"
+              echo "::error::$label failed after $attempt attempt(s)"
+              return "$status"
+            fi
+            echo "::warning::$label attempt $attempt failed during download; retrying"
+            sleep $((attempt * 5))
+          done
+        }
         python3 -m venv "$CI_PYTHON_TEMP/public-ci-venv"
-        "$CI_PYTHON_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock"
+        retry_install 'pip install' "$CI_PYTHON_TEMP/public-ci-venv/bin/python" -m pip install \
+          --retries 3 --timeout 60 --require-hashes --only-binary=:all: \
+          -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock \
+          -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock"
         echo "$CI_PYTHON_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
-        npm ci --ignore-scripts
+        retry_install 'npm ci' npm ci --ignore-scripts \
+          --fetch-retries=3 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000
     - name: Build web inputs on the shard
-      if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch
+      # A protected base with the older scanner still needs the web build.
+      if: >-
+        (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch)
+        && (inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true'
+        || steps.shard-features.outputs.web_scan_version != '2')
       run: |
         python scripts/build_web.py
         python scripts/compiled_client.py stamp
@@ -287,6 +338,7 @@ jobs:
       env:
         HOSTED_KIND: ${{ runner.environment }}
         NEEDS_POSTGRES: ${{ inputs.suite == 'browser' || steps.shard-features.outputs.needs_postgres == 'true' }}
+        NEEDS_WEB_BUILD: ${{ inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true' || steps.shard-features.outputs.web_scan_version != '2' }}
       run: |
         mkdir -p .run/reports
         python - <<'PY'
@@ -313,7 +365,9 @@ jobs:
         Path('.run/reports/setup.json').write_text(json.dumps(evidence, indent=2) + '\n')
         PY
         ( while :; do date +%s; cat /proc/loadavg; head -1 /proc/stat; cat /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory 2>/dev/null; sleep 15; done > .run/reports/cpu-samples.txt 2>&1 & )
-        python scripts/compiled_client.py
+        if [ "$NEEDS_WEB_BUILD" = true ]; then
+          python scripts/compiled_client.py
+        fi
     - name: Make the unit test runtime readable to synthetic identities
       if: inputs.suite == 'unit'
       run: |

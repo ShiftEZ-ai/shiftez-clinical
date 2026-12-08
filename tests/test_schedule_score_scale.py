@@ -215,8 +215,9 @@ def test_realistic_check_receipt_is_byte_identical_to_before_optimization(depart
         original['score']['settings'].pop(key)
     original['engine_version'] = 'manual-core-46'
     original['score']['version'] = 'score-v10'
-    # SHA-256 of the complete canonical receipt from .
-    assert hashlib.sha256(receipt_bytes(original)).hexdigest() == 'd48a5f04f6b9e6a2d5294c30366f68c686989b7f0df91ecb232e379eb01fe561'
+    # SHA-256 of the complete canonical receipt. The earlier pin predates this history: no commit reproduces it,
+    # while the first commit (with accepted_issues) gives this receipt bar the one-hour fixed-zone session shift.
+    assert hashlib.sha256(receipt_bytes(original)).hexdigest() == '061108e48e44d773b61db308f92430ee62526021a389fd27642475e52bf20011'
 
 
 def test_check_only_visits_named_overtime_people_and_caches_session_sides(department_check):

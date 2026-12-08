@@ -837,7 +837,9 @@ def test_a_server_fault_on_several_cards_is_said_once(browser, live_server, h):
 
 
 def test_staff_home_fills_coming_up_across_calendar_windows(browser, live_server, h):
-    person = h.get('staff', '/api/me')['person_id']
+    staff = h.get('staff', '/api/me')
+    person = staff['person_id']
+    revisions = {key: staff['organisation'][key] for key in ('input_revision', 'availability_revision')}
     day = local_today()
 
     def duty(offset, overnight=False):
@@ -856,7 +858,7 @@ def test_staff_home_fills_coming_up_across_calendar_windows(browser, live_server
         if query.get('person_id') != [person]:
             return route.continue_()
         offset = (date.fromisoformat(query['start'][0]) - day).days
-        route.fulfill(json={'events': windows[offset], 'pair_names': {}})
+        route.fulfill(json={'events': windows[offset], 'pair_names': {}, **revisions})
 
     context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
     try:
@@ -878,6 +880,8 @@ def test_a_later_failed_month_does_not_hide_the_next_duty(browser, live_server, 
     person = h.seed['people'][0]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Identity, h.seed['identities']['coordinator']).person_id = person
+    organisation = h.get('coordinator', '/api/me')['organisation']
+    revisions = {key: organisation[key] for key in ('input_revision', 'availability_revision')}
     day = local_today()
     starts = (day + timedelta(days=20)).isoformat()
 
@@ -891,7 +895,7 @@ def test_a_later_failed_month_does_not_hide_the_next_duty(browser, live_server, 
         events = [{'kind': 'duty', 'person_id': person, 'cancelled': False, 'label': 'Look-ahead duty',
                    'start': f'{starts}T08:00:00+02:00', 'end': f'{starts}T12:00:00+02:00',
                    'services': [{'name': 'Look-ahead clinic'}]}] if offset == 14 else []
-        route.fulfill(json={'events': events, 'pair_names': {}})
+        route.fulfill(json={'events': events, 'pair_names': {}, **revisions})
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'requests')
@@ -1214,9 +1218,9 @@ def test_recipient_home_swap_item_says_waiting_for_your_reply(browser, live_serv
     colleague_name = next(p['display_name'] for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == colleague_id)
     start = local_today() + timedelta(days=5)
     w = h.workspace('Home swap rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
-    w = h.shift(w, f'{start.isoformat()}T08:00:00+03:00', f'{start.isoformat()}T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+    w = h.shift(w, f'{start.isoformat()}T08:00:00+02:00', f'{start.isoformat()}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     next_day = (start + timedelta(days=1)).isoformat()
-    w = h.shift(w, f'{next_day}T08:00:00+03:00', f'{next_day}T12:00:00+03:00', people=[colleague_id])['workspace']
+    w = h.shift(w, f'{next_day}T08:00:00+02:00', f'{next_day}T12:00:00+02:00', people=[colleague_id])['workspace']
     pub = h.publish(w)['publication_id']
     duty = h.get('staff', '/api/swaps/options')['assignments'][0]
     h.command('staff', 'swap.offer', {

@@ -7,7 +7,7 @@
   "pressure": "The raised minimum turns a met duty into a gap on its dates only; a person cap would stop counting that person against the session maximum.",
   "covers": {
     "kind.minimum_cover.minimum": ["tightened", "boundary"],
-    "kind.maximum_participants.maximum": ["person_cap"]
+    "kind.maximum_participants.maximum": ["person_cap", "new_cap"]
   },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create",
@@ -80,6 +80,7 @@
     "tightened": {"code": "SCOPED_COVERAGE_GAP", "original": 2, "required": 3, "available": 2,
                   "starts_on": "2027-01-04", "ends_on": "2027-01-05"},
     "boundary": {"at_people": ["p0", "p1", "p2"]},
+    "new_cap": {"maximum": 2},
     "person_cap": {"code": "SCOPED_PARTICIPANT_LIMIT", "person": "p0", "number": "max", "amount": 2,
                    "starts_on": "2027-01-06", "ends_on": "2027-01-08", "people": ["p0", "p1", "p2", "p3"]}
   },

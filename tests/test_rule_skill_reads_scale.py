@@ -102,7 +102,7 @@ def test_catalogue_held_reach_keeps_rules_for_each_matching_clinic_context(h, me
     if explicit_none:
         lines.append({**lines[0], 'id': str(uuid4()),
                       'who': {'conditions': [{'field': 'person_ids', 'values': [person]}]},
-                      'numbers': {'max': {'value': None, 'level': 'mandatory'}}})
+                      'numbers': {'max': {'value': None, 'level': None}}})
     for line in lines:
         line['where'] = None
     definition['rule']['lines'] = lines
@@ -122,6 +122,19 @@ def test_catalogue_held_reach_keeps_rules_for_each_matching_clinic_context(h, me
     applies = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05')
     mine = [row for row in applies['rules'] if row['policy_id'] == policy_id]
     assert {row['own_line']['id'] for row in mine} == (set() if explicit_none else {line['id'] for line in lines})
+    if explicit_none:
+        # A mandatory person line clears only the mandatory default; the advisory skill line still applies.
+        lines[-1]['numbers']['max']['level'] = 'mandatory'
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Policy, policy_id).definition = PolicyDefinition.model_validate(definition).model_dump(mode='json')
+        page = h.get('coordinator', '/api/rules/catalogue?version=2&day=2026-10-05')
+        entry = next(row for row in page['entries'] if row['id'] == 'workload_limit')
+        assert entry['reach'][lines[0]['id']] == len(h.seed['people']) - 1
+        assert entry['reach'][lines[1]['id']] == 1
+        assert entry['reach'][lines[-1]['id']] == 1
+        applies = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05')
+        mine = [row for row in applies['rules'] if row['policy_id'] == policy_id]
+        assert {row['own_line']['id'] for row in mine} == {lines[1]['id']}
 
 
 @pytest.mark.parametrize('case', ['partial', 'equal_tier', 'safety'])
