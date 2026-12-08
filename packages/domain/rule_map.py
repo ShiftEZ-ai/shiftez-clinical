@@ -403,11 +403,38 @@ def line_check_scope(before, after, previous, policy_id):
             'previous': {**previous, '_person_parts': retained}}
 
 
-def rule_map(data, originals=None, *, reach_only=False):
+def mask_token(data):
+    """A digest of every input the per-person rule masks of `rule_map` can read, or None (nothing to share).
+
+    The masks read people and their dated facts, rules, places, duty types, date sets and session times; they ask
+    scope_segments with no session, so they never read who is assigned. An assignment-only save changes nothing
+    else in the snapshot but the session fields in ASSIGNMENT_FIELDS, the rota's revision counters and the two stamps
+    derived from them; the digest leaves out only those. It is the input manifest's canonical digest, the equality
+    by which a stored check is current; a difference in anything else, even a cache, means computing them again.
+    That JSON reads a datetime and its ISO text, or a tuple and a list, as equal; it is safe here only because one
+    snapshot builder produces both sides, so a field never changes type between them."""
+    from .input_manifest import digest
+    from .validation_scope import ASSIGNMENT_FIELDS
+    view = {key: value for key, value in data.items() if key not in ('fingerprint', 'input_manifest')}
+    view['workspace'] = {key: value for key, value in data['workspace'].items()
+                         if key not in ('revision', 'content_revision')}
+    view['shifts'] = [{key: value for key, value in row.items() if key not in ASSIGNMENT_FIELDS}
+                      for row in data['shifts']]
+    try:
+        return digest(view)
+    except (TypeError, ValueError):  # A value JSON cannot hold (or a cycle) has no canonical form: share nothing.
+        return None
+
+
+def rule_map(data, originals=None, *, reach_only=False, masks=None):
     """The rule map of the snapshot's rota. `originals`: the department rules as they are before this rota's
     adjustments, by id (for the department's number and for rules switched off here).
-    Assignment closure can use the same reach without building the display projection."""
+    Assignment closure can use the same reach without building the display projection.
+    `masks`: the caller's store of per-person rule masks, `masks(mask_token(data))` -> a dict this call reads and
+    fills, so a later call on the same inputs (an assignment edit or its Undo) computes none of them again."""
     from .rule_lines import bound_policies, catalogue_display_policies, safety_display_key
+    token = mask_token(data) if masks is not None else None
+    person_cache = masks(token) if token is not None else {}
     if not data.get('_catalogue_v2_materialized') and (data.get('source_bindings') or data.get('scheduling_facts')):
         data = {**data, 'policies': bound_policies(data['policies'], data), '_catalogue_v2_materialized': True}
     data = {**data, 'policies': catalogue_display_policies(data['policies'], data)}
@@ -530,13 +557,13 @@ def rule_map(data, originals=None, *, reach_only=False):
             skill_scopes[key] = _skill_context(data, scope, pool, by_clinic)
         return skill_scopes[key]
 
-    person_cache = {}
+    pools = {id(copies): 'rules'}  # Named, not by id, so a later call's store keys match.
 
     def person_masks(copy, pool):
         """Per person: rota days where the person side of this rule copy holds (its own dates not yet applied)."""
         scope = copy['definition']['scope']
         listed = _listed(scope)
-        skey = (json.dumps({k: v for k, v in scope.items() if k not in SESSION_KEYS + CLOCK_KEYS}, sort_keys=True), id(pool))
+        skey = (json.dumps({k: v for k, v in scope.items() if k not in SESSION_KEYS + CLOCK_KEYS}, sort_keys=True), pools[id(pool)])
         view, cuts = sub(scope, pool)
         _, project = skill_context(scope, pool)
         if project:
@@ -714,7 +741,9 @@ def rule_map(data, originals=None, *, reach_only=False):
     for p in policies:
         for target in p['definition'].get('overrides') or []:
             replaced_by.setdefault(target, []).append(p['id'])
-    plain = mapped([c for c in active_rules(raw, overrides=False, context=data) if within_dates(c, A, B, zone)], set(replaced_by) & live)
+    unreplaced = [c for c in active_rules(raw, overrides=False, context=data) if within_dates(c, A, B, zone)]
+    pools[id(unreplaced)] = 'unreplaced'
+    plain = mapped(unreplaced, set(replaced_by) & live)
     sources = {p['id']: p for p in raw} | originals
     stored_adjustments = {r['policy_id']: r for r in ws.get('rule_adjustments') or [] if not r.get('line_id')}
     refused = {pid: reason for pid, r in stored_adjustments.items()
