@@ -245,8 +245,7 @@ def test_preparation_refusals_preserve_consent_and_leave_no_half_amendment(reque
         assert reopened["status"] == "counteroffered"
 
 
-# Withdrawal also archives the rota change (issue 2740); test_staff_swaps restores it and still gets SWAP_WITHDRAWN.
-@pytest.mark.parametrize("change,code", [("withdraw", "WORKFLOW_STATE"), ("expiry", "SWAP_EXPIRED"),
+@pytest.mark.parametrize("change,code", [("withdraw", "SWAP_WITHDRAWN"), ("expiry", "SWAP_EXPIRED"),
                                        ("access", "SWAP_ACCESS_REVOKED"), ("route", "STALE_REVIEW_ROUTE")])
 def test_automatic_publication_keeps_current_consent_and_route_checks(h, monkeypatch, change, code):
     dedicated = swap_route(h)
@@ -262,12 +261,12 @@ def test_automatic_publication_keeps_current_consent_and_route_checks(h, monkeyp
     else:
         settings(h, swap_review_route_id=None)
     w = h.detail(result["swap"]["workspace_id"])["workspace"]
-    assert h.lifecycle(w, "approve", "approver", status=409)["error"]["code"] == code
     if change == "withdraw":
-        # Restoring the archived change cannot approve withdrawn consent.
+        # Withdrawal archives the rota change (issue 2740); restoring it still cannot approve withdrawn consent.
+        assert h.lifecycle(w, "approve", "approver", status=409)["error"]["code"] == "WORKFLOW_STATE"
         w = h.command("coordinator", "workspace.restore", {"reason": "Restore the withdrawn swap change"},
                       w["id"], w["revision"])["workspace"]
-        assert h.lifecycle(w, "approve", "approver", status=409)["error"]["code"] == "SWAP_WITHDRAWN"
+    assert h.lifecycle(w, "approve", "approver", status=409)["error"]["code"] == code
     assert len(h.get("coordinator", "/api/publications")["publications"]) == 1
 
 
