@@ -17,7 +17,7 @@ from sqlalchemy import insert
 from apps.api import models as m
 from apps.api.db import transaction
 from .conftest import TEST_PASSWORD
-from .governance_support import add_department_people, developer, identity
+from .governance_support import add_current_rank, add_department_people, developer, identity
 from .test_browser import (browser, live_server, new_context, PAGE_LOAD_MS, sign_in, navigate,  # noqa: F401
                            expect_loaded, fonts_ready, wait_held, wait_until)
 from .test_browser_people_merged import expect_tabs, row
@@ -667,8 +667,12 @@ def test_work_and_history_loading_failure_retry_and_empty(browser, live_server, 
     try:
         panel = open_person(page, stranger)
         expect(section(panel, 'Rank')).to_contain_text('None')
-        expect(section(panel, 'Clinics')).to_have_count(0)  # S-11: empty sections without an add action are omitted
-        expect(section(panel, 'Skills')).to_have_count(0)
+        # S-11: empty sections stay visible when the viewer has an add action (developer holds admin + credentialer),
+        # and are omitted when they do not.
+        expect(section(panel, 'Clinics')).to_contain_text('None')
+        expect(section(panel, 'Clinics').get_by_role('button', name='Authorise eligibility', exact=True)).to_be_visible()
+        expect(section(panel, 'Skills')).to_contain_text('None')
+        expect(section(panel, 'Skills').get_by_role('button', name='Grant skill', exact=True)).to_be_visible()
         expect(section(panel, 'Programmes')).to_have_count(0)  # nothing to say: no empty section
         expect(section(panel, 'Details').locator('dt')).to_have_text(['Short code'])  # only what is recorded
         held = []
@@ -691,13 +695,16 @@ def test_work_and_history_loading_failure_retry_and_empty(browser, live_server, 
         no_page_overflow(page)
     finally:
         context.close()
-    # S-11: a read-only viewer sees no empty Clinics, Skills, Rank or Programmes sections reading "None".
+    # S-11: a read-only viewer (people_scope=active, so the person must hold a current rank to appear)
+    # sees no empty Clinics, Skills or Programmes sections reading "None".
+    add_current_rank(h, stranger['id'])
     context, page = sign_in(browser, live_server, 'auditor')
     try:
         panel = open_person(page, stranger)
-        for heading in ('Rank', 'Programmes', 'Clinics', 'Skills'):
+        expect(section(panel, 'Rank')).to_be_visible()
+        for heading in ('Programmes', 'Clinics', 'Skills'):
             expect(section(panel, heading)).to_have_count(0)
-        expect(panel.locator('.ph-section')).not_to_contain_text('None')
+        expect(panel).not_to_contain_text('None')
     finally:
         context.close()
 

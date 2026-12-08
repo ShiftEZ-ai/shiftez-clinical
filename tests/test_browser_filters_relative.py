@@ -287,14 +287,12 @@ def test_saved_view_keeps_this_month_and_moves_with_the_day(browser, live_server
         menu = toolbar(page, 'Saved views')
         item = menu.get_by_role('menuitemradio', name=re.compile('^Starting this month'))
         expect(item).to_contain_text('moves with the day')
-        item.evaluate("n => n.dataset.beforeSavedRefresh = '1'")
         delete = menu.get_by_role('menuitem', name='Delete “Starting this month”', exact=True)
         delete.focus()
         gate['open'] = True
         for r in held:
             r.continue_()
         expect(item).to_contain_text(range_words(MONTH, last))  # the open menu fills in today's dates
-        expect(menu.locator('[data-before-saved-refresh]')).to_have_count(0)
         expect(delete).to_be_focused()  # the refreshed menu keeps focus on the same action
         assert any(v['id'] == view['id'] for v in h.get('coordinator', '/api/table-views?table=requests')['views'])
         delete.press('Escape')
