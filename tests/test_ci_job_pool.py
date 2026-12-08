@@ -25,9 +25,9 @@ def settings_root(tmp_path, **changes):
     return tmp_path
 
 
-@pytest.mark.parametrize("path", job_pool.workflows(), ids=lambda path: path.name)
-def test_every_workflow_fits_the_job_pool(path):
-    assert job_pool.worst_case(path) <= job_pool.pool()
+def test_every_workflow_fits_the_job_pool():
+    widths = {path.name: job_pool.worst_case(path) for path in job_pool.workflows()}
+    assert widths and {name: width for name, width in widths.items() if width > job_pool.pool()} == {}
 
 
 def test_every_budget_increase_is_unexpired_and_ends_within_30_days():

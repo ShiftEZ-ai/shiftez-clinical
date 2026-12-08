@@ -119,8 +119,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   select the full Unit inventory.
   Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
   committed durations, up to the protected shard cap. On default-branch unit-only PRs, a selection that needs
-  more shards than the Unit `max-parallel` (`unit_wave` in `.github/ci-settings.json`) fills whole waves, and no
-  shard exceeds a full-inventory shard. Other affected selections keep plain duration sharding.
+  more shards than the Unit `max-parallel` (`unit_wave` in `.github/ci-settings.json`) fills whole waves. It adds
+  a wave, or keeps each file in its full-inventory shard, while any shard, node buckets included, would be longer
+  than the longest full-inventory shard. Other affected selections keep plain duration sharding.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
   the agent context budget, generated contracts, the migration head and the protected pipeline tests. For the default
   branch, Static checks [the tracked UTF-8 byte counts](ci/agent-context-budget.json). Every PR needs
@@ -571,8 +572,10 @@ rules and sessions before increasing slot limits or running larger rotas.
   other per-event screening use a unique run group with cancellation off. Each workflow run fits the job pool,
   `pool` in `.github/ci-settings.json`: matrix limits run test shards in waves, and `tests/test_ci_job_pool.py`
   fails any workflow that can run more jobs at once. The pool is this project's share under the CI standard, not
-  GitHub's account limit, so it changes only with that share, never from observed peaks. Runs together exceed
-  the pool only while an unexpired `budget_increases` entry there, from a reviewed PR labelled
-  `ci-budget-increase`, records the measured burst and ends within 30 days; the check fails once it expires.
+  GitHub's account limit, so it changes only with that share, never from observed peaks. Runs together may
+  exceed the pool only while an unexpired `budget_increases` entry there records the measured burst and ends
+  within 30 days, and its PR carries the `ci-budget-increase` label with reason, cost and expiry lines.
+  `tests/test_ci_job_pool.py` checks each entry's shape and dates and fails once one expires. The label and the
+  total across runs stay policy, not checks, until the weekly budget check enforces them (issue 3173).
   GitHub queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at least
   once per release. Track the job-pickup p95 against 30 s during the transition.

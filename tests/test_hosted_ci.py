@@ -512,6 +512,40 @@ def test_pr_unit_node_buckets_stay_in_the_last_wave(monkeypatch):
     assert len(heavy) == 6 and all("node_bucket" in row for row in heavy)
 
 
+def test_pr_unit_waves_never_outgrow_the_longest_full_inventory_shard(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import pr_unit_shards
+
+    seconds = {f"{name}_{index:02}.py": weight for name, weight in (("long", 1000), ("mid", 700), ("short", 300))
+               for index in range(17)}
+    selected = sorted(file for file in seconds if file.startswith("mid_"))
+    # The full inventory plans 34 shards of 1,000 s; one wave of 12 would put two 700 s files in five shards.
+    shards = pr_unit_shards(selected, seconds, 34, 34, workers=4)
+    assert max(row["expected_seconds"] for row in shards) <= 1000
+    assert {path for row in shards for path in row["files"]} == set(selected)
+
+
+def test_pr_unit_shards_keep_full_plan_shards_when_no_wave_fits(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    seconds = {f"test_{index:03}.py": 100 for index in range(340)}
+    balance = trusted_ci.hosted.balance
+
+    def lopsided(files, weights, count):
+        if len(files) == len(seconds):
+            return balance(files, weights, count)
+        rows = [sorted(files[count - 1:])] + [[file] for file in files[:count - 1]]
+        return [{"files": row, "expected_seconds": 100.0 * len(row)} for row in rows]
+
+    monkeypatch.setattr(trusted_ci.hosted, "balance", lopsided)
+    full = [set(row["files"]) for row in balance(sorted(seconds), seconds, 34)]
+    shards = trusted_ci.pr_unit_shards(sorted(seconds)[:150], seconds, 34, 34, workers=4)
+    assert max(row["expected_seconds"] for row in shards) <= 1000
+    assert all(any(set(row["files"]) <= files for files in full) for row in shards)
+    assert sorted(path for row in shards for path in row["files"]) == sorted(seconds)[:150]
+
+
 def test_pr_unit_wave_matches_the_unit_matrix_limit(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import job_pool

@@ -21,10 +21,19 @@ def names(value):
             and len(set(value)) == len(value))
 
 
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate settings key: " + key)
+        result[key] = value
+    return result
+
+
 def load_ci_settings(root: Path = ROOT) -> dict:
     """The settings under `root`, refused unless every key is present, known and valid."""
     path = Path(root) / SETTINGS
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
     if not isinstance(data, dict) or set(data) != set(SETTING_KEYS):
         raise ValueError(f"{path.name} must hold exactly: {', '.join(SETTING_KEYS)}")
     if not all(whole(data[key]) for key in ("pool", "pr_cap_per_lane", "unit_wave")):
