@@ -271,6 +271,189 @@ def test_native_fact_checked_activation_api_accepts_non_orm_policy_adapter(h):
     assert activated["fact"]["status"] == "active"
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('proposed_solver_status', ['INFEASIBLE', 'UNKNOWN'])
+def test_infeasible_rota_fact_review_returns_new_mandatory_findings(h, monkeypatch, proposed_solver_status):
+    from dataclasses import replace
+    from apps.api.main import create_app
+    from packages.domain import feasibility
+
+    h.settings = replace(h.settings, generation_engine='cp_sat')
+    h.app = create_app(h.settings, engine=h.app.state.engine)
+    duty_type = h.configure('assignment_types', {'name': 'Existing staffing shortage', 'starts_on': '2026-01-01',
+        'definition': {'requirements': [{'minimum': 20, 'maximum': 20}]}})['record']
+    workspace = h.shift(h.workspace(), typ=duty_type['id'], people=[])['workspace']
+    assigned = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
+    workspace = assigned['workspace']
+    fact = h.command('coordinator', 'calendar.protection.propose', {
+        'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': h.seed['people'][0],
+        'line': {'id': str(uuid.uuid4()), 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}},
+        'reason': 'Synthetic protection for an assigned person',
+    })['fact']
+
+    if proposed_solver_status == 'UNKNOWN':
+        generate = feasibility.generate
+
+        def proposed_timeout(data, *args, **kwargs):
+            if any(row['id'] == fact['id'] for row in data['scheduling_facts']):
+                return {'status': 'unknown_time_limit', 'solver_status': 'UNKNOWN'}
+            return generate(data, *args, **kwargs)
+
+        monkeypatch.setattr(feasibility, 'generate', proposed_timeout)
+
+    before = h.snapshot(workspace)
+    job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
+        'fact_changes': [{'fact_id': fact['id'], 'expected_revision': fact['revision']}]},
+        revision=workspace['revision'])['job']
+    assert process_one(h.app.state.engine)
+    checked = h.get('approver', '/api/jobs/' + job['id'])['job']
+    assert checked['status'] == 'succeeded' and not checked['check_stale']
+    result = checked['result']
+    assert result['saved_assignments_compared'] is True
+    assert 'findings' not in result['checks']['baseline'] and 'findings' not in result['checks']['proposed']
+    with transaction(h.app.state.engine) as db:
+        stored_job = db.get(m.Job, job['id'])
+        assert (stored_job.result_summary or {}).get('result', {}).get('saved_assignments_compared') is True
+    assert result['checks']['baseline']['solver_status'] == 'INFEASIBLE'
+    assert result['checks']['proposed']['solver_status'] == proposed_solver_status
+    assert result['pre_existing_conflict'] and not result['newly_introduced_contradiction']
+    assert not result['full_feasibility_established'] and not result['comparison_complete'] and not result['no_new_problems']
+    findings = result['new_or_worse_findings']
+    assert {(f['code'], f['severity'], f['change'], f['shift_id']) for f in findings} == {
+        ('RESTRICTION', 'error', 'new', assigned['shift_id']),
+        ('COVERAGE_GAP', 'error', 'new', assigned['shift_id']),
+    }
+    restriction = next(f for f in findings if f['code'] == 'RESTRICTION')
+    assert restriction['rule_id'] == fact['id'] and restriction['person_id'] == fact['person_id']
+
+    decision = {'reason': 'Independent review of the unresolved rota', 'check_job_ids': [job['id']]}
+    refused = h.command('approver', 'calendar.protection.activate', decision, fact['id'], fact['revision'], status=409)['error']
+    assert refused['code'] == 'RULE_CHECK_UNRESOLVED'
+    assert refused['details']['findings'] == [{key: finding[key] for key in
+        ('code', 'key', 'rule_id', 'shift_id', 'person_id', 'severity') if key in finding} for finding in findings]
+    assert h.snapshot(workspace) == before
+    approval = h.command('approver', 'calendar.protection.activate', {**decision, 'acknowledge_unresolved': True},
+        fact['id'], fact['revision'])
+    assert approval['fact']['status'] == 'active'
+    assert approval['context_check_evidence'] == [{'workspace_id': workspace['id'], 'check_job_id': job['id'],
+        'full_feasibility_established': False}]
+
+    # A second proposed fact for an unassigned person produces an authoritative empty saved-assignment
+    # comparison on the same unresolved rota, still surviving default detail projection without findings arrays.
+    unassigned_fact = h.command('coordinator', 'calendar.protection.propose', {
+        'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': h.seed['people'][1],
+        'line': {'id': str(uuid.uuid4()), 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}},
+        'reason': 'Synthetic protection for an unassigned person on an infeasible rota',
+    })['fact']
+    if proposed_solver_status == 'UNKNOWN':
+        def proposed_timeout_unassigned(data, *args, **kwargs):
+            if any(row['id'] == unassigned_fact['id'] for row in data['scheduling_facts']):
+                return {'status': 'unknown_time_limit', 'solver_status': 'UNKNOWN'}
+            return generate(data, *args, **kwargs)
+        monkeypatch.setattr(feasibility, 'generate', proposed_timeout_unassigned)
+    zero_job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
+        'fact_changes': [{'fact_id': unassigned_fact['id'], 'expected_revision': unassigned_fact['revision']}]},
+        revision=workspace['revision'])['job']
+    assert process_one(h.app.state.engine)
+    zero_checked = h.get('approver', '/api/jobs/' + zero_job['id'])['job']
+    zero_result = zero_checked['result']
+    assert zero_result['saved_assignments_compared'] is True
+    assert zero_result['new_or_worse_findings'] == []
+    assert 'findings' not in zero_result['checks']['baseline'] and 'findings' not in zero_result['checks']['proposed']
+    assert zero_result['checks']['proposed']['solver_status'] == proposed_solver_status
+    assert not zero_result['full_feasibility_established'] and not zero_result['comparison_complete'] and not zero_result['no_new_problems']
+    zero_refused = h.command('approver', 'calendar.protection.activate', {
+        'reason': 'Independent review of unresolved rota with zero saved findings',
+        'check_job_ids': [zero_job['id']],
+    }, unassigned_fact['id'], unassigned_fact['revision'], status=409)['error']
+    assert zero_refused['code'] == 'RULE_CHECK_UNRESOLVED'
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_infeasible_rota_fact_review_keeps_distinct_mandatory_findings_across_sessions(h):
+    from dataclasses import replace
+    from apps.api.main import create_app
+
+    h.settings = replace(h.settings, generation_engine='cp_sat')
+    h.app = create_app(h.settings, engine=h.app.state.engine)
+    duty_type = h.configure('assignment_types', {'name': 'Existing staffing shortage', 'starts_on': '2026-01-01',
+        'definition': {'requirements': [{'minimum': 20, 'maximum': 20}]}})['record']
+    workspace = h.shift(h.workspace(), typ=duty_type['id'], people=[])['workspace']
+    first = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
+    second = h.shift(first['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')
+    workspace = second['workspace']
+
+    protection = h.command('coordinator', 'calendar.protection.propose', {
+        'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': h.seed['people'][0],
+        'line': {'id': str(uuid.uuid4()), 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}},
+        'reason': 'Synthetic protection across two assigned sessions',
+    })['fact']
+    job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
+        'fact_changes': [{'fact_id': protection['id'], 'expected_revision': protection['revision']}]},
+        revision=workspace['revision'])['job']
+    assert process_one(h.app.state.engine)
+    findings = h.get('approver', '/api/jobs/' + job['id'])['job']['result']['new_or_worse_findings']
+    assert {(f['code'], f['severity'], f['change'], f['shift_id']) for f in findings} == {
+        ('RESTRICTION', 'error', 'new', first['shift_id']),
+        ('COVERAGE_GAP', 'error', 'new', first['shift_id']),
+        ('RESTRICTION', 'error', 'new', second['shift_id']),
+        ('COVERAGE_GAP', 'error', 'new', second['shift_id']),
+    }
+
+    quota = h.command('coordinator', 'person.workload.propose', workload(h, 1, person_id=h.seed['people'][0]))['fact']
+    quota_job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
+        'fact_changes': [{'fact_id': quota['id'], 'expected_revision': quota['revision']}]},
+        revision=workspace['revision'])['job']
+    assert process_one(h.app.state.engine)
+    quota_findings = h.get('approver', '/api/jobs/' + quota_job['id'])['job']['result']['new_or_worse_findings']
+    assert any(f['code'] == 'MAX_DUTIES' and f['severity'] == 'error' and f['change'] == 'new'
+               and f['person_id'] == h.seed['people'][0] for f in quota_findings)
+
+
+def test_fact_feasibility_check_handles_missing_shifts_and_locks_published_copy(monkeypatch):
+    import copy
+    from packages.domain import feasibility
+
+    monkeypatch.setattr(feasibility, 'generate', lambda data, *a, **kw: {
+        'status': 'requirements_conflict', 'solver_status': 'INFEASIBLE', 'diagnostics': []})
+
+    minimal = {
+        'check_seconds': 5,
+        'fingerprint': 'synthetic-fp',
+        'bindings': [{'policy_id': 'fact-1', 'fact_id': 'fact-1', 'temporary_change': False}],
+        'baseline': {'workspace': {'status': 'draft'}, 'policies': []},
+        'proposed': {'workspace': {'status': 'draft'}, 'policies': []},
+    }
+    minimal_before = copy.deepcopy(minimal)
+    missing_shifts_result = feasibility.check(minimal)
+    assert missing_shifts_result['new_or_worse_findings'] == []
+    assert missing_shifts_result['saved_assignments_compared'] is False
+    assert 'findings' not in missing_shifts_result['checks']['baseline']
+    assert 'findings' not in missing_shifts_result['checks']['proposed']
+    assert minimal == minimal_before
+
+    seen = []
+    def fake_evaluate(data):
+        seen.append([s.get('locked') for s in data['shifts']])
+        return {'findings': []}
+
+    monkeypatch.setattr(feasibility, 'evaluate', fake_evaluate)
+    published = {
+        'check_seconds': 5,
+        'fingerprint': 'synthetic-fp',
+        'bindings': [{'policy_id': 'fact-1', 'fact_id': 'fact-1', 'temporary_change': False}],
+        'baseline': {'workspace': {'status': 'published'}, 'policies': [], 'shifts': [{'id': 's1', 'locked': False}]},
+        'proposed': {'workspace': {'status': 'published'}, 'policies': [], 'shifts': [{'id': 's1', 'locked': False}]},
+    }
+    published_before = copy.deepcopy(published)
+    published_result = feasibility.check(published)
+    assert seen == [[True], [True]]
+    assert published == published_before
+    assert published_result['saved_assignments_compared'] is True
+    assert published_result['checks']['baseline']['findings'] == []
+    assert published_result['checks']['proposed']['findings'] == []
+
+
 @pytest.mark.parametrize('changed_before_check', [False, True])
 def test_proposed_protection_checks_current_scope_and_binds_selector_currency(h, changed_before_check):
     from packages.domain.validation import evaluate, finding_observations

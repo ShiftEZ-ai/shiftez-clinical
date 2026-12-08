@@ -1,5 +1,5 @@
 import {get,command,request,ApiError,rotaMeta,sessionChanged,sessionKey,onSessionReset} from './api.js';
-import {weekdayOptions,el,button,note,select,area,check,showDialog,table,notify,field,formDialog,multi,toLocal,icon,plural,formatDate,formatTime} from './dom.js';
+import {weekdayOptions,el,button,note,select,area,check,showDialog,table,notify,field,formDialog,multi,toLocal,icon,plural,spanLabel,bidi} from './dom.js';
 import type {Row} from './types.js';
 import {conditionBuilder,scopeAsConditions} from './conditions.js';
 import {ruleConditionFields,safetyRule,type Context} from './forms.js';
@@ -23,7 +23,7 @@ export function findingsDiff(result:Row,name:(kind:string,id:string)=>string,zon
   const items=(phase:string):Finding[]=>{const c=result.checks?.[phase];if(!c)return [];
     const short=(c.diagnostics||[]).map((d:Row,index:number)=>({key:'d|'+JSON.stringify([d.requirement_name,d.capability_name,d.service_ids,d.start,d.end]),index,phase,item:d,worse:false,
       text:[[d.requirement_name,d.capability_name,...(d.service_ids||[]).map((id:string)=>name('services',id))].filter(Boolean).join(' · ')||'A staffing requirement',
-        d.start&&d.end?`${formatDate(d.start,zone)} ${formatTime(d.start,zone)}–${formatTime(d.end,zone)}`:'',
+        d.start&&d.end?spanLabel(d.start,d.end,zone):'',
         d.required!=null?`needs ${d.required}, ${Number(d.available_upper_bound)===0?'nobody can work it':`at most ${d.available_upper_bound} can work it`}`:''].filter(Boolean).join(' · ')}));
     const errors=[...(c.issues||[]),...(c.validation?.findings||[]).filter((f:Row)=>f.severity==='error')].map((f:Row,index:number)=>({key:'e|'+f.message,index,phase,item:f,worse:false,text:String(f.message)}));
     return [...short,...errors];};
@@ -34,6 +34,51 @@ export function findingsDiff(result:Row,name:(kind:string,id:string)=>string,zon
     const fewer=f.item.available_upper_bound!=null&&Number(f.item.available_upper_bound)<Number(was.item.available_upper_bound);
     if(fewer)added.push({...f,worse:true});else existing.push(f);}
   return {added,existing};
+}
+type FactFinding={message:string;person:string;when:string;worse:boolean};
+const SOLVER_STATUSES=new Set(['OPTIMAL','FEASIBLE','INFEASIBLE','UNKNOWN']);
+function factSolverStatus(result:Row):string{
+  const status=result.checks?.proposed?.solver_status;
+  return typeof status==='string'&&SOLVER_STATUSES.has(status)?status:'';
+}
+const hasSavedComparison=(result:Row)=>Array.isArray(result.new_or_worse_findings)
+  &&(result.saved_assignments_compared===true
+    ||(result.saved_assignments_compared!==false
+      &&Array.isArray(result.checks?.baseline?.findings)&&Array.isArray(result.checks?.proposed?.findings)));
+/** Server-evaluated mandatory findings for a fact check; older stored results without saved-assignment comparison fall back to findingsDiff. */
+function factFindings(result:Row,diff:{added:Finding[];existing:Finding[]},name:(kind:string,id:string)=>string,zone:string):FactFinding[]{
+  if(!Array.isArray(result.new_or_worse_findings)||(!result.new_or_worse_findings.length&&!hasSavedComparison(result)))
+    return diff.added.map(f=>({message:f.text,person:'',when:'',worse:f.worse}));
+  return (result.new_or_worse_findings as Row[]).filter(f=>!f.severity||f.severity==='error').map(f=>{
+    const message=String(f.message||f.code||'');
+    const person=f.person_id?name('people',String(f.person_id)):'';
+    const when=typeof f.start==='string'&&f.start?spanLabel(f.start,typeof f.end==='string'?f.end:undefined,zone):'';
+    return {message,person:person&&!message.includes(person)?person:'',when,worse:f.change==='worse'};
+  });
+}
+function factUnresolvedLabel(result:Row):string{
+  const solver=factSolverStatus(result);
+  if(result.status==='inconclusive'||solver==='UNKNOWN')return solver?`Feasibility unresolved (${solver} — try Extended)`:'Feasibility unresolved — ran out of time';
+  return solver?`Feasibility unresolved (${solver})`:'Feasibility unresolved';
+}
+function factUnresolvedDetail(result:Row,added:number):string{
+  const solver=factSolverStatus(result),compared=hasSavedComparison(result);
+  if(result.newly_introduced_contradiction)return `This change makes a previously feasible rota impossible (${solver||'INFEASIBLE'}). Adjust the change before approving.`;
+  if(result.status==='inconclusive'||solver==='UNKNOWN')return compared
+    ?(added?`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time. Try Extended, or review the ${plural(added,'new mandatory problem')} on the saved assignments below.`
+      :`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time before proving feasibility. No new mandatory problems were found on the saved assignments; try Extended before approving.`)
+    :(added?`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time, and this stored check did not compare saved assignments. Try Extended, or review the ${plural(added,'problem')} below.`
+      :`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time before proving feasibility, and this stored check did not compare saved assignments. Run a fresh check or try Extended before approving.`);
+  if(result.status==='requirements_conflict'||solver==='INFEASIBLE')return compared
+    ?(added?`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule. The ${plural(added,'new mandatory problem')} below ${added===1?'shows':'show'} what this change breaks on the saved assignments.`
+      :`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule. No new mandatory problems were found on the saved assignments.`)
+    :(added?`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule, and this stored check did not compare saved assignments. Review the ${plural(added,'problem')} below or run a fresh check before approving.`
+      :`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule, and this stored check did not compare saved assignments. Run a fresh check before approving.`);
+  return compared
+    ?(added?`Feasibility unresolved${solver?` (${solver})`:''}. Review the ${plural(added,'new mandatory problem')} on the saved assignments below.`
+      :`Feasibility unresolved${solver?` (${solver})`:''}. Full feasibility was not established for this rota.`)
+    :(added?`Feasibility unresolved${solver?` (${solver})`:''}, and this stored check did not compare saved assignments. Review the ${plural(added,'problem')} below or run a fresh check before approving.`
+      :`Feasibility unresolved${solver?` (${solver})`:''}, and this stored check did not compare saved assignments. Run a fresh check before approving.`);
 }
 /** Review one rule, or several lines of one rule together (checked and approved in one decision). */
 export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canApprove:boolean,refresh:()=>Promise<void>,name:(kind:string,id:string)=>string,zone:string,unsaved=false,replaces:Row[]=[],title='',summary='',context?:Context,factFamily=''){
@@ -52,15 +97,18 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
     const list=el('div'),status=el('p',{role:'status','aria-live':'polite'});
     const budget=select('Check duration',[{value:'10',label:'Quick · 10 seconds search per configuration'},{value:'60',label:'Extended · 60 seconds search per configuration'}],'10');
     const acknowledgement=check('Activate even though some affected rotas are not checked or still have problems.');
-    // A rule check's outcome comes from the server's comparison (what activation enforces); fact checks, and checks
-    // stored before the comparison existed, fall back to the findings diff.
+    const factSummary=el('section',{class:'span-2 review-fact-summary','aria-label':'Fact check findings'});
+    factSummary.hidden=true;
+    // A rule check's outcome comes from the server's comparison (what activation enforces); fact checks use the
+    // server's new_or_worse_findings alongside full_feasibility_established, falling back to findingsDiff on older stored results.
     const outcome=(result:Row,diff:{added:Finding[];existing:Finding[]})=>{
-      if(factFamily||result.comparison_complete===undefined)return {added:diff.added.length,unchanged:diff.existing.length,unresolved:result.status==='inconclusive'&&!diff.existing.length};
+      if(factFamily)return {added:factFindings(result,diff,name,zone).length,unchanged:Number(result.unchanged_existing_count)||diff.existing.length,unresolved:!result.full_feasibility_established};
+      if(result.comparison_complete===undefined)return {added:diff.added.length,unchanged:diff.existing.length,unresolved:result.status==='inconclusive'&&!diff.existing.length};
       const complete=result.comparison_complete===true;
       return {added:complete?(result.new_or_worse_findings||[]).length:0,unchanged:Number(result.unchanged_existing_count)||0,unresolved:!complete};
     };
     const reason=area('Reason');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
-    let loading=false,timer:number|undefined,checksRequired=false;
+    let loading=false,timer:number|undefined,checksRequired=false,lastOpenKey='';
     const generation=sessionKey();
     const stopPoll=()=>{window.clearTimeout(timer);timer=undefined;};
     const offReset=onSessionReset(stopPoll);
@@ -94,6 +142,11 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
           const adds=diff?diff.added.length:0,kept=diff?diff.existing.length:0;
           const {added,unchanged,unresolved}=job?.status==='succeeded'&&result&&!job.check_stale?outcome(result,diff!):{added:0,unchanged:0,unresolved:false};
           const label=!job?'Not checked':job.check_stale?'Inputs changed — check again':live?(waitingWord(job.status)||checkProgress(job)):job.status!=='succeeded'?(checkCodeLabel(job.error_code)||(job.status==='failed'?'Check failed · run it again':'Check '+job.status))
+            :factFamily?(result.newly_introduced_contradiction?`This rule introduces a conflict${factSolverStatus(result)?` (${factSolverStatus(result)})`:''}`
+              :added&&unresolved?`Adds ${plural(added,'mandatory problem')} · ${factUnresolvedLabel(result)}`
+              :added?`Adds ${plural(added,'mandatory problem')}`
+              :unresolved?factUnresolvedLabel(result)
+              :'Works with this rule')
             :result.newly_introduced_contradiction?'This rule introduces a conflict':added?`Adds ${plural(added,'problem')}`
             :unresolved?(result.full_feasibility_established?'Works with this rule':result.status==='inconclusive'?'Ran out of time — try Extended':'Comparison unresolved')
             :unchanged?`No new problems from this rule · ${plural(unchanged,'existing problem')} unchanged`:result.full_feasibility_established?'Works with this rule':'No new problems from this rule';
@@ -149,7 +202,8 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
           if(diff&&(adds||kept))actions.append(button(adds?`View ${plural(adds,'new problem')}`:`View existing (${kept})`,()=>showDialog(w.name||'Rota check','Only what this rule adds or makes worse. A check applies only to the inputs it checked.',details=>{
             const line=(f:Finding)=>el('li',{class:'review-finding'},el('span',{},f.worse?'Worse: ':'',f.text),
               f.item.candidate_count?button('View candidates',()=>candidateReview(job!.id,name,zone,f.index,f.phase,f.item),'secondary small'):'');
-            details.append(el('p',{class:'review-result '+(adds?'err':'ok')},icon(adds?'alert':'check'),el('span',{},label)));
+            const detailTone=tone||(adds?'err':'ok');
+            details.append(el('p',{class:'review-result '+detailTone},icon(detailTone==='ok'?'check':'alert'),el('span',{},label)));
             if(result.protected_assignment_conflicts?.length)details.append(el('h3',{},'Published duties against this rule'),el('ul',{class:'review-findings'},
               ...result.protected_assignment_conflicts.map((c:Row)=>el('li',{class:'review-finding'},el('span',{},`${name('people',c.person_id)} · ${toLocal(c.start,zone)}–${toLocal(c.end,zone)}`+(c.detail?.required_hours!=null?` · ${c.detail.actual_hours}h available, ${c.detail.required_hours}h required`:''))))));
             if(adds)details.append(el('h3',{},`New with this rule (${adds})`),el('ul',{class:'review-findings'},...diff.added.map(line)));
@@ -160,10 +214,32 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
           return [w.name||'Rota',el('span',{class:'review-result'+(tone?' '+tone:'')},tone?icon(tone==='ok'?'check':'alert'):'',el('span',{},label)),actions];
         })));
         status.textContent=work.length?`${work.length} affected rota${work.length===1?'':'s'}.`:'No rota being planned overlaps these dates. Published rotas keep the rules they were approved under.';
+        if(factFamily){
+          const sections:HTMLElement[]=[];
+          for(const w of work){
+            const job=results.get(w.id),result=job?.result;
+            if(!job||job.status!=='succeeded'||!result||job.check_stale)continue;
+            const diff=findingsDiff(result,name,zone);
+            const items=factFindings(result,diff,name,zone);
+            const unresolved=!result.full_feasibility_established;
+            if(!items.length&&!unresolved)continue;
+            const rota=w.name||'this rota';
+            sections.push(el('div',{class:'review-fact-rota'},
+              el('h3',{},items.length?(hasSavedComparison(result)?`New mandatory findings on ${rota} (${items.length})`:`Problems from stored check on ${rota} (${items.length})`):`Feasibility check on ${rota}`),
+              unresolved?note(factUnresolvedDetail(result,items.length),result.newly_introduced_contradiction?'error':'warning'):'',
+              items.length?el('ul',{class:'review-findings'},...items.map(f=>el('li',{class:'review-finding'},
+                el('span',{class:'review-result err'},icon('alert'),el('span',{},f.worse?'Worse: ':'',f.message,
+                  f.person?[' · ',bidi(f.person)]:'',f.when?` · ${f.when}`:''))))):''));
+          }
+          factSummary.replaceChildren(...sections);
+          factSummary.hidden=!sections.length;
+        }
         if([...results.values(),...trialResults.values()].some(j=>['queued','running'].includes(j.status)))timer=window.setTimeout(()=>{void load();},3000);
         // The server asks for this when a rule check shows new or worse problems or an unresolved comparison, and for a
         // fact check whenever the rota is not fully feasible (policies.py RULE_CHECK_UNRESOLVED).
-        const open=[...results.values()].filter(j=>j.status==='succeeded'&&j.result&&(factFamily?!j.result.full_feasibility_established:j.result.no_new_problems!==true));
+        const open=[...results.values()].filter(j=>j.status==='succeeded'&&j.result&&!j.check_stale&&(factFamily?!j.result.full_feasibility_established:j.result.no_new_problems!==true));
+        const openKey=open.map(j=>`${j.id}:${j.result?.checked_at||''}`).sort().join('|');
+        if(openKey!==lastOpenKey){lastOpenKey=openKey;acknowledgement.input.checked=false;}
         const onlyExisting=open.length>0&&open.every(j=>{if(j.check_stale||j.result.newly_introduced_contradiction)return false;const o=outcome(j.result,findingsDiff(j.result,name,zone));return !o.added&&!o.unresolved;});
         acknowledgement.wrap.hidden=!open.length;
         const ackText=acknowledgement.wrap.querySelector('.check-text>span');if(ackText)ackText.textContent=(onlyExisting?'Activate with the existing problems unchanged (they are not from this rule).':'Activate even though some affected rotas are not checked or still have problems.');
@@ -205,7 +281,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
     const gate=el('p',{class:'span-2 hint rule-gate',role:'status'});gate.hidden=true;
     let activate:HTMLButtonElement|undefined;
     const unchecked=el('span',{class:'muted rc-unchecked',role:'status'});
-    if(!unsaved&&canApprove&&lines.every(p=>p.status==='proposed'))controls.append(...(replacing?[replacing.wrap]:[]),acknowledgement.wrap,reason.wrap,refusal,gate,el('div',{class:'span-2 actions'},activate=button(factFamily?'Approve':lines.length>1?`Activate ${lines.length} lines`:'Activate',async()=>{
+    if(!unsaved&&canApprove&&lines.every(p=>p.status==='proposed'))controls.append(...(replacing?[replacing.wrap]:[]),...(factFamily?[factSummary]:[]),acknowledgement.wrap,reason.wrap,refusal,gate,el('div',{class:'span-2 actions'},activate=button(factFamily?'Approve':lines.length>1?`Activate ${lines.length} lines`:'Activate',async()=>{
       if(activationBlocked()||!reason.input.reportValidity())return;
       const retire=replacing?.values()||[];
       const decision={reason:reason.input.value,check_job_ids:[...results.values()].map(j=>j.id),acknowledge_unresolved:acknowledgement.input.checked,replaces_ids:retire};
@@ -234,6 +310,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
       // The other decision, with the same reason: the proposal is declined (kept in history, audited); nothing turns on.
       lines.length===1&&!factFamily?button('Decline',async()=>{if(!reason.input.reportValidity())return;
         await command('policy.decline',{reason:reason.input.value},policy.id,policy.revision);close();notify('Proposal declined.');await refresh();},'secondary'):'',unchecked));  // the button and what it has not checked, in one row
+    else if(factFamily)controls.append(factSummary);
     let protectionRead:AbortController|undefined;
     let protectionPending=false,protectionFailed=false,needsReviewer=false;
     const isProposer=(p:Row)=>p.created_by===context?.me.identity_id;
