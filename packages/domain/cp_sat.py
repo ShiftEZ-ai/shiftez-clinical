@@ -108,14 +108,17 @@ def _required_coverage_deficit(validation):
 def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, cancelled=None, feasibility_only=False, diagnostic_proposal=False,
              deterministic=False, _on_model=None, _on_objectives=None,
              resume_state=None, checkpoint=None, search_control=None, close_search=None,
-             _diagnostic_continuation=False, _candidate_evidence=None, _control=None, _recovering_checkpoint=False):
+             _diagnostic_continuation=False, _candidate_evidence=None, _control=None, _recovering_checkpoint=False,
+             _prepared_cache=None):
     """`deterministic`: the budget is CP-SAT deterministic time (work units, about seconds on a reference machine) instead
     of wall-clock seconds, and the plateau stop is off, so a run gives the same schedule whatever else the machine is
     doing. For reproducible checks (tests, benchmarks); department runs keep the wall clock people wait on.
     `_on_model` is an internal structural-proof handoff: after validation, return without searching. It is not a
     generation option, and `model_ready` does not claim a feasible schedule.
     `_diagnostic_continuation`: live generation jobs reuse this preparation for a diagnostic proposal after a proof
-    of infeasibility; direct solver and rule-proof callers retain strict results by default."""
+    of infeasibility; direct solver and rule-proof callers retain strict results by default.
+    `_prepared_cache`: a caller-owned dict that lets a later feasibility-only call with identical inputs reuse this
+    call's prepared model. The caller scopes and clears it; it is never shared between tenants or rule sets."""
     control = _control or SolverControl(progress, cancelled, search_control=search_control, close_search=close_search)
     control.context['diagnostic_proposal'] = diagnostic_proposal
     from packages.contracts.schemas import GenerationOptions, AUTO_SCHEDULE_LIMITS
@@ -159,7 +162,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             result, final_checkpoint = _generate(
                 snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
                 deterministic, _on_model, _on_objectives, resume_state, checkpoint, _diagnostic_continuation,
-                _candidate_evidence, _recovering_checkpoint)
+                _candidate_evidence, _recovering_checkpoint, _prepared_cache)
         if (not feasibility_only and '_minimum_repair_people' not in snapshot
                 and '_group_witness_population' not in snapshot and snapshot.get('lookahead') != 'coupled'
                 and result['status'] == 'candidate_with_gaps' and control.stop_reason in {'slice_limit', 'time_limit'}):
@@ -197,6 +200,9 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                 'status': 'cancelled' if isinstance(exc, Cancelled) else 'unknown_time_limit' if feasibility_only else 'needs_more_time',
                 'additions': [], 'removals': [], 'optimality_proven': False,
                 'solver_status': 'UNKNOWN', 'weighted_status': 'UNKNOWN'}
+        if control.preparation_reused:
+            # Timing receipts still say an interrupted attempt started from a reused preparation.
+            result['preparation_reused'] = True
         if coupled:
             from .group_generation import completion_receipt
             result.update(completion_receipt(snapshot))
@@ -2234,8 +2240,10 @@ def valid_decision_prefix(model, hint, size, *, check=None):
 
 def _generate(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
               deterministic=False, _on_model=None, _on_objectives=None, resume_state=None, checkpoint=None,
-              _diagnostic_continuation=False, _candidate_evidence=None, recovering_checkpoint=False):
-    from .solver_resume import checkpoint_strict_conflict, resume_key, prepared_state, restore, decompress_state
+              _diagnostic_continuation=False, _candidate_evidence=None, recovering_checkpoint=False,
+              _prepared_cache=None):
+    from .solver_resume import (checkpoint_strict_conflict, in_memory_preparation_key, resume_key, prepared_state,
+                                restore, decompress_state)
     def check_resume():
         # Stop must restore an incumbent for score completion; cancellation must avoid decoding it.
         if control.cancelled():
@@ -2260,12 +2268,25 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     saved_checkpoint.pop('model', None)
     saved_checkpoint.pop('prepared', None)
     check_resume()
+    memory_key = None
+    if (_prepared_cache is not None and prepared is None and checkpoint is None and feasibility_only
+            and not diagnostic_proposal and not _diagnostic_continuation and _on_model is None and _on_objectives is None):
+        memory_key = in_memory_preparation_key(snapshot, options, feasibility_only, diagnostic_proposal, key=key)
+        if memory_key is None:
+            _prepared_cache.clear()
+        elif (kept := _prepared_cache.get(memory_key)) is not None:
+            prepared = _reuse_preparation(kept, control, check_resume)
+        else:
+            # A different input, setting, compiler, solver or tenant never reuses an older preparation.
+            _prepared_cache.clear()
     reused = prepared is not None
     if prepared is None:
         prepared = _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
                             diagnostic_proposal, deterministic, _on_model, _on_objectives, _diagnostic_continuation, _candidate_evidence)
         if 'status' in prepared:
             return prepared, None
+        if memory_key is not None:
+            _keep_preparation(_prepared_cache, memory_key, prepared, control)
         if checkpoint is not None:
             control.phase('checkpoint_preparation')
         state = prepared_state(key, prepared) if checkpoint is not None else {'key': key, 'hint': []}
@@ -2277,7 +2298,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
             checkpoint(state)
             control.phase('preparation')
     else:
-        state = dict(resume_state)
+        state = dict(resume_state) if resume_state is not None else {'key': key, 'hint': []}
         issues = prepared['result'].get('precheck_issues', [])
         for findings, classification in ((prepared['result'].get('issues', []), 'protected'),
                 (prepared['result'].get('outside_scope_issues', []), 'outside_scope'),
@@ -2391,14 +2412,19 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     if checkpoint is not None:
         control.checkpoint_solution = keep_hint
         control.flush_checkpoint_solution = flush_incumbent
-    result = _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
-                     diagnostic_proposal, deterministic, hint=hint, has_solution=has_solution,
-                     checkpoint_fixations=checkpoint_fixations,
-                     hint_verified=state.get('provisional') is False,
-                     confirmed_hint=(confirmed or {}).get('hint'),
-                     saved_staffing=saved_staffing,
-                     record_strict_attempts=(options.on_conflict == 'report' and not feasibility_only
-                                             and not diagnostic_proposal and not _diagnostic_continuation), **prepared)
+    try:
+        result = _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
+                         diagnostic_proposal, deterministic, hint=hint, has_solution=has_solution,
+                         checkpoint_fixations=checkpoint_fixations,
+                         hint_verified=state.get('provisional') is False,
+                         confirmed_hint=(confirmed or {}).get('hint'),
+                         saved_staffing=saved_staffing,
+                         record_strict_attempts=(options.on_conflict == 'report' and not feasibility_only
+                                                 and not diagnostic_proposal and not _diagnostic_continuation), **prepared)
+    finally:
+        if memory_key is not None and control.full_model_witness:
+            # A found schedule is written into the prepared rota. Only an unsolved preparation is reused.
+            _prepared_cache.clear()
     if result['status'] == 'requirements_conflict' and checkpoint is not None and not _diagnostic_continuation:
         # A stopped strict proof keeps its prepared model and explanation so
         # "Continue anyway" can switch to diagnostic mode without rebuilding.
@@ -2432,6 +2458,27 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         flush_incumbent()
     result.pop('_deterministic_search_seconds', None)
     return result, state if checkpoint is not None else None
+
+
+def _keep_preparation(cache, key, prepared, control):
+    """Keep one clean preparation: the search narrows, bounds and hints the live model in place."""
+    cache.clear()
+    cache[key] = {'prepared': dict(prepared), 'model': prepared['model'].clone(),
+                  'result': copy.deepcopy(prepared['result']), 'reserve_seconds': control.reserve_seconds}
+
+
+def _reuse_preparation(kept, control, check):
+    """The kept preparation with its model restored in place, so every prepared variable still refers to it."""
+    check()
+    prepared = dict(kept['prepared'])
+    model = prepared['model']
+    model.proto.copy_from(kept['model'].proto)
+    model.rebuild_constant_map()
+    prepared['result'] = copy.deepcopy(kept['result'])
+    control.reserve_seconds = kept['reserve_seconds']
+    control.preparation_reused = True
+    check()
+    return prepared
 
 
 def _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
