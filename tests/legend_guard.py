@@ -14,7 +14,7 @@ then calls it. It checks, for the view's root:
 """
 from contextlib import contextmanager
 
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, expect
 
 # The shared mark vocabulary: every element drawn in a meaning-carrying hue, pattern or glyph. A drawn element of one of
 # these, or inside a stamped mark, is covered; one that is neither is a mark without its key. `data-lg-self` (rare,
@@ -74,20 +74,36 @@ _ROW = """k => {
 
 _SHOWN = """n => (n.checkVisibility ? n.checkVisibility({checkVisibilityCSS: true}) : true)
   && !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length)"""
-_BUSY = '[aria-busy="true"]'
-# A key refits its "+N" in a frame after its width changes (dom.ts legend, loading.ts observeSize): until then the width
-# it was fitted to (data-lg-width) is not its width now.
-_DUE = "k => k.dataset.lgWidth !== String(k.clientWidth)"
 _KEY = ".view-legend:not([hidden])"
+# Why the page is not ready to read yet (none: ready). One function, so the wait and its timeout message agree:
+# - a page render or a Schedule redraw is under way until app.ts render marks #main with the view it drew;
+# - an element in (or around) the area is busy;
+# - a key refits its "+N" in a frame after its width changes (dom.ts legend, loading.ts observeSize): until then the
+#   width it was fitted to (data-lg-width) is not its width now. 1 px either way is the same width (a key at a
+#   fractional position); a key with no recorded width (NaN) is never fitted.
+_PENDING = """(area, keys, shown) => {
+  const tag = n => n.outerHTML.slice(0, n.outerHTML.indexOf('>') + 1).slice(0, 160);
+  const fitted = k => Math.abs(parseFloat(k.dataset.lgWidth) - k.clientWidth) <= 1;
+  const width = k => Number.isFinite(parseFloat(k.dataset.lgWidth)) ? `fitted to ${k.dataset.lgWidth} px` : 'no recorded width';
+  return [
+    ...(area.closest('#main:not([data-loaded-view])') ? ['#main has no data-loaded-view: its render or redraw is under way'] : []),
+    ...[area.closest('[aria-busy="true"]'), ...[...area.querySelectorAll('[aria-busy="true"]')].filter(shown)]
+        .filter(Boolean).map(n => `busy: ${tag(n)}`),
+    ...keys.filter(k => !fitted(k)).map(k => `key ${k.getAttribute('data-lg-key')} (${k.getAttribute('aria-label')}) not fitted: ${width(k)}, ${k.clientWidth} px wide now`),
+  ];
+}"""
 
-_COLLECT = """([root, marks, busy, keySelector], shown, snapshotRow, due) => {
+# Each read below runs in one page function: `explain` asks why it is not ready yet (a list of reasons), otherwise it
+# returns null until ready, then {data, found} (the keys it read, kept for _IN_PLACE).
+_COLLECT = """([root, marks, keySelector], {shown, pending}, explain) => {
   const r = document.querySelector(root);
-  if (!r || r.closest(busy) || [...r.querySelectorAll(busy)].some(shown)) return null;
+  if (!r) return explain ? [`${root} is not on the page`] : null;
+  const keys = [...r.querySelectorAll(keySelector)].filter(shown);
+  const waiting = pending(r, keys, shown);
+  if (explain || waiting.length) return explain ? waiting : null;
   // A key's own swatches, and cards or popovers opened over the view, are not the view's marks (the view may be a panel).
   const away = n => { const a = n.closest('.view-legend, [role=tooltip], .hovercard, [popover], dialog, .tl-card'); return !!a && a !== r && r.contains(a); };
   const stamped = [...r.querySelectorAll('[data-lg]')].filter(n => shown(n) && !away(n)).flatMap(n => n.getAttribute('data-lg').split(' ').filter(Boolean));
-  const keys = [...r.querySelectorAll(keySelector)].filter(shown);
-  if (keys.some(due)) return null;
   const entries = keys.flatMap(k => [...k.querySelectorAll('li[data-lg-entry]')].map(n => n.getAttribute('data-lg-entry')));
   const bare = [...r.querySelectorAll(marks)].filter(n => shown(n) && !away(n) && !n.closest('[data-lg], [data-lg-self]'))
     .map(n => n.outerHTML.slice(0, 160));
@@ -107,25 +123,48 @@ _COLLECT = """([root, marks, busy, keySelector], shown, snapshotRow, due) => {
   }).map(li => li.getAttribute('data-lg-entry') + ' ' + JSON.stringify(li.textContent.trim().slice(0, 60))));
   // An exemption names itself: a data-lg-self element says its meaning in its own words.
   const mute = [...r.querySelectorAll('[data-lg-self]')].filter(n => shown(n) && !n.textContent.trim()).map(n => n.outerHTML.slice(0, 160));
-  return {stamped, entries, bare, clipped, cut, overlaps, mute, keys: keys.map(k => k.getAttribute('data-lg-key')), rows: keys.map(snapshotRow)};
+  return {data: {stamped, entries, bare, clipped, cut, overlaps, mute, keys: keys.map(k => k.getAttribute('data-lg-key'))}, found: keys};
 }"""
 
 _FRAME = "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
 
-
-_FIND_ROW = """([selector, index, busy], shown, snapshotRow, due) => {
+_FIND = """([selector, index], {shown, pending}, explain) => {
   const keys = [...document.querySelectorAll(selector)].filter(shown);
-  if (index === null && keys.length > 1) return {count: keys.length};
+  if (index === null && keys.length > 1) return explain ? [] : {data: {count: keys.length}};
   const key = keys.at(index ?? 0);
-  return !key || key.closest(busy) || due(key) ? null : {row: snapshotRow(key)};
+  if (!key) return explain ? [`no visible ${selector}${index === null ? '' : ` at index ${index}`}`] : null;
+  const waiting = pending(key, [key], shown);
+  return explain ? waiting : waiting.length ? null : {data: {}, found: [key]};
 }"""
 
+# The key a read found, read now in that key's place. A live Schedule redraw can replace the whole view after the key
+# was found (CI run 46806040402: an update held under View settings, replayed by the 10-second check): the key in its
+# place is then, as dom.ts legend() defines it (D-057), the key of the same label at the same position under the same
+# data-redraw-key. A key that left the page with no key in its place is gone: no wait, the guard fails.
+_IN_PLACE = """([found, index], {shown, pending, row}, explain) => {
+  const was = found[index];
+  const same = `.view-legend[aria-label="${CSS.escape(was.getAttribute('aria-label') || '')}"]`;
+  const host = was.isConnected ? null : was.closest('[data-redraw-key]');
+  const k = was.isConnected ? was : host && document.querySelector(`[data-redraw-key="${CSS.escape(host.dataset.redrawKey)}"]`)
+      ?.querySelectorAll(same)[[...host.querySelectorAll(same)].indexOf(was)];
+  if (!k) return explain ? [] : {data: {gone: true}};
+  const waiting = pending(k, [k], shown);
+  return explain ? waiting : waiting.length ? null : {data: {row: row(k)}};
+}"""
 
-def _snapshot(page: Page, read: str, args):
-    # Wait for the page to commit (nothing busy, every key fitted to its width) and copy the DOM state in that same call.
-    handle = page.wait_for_function(f"args => ({read})(args, {_SHOWN}, {_ROW}, {_DUE})", arg=args)
+_HELPERS = f"{{shown: {_SHOWN}, pending: {_PENDING}, row: {_ROW}}}"
+
+
+def _read(page: Page, read: str, args):
+    """Wait for `read` to find the page ready, and return what it read in that same call: (data, the keys it found).
+    The caller disposes the keys' handle. A wait that times out fails with the reasons the page is still not ready."""
     try:
-        return handle.json_value()
+        handle = page.wait_for_function(f"args => ({read})(args, {_HELPERS}, false)", arg=args)
+    except PlaywrightTimeoutError as error:
+        why = page.evaluate(f"args => ({read})(args, {_HELPERS}, true)", args) or ['none now: it was ready just after the wait ended']
+        raise AssertionError(f"The legend guard timed out waiting for the page to be ready to read: {'; '.join(why)}") from error
+    try:
+        return handle.get_property('data').json_value(), handle.get_property('found')
     finally:
         handle.dispose()
 
@@ -133,17 +172,25 @@ def _snapshot(page: Page, read: str, args):
 @contextmanager
 def legend_entries(page: Page, selector: str, index: int | None = None):
     """Entries a reader can use from the visible key matching the CSS selector."""
-    snapshot = _snapshot(page, _FIND_ROW, [selector, index, _BUSY])
-    assert "row" in snapshot, f"{selector} matches {snapshot['count']} visible legends"
-    key = page.locator(selector).filter(visible=True)
-    if index is not None:
-        key = key.nth(index)
-    with _checked_entries(page, key, snapshot["row"]) as entries:
-        yield entries
+    data, found = _read(page, _FIND, [selector, index])
+    try:
+        assert "count" not in data, f"{selector} matches {data['count']} visible legends"
+        key = page.locator(selector).filter(visible=True)
+        if index is not None:
+            key = key.nth(index)
+        with _checked_entries(page, key, found, 0) as entries:
+            yield entries
+    finally:
+        found.dispose()
 
 
 @contextmanager
-def _checked_entries(page: Page, key, row):
+def _checked_entries(page: Page, key, found, index: int):
+    """The checks on the key a read found (found[index]), read in its place now (_IN_PLACE); `key` locates it."""
+    data, current = _read(page, _IN_PLACE, [found, index])
+    current.dispose()
+    assert "row" in data, "The legend left the page, with no key in its place, before it could be read"
+    row = data["row"]
     assert row['fits'], 'The legend must fit without wrapping or scrolling'
     assert row['oneRow'], 'Legend items must share a single row'
     assert row['contained'], 'Visible legend items must fit within the key and viewport'
@@ -186,11 +233,14 @@ def legend_state(page: Page, root="#main", scrollers=()):
 
     def take():
         # Overflow can replace the containing popover; retain the marks and entries it was explaining.
-        got = _snapshot(page, _COLLECT, [root, MARKS, _BUSY, _KEY])
-        for index, row in enumerate(got["rows"]):
-            key = page.locator(root).locator(_KEY).filter(visible=True).nth(index)
-            with _checked_entries(page, key, row):
-                pass
+        got, found = _read(page, _COLLECT, [root, MARKS, _KEY])
+        try:
+            for index in range(len(got["keys"])):
+                key = page.locator(root).locator(_KEY).filter(visible=True).nth(index)
+                with _checked_entries(page, key, found, index):
+                    pass
+        finally:
+            found.dispose()
         seen["stamped"] |= set(got["stamped"]); seen["entries"] |= set(got["entries"])
         seen["bare"] += [b for b in got["bare"] if b not in seen["bare"]]; seen["keys"] |= set(got["keys"])
         seen["clipped"] |= set(got["clipped"]); seen["mute"] += [m for m in got["mute"] if m not in seen["mute"]]

@@ -274,13 +274,210 @@ def test_checks_prepares_one_image_bound_apt_bundle():
     assert 'ci-browser.tar" public-ci-playwright public-ci-apt' in archive["run"]
 
 
-def run_script(tmp_path, stand_ins, script, *, expected=0):
+def run_script(tmp_path, stand_ins, script, *, expected=0, shell=("bash", "-e", "-o", "pipefail")):
     path = tmp_path / "step.sh"
     path.write_text(stand_ins + "\n" + script, encoding="utf-8", newline="\n")
-    run = subprocess.run(["bash", "-e", "-o", "pipefail", "./step.sh"], cwd=tmp_path,
+    run = subprocess.run([*shell, "./step.sh"], cwd=tmp_path,
                          capture_output=True, text=True, timeout=60)
     assert run.returncode == expected, run.stdout + run.stderr
     return run.stdout.splitlines()
+
+
+RETRY_CALL = 'bash -c "$CI_RETRY_INSTALL" retry_install'
+TRANSIENT_PATTERN = re.compile(r"grep -Eiq \\\n\s*'([^']+)'")
+
+
+def checks_retry_body(folder):
+    """Expose the Checks job's retry body to a step harness, as GitHub does through the job environment."""
+    jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
+    (folder / "retry-install.sh").write_text(jobs["checks"]["env"]["CI_RETRY_INSTALL"], encoding="utf-8", newline="\n")
+    return 'export CI_RETRY_INSTALL="$(cat retry-install.sh)"\n'
+
+
+def test_checks_and_shard_retries_share_one_transient_error_pattern():
+    jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
+    shard = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["tests"]
+    fallback = next(step for step in shard["steps"] if step.get("name") == "Install hash-locked dependencies")
+    patterns = [TRANSIENT_PATTERN.findall(text) for text in (jobs["checks"]["env"]["CI_RETRY_INSTALL"], fallback["run"])]
+    assert len(patterns[0]) == len(patterns[1]) == 1 and patterns[0] == patterns[1]
+    assert "server returned code (429|5[0-9][0-9])" in patterns[0][0] and "socket hang up" in patterns[0][0]
+    assert sum(RETRY_CALL in step.get("run", "") for step in jobs["checks"]["steps"]) == len(CHECKS_RETRY_SITES)
+
+
+@pytest.mark.parametrize(("pip_failures", "npm_failures", "transient", "expected_calls"), [
+    (1, 1, True, ["pip", "pip", "npm", "npm"]),
+    (3, 0, True, ["pip", "pip", "pip"]),
+    (0, 3, True, ["pip", "npm", "npm", "npm"]),
+    (3, 0, False, ["pip"]),
+    (0, 3, False, ["pip", "npm"]),
+])
+def test_shard_fallback_retries_only_transient_download_errors(
+        tmp_path, pip_failures, npm_failures, transient, expected_calls):
+    job = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(),
+                    Loader=yaml.BaseLoader)["jobs"]["tests"]
+    steps = {step.get("name"): step for step in job["steps"]}
+    fallback = steps["Install hash-locked dependencies"]
+    assert fallback["if"] == steps["Install the committed runtime pins"]["if"] == (
+        "steps.core-bundle-cache.outputs.cache-hit != 'true'"
+    )
+    stubs = f"""
+    export RUNNER_TEMP=$PWD CI_PYTHON_TEMP=$PWD GITHUB_WORKSPACE=$PWD GITHUB_PATH=$PWD/runtime-path
+    export PIP_FAILURES={pip_failures} NPM_FAILURES={npm_failures} TRANSIENT={int(transient)}
+    install_stub() {{
+      local tool=$1 failures=$2 calls
+      printf '%s\n' "$tool" >> "$RUNNER_TEMP/calls"
+      calls=$(grep -c "^$tool$" "$RUNNER_TEMP/calls")
+      if [ "$calls" -gt "$failures" ]; then return 0; fi
+      if [ "$TRANSIENT" = 1 ]; then
+        if [ "$tool" = pip ]; then
+          echo 'ERROR: Could not install packages due to an OSError: Connection reset by peer' >&2
+        else
+          echo 'npm error code ECONNRESET' >&2
+        fi
+      elif [ "$tool" = pip ]; then
+        echo 'ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE' >&2
+      else
+        echo 'npm error code EUSAGE' >&2
+      fi
+      return 19
+    }}
+    export -f install_stub
+    python3() {{
+      test "$1 $2" = '-m venv'
+      mkdir -p "$3/bin"
+      cat > "$3/bin/python" <<'PYTHON'
+#!/bin/bash -e
+[[ "$*" == '-m pip install '* && " $* " == *' --require-hashes '* && " $* " == *' --only-binary=:all: '* ]]
+install_stub pip "$PIP_FAILURES"
+PYTHON
+      chmod +x "$3/bin/python"
+    }}
+    npm() {{
+      [[ "$1 $2" == 'ci --ignore-scripts' ]]
+      install_stub npm "$NPM_FAILURES"
+    }}
+    function sleep {{ printf '%s\n' "$1" >> "$RUNNER_TEMP/delays"; }}
+    """
+    recovered = pip_failures < 3 and npm_failures < 3
+    output = run_script(tmp_path, stubs, fallback["run"], expected=0 if recovered else 19)
+    assert (tmp_path / "calls").read_text().splitlines() == expected_calls
+    if transient:
+        assert (tmp_path / "delays").read_text().splitlines() == (["5", "5"] if recovered else ["5", "10"])
+    else:
+        assert not (tmp_path / "delays").exists()
+    assert any(line.startswith("::error::") for line in output) == (not recovered)
+
+
+@pytest.mark.parametrize(("line", "transient"), [
+    ("ERROR: Could not install packages due to an OSError: Connection reset by peer", True),
+    ("ERROR: HTTP error 503 while getting https://example.org/wheel.whl", True),
+    ("ERROR: 429 Client Error: Too Many Requests for url: https://example.org/wheel.whl", True),
+    ("npm error code ECONNRESET", True),
+    ("npm error code E503", True),
+    ("Error: Download failed: server returned code 503 body 'busy'. URL: https://example.org/browser.zip", True),
+    ("Error: Request to https://example.org/browser.zip timed out after 30000ms", True),
+    ("Error: socket hang up", True),
+    ("Error: getaddrinfo EAI_AGAIN example.org", True),
+    ("ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE", False),
+    ("npm error code EINTEGRITY", False),
+    ("npm error code EUSAGE", False),
+    ("ERROR: 404 Client Error: Not Found for url: https://example.org/wheel.whl", False),
+    ("Error: Download failed: server returned code 404 body 'missing'. URL: https://example.org/browser.zip", False),
+    ("Error: Download failed: size mismatch, file size: 1, expected size: 2", False),
+    ("warning: connection reset by peer, then a later usage failure", False),
+], ids=lambda value: None if isinstance(value, bool) else re.sub(r"\W+", "-", value)[:48].strip("-"))
+@pytest.mark.parametrize("failures", [1, 3])
+def test_retry_install_retries_only_transient_download_errors(tmp_path, line, transient, failures):
+    (tmp_path / "message").write_text(line + "\n", encoding="utf-8")
+    stand_ins = checks_retry_body(tmp_path) + f"""
+    export RUNNER_TEMP=$PWD
+    fetch() {{
+      printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
+      if [ "$(wc -l < "$RUNNER_TEMP/calls")" -gt {failures} ]; then echo fetched; return 0; fi
+      cat "$RUNNER_TEMP/message" >&2
+      return 23
+    }}
+    function sleep {{ printf '%s\\n' "$1" >> "$RUNNER_TEMP/delays"; }}
+    export -f fetch sleep
+    """
+    recovered = transient and failures < 3
+    output = run_script(tmp_path, stand_ins, f'{RETRY_CALL} "Download" fetch --locked "two words"',
+                        expected=0 if recovered else 23, shell=("bash", "-e"))
+    attempts = min(failures + 1, 3) if transient else 1
+    assert (tmp_path / "calls").read_text().splitlines() == ["--locked two words"] * attempts
+    delays = (tmp_path / "delays").read_text().splitlines() if (tmp_path / "delays").exists() else []
+    assert delays == ["5", "10"][:attempts - 1]
+    assert output.count("::warning::Download attempt 1 failed during download; retrying") == int(transient)
+    assert ("fetched" in output) == recovered
+    assert any(line == f"::error::Download failed after {attempts} attempt(s)" for line in output) == (not recovered)
+    assert not list(tmp_path.glob("ci-install.*"))
+
+
+CHECKS_RETRY_SITES = {
+    "Install the trusted workflow parser": (
+        "pip",
+        "ERROR: Could not install packages due to an OSError: Connection reset by peer",
+        "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE",
+    ),
+    "Install hash-locked dependencies": ("npm", "npm error code ECONNRESET", "npm error code EINTEGRITY"),
+    "Prepare the locked Chromium bundle": (
+        "chromium",
+        "Error: Download failed: server returned code 503 body 'busy'. URL: https://example.org/browser.zip",
+        "Error: Download failed: server returned code 404 body 'missing'. URL: https://example.org/browser.zip",
+    ),
+}
+
+
+@pytest.mark.parametrize("site", sorted(CHECKS_RETRY_SITES))
+@pytest.mark.parametrize(("failures", "transient"), [(1, True), (3, True), (1, False)])
+def test_checks_retries_only_transient_download_errors(tmp_path, site, failures, transient):
+    tool, transient_line, permanent_line = CHECKS_RETRY_SITES[site]
+    step = checks_steps()[site]
+    assert RETRY_CALL in step["run"] and "shell" not in step
+    (tmp_path / "message").write_text((transient_line if transient else permanent_line) + "\n", encoding="utf-8")
+    stand_ins = checks_retry_body(tmp_path) + f"""
+    export RUNNER_TEMP=$PWD GITHUB_WORKSPACE=$PWD GITHUB_PATH=$PWD/github-path GITHUB_ENV=$PWD/github-env
+    fetch_stub() {{
+      printf '%s\\n' "$1" >> "$RUNNER_TEMP/calls"
+      if [ "$(grep -c "^$1$" "$RUNNER_TEMP/calls")" -gt {failures} ]; then return 0; fi
+      cat "$RUNNER_TEMP/message" >&2
+      return 19
+    }}
+    cat > policy-python <<'PYTHON'
+#!/bin/bash -e
+[[ "$*" == '-I -m pip install '* && " $* " == *' --require-hashes --only-binary=:all: '* ]]
+[[ " $* " == *" --target $RUNNER_TEMP/policy-yaml -r requirements/policy.lock "* ]]
+fetch_stub pip
+PYTHON
+    chmod +x policy-python
+    python3() {{
+      test "$1 $2" = '-m venv'
+      mkdir -p "$3/bin"
+      printf '#!/bin/bash -e\\n[[ " $* " == *" --require-hashes --only-binary=:all: "* ]]\\n' > "$3/bin/python"
+      chmod +x "$3/bin/python"
+    }}
+    npm() {{
+      [[ "$*" == 'ci --ignore-scripts --fetch-retries=3 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000' ]]
+      fetch_stub npm
+    }}
+    python() {{
+      test "$*" = '-m playwright install --no-shell chromium'
+      fetch_stub chromium
+    }}
+    function sleep {{ printf '%s\\n' "$1" >> "$RUNNER_TEMP/delays"; }}
+    export -f fetch_stub npm python sleep
+    """
+    script = step["run"].replace("${{ steps.policy-python.outputs.python }}", "$PWD/policy-python")
+    recovered = transient and failures < 3
+    # Checks steps have no explicit shell, so GitHub runs them under bash -e without pipefail.
+    output = run_script(tmp_path, stand_ins, script, expected=0 if recovered else 19, shell=("bash", "-e"))
+    attempts = min(failures + 1, 3) if transient else 1
+    assert (tmp_path / "calls").read_text().splitlines() == [tool] * attempts
+    delays = (tmp_path / "delays").read_text().splitlines() if (tmp_path / "delays").exists() else []
+    assert delays == ["5", "10"][:attempts - 1]
+    assert any(line.startswith("::error::") for line in output) == (not recovered)
+    if site == "Install the trusted workflow parser":
+        assert (tmp_path / "github-env").exists() == recovered
 
 
 @pytest.mark.parametrize("matching_lock", [True, False])
@@ -508,7 +705,7 @@ def test_the_shard_evidence_upload_is_retried_once():
     first = steps[names.index("Retain first-attempt reports and failure evidence")]
     retry = steps[names.index("Retry the evidence upload once")]
     assert names.index("Retry the evidence upload once") == names.index("Retain first-attempt reports and failure evidence") + 1
-    evidence = "always() && (github.event_name != 'merge_group' || env.CI_MERGE_GROUP_SUPERSEDED != 'true')"
+    evidence = "always()"
     assert first["id"] == "evidence" and first["continue-on-error"] == "true" and first["if"] == evidence
     assert retry["if"] == evidence + " && steps.evidence.outcome == 'failure'" and "continue-on-error" not in retry
     assert retry["uses"] == first["uses"]
@@ -574,7 +771,8 @@ def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
     assert step["env"]["AFFECTED_UNIT_FILES"] == "${{ needs.checks.outputs.affected_unit_files }}"
     assert 'if affected else glob.glob("tests/test_*.py")' in step["run"]
     pattern = step["run"].split('re.compile(rb"', 1)[1].split('"', 1)[0]
-    for module in ("make_known_failures", "trusted_ci", "trusted_verdict", "canary_evidence", "latest_reports", "working_policy"):
+    for module in ("make_known_failures", "trusted_ci", "trusted_verdict", "canary_evidence", "latest_reports", "working_policy",
+                   "review_verdict", "ci_artifacts"):
         assert module in pattern.split("|")
 
 

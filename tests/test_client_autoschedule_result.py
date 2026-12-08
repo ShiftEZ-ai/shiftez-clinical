@@ -447,6 +447,36 @@ def test_receipt_lists_each_stage_in_search_order_with_the_proof_the_engine_reco
     assert got['text'].startswith('Solver status: FEASIBLE · Stop reason: ')
 
 
+def test_receipt_names_fixed_and_ordinal_fill_stages(client_modules):
+    got = stages(client_modules, {
+        'status': 'candidate_feasible', 'solver_status': 'OPTIMAL',
+        'objectives': [row('fill:fixed:mandatory_cover', 'OPTIMAL', proven=True),
+                       row('fill:fixed:desired', 'OPTIMAL', proven=True),
+                       row('fill:trainee_places:10:2', 'OPTIMAL', proven=True)]})
+    assert [entry[2] for entry in got['rows']] == [
+        'Required cover · fixed', 'Desired cover · fixed', 'trainee places · order 10 · place 2',
+    ]
+
+
+@pytest.mark.parametrize(('reason', 'status', 'stage_words', 'fair_words'), [
+    ('failed', 'INFEASIBLE', 'solver inconsistency (INFEASIBLE)', 'solver inconsistency'),
+    ('time_limit', 'UNKNOWN', 'search time used up', 'the search time ran out'),
+])
+def test_run_details_distinguish_a_fair_share_solver_inconsistency_from_a_timeout(
+        client_modules, reason, status, stage_words, fair_words):
+    from packages.contracts.schemas import GENERATION_STOP_REASONS
+
+    result = {'status': 'candidate_feasible', 'solver_status': 'FEASIBLE',
+              'search_stop': {'reason': reason}, 'fair_share_search': {'stop_reason': reason},
+              'objectives': [row('weighted', status, search={'stop_reason': reason},
+                                 solver_inconsistency=status == 'INFEASIBLE')]}
+    got = stages(client_modules, result)
+    assert got['text'].startswith(f'Solver status: FEASIBLE · Stop reason: {GENERATION_STOP_REASONS[reason]}')
+    assert got['rows'][0][3] == stage_words
+    assert run(client_modules, 'console.log(JSON.stringify(m.fairShareStopWords(a.fair_share_search.stop_reason)));',
+               result) == fair_words
+
+
 @pytest.mark.parametrize(('status', 'proven', 'words'), [
     ('OPTIMAL', True, ['badge ok', 'Best proven']), ('FEASIBLE', False, ['badge warn', 'A better one may exist']),
     ('INFEASIBLE', False, ['', '']), ('UNKNOWN', False, ['', ''])])

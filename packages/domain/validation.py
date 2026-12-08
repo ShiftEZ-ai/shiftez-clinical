@@ -162,7 +162,7 @@ def prepare_assignment_trials(data):
             '_policy_group_tiers': data['_policy_group_tiers'] if '_policy_group_tiers' in data else policy_group_tiers(policies),
             '_person_rows': data.get('_person_rows') or index_person_rows(data),
             **{key: data.get(key, {}) for key in (
-                '_scope_interval_cache', '_line_index_cache', '_bucket_keys_cache', '_person_dates_cache',
+                '_scope_interval_cache', '_line_index_cache', '_bucket_keys_cache', '_person_dates_cache', '_cover_trigger_cache',
                 '_restriction_index_cache', '_workload_matches_cache',
                 '_workload_normalization_cache', '_distribution_cache', '_allocation_match_cache', '_policy_applies_cache')},
             '_policy_applies_people': True}
@@ -814,7 +814,21 @@ def _scope_intervals(data, scope, person_id, a, b):
         windows = restricted_intervals(data, {'definition': {'rule': rule}}, a, b)
         if cache is not None and len(cache) < 65_536:
             cache[key] = tuple(windows)
-    windows = list(windows)
+    return _selected_windows(data, scope, person_id, list(windows))
+
+
+def scope_intervals_exist(data, scope, person_id, a, b):
+    """Whether scope_intervals is non-empty. An every-day all-day clock is the whole window, so only the dated
+    programme/rotation intersection is read, once, instead of building one clock window per local day."""
+    clocks = {k: scope[k] for k in ('weekdays', 'start_time', 'end_time') if k in scope}
+    if not every_day_all_day(clocks):
+        return bool(scope_intervals(data, scope, person_id, a, b))
+    # Per-day windows tile [a, b), so their intersection with membership is non-empty exactly when [a, b)'s is.
+    return a < b and bool(_selected_windows(safety_scope_inputs(data, scope), scope, person_id, [(a, b)]))
+
+
+def _selected_windows(data, scope, person_id, windows):
+    zone = data['organisation']['timezone']
     for key, definitions, memberships in (
             ('programme_id', 'programmes', 'programme_memberships'),
             ('rotation_type_id', 'rotation_types', 'rotations')):
@@ -1348,6 +1362,24 @@ def requirement_window(shift, requirement):
             aware(shift['end']) if stop is None else start + timedelta(minutes=stop))
 
 
+def participation_coverage_boundaries(data, shift, participant, a, b, *, intervals=None):
+    """Coverage cuts added by one attendee to the shared duty boundaries."""
+    pid = participant['person_id']
+    if intervals is None:
+        try:
+            intervals = presence_intervals(participant)
+        except ValueError:
+            intervals = []
+    points = {t for t in (aware(participant['start']), aware(participant['end'])) if a < t < b}
+    points.update(t for pair in intervals for t in pair if a < t < b)
+    for absence in person_rows(data, 'availability', pid):
+        points.update(t for t in (aware(absence['start']), aware(absence['end'])) if a < t < b)
+    for policy in blocking_restrictions(data, pid, shift, a, b):
+        points.update(t for pair in applicable_restriction_intervals(data, policy, pid, shift, a, b)
+                      for t in pair if a < t < b)
+    return points
+
+
 def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     """Shared cuts for factual presence, availability, qualification and leadership counts."""
     a, b = aware(a), aware(b)
@@ -1356,21 +1388,8 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     for req in effective_type_definition(data, shift)['requirements']:
         points.update(t for t in requirement_window(shift, req) if a < t < b)
     for participant in shift['participants']:
-        pid = participant['person_id']
-        points.update(t for t in (aware(participant['start']), aware(participant['end'])) if a < t < b)
-        if presence is None:
-            try:
-                intervals = presence_intervals(participant)
-            except ValueError:
-                intervals = []
-        else:
-            intervals = presence[(shift['id'], pid)]
-        points.update(t for pair in intervals for t in pair if a < t < b)
-        for absence in person_rows(data, 'availability', pid):
-            points.update(t for t in (aware(absence['start']), aware(absence['end'])) if a < t < b)
-        for policy in blocking_restrictions(data, pid, shift, a, b):
-            points.update(t for pair in applicable_restriction_intervals(data, policy, pid, shift, a, b)
-                          for t in pair if a < t < b)
+        intervals = presence[(shift['id'], participant['person_id'])] if presence is not None else None
+        points.update(participation_coverage_boundaries(data, shift, participant, a, b, intervals=intervals))
     for weekdays, start_time, end_time in clocks:
         for lo, hi in scope_intervals(data, {'weekdays': weekdays, 'start_time': start_time, 'end_time': end_time}, None, a, b):
             points.update((lo, hi))
@@ -1385,6 +1404,19 @@ def coverage_eligible(data, shift, definition, person_id, a, b):
         definition = effective_type_definition(data, shift)
     return (qualified(data, person_id, shift, definition, a, b)
             and not restriction_blocks(data, person_id, shift, a, b))
+
+
+INELIGIBLE_DUTY_MESSAGE = 'Active membership, allowed category and service eligibility must cover the full participation interval'
+
+
+def attendance_blockers(data, shift, definition, person_id, a, b):
+    """Safe to recite for one booked interval, without private absence details."""
+    if not qualified(data, person_id, shift, definition, a, b):
+        yield 'NOT_ELIGIBLE', INELIGIBLE_DUTY_MESSAGE, a, b
+    if rotation_blocks(data, person_id, a, b):
+        yield 'EXTERNAL_ROTATION', 'An away rotation makes this person unavailable to the department', a, b
+    for _, lo, hi in unavailability_overlaps(data, person_id, a, b):
+        yield 'UNAVAILABLE', 'Known unavailability overlaps the scheduled participation; no private reason is disclosed', lo, hi
 
 
 def duty_requirements(definition, start, end, a, b):
@@ -1404,7 +1436,7 @@ def cover_role_context(data, policies, *, grants=None, commitments=None):
     """Isolate qualification caches when comparing two versions of the same duty."""
     context = {**data, 'policies': policies, '_active_policies': policies,
                **{key: {} for key in ('_scope_interval_cache', '_scope_matches_cache', '_policy_applies_cache',
-                                      '_line_index_cache', '_person_dates_cache', '_categories_cache',
+                                      '_line_index_cache', '_person_dates_cache', '_categories_cache', '_cover_trigger_cache',
                                       '_capabilities_cache', '_qualification_cache', '_coverage_availability_cache',
                                       '_restriction_index_cache', '_bucket_keys_cache', '_resolver_clock_cache')}}
     if grants is not None:
@@ -1647,11 +1679,10 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
 
 def companion_population(data, rule, shift, a, b, available, supervision):
     """A companion pair joins a selected qualified supervisor and an eligible trainee on this duty."""
-    if not supervision:
-        return set(), set()
     triggers = cover_trigger_ids(data, rule, shift, available)
     supervisors = {pid for pid in triggers if qualified_supervisor(data, shift, available[pid], a, b)}
-    trainees = {pid for pid, p in available.items() if is_trainee(data, supervision, p, a, b)}
+    # A named supervisor still triggers cover if the duty has lost its supervision setup, but nobody can pair there.
+    trainees = {pid for pid, p in available.items() if is_trainee(data, supervision, p, a, b)} if supervision else set()
     return supervisors, trainees
 
 
@@ -1923,6 +1954,63 @@ def is_open_extra_cover(definition):
     return definition.get('extra_cover', False) and definition.get('extra_cover_unfilled', 'open') == 'open'
 
 
+def weakens_type_staffing(before, after):
+    """Test the binding staffing limits between consecutive elapsed-time boundaries."""
+    from math import inf
+    from packages.contracts.schemas import RequirementSegment
+
+    def spans(definition):
+        end_of_duty = definition.get('maximum_duration_minutes',
+                                     TypeDefinition.model_fields['maximum_duration_minutes'].default)
+        open_cover = is_open_extra_cover(definition)
+        defaults = RequirementSegment.model_fields
+        return [(row.get('from_minute', defaults['from_minute'].default),
+                 min(row.get('to_minute') or end_of_duty, end_of_duty),
+                 0 if open_cover else row.get('minimum', defaults['minimum'].default),
+                 inf if row.get('maximum') is None else row['maximum'],
+                 row.get('capabilities') or (), row.get('distinct_capability_seats', False))
+                for row in definition.get('requirements') or ()]
+
+    def bounds(rows, minute):
+        floor, cap = 0, inf
+        skills = {}
+        distinct_groups = []
+        for start, end, minimum, maximum, clauses, distinct in rows:
+            if not start <= minute < end:
+                continue
+            floor, cap = max(floor, minimum), min(cap, maximum)
+            seats = defaultdict(int)
+            for clause in clauses:
+                skill, count = clause['capability_id'], clause['minimum']
+                skills[skill] = max(skills.get(skill, 0), count)
+                if distinct:
+                    seats[skill] += count
+            if seats:
+                distinct_groups.append(seats)
+        return floor, cap, skills, distinct_groups
+
+    # Open extra cover gates every floor (skills, seats, team leads) on someone being booked, so switching to it is a reduction.
+    if not is_open_extra_cover(before) and is_open_extra_cover(after):
+        return True
+    old, new = spans(before), spans(after)
+    if old == new:
+        return False
+    for minute in {point for start, end, *_ in old + new for point in (start, end)}:
+        old_floor, old_cap, old_skills, old_groups = bounds(old, minute)
+        new_floor, new_cap, new_skills, new_groups = bounds(new, minute)
+        if new_floor < old_floor or new_cap > old_cap:
+            return True
+        if any(new_skills.get(skill, 0) < count for skill, count in old_skills.items()):
+            return True
+        # Keep each simultaneous match together when comparing seats in overlapping segments.
+        for required in old_groups:
+            total = sum(required.values())
+            if not any(sum(min(available.get(skill, 0), count) for skill, count in required.items()) == total
+                       for available in new_groups):
+                return True
+    return False
+
+
 def check_contracts():
     """Contracts binding complete stored checks and their read projections."""
     from .quotas import METRIC_VERSION
@@ -2086,6 +2174,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_scope_interval_cache": data.get("_scope_interval_cache", {}),
             "_bucket_keys_cache": data.get("_bucket_keys_cache", {}), "_person_dates_cache": data.get("_person_dates_cache", {}),
             "_staffing_selection_cache": data.get("_staffing_selection_cache", {}),
+            "_cover_trigger_cache": data.get("_cover_trigger_cache", {}),
             "_restriction_index_cache": data.get("_restriction_index_cache", {}),
             # Restriction intervals can include leave-buffer availability; own them per evaluation.
             "_restriction_interval_cache": {},
@@ -2548,20 +2637,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if not leadership.covers_required(data, participant, shift):
                     requirements = [r for r in leadership.requirements(data, shift, start, end)
                                     if r['continuity'] == 'whole_duty']
-                    add('LEAD_NOT_QUALIFIED', 'This team lead must cover every required interval of the duty',
+                    add('LEAD_NOT_QUALIFIED', leadership.LEAD_CONTINUITY_MESSAGE,
                         sid, pid, a, b, rule=requirements[0].get('policy'),
                         extra={'lead_sources': [leadership.source(r) for r in requirements]})
                 for lo, hi, requirements in leadership.segments(data, shift, a, b, people=[pid]):
                     for requirement in requirements:
                         if not leadership.matches(data, pid, shift, requirement, lo, hi):
-                            add('LEAD_NOT_QUALIFIED', 'This team lead does not meet who may lead this duty', sid, pid, lo, hi,
+                            add('LEAD_NOT_QUALIFIED', leadership.LEAD_QUALIFICATION_MESSAGE, sid, pid, lo, hi,
                                 rule=requirement.get('policy'), extra={**requirement.get('legacy', {}), 'lead_sources': [leadership.source(requirement)]})
-            if not qualified(data, pid, shift, definition, a, b):
-                add("NOT_ELIGIBLE", "Active membership, allowed category and service eligibility must cover the full participation interval", sid, pid, a, b)
-            if rotation_blocks(data, pid, a, b):
-                add("EXTERNAL_ROTATION", "An away rotation makes this person unavailable to the department", sid, pid, a, b)
-            for _, lo, hi in unavailability_overlaps(data, pid, a, b):
-                add("UNAVAILABLE", "Known unavailability overlaps the scheduled participation; no private reason is disclosed", sid, pid, lo, hi)
+            for code, message, lo, hi in attendance_blockers(data, shift, definition, pid, a, b):
+                add(code, message, sid, pid, lo, hi)
             for policy, named in restrictions:
                 if named is None or pid in named:
                     for x, y in applicable_restriction_intervals(data, policy, pid, shift, a, b):
@@ -2627,7 +2712,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     place_requirements.append(detail)
                 planning_demand = max(planning_demand, minimum)
                 if count < minimum:
-                    add("SCOPED_COVERAGE_GAP", policy["name"], sid, a=a, b=b,
+                    message = ('Set up supervision for this session to meet the companion requirement'
+                               if detail.get('supervisor_shortfalls') and not definition.get('supervision') else policy['name'])
+                    add("SCOPED_COVERAGE_GAP", message, sid, a=a, b=b,
                         severity="error" if policy["definition"]["severity"] == "mandatory" else "warning",
                         rule=policy, extra={**detail,
                             **({'line': policy['template_line']['line']} if policy.get('template_line') else {})})
@@ -2758,7 +2845,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if lead:
                 for requirement, people in lead.get('_outside_selected_group', ()):
                     for pid in sorted(people):
-                        add('LEAD_NOT_QUALIFIED', 'This team lead is outside the first eligible group on this duty',
+                        add('LEAD_NOT_QUALIFIED', leadership.LEAD_ORDER_MESSAGE,
                             sid, pid, a, b, rule=requirement.get('policy'),
                             extra={'lead_sources': [leadership.source(requirement)]})
                 for requirement in lead['_requirements']:

@@ -332,12 +332,12 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     reusable = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
     assert ci["checks"]["outputs"]["artifact_attempt"] == "${{ github.run_attempt }}"
     source = "${{ needs.checks.outputs.artifact_attempt }}"
-    for job in ("unit", "browser"):
+    for job in ("unit", "pr-unit", "browser"):
         assert ci[job]["with"]["artifact_attempt"] == source
         assert ci[job]["with"]["shard_plan"] == "${{ needs.checks.outputs.shard_plan }}"
     assert ci["checks"]["outputs"]["shard_plan"] == "${{ steps.shard-plan.outputs.encoded }}"
-    local_web = ("github.event_name == 'merge_group' || (github.event_name == 'pull_request' && "
-                 "github.event.pull_request.base.ref == github.event.repository.default_branch)")
+    local_web = ("github.event_name == 'pull_request' && "
+                 "github.event.pull_request.base.ref == github.event.repository.default_branch")
     checks_steps = ci["checks"]["steps"]
     web_upload = next(step for step in checks_steps if step.get("with", {}).get("name") == "ci-web-${{ github.run_attempt }}")
     assert web_upload["if"] == f"steps.affected-scope.outputs.scope == '' && !({local_web})"
@@ -350,6 +350,16 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         assert name + "$ARTIFACT_ATTEMPT" in shard_inputs["run"]
     shard_run = next(step for step in shards["steps"] if step.get("name") == "Run the exact planned shard once")
     assert shard_run["env"]["CI_CHECKS_PLAN"] == "${{ steps.shard-inputs.outputs.plan }}"
+    assert " ".join(shard_run["env"]["UI_COVERAGE_DIR"].split()) == (
+        "${{ inputs.suite == 'browser' && (github.event_name == 'pull_request' && format('{0}/ui-coverage', runner.temp) || "
+        "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' "
+        "&& '.run/reports/ui-coverage') || '' }}"
+    )
+    assert shard_run["env"]["CI_RECORD_TEST_IMPACT"] == (
+        "${{ github.run_attempt == 1 && inputs.measurement == 'false' "
+        "&& (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') "
+        "&& github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"
+    )
     assert shards["permissions"] == {"actions": "read", "contents": "read"}
     steps = shards["steps"]
     for step_id, path, revision in (("event-candidate", "candidate", "candidate"),
@@ -361,8 +371,13 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
     assert transport["if"] == "env.SHARD_LOCAL_WEB != 'true' || inputs.suite == 'browser'"
     build = next(step for step in steps if step.get("name") == "Build web inputs on the shard")
-    assert build["if"] == local_web
+    needs_web = ("inputs.suite == 'browser' || steps.shard-features.outputs.needs_web_build == 'true' "
+                 "|| steps.shard-features.outputs.web_scan_version != '2'")
+    assert build["if"] == f"({local_web}) && ({needs_web})"
     assert build["run"].splitlines() == ["python scripts/build_web.py", "python scripts/compiled_client.py stamp"]
+    setup = next(step for step in steps if step.get("name") == "Check Postgres and retain runner/setup evidence")
+    assert setup["env"]["NEEDS_WEB_BUILD"] == "${{ " + needs_web + " }}"
+    assert 'if [ "$NEEDS_WEB_BUILD" = true ]; then\n  python scripts/compiled_client.py\nfi' in setup["run"]
     for job in ("unit", "browser"):
         assert ci[job]["permissions"] == shards["permissions"]
     for job in (*ci.values(), shards):
@@ -371,7 +386,6 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
             assert not step.get("with", {}).get("name", "").startswith("ci-dependencies-")
     steps = ci["ci-gate"]["steps"]
     run_verdict = "steps.producers.outputs.run_verdict == 'true'"
-    ordinary = f"{run_verdict} && needs.checks.outputs.queue_run == ''"
     transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
     plan_artifact = next(step for step in steps if step.get("name") == "Download the exact Checks plan")
     download = next(step for step in steps if step.get("id") == "reports")
@@ -379,14 +393,13 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     assert transport["with"]["ref"] == "${{ github.workflow_sha }}"
     assert transport["if"] == plan_artifact["if"] == run_verdict
     assert plan_artifact["env"]["ARTIFACT_ATTEMPT"] == source
-    assert download["if"] == verify["if"] == ordinary
+    assert download["if"] == verify["if"] == run_verdict
     assert verify["env"]["EXPECTED_NAMES"] == "${{ steps.reports.outputs.names }}"
     seal = next(step for step in steps if "Plan seal differs" in step.get("run", ""))
     verdict = next(step for step in steps if "trusted_verdict.py" in step.get("run", ""))
-    reuse = next(step for step in steps if step.get("name") == "Verify reused merge-group reports")
-    assert seal["if"] == run_verdict
+    assert "Verify reused merge-group reports" not in {step.get("name") for step in steps}
+    assert seal["if"] == verdict["if"] == run_verdict
     assert steps.index(plan_artifact) < steps.index(seal) < steps.index(download) < steps.index(verify) < steps.index(verdict)
-    assert steps.index(seal) < steps.index(reuse)
     verdict_run = verdict["run"]
     assert verdict_run.index("python3 -I .trusted-verdict/.github/scripts/latest_reports.py") < verdict_run.index("trusted_verdict.py")
     assert verdict_run.index("--plan .candidate-evidence/plan/shard-plan.json") < verdict_run.index("trusted_verdict.py")
@@ -435,6 +448,15 @@ def test_default_branch_unit_shard_restores_the_plan_without_artifact_transport(
     assert output.read_text().splitlines() == [f"plan={restored}"]
     with pytest.raises(subprocess.CalledProcessError):
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env={**env, "SHARD_PLAN": ""}, check=True)
+
+
+def test_unit_only_first_shard_receives_the_sealed_checks_plan():
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
+    step = next(step for step in workflow["jobs"]["tests"]["steps"] if step.get("id") == "shard-inputs")
+    # Other first unit shards re-plan; a unit-only shard reuses the plan that ci-gate re-derives.
+    assert step["env"]["INCLUDE_PLAN"] == (
+        "${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' "
+        "&& (inputs.suite != 'unit' || inputs.shard != 1 || inputs.pr_unit_only) }}")
 
 
 @pytest.mark.parametrize(("suite", "local_web", "include_plan", "expected"), [

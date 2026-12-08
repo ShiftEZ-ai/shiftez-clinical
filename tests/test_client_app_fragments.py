@@ -5,6 +5,8 @@ import json
 import re
 import subprocess
 
+from .test_client_bidi import DOM_GLOBALS
+
 
 def cut(source, pattern):
     found = re.findall(pattern, source, re.S)
@@ -16,6 +18,33 @@ def node(script):
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stdout + out.stderr
     return json.loads(out.stdout)
+
+
+def test_audit_feed_renders_rule_names_and_versions(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    words = cut(source, r'\n(const AUDIT_NOUN = .*?\nfunction auditWords\(.*?\n\})\n')
+    feed = cut(source, r'\n(function auditFeed\(.*?\n\})\n')
+    setup = f"""
+const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
+const {{el,isolate}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+document.createDocumentFragment=()=>new N('fragment');
+const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
+const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+"""
+    shown = node(DOM_GLOBALS + setup + words + feed + r"""
+const event={kind:'policy',action:'policy.activate',target_label:'Workload limit v3',actor_id:'a',
+  actor_display_name:'Approver',created_at:'2028-01-03T10:10:00Z',detail:{}};
+const history=auditFeed([event,event,{...event,kind:'rule',action:'rule.propose',actor_display_name:'Administrator'},
+  {...event,target_label:null}]);
+const changes=history.children.filter(child=>child.className==='audit-row').map(row=>row.children[2]);
+console.log(JSON.stringify(changes.map(change=>[change.textContent,change.querySelectorAll('bdi').map(n=>n.textContent)])));
+""")
+    assert shown == [
+        ['Approver activated Workload limit v3', ['Workload limit v3']],
+        ['Approver activated Workload limit v3', ['Workload limit v3']],
+        ['Administrator proposed Workload limit v3', ['Workload limit v3']],
+        ['Approver activated a rule', []],
+    ]
 
 
 def test_succeeded_sequence_step_has_no_standalone_review_controls(client_modules):
@@ -113,10 +142,11 @@ def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redr
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
     on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
-    got = node(f"const {{withoutOwnCheck}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
-  deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,plannerMemo=null;
+  deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
 const ownChange=()=>false;  // someone else's change
 const view='people',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
   autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
@@ -155,10 +185,11 @@ def test_your_own_writes_live_changes_redraw_nothing_in_any_order_or_merge(clien
     tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
     api = (client_modules / 'api.js').read_text(encoding='utf-8')
     own = cut(api, r'\n(const ownKeys = new Set\(\);)\n') + cut(api, r'\n(export const ownChange = .*?;)\n').replace('export ', '')
-    got = node(f"const {{withoutOwnCheck}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
-  deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+  deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
 const view='rules',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
   autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
   checkSettled=new Map(),BADGE_SOURCES={},paths={rules:{live:['rules']},home:{live:[]},schedule:{live:['workspace']}};
@@ -191,6 +222,138 @@ console.log(JSON.stringify({own,mixed,failed:{failedHeld,during,refreshes,left:d
     assert got['own'] == {'ackHeld': True, 'refreshes': [], 'left': None}, got
     assert got['mixed'] == [['rules']], got
     assert got['failed'] == {'failedHeld': True, 'during': 0, 'refreshes': [['rules']], 'left': None}, got
+
+
+def test_off_page_list_pulse_dirties_catalogues_for_next_ensure_catalogues(client_modules):
+    """Issue 3078: a catalogue/people pulse arriving on a view that does not subscribe to those scopes (Requests) reads
+    nothing immediately, consumes seenActivity, and marks held catalogues dirty so the next ensureCatalogues() reloads."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    hydrated_fn = cut(source, r'\n(const hydrated = .*?;)\n')
+    current_fn = cut(source, r'\n(const cataloguesCurrent = .*?;)\n')
+    ensure_fn = cut(source, r'\n(function ensureCatalogues\(\) \{.*?\n\})\n')
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+  deferredPulse=null,seenActivity=5,catalogues={_versions:{policies:'v1'}},catalogueDirty=0,catalogueClean=0,hydrating=null,
+  inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],LIST_ROLES=['coordinator'],missingCatalogueIds=new Set();
+const permits=()=>true,ownChange=()=>false;
+const view='requests',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
+  autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
+  checkSettled=new Map(),BADGE_SOURCES={},paths={requests:{live:['requests','swaps','availability','rules']},home:{live:[]},schedule:{live:['workspace','catalogue','people']}};
+const savingNow=()=>false,editingNow=()=>false;
+const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:()=>[]};
+const refreshes=[],listLoads=[];
+const refresh=async(_,scopes)=>{refreshes.push(scopes?[...scopes]:null);};
+const loadLists=async full=>{const d=catalogueDirty;listLoads.push(full);catalogueClean=Math.max(catalogueClean,d);return true;};
+const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
+const noticeNewVersion=nothing,inboxPulse=nothing,heldAlready=()=>false,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=(ok,e)=>{if(!ok&&e)throw e;},flushPulse=nothing,redraw=nothing,
+  renderPage=nothing,listen=nothing,applyDriftInputs=nothing;
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + merge + defer + busy + hydrated_fn + current_fn + ensure_fn + on_pulse + r"""
+await ensureCatalogues();
+const beforePulse=listLoads.length;
+await onPulse({activity:6,input_revision:2,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null},{scope:'people',id:null}]});
+const onRequests={refreshes:refreshes.slice(),loads:listLoads.length,seenActivity,dirty:catalogueDirty>catalogueClean};
+await ensureCatalogues();
+const afterFirstNav={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+await ensureCatalogues();
+const afterSecondNav={loads:listLoads.length};
+console.log(JSON.stringify({beforePulse,onRequests,afterFirstNav,afterSecondNav}));""")
+    assert got == {
+        'beforePulse': 0,
+        'onRequests': {'refreshes': [], 'loads': 0, 'seenActivity': 6, 'dirty': True},
+        'afterFirstNav': {'loads': 1, 'dirty': False},
+        'afterSecondNav': {'loads': 1},
+    }, got
+
+
+def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_until_popover_closes_or_navigation(client_modules):
+    """Regression for PR 3098: while a Filter popover holds a non-own catalogue pulse on the loaded Schedule, an in-place
+    Schedule redraw keeps already-hydrated catalogues without reading /api/catalogues, while navigating to another route
+    or rota, closing the popover, or hydrating unhydrated catalogues still refreshes them."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    hydrated_fn = cut(source, r'\n(const hydrated = .*?;)\n')
+    current_fn = cut(source, r'\n(const cataloguesCurrent = .*?;)\n')
+    needs_fn = cut(source, r'\n(const needsDeferredCatalogues = .*?;)\n')
+    keep_fn = cut(source, r'\n(const keepHeldCatalogues = .*?;)\n')
+    ensure_fn = cut(source, r'\n(function ensureCatalogues\(\) \{.*?\n\})\n')
+    draw_gate = cut(source, r'\n\s*(const keepScheduleCatalogues = .*?;\n\s*try \{\n\s*if \(needsDeferredCatalogues\(\) && !keepHeldCatalogues\(keepScheduleCatalogues\)\)\n\s*await ensureCatalogues\(\);)')
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+  deferredPulse=null,seenActivity=5,catalogues={_versions:{policies:'v1'}},catalogueDirty=0,catalogueClean=0,hydrating=null,
+  inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now();
+let view='schedule',routeParts=[],workspaceId='w1',workspaceListOffset=0,plannerMemo={id:'w1',offset:0};
+let popoverOpen=true;
+const LIST_SCOPES=['catalogue','people','rules','access'],LIST_ROLES=['coordinator'],missingCatalogueIds=new Set();
+const permits=()=>true,ownChange=()=>false,savingNow=()=>false,editingNow=()=>false;
+const opsBusy=false,connected=true,refreshSkipped=false,autoChecking=false,checkJob=null,autoCheckKey='',
+  renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),checkSettled=new Map(),BADGE_SOURCES={},
+  paths={schedule:{live:['workspace','catalogue','people']},home:{live:[]},people:{live:['people','catalogue']}};
+const document={visibilityState:'visible',querySelector:sel=>popoverOpen&&sel.includes('.popover')?{}:null,querySelectorAll:()=>[]};
+const refreshes=[],listLoads=[];
+const refresh=async(_,scopes)=>{refreshes.push(scopes?[...scopes]:null);};
+const loadLists=async full=>{const d=catalogueDirty;listLoads.push(full);catalogueClean=Math.max(catalogueClean,d);catalogues={_versions:{policies:'v2'}};return true;};
+const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
+const noticeNewVersion=nothing,inboxPulse=nothing,heldAlready=()=>false,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=(ok,e)=>{if(!ok&&e)throw e;},flushPulse=nothing,redraw=nothing,
+  renderPage=nothing,listen=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing;
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + merge + defer + busy + hydrated_fn + current_fn + needs_fn + keep_fn + ensure_fn + on_pulse + r"""
+async function drawCatalogues({keep,reuseFor,serial}){
+""" + draw_gate + r"""
+  }catch(e){throw e;}
+}
+// 1. Non-own catalogue pulse arrives while Filter popover is open: pulse is held, catalogues marked dirty.
+await onPulse({activity:6,input_revision:2,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null}]});
+// 10 s replay while popover stays open still holds it.
+await onPulse(deferredPulse);
+const afterHeld={held:!!deferredPulse,refreshes:refreshes.length,loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 2. In-place Schedule redraw (filter change while popover is open) reads nothing and preserves dirty flag.
+await drawCatalogues({keep:true,reuseFor:10,serial:10});
+const inPlaceWhileOpen={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 3. Switching to a different rota (even before popover closes) refreshes catalogues.
+workspaceId='w2';
+await drawCatalogues({keep:true,reuseFor:11,serial:11});
+const differentRota={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 4. Dirty again while popover open on w2, then navigating (reuseFor=0) refreshes catalogues.
+plannerMemo={id:'w2',offset:0};
+await onPulse({activity:7,input_revision:3,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null}]});
+await drawCatalogues({keep:true,reuseFor:0,serial:12});
+const navRefresh={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 5. Dirty again while popover open, then popover closes -> in-place redraw refreshes immediately.
+await onPulse({activity:8,input_revision:4,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null}]});
+popoverOpen=false;
+await drawCatalogues({keep:true,reuseFor:13,serial:13});
+const afterClose={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 6. Unhydrated catalogues always load even during an in-place Schedule redraw while busy.
+popoverOpen=true;catalogues={people:[]};
+await drawCatalogues({keep:true,reuseFor:14,serial:14});
+const unhydratedLoad={loads:listLoads.length,hydrated:hydrated()};
+// 7. Replaying held pulse after popover closes triggers refresh.
+popoverOpen=false;
+await onPulse(deferredPulse);
+const replayedAfterClose={held:!!deferredPulse,refreshes:refreshes.slice()};
+console.log(JSON.stringify({afterHeld,inPlaceWhileOpen,differentRota,navRefresh,afterClose,unhydratedLoad,replayedAfterClose}));""")
+    assert got == {
+        'afterHeld': {'held': True, 'refreshes': 0, 'loads': 0, 'dirty': True},
+        'inPlaceWhileOpen': {'loads': 0, 'dirty': True},
+        'differentRota': {'loads': 1, 'dirty': False},
+        'navRefresh': {'loads': 2, 'dirty': False},
+        'afterClose': {'loads': 3, 'dirty': False},
+        'unhydratedLoad': {'loads': 4, 'hydrated': True},
+        'replayedAfterClose': {'held': False, 'refreshes': [['catalogue']]},
+    }, got
 
 
 def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_modules):
@@ -485,3 +648,129 @@ console.log(JSON.stringify({
     assert got['amendment_chosen_when_open']['chosen'] == 'amd'
     assert got['ignores_non_draft'] == {'chosen': None, 'order': [], 'reads': ['/api/workspaces?limit=50&offset=0']}
     assert got['no_permission'] == {'chosen': None, 'order': [], 'reads': []}
+
+
+def test_worker_completion_pulse_does_not_advance_seen_activity_before_check_settles(client_modules):
+    """Issue 3092: when onPulse skips a worker completion pulse because autoChecking is still waiting on that job, it
+    must not prematurely advance seenActivity before settle() succeeds; otherwise a dropped status read or redraw leaves
+    reconnect/periodic pulses seeing moved=false and never refreshing the stuck footer."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+  deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
+const view='schedule',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='w1',
+  autoCheckKey='w1:4:pending',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
+  checkSettled=new Map(),BADGE_SOURCES={},paths={schedule:{live:['workspace']},home:{live:[]}};
+let autoChecking=true,checkJob={id:'job-1',key:'w1:4:pending',status:'running',since:0,w:{id:'w1'}};
+const savingNow=()=>false,editingNow=()=>false,checkViewDraft=()=>'w1',ownChange=()=>false;
+const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:()=>[]};
+const refreshes=[],refresh=async()=>{refreshes.push(seenActivity);};
+const nothing=()=>{},sessionKey=()=>1,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
+const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,
+  renderPage=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing;
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + merge + defer + busy + on_pulse + r"""
+// 1. Worker completion pulse arrives while autoChecking is still awaiting job-1 (not settled yet).
+await onPulse({activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],
+  changes:[{scope:'workspace',id:'w1',job_id:'job-1'}]});
+const afterInFlight={seenActivity,refreshes:refreshes.length,recorded:checkJob.activity??null};
+// 2. Suppose job-1's status read dropped and did not settle; reconnect pulse arrives with activity 6, changes null.
+autoChecking=false;checkJob=null;
+await onPulse({activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null});
+const afterReconnect={seenActivity,refreshes:refreshes.length};
+// 3. Once a job IS in checkSettled, its completion pulse skips and advances seenActivity so no second refresh runs.
+checkSettled.set('job-2',Date.now());
+await onPulse({activity:7,input_revision:1,availability_revision:1,roles:['coordinator'],
+  changes:[{scope:'workspace',id:'w1',job_id:'job-2'}]});
+const afterSettled={seenActivity,refreshes:refreshes.length};
+console.log(JSON.stringify({afterInFlight,afterReconnect,afterSettled}));""")
+    assert got['afterInFlight'] == {'seenActivity': 5, 'refreshes': 0, 'recorded': 6}, got
+    assert got['afterReconnect'] == {'seenActivity': 6, 'refreshes': 1}, got
+    assert got['afterSettled'] == {'seenActivity': 7, 'refreshes': 1}, got
+
+
+def test_fresh_background_starts_a_new_read_while_an_earlier_read_is_in_flight(client_modules):
+    """Issue 2427: freshBackground(path) must not join an earlier in-flight read for the same path, while
+    ordinary background(path) continues to share identical in-flight reads."""
+    got = node(
+        f"const api=await import({json.dumps((client_modules / 'api.js').as_uri())});"
+        "globalThis.document={cookie:''};globalThis.window=globalThis;"
+        "Object.defineProperty(globalThis,'navigator',{value:{},configurable:true});"
+        r"""
+const replies = [];
+globalThis.fetch = path => new Promise(resolve => {
+  replies.push({path, resolve});
+});
+const a = api.background('/api/notifications');
+const shared = api.background('/api/notifications');
+const afterShared = replies.length;
+const fresh = api.freshBackground('/api/notifications');
+const afterFresh = replies.length;
+replies[0].resolve(new Response(JSON.stringify({notifications: [{id: 'n1'}], unread_total: 1}), {status: 200}));
+replies[1].resolve(new Response(JSON.stringify({notifications: [{id: 'n2'}, {id: 'n1'}], unread_total: 2}), {status: 200}));
+const [r1, rShared, r2] = await Promise.all([a, shared, fresh]);
+console.log(JSON.stringify({
+  sameShared: a === shared,
+  differentFresh: a !== fresh,
+  afterShared,
+  afterFresh,
+  r1: r1.notifications.map(n => n.id),
+  rShared: rShared.notifications.map(n => n.id),
+  r2: r2.notifications.map(n => n.id),
+}));""")
+    assert got == {
+        'sameShared': True,
+        'differentFresh': True,
+        'afterShared': 1,
+        'afterFresh': 2,
+        'r1': ['n1'],
+        'rShared': ['n1'],
+        'r2': ['n2', 'n1'],
+    }, got
+
+
+def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(client_modules):
+    """Issue 2427: boot records the initial unread count from /api/pulse, and inboxPulse uses freshBackground
+    so back-to-back rises never lose a toast or duplicate one."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    boot_src = cut(source, r'\n(async function boot\(card\) \{.*?\n\})\n')
+    assert 'setUnreadBaseline(p.unread)' in boot_src and 'showUnread(p.unread)' in boot_src
+    assert "'notification.ack', 'notification.acknowledge', 'notification.ack_all', 'notification.unack'" in source
+    assert "'notification.read'" not in source
+    inbox_pulse = cut(source, r'\n(async function inboxPulse\(unread\) \{.*?\n\})\n')
+    got = node(
+        "globalThis.document={cookie:'',hidden:false};"
+        "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
+        f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
+        r"""
+const {freshInboxAlerts, setInboxBaseline, beginInboxRise, takeInboxArrivals, failInboxRise} = n;
+let inboxAlerts = freshInboxAlerts(), seenUnread = null;
+const view = 'home', shownCounts = [], toasts = [], calls = [];
+const showUnread = count => shownCounts.push(count);
+const tabAlertsOn = () => false, runShown = () => false, navigate = () => {};
+const notify = title => toasts.push(title);
+const freshBackground = path => new Promise(resolve => calls.push({path, resolve}));
+""" + inbox_pulse + r"""
+// Start-up baseline recorded at 0, then two rises arrive before the first /api/notifications read resolves.
+setInboxBaseline(inboxAlerts, 0);
+seenUnread = inboxAlerts.seen;
+const p1 = inboxPulse(1);
+const p2 = inboxPulse(2);
+const sentWhilePending = calls.map(({path}) => path);
+calls[0].resolve({notifications: [{id: '1', title: 'First'}], unread_total: 1});
+calls[1].resolve({notifications: [{id: '2', title: 'Second'}, {id: '1', title: 'First'}], unread_total: 2});
+await Promise.all([p1, p2]);
+console.log(JSON.stringify({sentWhilePending, toasts, shownCounts, seenUnread}));""")
+    assert got == {
+        'sentWhilePending': ['/api/notifications', '/api/notifications'],
+        'toasts': ['First', 'Second'],
+        'shownCounts': [1, 2],
+        'seenUnread': 2,
+    }, got

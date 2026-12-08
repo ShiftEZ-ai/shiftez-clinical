@@ -8,7 +8,9 @@ import csv
 import io
 from uuid import NAMESPACE_URL, uuid5
 from datetime import date, timedelta
+from decimal import Decimal
 from html import escape
+from unicodedata import normalize
 from zoneinfo import ZoneInfo
 from .time import aware, duration_hours, union_hours, local_midnight
 from .participation import presence_intervals
@@ -265,7 +267,10 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
 def safe_cell(value) -> str:
     import json
     text = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
-    if text.lstrip().startswith(("=", "+", "-", "@")) or text.startswith(("\t", "\r", "\n")):
+    if isinstance(value, (int, float, Decimal)):
+        return text
+    normalized = normalize("NFKC", text).lstrip(" ")
+    if normalized.startswith(("\t", "\r", "\n")) or normalized.lstrip().startswith(("=", "+", "-", "@")):
         text = "'" + text
     return text
 

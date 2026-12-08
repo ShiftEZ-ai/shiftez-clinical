@@ -213,37 +213,44 @@ def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, ro
     target = person(h)  # staff: their own record; everyone else: a colleague
     reads = []
     boot_reads = []
-    badge_requests = []
-    badge_done = []
+    boot_pending = set()
+    pulse_done = False
     errors = []
     reloaded = False
 
     def attach(p):
         def on_request(r):
-            nonlocal reloaded
+            nonlocal reloaded, pulse_done
             if r.is_navigation_request() and r.frame == p.main_frame:
                 reloaded = True
                 boot_reads.clear()
-                badge_requests.clear()
-                badge_done.clear()
+                boot_pending.clear()
+                pulse_done = False
             elif '/api/' in r.url:
                 reads.append(r.url)
                 if reloaded:
                     boot_reads.append(r.url)
-                    if '/api/notifications?limit=1' in r.url:
-                        badge_requests.append(r)
+                    if '/api/events' not in r.url:
+                        boot_pending.add(r)
 
         def on_response(r):
-            if r.request in badge_requests:
-                badge_done.append(r.status)
+            nonlocal pulse_done
+            boot_pending.discard(r.request)
+            if reloaded and '/api/pulse' in r.url:
+                pulse_done = True
 
         p.on('request', on_request)
         p.on('response', on_response)
+        p.on('requestfailed', lambda r: boot_pending.discard(r))
         p.on('pageerror', lambda e: errors.append(str(e)))
 
     context, page = _sign_in_themed(browser, live_server, role, {'width': width, 'height': 900}, theme, on_page=attach)
     try:
-        wait_until(page, lambda: bool(badge_done), lambda: f'nav badge load did not complete for {role}: {boot_reads}')
+        wait_until(
+            page,
+            lambda: pulse_done and not boot_pending,
+            lambda: f'nav badge load did not complete for {role}: {boot_reads}',
+        )
         requests_badge = [u for u in boot_reads if '/api/requests/all?status=waiting&limit=1' in u]
         if role in ('admin', 'coordinator', 'approver', 'staff'):
             assert requests_badge, boot_reads

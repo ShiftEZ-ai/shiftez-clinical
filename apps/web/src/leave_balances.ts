@@ -1,5 +1,6 @@
 import {ApiError,background,command,get,sessionChanged} from './api.js';
 import {alive,area,button,el,field,formatDate,formDialog,labelOf,plural,readFailed,select} from './dom.js';
+import {dateValue} from './date_picker.js';
 import {peopleChoices,type Context} from './forms.js';
 import type {LeaveAllowanceLine,LeaveBalance,LeaveBalanceSettings} from './generated.js';
 
@@ -74,7 +75,7 @@ export async function leaveAllowanceSettings(ctx:Context){
       if(!closed)group.append(button('Remove allowance',()=>{entries.delete(group);group.remove();},'ghost small'));
       rows.append(group);
       entries.set(group,()=>closed&&line?line:{leave_type_id:type.input.value,days:Number(days.input.value),
-        person_id:person.input.value||null,starts_on:from.input.value||null});
+        person_id:person.input.value||null,starts_on:dateValue(from.input)||null});
     };
     for(const line of configuration.allowances||[])add(line);
     const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;

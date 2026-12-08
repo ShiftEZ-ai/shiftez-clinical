@@ -549,7 +549,10 @@ button[aria-busy=true]:disabled{cursor:progress}
 .gap-count{color:var(--warn-text);font-weight:600;font-size:13px}
 
 /* ---------- Tables ---------- */
-.table-scroll{position:relative;overflow:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);scroll-padding-block:56px 8px}  /* relative: its hidden hints (.sr-only) stay inside the scroll box instead of stretching the page */
+.table-scroll{position:relative;overflow:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}  /* relative: its hidden hints (.sr-only) stay inside the scroll box instead of stretching the page */
+/* WCAG 2.2 SC 2.4.11: sticky table headers clear focused body controls without shifting scroll on non-table scrollers (.rt-scroll) or sticky header controls. */
+.table-scroll:has(>table>thead){scroll-padding-block:56px 8px}
+.table-scroll th *{scroll-margin-block:-56px 56px}
 .panel .table-scroll{border-radius:var(--r)}
 table{border-collapse:collapse;width:100%;font-size:13.5px;text-align:left}
 th{font-size:12px;color:var(--muted);white-space:nowrap;font-weight:600;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--subtle);position:sticky;top:0;z-index:1}
@@ -1363,6 +1366,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .iss-line.inline{display:inline-flex;vertical-align:middle;min-height:0}  /* a warning line inside running text (a subtitle, a name cell) */
 /* An open place or "No one yet" beside the 24 px select target: cut with an ellipsis, the button's label says it whole. */
 .pchip-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mo-duty-notice{display:grid;justify-items:start;min-width:0;max-width:100%;overflow-wrap:anywhere}
 .pchip.absent{text-decoration:line-through;text-decoration-color:var(--err)}
 .pchip.gap{background:var(--warn-soft);color:var(--warn-text);border:1px dashed var(--warn);font-weight:600}
 /* Its words end in … inside the dashed box, never over the marker or the selection box beside it. */
@@ -2708,8 +2712,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
      layout switcher where present; then Search alone, full width. */
   .dt-toolbar{column-gap:2px}
   .dt-toolbar>.dt-saved{order:-2;min-width:0;flex:1 1 0;padding:0 6px;gap:4px;justify-content:flex-start}  /* a zero basis: the icons decide the row, the name takes what is left */
-  /* Toolbars with many icon tools (e.g. Requests) give the active view selector its own full row so its title stays legible at 390px. */
-  .dt-toolbar:not(.planner-toolbar):has(>.dt-saved):is(:has(>.request-wishes),:has(>.dt-tool:nth-of-type(5)))>.dt-saved{flex:1 1 100%;max-width:100%}
+  /* Requests adds wish controls alongside four toolbar icons: give the active view selector its own full row so its title stays legible at 390px while 4-tool lists keep DL-047's two-row toolbar. */
+  .dt-toolbar:not(.planner-toolbar):has(>.dt-saved):has(>.request-wishes)>.dt-saved{flex:1 1 100%;max-width:100%}
   .dt-toolbar>.dt-saved>.icon{flex:none}
   .dt-toolbar>.dt-saved>.dt-tool-label{min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .dt-toolbar>.dt-tool:not(.dt-saved){order:-1;flex:none}
@@ -2984,7 +2988,7 @@ details>summary{padding:6px 0}
 .ov-stat strong{font-size:24px}
 .ov-stat small{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .ops-tile.warn small,.ops-tile.err small{-webkit-line-clamp:unset} /* a warning is read in full */
-@media(min-width:601px){.ov-stats.ops-stats{grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}} /* Operations: the five tiles share the row */
+@media(min-width:601px){.ov-stats.ops-stats{grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}} /* Operations: the six tiles share the row */
 .stats{gap:10px;margin-bottom:14px}
 .stat{padding:12px 14px}
 .stat .stat-value{font-size:24px;margin-top:2px}
@@ -3080,6 +3084,10 @@ details>summary{padding:6px 0}
 .auto-progress p{margin:0}
 .auto-progress .auto-stage{font-size:14px}
 .scheduling-result .auto-progress progress{margin:4px 0}
+.scheduling-result .auto-progress.is-stalled progress{accent-color:var(--warn)}
+.auto-liveness{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:12.5px}
+.auto-liveness-detail{color:var(--muted)}
+.auto-restarted{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:0}
 .auto-time{font-variant-numeric:tabular-nums}
 .auto-search{display:flex;flex-direction:column;gap:8px;min-width:0}.auto-search p{margin:0;font-variant-numeric:tabular-nums}
 .auto-best-row{display:flex;align-items:center;gap:16px;min-width:0}.auto-best{display:flex;flex-direction:column;flex:none}
@@ -5427,6 +5435,22 @@ button.tl-ag-item{cursor:pointer}
 /* A segmented choice's label reads as the fields' labels beside it, and fills the column. */
 .export-group .dt-pop-label{padding:0;font-size:13px;font-weight:600;letter-spacing:0;text-transform:none;color:var(--ink-2)}
 .export-group .segmented{display:flex}.export-group .segmented>*{flex:1}
+.export-group .segmented.export-seg-2col{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px}
+.export-group .segmented.export-seg-2col>button{min-width:0;white-space:normal;height:auto;min-height:28px;padding:4px 8px;line-height:1.25;text-align:center}
+.export-server-error{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid var(--err-line);border-radius:var(--r);background:var(--err-soft);color:var(--err-text);font-size:13px;line-height:1.45}
+.export-server-error[hidden]{display:none}
+.export-server-error>.icon{width:16px;height:16px;flex:none;margin-top:2px;color:var(--err)}
+.export-tabular-card{max-width:560px;margin:16px auto;padding:20px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);color:var(--ink);display:flex;flex-direction:column;gap:14px}
+.export-tabular-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--line-soft)}
+.export-tabular-title{margin:0;font-size:15px;font-weight:600;color:var(--ink)}
+.export-tabular-lead{margin:0;font-size:13px;line-height:1.5;color:var(--ink-2)}
+.export-tabular-sheets{display:flex;flex-direction:column;gap:8px}
+.export-tabular-list{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:1.5;color:var(--ink-2)}
+.export-tabular-list strong{color:var(--ink)}
+.export-tabular-facts{margin:0;padding-top:10px;border-top:1px solid var(--line-soft);display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;font-size:13px}
+.export-tabular-facts>div{display:contents}
+.export-tabular-facts dt{color:var(--muted);font-weight:600}
+.export-tabular-facts dd{margin:0;color:var(--ink);min-width:0;overflow-wrap:break-word}
 .export-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .export-pair>[hidden]{display:none}
 .export-checks{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px}
@@ -5471,6 +5495,7 @@ button.tl-ag-item{cursor:pointer}
 .export-head{display:flex;flex-direction:column;gap:2px;padding-bottom:6px;margin-bottom:10px;border-bottom:1px solid var(--ink);font-size:12px}
 .export-head-main{display:flex;align-items:baseline;gap:10px}
 .export-title{font-size:16px}
+.export-subtitle{color:var(--ink-2);font-weight:500}
 .export-status,.export-filters{color:var(--muted)}
 .export-status.draft{color:var(--err-text);font-weight:600}
 .export-sign{display:grid;grid-template-columns:2fr 2fr 1fr;gap:24px;margin-top:16px;font-size:11px;color:var(--muted)}
@@ -5508,7 +5533,7 @@ button.tl-ag-item{cursor:pointer}
 .sp-marks{display:inline;margin-inline-start:3px}
 .sp-marks>*+*{margin-inline-start:2px}
 .sp-grid{font-variant-numeric:tabular-nums}
-.export-body .sp-week{--wk-head:120px;--wk-col:175px;--pill-fs:10.5px;--sp-gap:2px;--pill-pad:3px}
+.export-body .sp-week{--wk-head:120px;--wk-col:160px;--pill-fs:10.5px;--sp-gap:2px;--pill-pad:3px}
 .export-body .sp-week .wk-day{padding:3px 5px;font-size:10.5px}
 .export-body .sp-week .wk-group-head{padding:2px 6px;font-size:10.5px}
 .export-body .sp-group-title{display:flex;align-items:center;gap:7px;width:100%;min-height:22px;padding:0 4px;color:var(--ink);font:inherit;font-size:10.5px;text-align:left;min-width:0}
@@ -5798,6 +5823,9 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .asl-bar{display:block;flex:none;width:120px;height:4px;border-radius:var(--r-full);background:var(--line);overflow:hidden}
 .asl-bar>i{display:block;height:100%;background:var(--accent);transform:scaleX(var(--f,0));transform-origin:left;transition:transform .45s linear}
 .asl-bar.done>i{background:var(--ok);transition:transform .3s var(--ease)}
+.asl-bar.stalled>i{background:var(--warn)}
+.asl-liveness{display:inline-flex;align-items:center;flex:none}
+.asl-liveness[hidden]{display:none}
 .automatic-scheduling .button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
 .asl-left{min-width:8.5ch;font:500 12px var(--mono);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .asl-result{position:fixed;right:20px;bottom:calc(var(--status-footer-height,36px) + 12px);z-index:900;width:min(380px,calc(100vw - 32px));display:grid;gap:14px;padding:16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-lg);animation:pv-fade .3s var(--ease)}

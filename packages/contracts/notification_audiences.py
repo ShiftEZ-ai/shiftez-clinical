@@ -11,6 +11,9 @@ class NotificationAudienceDefinition:
     description: str
 
 
+COVER_ALERT_EVENT_ID = 'cover_shortfall'
+
+
 NOTIFICATION_AUDIENCES = {
     'duty_changed': NotificationAudienceDefinition('The affected person'),
     'absence_reported': NotificationAudienceDefinition('People with the Coordinator role'),
@@ -27,6 +30,7 @@ NOTIFICATION_AUDIENCES = {
     'feedback': NotificationAudienceDefinition('The reporter and authorised operators'),
     'generation_finished': NotificationAudienceDefinition('The person who started the auto-schedule run'),
     'credential_impact': NotificationAudienceDefinition('The affected person and authorised reviewers'),
+    COVER_ALERT_EVENT_ID: NotificationAudienceDefinition('People with the Coordinator role in the duty’s department'),
     'bulk_review': NotificationAudienceDefinition('Independent reviewers'),
     'self_approval': NotificationAudienceDefinition('Authorised governance recipients'),
 }

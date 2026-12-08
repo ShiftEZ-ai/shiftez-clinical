@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -31,7 +32,7 @@ class WorkflowPrivacyTests(unittest.TestCase):
             text=(root/name).read_text()
             self.assertNotIn('pull_request_target',text)
         guard=yaml.load((root/'working-policy.yml').read_text(),Loader=yaml.BaseLoader)
-        self.assertEqual(set(guard['on']),{'pull_request','merge_group'})
+        self.assertEqual(set(guard['on']),{'pull_request'})
         self.assertEqual(guard['permissions'],{'contents':'read'})
         steps = guard['jobs']['policy']['steps']
         bootstrap = next(index for index, step in enumerate(steps) if step.get('id') == 'bootstrap')
@@ -45,7 +46,35 @@ class WorkflowPrivacyTests(unittest.TestCase):
         root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
         for path in sorted([*root.glob("*.yml"), *root.glob("*.yaml")]):
             with self.subTest(workflow=path.name):
-                workflow_privacy.check(path.read_text(encoding="utf-8"))
+                workflow_privacy.check(path.read_text(encoding="utf-8"), ".github/workflows/" + path.name)
+
+    def test_review_verdict_uses_read_only_permissions_and_protected_controls(self):
+        root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        jobs = workflow_privacy.load((root / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+        gate = jobs["ci-gate"]
+        self.assertEqual(gate["permissions"], {
+            "actions": "read", "contents": "read", "pull-requests": "read", "issues": "read",
+        })
+        self.assertFalse(any("issues" in job.get("permissions", {}) for job in jobs.values() if job is not gate))
+        review, = [s for s in gate["steps"] if s.get("name") == "Verify independent critical review verdict"]
+        self.assertEqual(review["env"], {"GITHUB_TOKEN": "${{ github.token }}"})
+        protected_command = (
+            'python3 -I .trusted-verdict/.github/scripts/review_verdict.py '
+            '--fetch-event "$GITHUB_EVENT_PATH" --repo candidate'
+        )
+        self.assertEqual(review["run"].splitlines()[-1], protected_command)
+        mock_python = 'python3() { printf "%s\n" "$*"; }\n'
+        for bootstrap, status in (("false", 0), ("true", 1)):
+            with self.subTest(bootstrap=bootstrap):
+                result = subprocess.run(
+                    [SHELL, "-ec", mock_python + review["run"]], capture_output=True, text=True, timeout=5,
+                    env={**os.environ, "TRUSTED_BOOTSTRAP": bootstrap, "GITHUB_EVENT_PATH": "pr-event.json"},
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                if status:
+                    self.assertEqual(result.stdout.strip(), "Protected review verdict controls are required")
+                else:
+                    self.assertIn(".trusted-verdict/.github/scripts/review_verdict.py", result.stdout)
 
     def test_pr_web_build_moves_off_checks_only_when_browser_inputs_are_unused(self):
         root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
@@ -147,6 +176,26 @@ class WorkflowPrivacyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "approved local path"):
             workflow_privacy.check("jobs: {test: {uses: ./.github/workflows/unreviewed.yml}}")
 
+    def test_only_the_main_browser_sweep_may_call_the_ci_pipeline(self):
+        caller = "jobs: {sweep: {uses: ./.github/workflows/ci.yml}}"
+        workflow_privacy.check(caller, workflow_privacy.PIPELINE_CALLER)
+        for path in (None, ".github/workflows/main-guard.yml", "main-browser-sweep.yml",
+                     ".github/workflows/main-browser-sweep.yaml"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "External/unreviewed reusable workflow"):
+                workflow_privacy.check(caller, path)
+        with self.assertRaisesRegex(ValueError, "approved local path"):
+            workflow_privacy.check(yaml.safe_dump({"jobs": {"checks": {
+                "runs-on": "ubuntu-24.04", "steps": [workflow_privacy.HOSTED_STEP, {"uses": "./.github/workflows/ci.yml"}]
+            }}}), workflow_privacy.PIPELINE_CALLER)
+        with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+            folder = Path(directory)
+            (folder / "main-browser-sweep.yml").write_text(caller, encoding="utf-8")
+            with patch.object(sys, "argv", ["workflow_privacy.py", str(folder)]):
+                workflow_privacy.main()
+                (folder / "other.yml").write_text(caller, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "External/unreviewed reusable workflow is forbidden: sweep"):
+                    workflow_privacy.main()
+
     def test_unpinned_or_invalid_actions_are_refused(self):
         for action in ("actions/checkout@v4", "actions/cache/restore@main", "actions/checkout@" + "a" * 39,
                        "actions/checkout@" + "z" * 40, "docker://example", "./"):
@@ -215,7 +264,7 @@ class DefaultBranchTests(unittest.TestCase):
             self.assertEqual(doc["on"]["push"]["branches"], branches)
         ci = yaml.load((self.REPO / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertNotIn("branches", ci["on"]["pull_request"])
-        self.assertEqual(ci["on"]["merge_group"], {"types": ["checks_requested"]})
+        self.assertNotIn("merge_group", ci["on"])
         self.assertNotIn("paths", ci["on"]["pull_request"])
         self.assertNotIn("paths-ignore", ci["on"]["pull_request"])
         for suite in ("unit", "browser"):
@@ -455,6 +504,9 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         ("release", "edit", tag, "--draft=false", "--prerelease"),
     ]
     assert run_handoff(ci_runs=({**main_push, "event": "workflow_dispatch"},), draft=True)[0] == 0
+    full_suite = {**gate, "steps": [step for step in gate["steps"]
+                                    if step["name"] == "Trusted source/node/canary/allowance verdict"]}
+    assert run_handoff(ci_runs=({**main_push, "event": "schedule"},), current_gate=full_suite, draft=True)[0] == 0
     record = json.loads(asset.read_text())
     assert record["created_at"].endswith("+00:00")
     assert {key: value for key, value in record.items() if key != "created_at"} == {

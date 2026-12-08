@@ -374,17 +374,41 @@ def test_the_grid_keeps_the_latest_scroll_around_a_redraw(browser, live_server, 
           const frames = n => n ? requestAnimationFrame(() => frames(n - 1)) : done(document.querySelector('.planner-main .wk-scroller').scrollTop);
           frames(6); })""")
         assert abs(top - moved) <= 1, 'a size change put an older scroll back'
-        # A redraw puts that place back (a put-back in force), then the person leaves the Schedule and comes back to the
-        # same view: a redraw after they scroll keeps their new place, never the earlier visit's.
-        old = page.locator('.planner-main .wk-scroller').element_handle()
-        page.get_by_role('searchbox').first.fill('')
-        page.wait_for_function('old => !old.isConnected', arg=old)
-        page.wait_for_function("at => Math.abs((document.querySelector('.planner-main .wk-scroller')?.scrollTop ?? -9) - at) <= 1", arg=moved)
+        # A redraw puts that place back (a put-back still placing, before landing), then the person leaves the Schedule
+        # and comes back to the same view: leaving before landing ends the put-back and releases the outgoing grid,
+        # so returning starts at the top and a redraw after scrolling keeps the new place, never the earlier visit's.
         shown = page.evaluate("() => [location.hash.slice(1), document.querySelector('#schedule-view').dataset.viewKey]")
-        navigate(page, 'rules')
+        page.evaluate("""() => {
+          const main = document.querySelector('#main'), old = main.querySelector('.wk-scroller');
+          window.leftBeforeLanding = null;
+          window.outgoingGrid = null;
+          const seen = new MutationObserver(() => {
+            const g = main.querySelector('.wk-scroller');
+            if (!g || g === old) return;
+            seen.disconnect();
+            window.outgoingGrid = g;
+            window.leftBeforeLanding = {placing: main.hasAttribute('data-placing-scroll'), top: g.scrollTop};
+            location.hash = 'rules';
+          });
+          seen.observe(main, {childList: true, subtree: true});
+        }""")
+        page.get_by_role('searchbox').first.fill('')
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'rules', timeout=20000)
+        left = page.evaluate('window.leftBeforeLanding')
+        assert left and left['placing'] is True and abs(left['top'] - moved) <= 1, left
+        assert page.evaluate(PUT_BACK_DONE), 'leaving before landing kept data-placing-scroll on #main'
+        cdp = page.context.new_cdp_session(page)
+        try:
+            outgoing = cdp.send('Runtime.evaluate', {'expression': 'window.outgoingGrid'})['result']['objectId']
+            outgoing_scroll = sum(l['type'] == 'scroll' for l in cdp.send('DOMDebugger.getEventListeners', {'objectId': outgoing})['listeners'])
+        finally:
+            cdp.detach()
+            page.evaluate('delete window.outgoingGrid')
+        assert outgoing_scroll == 0, f'leaving before landing retained {outgoing_scroll} scroll listener(s) on the outgoing grid'
         navigate(page, shown[0])
         assert page.evaluate("() => document.querySelector('#schedule-view').dataset.viewKey") == shown[1], 'the same view again'
         page.wait_for_function(PUT_BACK_DONE)
+        assert page.locator('.planner-main .wk-scroller').evaluate('g => g.scrollTop') == 0, 'returning after leaving must start at the top'
         mine = page.locator('.planner-main .wk-scroller').evaluate('g => { g.scrollTop = 30; return g.scrollTop; }')
         assert abs(mine - moved) > 1, 'a new place, not the one before leaving'
         old = page.locator('.planner-main .wk-scroller').element_handle()
@@ -768,6 +792,214 @@ def test_smooth_scroll_preserves_the_other_planner_box(browser, live_server, h, 
         page.wait_for_function(PUT_BACK_DONE)
         assert grid.evaluate(placement) == expected
         assert not old_listeners(), 'the discarded grid kept a scroll listener'
+    finally:
+        context.close()
+
+
+def test_put_back_lands_after_initial_size_report(browser, live_server, h):
+    """Put-back landing counts from size reports: on a fresh Week grid, data-placing-scroll stays set until after the
+    first size report and sticky-height fitting have run."""
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 600})
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        pick_view(page, 'Week')
+        page.wait_for_function(PUT_BACK_DONE)
+        grid = page.locator('.planner-main .wk-scroller')
+        at = grid.evaluate('g => { g.scrollTop = Math.floor((g.scrollHeight - g.clientHeight) / 2); return g.scrollTop; }')
+        assert at > 40, 'the grid scrolls itself'
+        page.evaluate("""() => {
+          const main = document.querySelector('#main'), old = main.querySelector('.wk-scroller');
+          window.landingReport = null;
+          let sizeFrameRan = false, ro = null;
+          const mounted = new MutationObserver(() => {
+            const g = main.querySelector('.wk-scroller');
+            if (!g || g === old) return;
+            mounted.disconnect();
+            // Hold the replacement grid hidden for 3 frames before its first size report arrives.
+            // Eager landing clears data-placing-scroll in 2 frames before any size report; counting
+            // from size reports holds data-placing-scroll until after the grid is shown and fitted.
+            g.style.setProperty('display', 'none');
+            const frames = (n, then) => n ? requestAnimationFrame(() => frames(n - 1, then)) : then();
+            frames(3, () => {
+              ro = new ResizeObserver(() => {
+                ro.disconnect();
+                requestAnimationFrame(() => { sizeFrameRan = true; });
+              });
+              ro.observe(g, {box: 'border-box'});
+              g.style.removeProperty('display');
+            });
+          });
+          mounted.observe(main, {childList: true, subtree: true});
+          main.removeAttribute = function (name) {
+            const g = main.querySelector('.wk-scroller');
+            if (name === 'data-placing-scroll' && this.hasAttribute(name) && g && g !== old) {
+              delete main.removeAttribute;
+              const inner = g.firstElementChild;
+              window.landingReport = {
+                sizeFrameRan,
+                headH: inner?.style.getPropertyValue('--wk-head-h') || '',
+                groupMin: inner?.style.getPropertyValue('--wk-group-min') || '',
+                top: g.scrollTop,
+              };
+            }
+            return Element.prototype.removeAttribute.call(this, name);
+          };
+        }""")
+        page.get_by_role('searchbox').first.fill('Extended')
+        page.wait_for_function('() => window.landingReport')
+        report = page.evaluate('window.landingReport')
+        assert report['sizeFrameRan'] is True, f'put-back landed before the first size report frame: {report}'
+        assert float(report['headH'].removesuffix('px') or 0) > 0 and float(report['groupMin'].removesuffix('px') or 0) > 0, (
+            f'put-back landed before sticky-height fitting ran: {report}')
+        assert abs(report['top'] - at) <= 1, report
+    finally:
+        context.close()
+
+
+def give_week_grid_unequal_group_heads(grid):
+    # Make one group head taller than the others so sticky-height fitting adds measurable height via --wk-group-min.
+    grid.evaluate("""() => { const sheet = new CSSStyleSheet();
+      sheet.replaceSync('.wk-grid > .wk-group:not(.wk-subgroup):nth-of-type(2) > .wk-group-head {padding-bottom:44px}');
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }""")
+
+
+def test_week_grid_keeps_bottom_scroll_across_redraw_and_sticky_fit(browser, live_server, h):
+    """Sticky-height fitting preserves a bottom-of-grid scroll position across redraws and across later sticky-height
+    refits, both while put-back is active and after user input ends put-back."""
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500})
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        pick_view(page, 'Week')
+        grid = page.locator('.planner-main .wk-scroller')
+        give_week_grid_unequal_group_heads(grid)
+        page.wait_for_function("() => parseFloat(document.querySelector('.planner-main .wk-grid')?.style.getPropertyValue('--wk-group-min') || '0') >= 50")
+        page.wait_for_function(PUT_BACK_DONE)
+        # Verify the precondition: removing --wk-group-min genuinely shrinks the Week grid's scroll range.
+        bounds = grid.evaluate("""g => {
+          const inner = g.firstElementChild, withMin = g.scrollHeight - g.clientHeight;
+          const prev = inner.style.getPropertyValue('--wk-group-min');
+          inner.style.removeProperty('--wk-group-min');
+          const withoutMin = g.scrollHeight - g.clientHeight;
+          inner.style.setProperty('--wk-group-min', prev);
+          g.scrollTop = withMin;
+          return {withMin, withoutMin, at: g.scrollTop};
+        }""")
+        assert bounds['withMin'] - bounds['withoutMin'] >= 15, bounds
+        at = bounds['at']
+        assert abs(at - bounds['withMin']) <= 1, bounds
+        # Across a redraw, landing must already hold the full bottom position (after sticky-height fitting).
+        search = page.get_by_role('searchbox').first
+        old = grid.element_handle()
+        search.fill('Extended')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        after_redraw = grid.evaluate('g => ({top: g.scrollTop, range: g.scrollHeight - g.clientHeight, min: g.firstElementChild.style.getPropertyValue("--wk-group-min")})')
+        assert abs(after_redraw['top'] - at) <= 1, f'bottom scroll ended short after redraw: expected {at}, got {after_redraw}'
+        # Trigger a late sticky-height refit while put-back is active (corner height change invokes stickTops).
+        after_active_refit = grid.evaluate("""g => new Promise(done => {
+          const corner = g.querySelector('.wk-corner');
+          corner.style.setProperty('min-height', (corner.offsetHeight + 8) + 'px');
+          const frames = (n, then) => n ? requestAnimationFrame(() => frames(n - 1, then)) : then();
+          frames(4, () => done({top: g.scrollTop, range: g.scrollHeight - g.clientHeight, headH: g.firstElementChild.style.getPropertyValue('--wk-head-h')}));
+        })""")
+        assert abs(after_active_refit['top'] - at) <= 1, f'active sticky refit clamped bottom scroll: expected {at}, got {after_active_refit}'
+        # End put-back via user input, stay at the bottom, and trigger another sticky-height refit.
+        grid.dispatch_event('pointerdown')
+        listeners = retained_grid_scroll_listeners(page)
+        assert not listeners(), 'pointerdown should end the active scroll put-back'
+        idle_at = grid.evaluate('g => { g.scrollTop = g.scrollHeight - g.clientHeight; return g.scrollTop; }')
+        after_idle_refit = grid.evaluate("""g => new Promise(done => {
+          const corner = g.querySelector('.wk-corner');
+          corner.style.setProperty('min-height', (corner.offsetHeight + 8) + 'px');
+          const frames = (n, then) => n ? requestAnimationFrame(() => frames(n - 1, then)) : then();
+          frames(4, () => done({top: g.scrollTop, range: g.scrollHeight - g.clientHeight, headH: g.firstElementChild.style.getPropertyValue('--wk-head-h')}));
+        })""")
+        assert abs(after_idle_refit['top'] - idle_at) <= 1, (
+            f'sticky-height refit after put-back ended clamped bottom scroll: expected {idle_at}, got {after_idle_refit}')
+        # A subsequent redraw still carries the full bottom position.
+        old = grid.element_handle()
+        search.fill('')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        put_back(page, at)
+    finally:
+        context.close()
+
+
+def test_fit_clamp_during_smooth_scroll_keeps_unnamed_axis(browser, live_server, h):
+    """A fitting pass that briefly clamps the unnamed axis while a smooth scroll command is running records the seen
+    offset without overwriting the saved row, so the saved row and moved column both hold after the motion and redraw."""
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, reduced_motion='reduce')
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        pick_view(page, 'Week')
+        grid = page.locator('.planner-main .wk-scroller')
+        give_week_grid_two_scroll_axes(grid)
+        give_week_grid_unequal_group_heads(grid)
+        page.wait_for_function("() => parseFloat(document.querySelector('.planner-main .wk-grid')?.style.getPropertyValue('--wk-group-min') || '0') >= 50")
+        page.wait_for_function(PUT_BACK_DONE)
+        # Position at left=0 and bottom row (where sticky-height fitting clamps scrollTop when it removes --wk-group-min).
+        start = grid.evaluate("""g => {
+          const max = g.scrollHeight - g.clientHeight;
+          g.scrollTo({left: 0, top: max, behavior: 'instant'});
+          return [g.scrollLeft, g.scrollTop, g.scrollWidth - g.clientWidth];
+        }""")
+        assert start[0] == 0 and start[1] > 100 and start[2] > 300, start
+        saved_top = start[1]
+        # Redraw so put-back is active on the replacement grid, then wait for initial fitting to complete.
+        search = page.get_by_role('searchbox').first
+        change = "(input, text) => { input.value = text; input.dispatchEvent(new Event('input', {bubbles:true})); }"
+        old = grid.element_handle()
+        search.evaluate(change, 'Extended')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        put_back(page, saved_top)
+        assert retained_grid_scroll_listeners(page)(), 'put-back must be active on the replacement grid'
+        # Queue a smooth horizontal scroll naming only left ahead of observeSize's sizesLater callback, and resize
+        # .wk-corner so stickTops runs via plannerPutBack.fit and clamps scrollTop while smooth motion is active.
+        # Once the fit finishes (leaving scrollTop clamped), settle the horizontal move on left only so Chromium's
+        # smooth animation does not mask a lost saved row by walking scrollTop back up.
+        grid.evaluate("""(g, savedTop) => {
+          window.smoothFitTrace = {clampedTop: null, ended: null};
+          const corner = g.querySelector('.wk-corner');
+          const inner = g.firstElementChild;
+          const finishAfterFit = new MutationObserver(() => {
+            if (g.scrollTop >= savedTop - 10) return;
+            finishAfterFit.disconnect();
+            window.smoothFitTrace.clampedTop = g.scrollTop;
+            queueMicrotask(() => {
+              g.scrollTo({left: 240, behavior: 'instant'});
+              requestAnimationFrame(() => requestAnimationFrame(() => {
+                window.smoothFitTrace.ended = [g.scrollLeft, g.scrollTop];
+              }));
+            });
+          });
+          finishAfterFit.observe(inner, {attributes: true, attributeFilter: ['style']});
+          requestAnimationFrame(() => {
+            g.scrollTo({left: 240, behavior: 'smooth'});
+          });
+          corner.style.setProperty('min-height', (corner.offsetHeight + 8) + 'px');
+        }""", saved_top)
+        page.wait_for_function('() => window.smoothFitTrace?.ended')
+        trace = page.evaluate('window.smoothFitTrace')
+        assert trace['clampedTop'] is not None and trace['clampedTop'] < saved_top - 10, (
+            f'the unnamed vertical axis was not clamped during the smooth horizontal scroll: {trace}')
+        assert trace['ended'][0] >= 239 and abs(trace['ended'][1] - saved_top) <= 1, (
+            f'saved row lost after smooth motion with fit clamp: expected [>=240, {saved_top}], got {trace}')
+        # After the next redraw, both the moved column and saved row must still hold.
+        old = grid.element_handle()
+        search.evaluate(change, '')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        page.wait_for_function(PUT_BACK_DONE)
+        after_redraw = grid.evaluate('g => [g.scrollLeft, g.scrollTop]')
+        assert abs(after_redraw[0] - trace['ended'][0]) <= 1 and abs(after_redraw[1] - saved_top) <= 1, (
+            f'saved row/column lost after redraw: expected {trace["ended"]}, got {after_redraw}')
     finally:
         context.close()
 

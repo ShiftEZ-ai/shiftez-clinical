@@ -271,3 +271,38 @@ def test_the_footer_check_line_always_names_its_operation(client_modules):
     assert all(out['said']), dict(zip(map(str, statuses), out['said']))
     app = (ROOT / 'apps/web/src/app.ts').read_text(encoding='utf-8')
     assert "const checkSaid=()=>checkingWords(checkJob?checkJob.status:checkSync?'running':'queued')||checkingWords('running');" in app
+
+
+def test_await_job_retries_transient_network_and_gateway_errors_until_terminal(client_modules):
+    """Issue 3092: a dropped connection or transient gateway error on GET /api/jobs/{id}/status must not abort awaitJob
+    or falsely report the check stopped; it retries with backoff (and wakes on reconnect) until the job settles, while
+    non-transient failures and an exhausted retry budget still reject."""
+    out = run(client_modules, r"""
+let calls=0;
+const steps=[
+  ()=>{throw new TypeError('connection dropped');},
+  ()=>new Response('{"error":{"code":"GATEWAY","message":"restarting"}}',{status:503,headers:{'Content-Type':'application/json'}}),
+  ()=>new Response(JSON.stringify({job:{id:'j1',status:'running'}}),{status:200,headers:{'Content-Type':'application/json'}}),
+  ()=>{throw new TypeError('second drop');},
+  ()=>new Response(JSON.stringify({job:{id:'j1',status:'succeeded'}}),{status:200,headers:{'Content-Type':'application/json'}}),
+];
+globalThis.fetch=async p=>{if(!String(p).includes('/status'))return {ok:true};calls++;return (steps.shift()||(()=>new Response('{}',{status:500})))();};
+const seen=[];
+const ok=await a.awaitJob({id:'j1',status:'queued'},{every:1,seen:j=>seen.push(j.status),retryWindowMs:5000});
+out.recovered={status:ok?.status,calls,seen};
+
+// Non-transient 500 still fails immediately (1 call, no retry).
+let hardCalls=0;
+globalThis.fetch=async()=>{hardCalls++;return new Response('{"error":{"code":"INTERNAL_ERROR","message":"boom"}}',{status:500,headers:{'Content-Type':'application/json'}});};
+const hard=await a.awaitJob({id:'j2',status:'running'},{every:1,retryWindowMs:5000}).then(()=>'ok',e=>e.code);
+out.hard={hard,hardCalls};
+
+// Exhausted retry window rejects with the transient error instead of looping forever.
+let dropCalls=0;
+globalThis.fetch=async()=>{dropCalls++;throw new TypeError('still offline');};
+const dropped=await a.awaitJob({id:'j3',status:'running'},{every:1,retryWindowMs:0}).then(()=>'ok',e=>e.code);
+out.dropped={dropped,dropCalls};
+""")
+    assert out['recovered'] == {'status': 'succeeded', 'calls': 5, 'seen': ['running', 'succeeded']}, out
+    assert out['hard'] == {'hard': 'INTERNAL_ERROR', 'hardCalls': 1}, out
+    assert out['dropped'] == {'dropped': 'READ_UNAVAILABLE', 'dropCalls': 1}, out

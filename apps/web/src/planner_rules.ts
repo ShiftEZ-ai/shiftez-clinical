@@ -14,7 +14,7 @@ import {collectionToolbar} from './table_view.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {RuleMapProposal} from './generated.js';
-import {dateInput,lastDayIncluded} from './date_picker.js';
+import {dateInput,dateValue,lastDayIncluded} from './date_picker.js';
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {staffingTally} from './planner_logic.js';
@@ -23,7 +23,7 @@ export type Num={field:string;value:number;maximum?:number|null;unit:string;stri
 /** The rota's workload targets dock (app.ts): rules for this rota are this panel's, the server's rule map. */
 export const ROTA_TARGETS='Workload targets for this rota';
 export type MapRule={id:string;name:string;kind:string;severity:string;strength?:string;safety:boolean;exception_allowed:boolean;adjustable:boolean;overridable?:boolean;
-  number:Num|null;department_value:number|null;binding_value?:number|null;adjusted:null|{mode:'set'|'off';amount:number|null;by:string|null;by_name?:string|null;at:string|null;applied?:boolean};off:boolean;workspace_only:boolean;
+  number:Num|null;department_value:number|null;binding_value?:number|null;adjusted:null|{mode:'set'|'off';amount:number|null;by:string|null;by_name?:string|null;at:string|null;applied?:boolean;unapplied_reason?:string};off:boolean;workspace_only:boolean;
   overrides:string[];overridden_by:string[];person_side?:boolean;session_side?:boolean;starts_on?:string;ends_on?:string|null;block?:[string,string]|null;
   named:{people:string[];services:string[];locations:string[];types:string[];weekdays:number[]|null;dated:boolean};
   sessions:number[];people:Record<string,[number,number][]>;replaced:Record<string,[number,number][]>;days:number[];lines:(Row & {binding_value?:number|null})[];
@@ -459,10 +459,9 @@ function applyHighlight(nodes=[...(main?.querySelectorAll<HTMLElement>('[data-rk
 }
 function counts(r:MapRule){return {people:Object.keys(r.people).length,sessions:r.sessions.length,days:r.days.length};}
 function countText(r:MapRule){const c=counts(r);return isOff(r)?'Switched off for this rota':!c.people&&!c.sessions&&!c.days?'Not used in this rota':`applies to ${plural(c.people,'person','people')} · ${plural(c.sessions,'session')} · ${plural(c.days,'day')}`;}
-/** This rota's own adjustments of a rule (the draft's record: justification, who, when; D16). */
-/** This rota's adjustments of a rule that are in force: one the server does not apply (a safety rule's older
- *  adjustment, adjusted.applied false) is said once as not applied, never as switched off or changed. */
-const adjustmentsOf=(r:MapRule)=>r.adjusted?.applied===false?[]:((dataNow?.workspace.rule_adjustments||[]) as Row[]).filter(a=>a.policy_id===r.id);
+/** Use the rule map's applied status for scoped adjustments and keep the draft's whole-rule justification. */
+const adjustmentsOf=(r:MapRule)=>[...(r.scoped_adjustments||[]),...(r.adjusted?.applied===false?[]:
+  ((dataNow?.workspace.rule_adjustments||[]) as Row[]).filter(a=>a.policy_id===r.id&&!a.line_id))];
 const isOff=(r:MapRule)=>r.off&&r.adjusted?.applied!==false;
 const changed=(r:MapRule)=>!!r.adjusted||!!r.scoped_adjustments?.length;
 /** Where a rota's changes are in their one review with the rota (D16): a governance fact, so always in words. */
@@ -950,13 +949,14 @@ function detailWords(i:Item,t:Target):string[]{
     :`From the department rule${s&&s.who&&s.who!=='Everyone'?' for '+s.who:''}${s&&s.where&&s.where!=='All clinics and duties'?' at '+s.where:''}${!byLine&&i.own?` (${lineWords(i.own)})`:''}${dept}`;
   const adjustments=adjustmentsOf(r).map(a=>{const who=byWho(a.by,a.by_name),person=a.person_id?fullNameOf(ctxNow?.catalogues.people.find(p=>p.id===a.person_id)):'';
     const tail=`${person?' for '+person:''}${a.starts_on&&a.ends_on?` from ${formatDate(a.starts_on)} to ${formatDate(lastDay(a.ends_on))}`:''}${who?' by '+who:''}${a.at?' on '+formatDate(String(a.at).slice(0,10)):''}${a.reason?`: “${a.reason}”`:''}`;
+    if(a.applied===false)return `${a.mode==='off'?'Saved switch-off request':`Saved adjustment to ${numOne(Number(a.amount))}`}${tail}. No longer applies. ${a.unapplied_reason}`;
     if(a.mode==='off')return `Switched off for this rota${tail}`;
     const was=r.department_value!=null&&!a.line_id?r.department_value:null,now=Number(a.amount);
     return `${was==null?'Changed':now>was?'Raised':now<was?'Lowered':'Set'}${was!=null?' from '+numOne(was):''} to ${numOne(now)} for this rota${tail}`;});
   const marks=markersAt(t).filter(m=>m.rule_id===r.id&&m.kind!=='rota_adjustment').map(m=>`${markerWhat[m.kind]||'Exception'}: ${m.text}. ${markerWho(m)}`);
   const override=r.overrides.length?'This overrides a more general rule here.':i.binding?'It is the strictest rule of its kind here, so it decides.':i.looser?'A stricter rule of its kind decides here.':'';
   const lap=bound?bound.lines:t.kind==='rota'?overlapWords(told,overlaps.get(r.id))?.lines??'':'';
-  const stale=r.adjusted?.applied===false?'The department rule applies. The older adjustment is not applied.':'';
+  const stale=r.adjusted?.applied===false?`The department rule applies. The older adjustment is not applied. ${r.adjusted.unapplied_reason||''}`:'';
   return [source,lap,stale,...adjustments,adjustments.length?reviewState()[0]:'',...marks,r.proposal?`${proposalWords(r.proposal)}: a change waiting for approval`:'',override].filter(Boolean).map(stop);
 }
 /** The opened row's ⋯: open the rule, show it on the schedule, change it for this rota (stricter only for a safety rule),
@@ -977,7 +977,7 @@ function ruleMenu(i:Item,t:Target,policy:Row|undefined,redraw:()=>void):MenuEntr
   if(!r.safety){const f=exceptionAct(r,t,policy);
     out.push(f.tagName==='FORM'?{label:f.getAttribute('aria-label')+'…',icon:'fork',run:show(r.id+':exc')}
       :{label:f.querySelector('.rk-off-label')?.textContent||'Make an exception',icon:'fork',run:()=>undefined,disabled:true,hint:f.querySelector('small')?.textContent||undefined});}
-  const adj=adjustmentsOf(r),amount=r.adjusted?.mode==='set'&&r.adjusted.applied!==false&&r.adjusted.amount!=null?Number(r.adjusted.amount):undefined;
+  const adj=adjustmentsOf(r).filter(a=>a.applied!==false),amount=r.adjusted?.mode==='set'&&r.adjusted.applied!==false&&r.adjusted.amount!=null?Number(r.adjusted.amount):undefined;
   const defWhy=!policy?'This rule is not in your rule list.':!h.canPropose?'Coordinators and admins propose rule changes; an approver activates them.'
     :r.proposal?`A change is waiting for approval: ${proposalWords(r.proposal).replace(/^Proposed/,'proposed')}.`:'';
   // A catalogue rule with one rota adjustment promotes that one (the server's seed); with several, each has its own item.
@@ -1061,7 +1061,7 @@ function exceptionAct(r:MapRule,t:Target,policy:Row|undefined):HTMLElement{
   form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;
     try{
       if(isWaive()){
-        await command('exception.create',{policy_id:r.id,person_id:person,starts_on:from.value,ends_on:to.value,reason:reason.value});
+        await command('exception.create',{policy_id:r.id,person_id:person,starts_on:dateValue(from),ends_on:dateValue(to),reason:reason.value});
         notify('Exception requested. It applies once an approver agrees.');
       }else{
         const def=structuredClone(policy.definition) as Row,scope=def.scope||{};
@@ -1075,7 +1075,7 @@ function exceptionAct(r:MapRule,t:Target,policy:Row|undefined):HTMLElement{
         if(num&&r.number)def.rule[r.number.field]=Number(num.value);
         // A narrower maximum keeps the rule's target only while it still fits under the new number.
         if(def.rule.target_amount!=null&&def.rule.comparison==='maximum'&&def.rule.target_amount>def.rule.amount){delete def.rule.target_amount;delete def.rule.target_strength;}
-        await command('policy.create',{name:`${policy.name} · ${t.label}`.slice(0,160),owner:policy.owner,source:reason.value,starts_on:from.value,ends_on:to.value||null,definition:def});
+        await command('policy.create',{name:`${policy.name} · ${t.label}`.slice(0,160),owner:policy.owner,source:reason.value,starts_on:dateValue(from),ends_on:dateValue(to)||null,definition:def});
         notify(`Exception proposed for ${t.label}. It applies once an approver activates it.`);
       }
       // Sent: nothing here is unsaved any more (a proposal leaves the rule map, so the panel may not redraw).

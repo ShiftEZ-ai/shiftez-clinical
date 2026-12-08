@@ -381,6 +381,9 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- Duty types show the reason when a staffing change is waiting for approval. The fields show the current version.
+  Rules › Duty staffing approvals shows the current and proposed values. A different authorised person can approve
+  and activate the complete version with a reason.
 - Short codes (Places & services): a service or location may carry an optional short code by the duty type's rule (A–Z
   and 0–9, up to 6; `ShortCode` in the contracts), set in its form or in place on one row or many, with Undo; a grid
   chip says the code while its tip and accessible name keep the name, a schedule image copies the drawn grid, and a
@@ -625,7 +628,9 @@ and a desktop window narrowed below it gets the same rule at once.
 - Rules as the rule catalogue (`rules_tree.ts`, `rule_catalogue.ts`), the default Rules page; the Rules list above shows
   only while a department has the catalogue switched off. A list, not a table: families › rules › lines. A rule row is
   select · switch · the catalogue name · its badges (strength, safety lock, "Off") over one count line,
-  "N lines · who: … · where: …". There is no per-line sentence and no column, so nothing is empty and nothing scrolls
+  "N lines · who: … · where: …". A rule's strength summary and its opened lines follow the same visibility condition:
+  lines that start later or have ended still show their known strength, while blank-strength lines matching no active
+  person today stay silent on both the line and the rule summary. There is no per-line sentence and no column, so nothing is empty and nothing scrolls
   sideways at 1440 or 390. By default the catalogue hides rule types with no lines and lines that have ended; Filter
   shows them.
   Lines show when a rule is opened, grouped by where (lines with a different where all apply). In each group the broadest
@@ -1158,7 +1163,10 @@ and a desktop window narrowed below it gets the same rule at once.
   source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
   with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule
   set's fingerprint, shared by print and text, which records nothing in the app. The fingerprint covers the approved
-  person exceptions in force on the day, and the title and Review count them when there are any. The browser's own
+  person exceptions in force on the day, and the title and Review count them when there are any. When any printed
+  strength couldn’t be read because it depends on duty, role or period facts outside the pack, a note above the rules
+  (`UNRESOLVED_PACK_NOTE` in `rule_view.ts`) states that honestly (never asking to reload) and reminds the reader that
+  each duty is still checked at the strength that applies to it and to check those lines on a rota before signing. The browser's own
   print still prints the list opened to its lines.
 
 ## Constraints

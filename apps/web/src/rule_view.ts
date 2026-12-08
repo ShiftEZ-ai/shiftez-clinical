@@ -2,7 +2,7 @@
  * when in one sentence; its exceptions (lines for a person or a programme); and how it fares in the current draft.
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
 import {probeValidity,formatDay,el,icon,plural,pluralWord,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar} from './dom.js';
-import {dateRange,lastDayIncluded} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
 import {quotaUnits} from './quotas.js';
@@ -98,9 +98,11 @@ export const setAdvisoryWeights=(w:Record<string,number>|undefined)=>{weights={.
 /** A strength badge's tooltip: what the word does ("Counts 3× a low advisory rule in the schedule score"). */
 export const levelTip=(level:string|null|undefined)=>level==='mandatory'?'Must hold: the auto-schedule never breaks it'
   :isVaries(level)?['Differs by person, duty or clinic on this day',...(variesOf(level)!.length?[variesWords(variesOf(level)!)]:[])].join(': ')
-  :level===UNRESOLVED?'Depends on duties or roles this list does not read; each duty is still checked at the strength that applies to it'
+  :level===UNRESOLVED?'Depends on duty, role or period facts not read here; each duty is still checked at the strength that applies to it'
   :!level||level==='off'||level==='advisory'?'':weights[level]&&weights.low?`Counts ${Math.round(weights[level]/weights.low)}× a low advisory rule in the schedule score`
   :'Its weight in the schedule score is set in Configuration › Auto-schedule & scoring';
+/** Note printed above a rules pack when any line's strength could not be read from the catalogue's facts alone. */
+export const UNRESOLVED_PACK_NOTE='Some strengths couldn’t be read here because they depend on duty, role or period facts outside this pack. Each duty is still checked at the strength that applies to it; check those lines on a rota before signing.';
 /** A badge says a varying strength's words alone ("Strength varies"); its tooltip names the levels. */
 export const levelBadge=(level:string|null|undefined,reason?:string)=>{
   const varies=isVaries(level),label=badge(levelWords(varies?VARIES:level),'','rc-level',{tip:reason||levelTip(level),
@@ -382,8 +384,9 @@ export function exceptionsEditor(rule:()=>Row,given:Row[],choices:{people:{value
     const from=field('From','date',r.starts_on||''),until=field('Until (included)','date',r.ends_on||'');lastDayIncluded(until.input);
     const save=button('Save line',()=>{
       const bad=[pick?.input,...nums.map(n=>n.f.input),from.input,until.input].find(x=>x&&!probeValidity(x));if(bad){bad.reportValidity();return;}
-      if(from.input.value&&until.input.value&&until.input.value<=from.input.value){until.input.setCustomValidity('Until must be on or after From.');until.input.reportValidity();until.input.setCustomValidity('');return;}
-      const next:Row={...r,...(pick?{[kind==='Person'?'person_id':'programme_id']:pick.input.value}:{}),starts_on:from.input.value||null,ends_on:until.input.value||null};
+      const fromDay=dateValue(from.input),untilDay=dateValue(until.input);
+      if(fromDay&&untilDay&&untilDay<=fromDay){until.input.setCustomValidity('Until must be on or after From.');until.input.reportValidity();until.input.setCustomValidity('');return;}
+      const next:Row={...r,...(pick?{[kind==='Person'?'person_id':'programme_id']:pick.input.value}:{}),starts_on:fromDay||null,ends_on:untilDay||null};
       const settings:Record<string,number>={...(r.settings||{})};
       for(const {key,f} of nums){const v=f.input.value===''?null:Number(f.input.value);if(key==='amount')next.amount=v;else if(v==null)delete settings[key];else settings[key]=v;}
       next.settings=Object.keys(settings).length?settings:null;

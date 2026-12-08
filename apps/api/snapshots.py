@@ -143,7 +143,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
                 'swap_auto_prepare', 'swap_auto_publish', 'policy_retire_approvals_required', 'session_idle_minutes',
                 'session_max_hours', 'session_idle_unlimited', 'session_max_unlimited', 'announcement_send_time',
                 'announcement_auto_reminder_days', 'announcement_reminder_interval_hours', 'event_horizon_days',
-                'event_receipt_window_days', 'events_checked_on', 'email_settings',
+                'event_receipt_window_days', 'events_checked_on', 'email_settings', 'cover_alert_lead_hours',
             ), ()),
         })),
     SnapshotInputSpec('programme_calendar_entries', m.ProgrammeCalendarEntry, 'general', 'department', None, frozenset(),
@@ -309,12 +309,14 @@ def publication_score_baseline(db, workspace, rows=None, own_publication=None):
         for (sid, pid), (lead, overtime) in sorted(baseline.items())]}
 
 
-def workspace_shifts(db, workspace_id: str, *, window=None) -> list[dict]:
+def workspace_shifts(db, workspace_id: str, *, window=None, shift_ids=None) -> list[dict]:
     """Every session with its clinics and people, acquired in bounded batches."""
     query = select(m.Shift).where(m.Shift.workspace_id == workspace_id)
     if window is not None:
         lo, hi = window
         query = query.where(m.Shift.start < hi, m.Shift.end > lo)
+    if shift_ids is not None:
+        query = query.where(m.Shift.id.in_(shift_ids))
     return shift_records(db, db.scalars(query.order_by(m.Shift.start, m.Shift.id)))
 
 
@@ -647,7 +649,8 @@ def context_draft_hints(db, workspaces):
         return {}
     sources = {row.id: row for row in db.execute(select(W.id, W.department_id, W.starts_on, W.ends_on, W.content_revision)
         .where(W.id.in_({w.context_draft_id for w in linked}), *context_draft_clauses()))}
-    return {w.id: {'context_draft': {'id': source.id, 'content_revision': source.content_revision,
+    # Invalidate receipts made when an earlier draft masked every published duty on its dates.
+    return {w.id: {'context_draft': {'id': source.id, 'content_revision': source.content_revision, 'coverage_version': 1,
                                    'starts_on': source.starts_on.isoformat(), 'ends_on': source.ends_on.isoformat()}}
             for w in linked if (source := sources.get(w.context_draft_id)) is not None
             and source.department_id == w.department_id and source.ends_on <= w.starts_on}
@@ -868,28 +871,52 @@ def tag_data(db, department_ids, *, acquired=None) -> dict:
     return tags
 
 
-def _policy_lineage_ids(db, policies, bindings):
-    """Find reachable IDs without materializing unrelated policy content or adding a round trip."""
-    from sqlalchemy import Text, cast, true, union
+def _reachable_policy_ids(policy_rows, binding_rows):
+    """Return policy IDs reachable from current rules and frozen bindings through rule lineage.
 
-    child = cast(policies.c.policy_id, Text)
-    replaces = policies.c.definition['replaces_id'].as_string()
-    merged = json_array_rows(db, policies.c.definition['merged_ids'], 'merged_policy', strings=True)
-    edges = select(child.label('child'), cast(replaces, Text).label('parent')).where(replaces.is_not(None)).union(
-        select(child, cast(merged.c.value, Text)).select_from(policies.join(merged, true()))
-        .where(merged.c.value.is_not(None))).cte('policy_lineage_edges')
+    ``policy_rows`` holds ``(id, status, replaces_id, merged_ids)`` and ``binding_rows`` holds
+    ``(source_policy_id, destinations)``. Successors point back to the rows they replace or merge,
+    so bound destinations first gain their successors, then every root gains its predecessors.
+    Walked in Python: recursive SQL over JSON arrays made PostgreSQL plan millions of rows and JIT.
+    """
+    parents, children, roots = {}, {}, set()
+    for ident, status, replaces, merged in policy_rows:
+        if status in ('active', 'proposed'):
+            roots.add(ident)
+        edges = [replaces] if isinstance(replaces, str) else []
+        if isinstance(merged, list):
+            edges.extend(item for item in merged if isinstance(item, str))
+        for parent in edges:
+            parents.setdefault(ident, set()).add(parent)
+            children.setdefault(parent, set()).add(ident)
 
-    destinations = json_array_rows(db, bindings.c.data['destinations'], 'bound_policy')
-    descendants = select(cast(destinations.c.value['id'].as_string(), Text).label('id')).select_from(
-        bindings.join(destinations, true())).where(
-            destinations.c.value['kind'].as_string() == 'policy').cte('policy_bound_descendants', recursive=True)
-    descendants = descendants.union(select(edges.c.child).join(descendants, edges.c.parent == descendants.c.id))
+    def walk(start, step):
+        seen, todo = set(start), list(start)
+        while todo:
+            for following in step.get(todo.pop(), ()):
+                if following not in seen:
+                    seen.add(following)
+                    todo.append(following)
+        return seen
 
-    roots = union(select(child.label('id')).where(policies.c.status.in_(('active', 'proposed'))),
-                  select(cast(bindings.c.source_policy_id, Text)), select(descendants.c.id)).subquery()
-    reachable = select(roots.c.id).cte('policy_reachable', recursive=True)
-    reachable = reachable.union(select(edges.c.parent).join(reachable, edges.c.child == reachable.c.id))
-    return select(reachable.c.id)
+    bound = [destination['id'] for _, destinations in binding_rows if isinstance(destinations, list)
+             for destination in destinations if isinstance(destination, dict)
+             and destination.get('kind') == 'policy' and isinstance(destination.get('id'), str)]
+    roots |= {source for source, _ in binding_rows if source is not None}
+    return walk(roots | walk(bound, children), parents)
+
+
+def _id_in(db, column, ids):
+    """Match a computed ID set with one bound value on either supported database."""
+    from sqlalchemy import JSON, any_, bindparam, literal
+    from sqlalchemy.dialects.postgresql import ARRAY
+
+    if not ids:
+        return false()
+    if db.get_bind().dialect.name == 'postgresql':
+        return column == any_(bindparam(None, sorted(ids), type_=ARRAY(column.type)))
+    listed = json_array_rows(db, literal(sorted(ids), JSON), 'listed_policy', strings=True)
+    return column.in_(select(listed.c.value))
 
 
 POLICY_ORDER = (m.Policy.seq, m.Policy.id)
@@ -913,14 +940,13 @@ def policies_as_of(db, policies, when, *, keep_catalogue_lineage=False, departme
         lineage = ((versions.c.status == 'retired') & versions.c.snapshot['approved_by'].as_string().is_not(None)
                    & (versions.c.definition['rule']['kind'].as_string() == 'catalogue'))
         if bindings:
-            from sqlalchemy import JSON, literal
-
-            bound = json_array_rows(db, literal(bindings, JSON), 'issued_binding')
-            bound = select(bound.c.value['source_policy_id'].as_string().label('source_policy_id'),
-                           bound.c.value.label('data')).cte('policy_bindings')
-            linked = select(versions.c.policy_id, versions.c.status, versions.c.definition).where(
-                or_(active, lineage)).cte('policy_history_rows')
-            lineage &= versions.c.policy_id.in_(_policy_lineage_ids(db, linked, bound))
+            # Read lineage metadata only; full versions load once the reachable set is known.
+            linked = list(db.execute(select(versions.c.policy_id, versions.c.status,
+                versions.c.definition['replaces_id'].as_string(), versions.c.definition['merged_ids']).where(
+                    or_(active, lineage))))
+            reachable = _reachable_policy_ids(linked, [(binding.get('source_policy_id'), binding.get('destinations'))
+                                                       for binding in bindings if isinstance(binding, Mapping)])
+            lineage &= _id_in(db, versions.c.policy_id, reachable)
         where = or_(active, lineage)
     query = select(versions.c.policy_id, versions.c.snapshot).where(where)
     if policies is None:
@@ -1279,11 +1305,23 @@ def prepared_snapshot_inputs(db, org):
 
 
 def _snapshot_policy_where(db, department_ids, binding_where):
+    """Current rules plus the retired rows their lineage or a frozen binding still reaches."""
+    from sqlalchemy import literal_column, null, union_all
+
     P, B = m.Policy, m.RuleSourceBinding
     department = P.department_id.in_(department_ids)
-    policies = select(P.id.label('policy_id'), P.status, P.definition).where(department).cte('snapshot_policy_rows')
-    bindings = select(B.source_policy_id, B.data).where(binding_where).cte('policy_bindings')
-    return department & P.id.in_(_policy_lineage_ids(db, policies, bindings))
+    current = P.status.in_(('active', 'proposed'))
+    # One metadata read; never the retired rows' full definitions.
+    rows = db.execute(union_all(
+        select(literal_column("'p'").label('source'), P.id, P.status, P.definition['replaces_id'].as_string(),
+               P.definition['merged_ids']).where(department),
+        select(literal_column("'b'"), B.source_policy_id, null(), null(), B.data['destinations']).where(binding_where),
+    )).all()
+    policies = [row[1:] for row in rows if row[0] == 'p']
+    reachable = _reachable_policy_ids(policies, [(row[1], row[4]) for row in rows if row[0] == 'b'])
+    # Current rows stay a SQL predicate so a rule activated after this read is never dropped.
+    lineage = reachable - {ident for ident, status, _, _ in policies if status in ('active', 'proposed')}
+    return department & (or_(current, _id_in(db, P.id, lineage)) if lineage else current)
 
 
 def _scheduling_rule_sources(db, department_ids):
@@ -1337,25 +1375,31 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
 
 
 def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None):
-    """Neighbouring duties, with the selected draft replacing its days for planning."""
-    from .services.schedule import current_publications, in_force_clause
+    """Neighbouring duties, with the selected draft replacing matched published duties."""
+    from .services.schedule import current_publications, in_force_clause, until
     publications = [p for p in current_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
                     if p.workspace_id != workspace.id and p.id != workspace.base_publication_id]
-    clauses = []
+    clauses = {p.workspace_id: in_force_clause(p, zone, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
+               for p in publications}
+    replaced = set()
     if context_draft:
-        start = local_midnight(date.fromisoformat(context_draft['starts_on']), zone)
-        end = local_midnight(date.fromisoformat(context_draft['ends_on']), zone)
-        draft_days = and_(m.Shift.start >= start, m.Shift.start < end)
-        clauses.append(and_(m.Shift.workspace_id == context_draft['id'], draft_days))
-    for publication in publications:
-        before = workspace.starts_on if publication.id == workspace.replaces_publication_id else None
-        clause = in_force_clause(publication, zone, before)
-        if context_draft and publication.department_id == workspace.department_id:
-            clause = and_(clause, ~draft_days)
-        clauses.append(clause)
-    query = select(m.Shift).where(or_(*clauses) if clauses else false(),
+        first, last = (date.fromisoformat(context_draft[key]) for key in ('starts_on', 'ends_on'))
+        draft_days = and_(m.Shift.start >= local_midnight(first, zone), m.Shift.start < local_midnight(last, zone))
+        draft_id = context_draft['id']
+        clauses[draft_id] = and_(m.Shift.workspace_id == draft_id, draft_days)
+        competing = [clauses[p.workspace_id] for p in publications if p.department_id == workspace.department_id
+                     and p.starts_on < last and until(p) > first]
+        if competing:
+            from .services.published_changes import pairs
+            # Match across the draft period before applying the check window or quota row limit.
+            query = select(m.Shift).where(draft_days, or_(clauses[draft_id], *competing)).order_by(m.Shift.start, m.Shift.id)
+            candidates = shift_records(db, db.scalars(query))
+            issued = [row for row in candidates if row['workspace_id'] != draft_id]
+            draft_rows = [row for row in candidates if row['workspace_id'] == draft_id]
+            replaced = {old['id'] for old, new in pairs(issued, draft_rows) if old is not None and new is not None}
+    query = select(m.Shift).where(or_(*clauses.values()) if clauses else false(),
                                  m.Shift.start < hi, m.Shift.end > lo).order_by(m.Shift.start, m.Shift.id)
-    return publications, query
+    return publications, query.where(m.Shift.id.not_in(replaced)) if replaced else query
 
 
 def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources):

@@ -1,6 +1,6 @@
 """The one date picker (apps/web/src/date_picker.ts): New draft's Dates range by mouse, keyboard and presets; the
-department's week start; typing; min/max; the phone sheet. Playwright reads a date field's shown text ("Sun 1 Nov 2026");
-the page's .value (what forms send) is ISO."""
+department's week start; typing; min/max; the phone sheet. Native input.value holds the shown text ("Sun 1 Nov 2026");
+the shared controller (dateValue/setDateValue) reads and writes ISO."""
 import re
 
 import pytest
@@ -104,7 +104,8 @@ def test_new_draft_dates_by_preset_mouse_and_keyboard(browser, live_server, h):
         first.fill('1/10/2026')
         last.fill('31 Oct 2026')
         expect(dates).to_contain_text('31 days')
-        assert first.evaluate('n => n.value') == '2026-10-01'  # what the form sends: ISO
+        assert first.evaluate("async n => (await window.importBundle('date_picker.js')).dateValue(n)") == '2026-10-01'  # what the form sends: ISO
+        assert first.evaluate("n => Object.getOwnPropertyDescriptor(n, 'value') === undefined")
         dialog.get_by_label('Rota name', exact=True).click()
         expect(first).to_have_value('Thu 1 Oct 2026')  # leaving the field shows the date in full
         first.fill('31/02/2026')
@@ -344,7 +345,8 @@ def test_a_date_and_time_max_is_checked_to_the_minute(browser, live_server, h):
 
 def test_last_day_included_keeps_the_stored_end_unchanged(browser, live_server, h):
     """lastDayIncluded (date_picker.ts) is the one conversion for ends stored as the day after the last day: the field
-    shows and takes the last day, .value reads and writes the stored end, typed or picked."""
+    shows and takes the last day in native .value, while dateValue()/setDateValue() read and write the stored end, typed
+    or picked, with no per-element value property override."""
     context, page = sign_in(browser, live_server, 'coordinator')
     page.clock.set_fixed_time(TODAY)
     try:
@@ -352,21 +354,29 @@ def test_last_day_included_keeps_the_stored_end_unchanged(browser, live_server, 
           const dom = await window.importBundle('dom.js'), dp = await window.importBundle('date_picker.js');
           const first = dom.field('From', 'date', '2026-10-01'), last = dom.field('Until (included)', 'date', '2026-11-01');
           dp.lastDayIncluded(last.input);
-          const raw = n => HTMLInputElement.prototype.__lookupGetter__('value').call(n);
           const dialog = document.createElement('dialog'), form = document.createElement('form');
+          dp.watchDateForm(form);
           form.append(dp.dateRange('Dates', first, last)); dialog.append(form); document.body.append(dialog); dialog.showModal();
-          const out = {shown: raw(last.input), stored: last.input.value, count: form.textContent.match(/\\d+ days/)?.[0]};
-          last.input.value = '2026-12-01'; out.set = [raw(last.input), last.input.value];
-          last.input.value = ''; out.empty = [raw(last.input), last.input.value];
-          last.input.value = '2026-11-01';
+          const out = {
+            noOverride: Object.getOwnPropertyDescriptor(first.input, 'value') === undefined
+              && Object.getOwnPropertyDescriptor(last.input, 'value') === undefined,
+            shown: last.input.value,
+            stored: dp.dateValue(last.input),
+            formData: new FormData(form).get(last.input.name),
+            count: form.textContent.match(/\\d+ days/)?.[0],
+          };
+          dp.setDateValue(last.input, '2026-12-01'); out.set = [last.input.value, dp.dateValue(last.input)];
+          dp.setDateValue(last.input, ''); out.empty = [last.input.value, dp.dateValue(last.input)];
+          dp.setDateValue(last.input, '2026-11-01');
           return out;
         }""")
-        assert result == {'shown': 'Sat 31 Oct 2026', 'stored': '2026-11-01', 'count': '31 days',
+        assert result == {'noOverride': True, 'shown': 'Sat 31 Oct 2026', 'stored': '2026-11-01',
+                          'formData': '2026-11-01', 'count': '31 days',
                           'set': ['Mon 30 Nov 2026', '2026-12-01'], 'empty': ['', '']}, result
         dates = page.get_by_role('group', name='Dates', exact=True)
         until = dates.get_by_label('Until (included)', exact=True)
         until.fill('2026-10-30')  # typed: the last day
-        assert until.evaluate('n => n.value') == '2026-10-31'
+        assert until.evaluate("async n => (await window.importBundle('date_picker.js')).dateValue(n)") == '2026-10-31'
         dates.get_by_role('button', name='Choose dates', exact=True).click()
         pop = page.get_by_role('dialog', name='Choose dates', exact=True)
         expect(pop.get_by_role('button', name=re.compile('^Friday 30 October 2026, weekend, last day'))).to_be_visible()
@@ -374,7 +384,69 @@ def test_last_day_included_keeps_the_stored_end_unchanged(browser, live_server, 
         pop.get_by_role('button', name=re.compile('^Saturday 31 October 2026')).click()
         pop.get_by_role('button', name='Use 1 – 31 Oct', exact=True).click()
         expect(until).to_have_value('Sat 31 Oct 2026')
-        assert until.evaluate('n => n.value') == '2026-11-01'  # picked: stored as the day after
+        assert until.evaluate("async n => (await window.importBundle('date_picker.js')).dateValue(n)") == '2026-11-01'  # picked: stored as the day after
+    finally:
+        context.close()
+
+
+def test_date_field_controller_keeps_native_value_and_rejects_whitespace_on_required(browser, live_server, h):
+    """No date/datetime/inclusive-end input overrides HTMLInputElement.prototype.value; whitespace-only input fails
+    validation on Save for a required date field with the standard required error and submits empty for an optional one."""
+    context, page, dialog = open_new_draft(browser, live_server)
+    sent_draft = []
+    page.on('request', lambda r: r.method == 'POST' and 'workspace.create' in (r.post_data or '') and sent_draft.append(r.post_data))
+    try:
+        first = dialog.get_by_label('First day', exact=True)
+        last = dialog.get_by_label('Last day', exact=True)
+        assert first.evaluate("n => Object.getOwnPropertyDescriptor(n, 'value') === undefined")
+        assert last.evaluate("n => Object.getOwnPropertyDescriptor(n, 'value') === undefined")
+        # Whitespace-only on a required date field fails validation before blur and on Save with the standard error.
+        first.fill('   ')
+        assert first.evaluate("async n => [(await window.importBundle('date_picker.js')).dateValue(n), n.checkValidity()]") == ['', False]
+        dialog.get_by_role('button', name=re.compile('^Create draft')).click()
+        expect(dialog).to_be_visible()
+        assert sent_draft == []
+        expect(first).to_have_attribute('aria-invalid', 'true')
+        expect(dialog.get_by_role('group', name='Dates', exact=True).locator('.field-error')).to_have_text('Add a first day')
+        # Also verify datetime-local input has no own value descriptor and stays in sync across typing, programmatic set and FormData.
+        dt_state = page.evaluate("""async () => {
+          const dom = await window.importBundle('dom.js'), dp = await window.importBundle('date_picker.js');
+          const form = document.createElement('form');
+          dp.watchDateForm(form);
+          const f = dom.field('Start time', 'datetime-local', '2026-10-05T09:00', {required: true});
+          form.append(f.wrap); document.body.append(form);
+          const noOverride = Object.getOwnPropertyDescriptor(f.input, 'value') === undefined;
+          const initial = [f.input.value, dp.dateValue(f.input), new FormData(form).get(f.input.name)];
+          dp.setDateValue(f.input, '2026-10-06T14:30');
+          const afterSet = [f.input.value, dp.dateValue(f.input), new FormData(form).get(f.input.name)];
+          form.remove();
+          return {noOverride, initial, afterSet};
+        }""")
+        assert dt_state == {
+            'noOverride': True,
+            'initial': ['Mon 5 Oct 2026', '2026-10-05T09:00', '2026-10-05T09:00'],
+            'afterSet': ['Tue 6 Oct 2026', '2026-10-06T14:30', '2026-10-06T14:30'],
+        }, dt_state
+        # Close New rota without saving, then verify optional whitespace-only date submits empty cleanly on Add rank.
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        if dialog.get_by_role('button', name='Discard changes', exact=True).is_visible():
+            dialog.get_by_role('button', name='Discard changes', exact=True).click()
+        expect(dialog).to_be_hidden()
+        sent_rank = []
+        page.on('request', lambda r: r.method == 'POST' and 'membership.create' in (r.post_data or '') and sent_rank.append(r.post_data))
+        navigate(page, 'people')
+        page.locator('.dt-table tbody tr').first.get_by_role('button', name=re.compile('^Open ')).click()
+        page.locator('.dock-panel.person-panel').get_by_role('button', name='Add rank', exact=True).click()
+        rank_dialog = page.get_by_role('dialog', name='Add rank')
+        end_opt = rank_dialog.get_by_label('Last day (optional)', exact=True)
+        assert end_opt.evaluate("n => Object.getOwnPropertyDescriptor(n, 'value') === undefined")
+        end_opt.fill('   ')
+        assert end_opt.evaluate("async n => [(await window.importBundle('date_picker.js')).dateValue(n), n.checkValidity(), n.validationMessage]") == ['', True, '']
+        rank_dialog.get_by_label('Rank', exact=True).select_option(index=1)
+        rank_dialog.get_by_label('From', exact=True).fill('2026-10-12')
+        rank_dialog.get_by_role('button', name='Add rank', exact=True).click()
+        expect(rank_dialog).to_be_hidden()
+        assert len(sent_rank) == 1 and '"starts_on":"2026-10-12"' in sent_rank[0] and '"ends_on":null' in sent_rank[0], sent_rank
     finally:
         context.close()
 
@@ -458,6 +530,12 @@ def test_month_navigation_keeps_two_month_grid_reachable_by_tab_and_announces_ch
     context, page, dialog = open_new_draft(browser, live_server, {'width': 1440, 'height': 900})
     try:
         first, last = dialog.get_by_label('First day', exact=True), dialog.get_by_label('Last day', exact=True)
+        # New rota now starts after the latest rota (#2960), which moves with the seed: fix the dates the grid opens on.
+        first.fill('27 Sep 2026')
+        last.fill('3 Oct 2026')
+        dialog.get_by_label('Rota name', exact=True).click()
+        expect(first).to_have_value('Sun 27 Sep 2026')
+        expect(last).to_have_value('Sat 3 Oct 2026')
         pop = calendar(page, dialog)
         expect(pop.locator('table')).to_have_count(2)
         expect(pop.locator('caption')).to_have_text(['September 2026', 'October 2026'])

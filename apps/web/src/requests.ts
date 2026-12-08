@@ -8,7 +8,7 @@ import {skeleton} from './loading.js';
 import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,field,area,select,multi,check,withIcon,iconButton,sectionHead,formDialog,confirmAction,
   dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,disabledWhy} from './dom.js';
 import {get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
-import {dateRange,dateList,lastDayIncluded} from './date_picker.js';
+import {dateRange,dateList,dateValue,lastDayIncluded} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
 import {dockPanel,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {editRoles,type BulkAction} from './bulk.js';
@@ -138,7 +138,7 @@ export const requestsWaiting=()=>wantedNow()?'The new request form opens once Re
 // Filters from the address (#requests?type=swap&status=waiting): applied on top of the person's own filters, shown as
 // their own chips and never saved, so the saved view comes back once they are cleared.
 type RequestLink={type:string[];status:string[];person:string};
-let panel:{id:string;close:()=>void;refresh:()=>void}|null=null;
+let panel:{id:string;close:()=>void;refresh:(row?:Row)=>void}|null=null;
 let liveRefresh:(()=>Promise<boolean>|undefined)|null=null;
 onSessionReset(()=>{liveRefresh=null;});
 /** Refresh the mounted Requests page in place (one list read, no full-page skeleton wipe). Undefined when unmounted. */
@@ -250,7 +250,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // The page is built detached (an answer can land before it is shown): gone only once replaced (dom.ts alive).
   const gone=()=>!alive(list);
   let everyStale=false;
-  const reload=async(append=false):Promise<boolean>=>{
+  const reload=async(append=false,resetScroll=!append):Promise<boolean>=>{
     if(visit!==sessionKey()||state.loadedSession!==visit||gone())return true;
     const q=queryNow(),keep=append&&q===state.loaded&&q===requested;requested=q;
     readStatus.replaceChildren();const mine=reading=++latest;
@@ -264,13 +264,13 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       page=keep?{...next,items:[...page.items,...next.items]}:next;state.loaded=q;state.shown=Math.max(SIZE,next.offset+next.limit);
       if(!keep&&every?.done)everyStale=true;
       if(wishes&&next.wishes)wishes.update(next.wishes);
-      fill();table.refresh(!keep);showMore();
-      if(!keep&&panel)panel.refresh();
+      fill();table.refresh(resetScroll&&!keep);showMore();
+      if(!keep&&panel)panel.refresh(page.items.find(r=>String(r.id)===panel!.id));
       return true;
     }catch(e){if(q===queryNow()&&!gone()&&!sessionChanged(e))readStatus.replaceChildren(
       readFailed('requests',e,()=>void reload(append),'requests','The list has not been updated.'));return false;}
   };
-  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false);
+  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false,false);
   // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
   const refilter=()=>{if(queryNow()!==requested){state.shown=SIZE;return reload();}};
   // The link's filters as chips of their own; removing one restores the saved view (nothing of the link was saved).
@@ -500,7 +500,7 @@ function weeklyFields(ctx:Context,form:HTMLElement,chosen=''){
   form.append(...(coordinator?[people.wrap]:[]),days.wrap,from.wrap,until.wrap,dateRange('Dates',start,end),text.wrap);
   return async()=>{const weekdays=days.values().map(Number);if(!weekdays.length)throw new Error('Choose at least one day.');
     const ids=coordinator?people.values():[ctx.me.person_id!];if(!ids.length)throw new Error('Choose at least one person.');
-    const common={weekdays,start_time:from.input.value,end_time:until.input.value,starts_on:start.input.value,ends_on:end.input.value||null,note:text.input.value};
+    const common={weekdays,start_time:from.input.value,end_time:until.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,note:text.input.value};
     if(ids.length>1){await runBulk({collection:'availability_patterns',noun:['weekly availability','weekly availability'],message:n=>`Weekly availability saved for ${plural(n,'person','people')}.`,onDone:()=>ctx.refresh(),
       body:{item_kind:'availability_pattern.propose',common,items:ids.map(id=>({payload:{person_id:id}})),reason:'Weekly availability for several people'}});return;}
     const r=await command<{message:string}>('availability_pattern.propose',{person_id:ids[0],...common});notify(r.message);await ctx.refresh();};
@@ -563,12 +563,12 @@ async function overtimeFields(ctx:Context,form:HTMLElement,chosen=''){
     if(!weekly&&!chosen.length)throw new Error('Choose at least one date.');
     const person_id=person?person.input.value:ctx.me.person_id!;if(!person_id)throw new Error('Choose a person.');
     // Days no overtime line covers are named before sending (LIVE-45): the server would refuse the whole offer.
-    const asked=weekly?dateRangeDays(start.input.value,end.input.value).filter(d=>weekdays.includes((new Date(d+'T12:00:00Z').getUTCDay()+6)%7)):chosen;
+    const asked=weekly?dateRangeDays(dateValue(start.input),dateValue(end.input)).filter(d=>weekdays.includes((new Date(d+'T12:00:00Z').getUTCDay()+6)%7)):chosen;
     const can=asked.length?await get<Eligibility>(`/api/requests/overtime-eligibility?starts_on=${asked[0]}&ends_on=${addDays(asked[asked.length-1],1)}${person?'&person_id='+encodeURIComponent(person_id):''}`).catch(()=>null):null;
     const missing=can?asked.filter(d=>!can.offers.some(o=>o.starts_on===d)):[];
     if(missing.length)throw new Error(`${person_id===ctx.me.person_id?'You':fullNameOf(ctx.catalogues.people?.find(p=>p.id===person_id))} can’t be offered overtime on ${missing.slice(0,3).map(d=>formatDate(d)).join(', ')}${missing.length>3?` and ${missing.length-3} more days`:''}: no overtime rule covers ${missing.length>1?'these days':'that day'}.`);
     const r=await command<{message:string}>('request.create',{kind:'overtime_availability',person_id,
-      starts_on:weekly?start.input.value:chosen[0],ends_on:weekly?end.input.value:addDays(chosen[chosen.length-1],1),
+      starts_on:weekly?dateValue(start.input):chosen[0],ends_on:weekly?dateValue(end.input):addDays(chosen[chosen.length-1],1),
       ...(weekly?{weekdays}:{dates:chosen}),...(allDay.input.checked?{}:{start_time:from.input.value,end_time:until.input.value}),
       service_id:clinic.input.value||null,assignment_type_id:duty.input.value||null,note:text.input.value});
     notify(r.message);await ctx.refresh();};
@@ -900,7 +900,7 @@ function showPanel(ctx:Context,row:Row|null,hooks:RequestHooks,setQuery:(change:
 function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:URLSearchParams)=>void)=>void,d:Dock,row:Row|null=null,onResolved?:()=>void){
   const zone=ctx.me.organisation.timezone;
   if(!row)d.body.append(skeleton('lines'));
-  const self={id,close:d.close,refresh:()=>{void fill();}};panel=self;
+  const self={id,close:d.close,refresh:(next?:Row)=>{if(next)draw(next);void fill();}};panel=self;
   setQuery(q=>q.set('open',id));
   // The leave balances are read once per panel: the detail's redraw keeps them unless the stage they project from changed.
   let balances:{waiting:boolean;node:HTMLElement}|null=null;

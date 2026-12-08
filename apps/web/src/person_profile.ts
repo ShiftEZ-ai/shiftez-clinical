@@ -6,7 +6,7 @@ import {get,command,newest,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
 import type {CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
 import {skeleton,observeSize} from './loading.js';
-import {dateRange} from './date_picker.js';
+import {dateRange,dateValue} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {dataTable} from './table_view.js';
 import {catalogueForm,type Context} from './forms.js';
@@ -356,7 +356,7 @@ function personWork(ctx:Context,p:Row,calendar:boolean):HTMLElement{
   const who=(id:string,label:string)=>personLink(id,label,ctx.navigate);
   let serial=0;
   const draw=async()=>{
-    const mine=++serial,from=first.input.value,through=last.input.value,end=through?addDays(through,1):'';
+    const mine=++serial,from=dateValue(first.input),through=dateValue(last.input),end=through?addDays(through,1):'';
     if(!from||!through||from>=end||Date.parse(end)-Date.parse(from)>31*86400000){out.replaceChildren(note('Choose up to 31 days.'));return;}
     out.replaceChildren(skeleton('lines','Loading schedule…'));
     try{
@@ -418,20 +418,21 @@ function personHistory(ctx:Context,p:Row,feed:(events:Row[])=>Node,signIns:boole
   /** `from`: the pager button that asked; its replacement (or the other, at an end) keeps the focus. */
   const load=async(from=''):Promise<void>=>{
     const q=new URLSearchParams({person_id:p.id,people:'false',limit:'50',offset:String(offset)});
-    if(first.input.value)q.set('from',first.input.value);if(last.input.value)q.set('to',last.input.value);
+    const fromDay=dateValue(first.input),throughDay=dateValue(last.input);
+    if(fromDay)q.set('from',fromDay);if(throughDay)q.set('to',throughDay);
     list.setAttribute('aria-busy','true');
     try{const data=await read('/api/audit?'+q);if(!data)return;
       // A page holds the sign-ins between its oldest change (none older when it is the last page) and the newer page.
       // shortcut: the newest 100 sign-in events (the feed's page ceiling); page through auth-activity if older ones matter.
       if(signIns){auth??=absent(get<PersonAuthActivity>(personPath(p,'auth-activity',{limit:'100'})),{events:[]} as unknown as PersonAuthActivity).catch(e=>{auth=null;throw e;});
         const ev=data.events,hi=offset?String(ev[0]?.created_at||''):'￿',lo=data.has_more?String(ev.at(-1)?.created_at||''):'';
-        const inDates=(t:string)=>(!first.input.value||dayOf(ctx,t)>=first.input.value)&&(!last.input.value||dayOf(ctx,t)<=last.input.value);
+        const inDates=(t:string)=>(!fromDay||dayOf(ctx,t)>=fromDay)&&(!throughDay||dayOf(ctx,t)<=throughDay);
         // Worded as the feed words a device: "signed in on", "signed out on", "ended" (by an administrator, unless by themself).
         const added=(await auth).events.filter(r=>r.created_at>lo&&r.created_at<=hi&&inDates(r.created_at)).map(r=>({...r,action:AUTH_ACTION[r.action],
           actor_display_name:r.actor_id===r.detail.identity_id?fullNameOf(p):'An administrator',reason:[device(r.detail),r.detail.network_label].filter(Boolean).join(' · ')}));
         data.events=[...ev,...added].sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));}
-      list.replaceChildren(data.events.length?feed(data.events):empty(offset||first.input.value||last.input.value?'Nothing matches':'No changes yet',
-        offset||first.input.value||last.input.value?'Try other dates.':'Changes to this person and their records show here.',null,'history'));
+      list.replaceChildren(data.events.length?feed(data.events):empty(offset||fromDay||throughDay?'Nothing matches':'No changes yet',
+        offset||fromDay||throughDay?'Try other dates.':'Changes to this person and their records show here.',null,'history'));
       // The pager shows only when there is more than one page.
       pager.replaceChildren(...(offset||data.has_more?[button('Newer',()=>{offset=Math.max(0,offset-50);return load('Newer');},'secondary small',{disabled:!offset,why:PAGE_WHY.first}),
         el('span',{class:'muted'},`${offset+1}–${offset+data.events.length}`),button('Older',()=>{offset+=50;return load('Older');},'secondary small',{disabled:!data.has_more,why:PAGE_WHY.last})]:[]));

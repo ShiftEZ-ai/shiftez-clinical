@@ -641,7 +641,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     const c=cover.get(s.id),base=sessionColour(s);
     const drawn=drawnPeople(s),removed=new Set((o.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
     const adds=(o.proposal?.additions||[]).filter(a=>a.shift_id===s.id);
-    const absent=absentFrom(s,byShift.get(s.id)||[],ctx.me.person_id);
+    const absent=absentFrom(s,data.workspace.status,byShift.get(s.id)||[]);
     const teams=showPairs?teamGroups(s.participants as Row[]):[];
     const boxShortfall=teams.some(t=>statesShortfall(teamProblem(t,s.participants as Row[],pid=>errsByPerson.get(s.id+'|'+pid)||[])));
     const errs=errsByShift.get(s.id)||[];
