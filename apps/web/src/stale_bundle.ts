@@ -1,8 +1,8 @@
 /** maintenance: a tab left open across a deploy keeps running its old bundle, and its pages can fail against the new server.
  *  This bundle's identity is its asset directory, the same name the server's pulse sends as `build`. */
-import {ApiError,unexpectedError} from './api.js';
+import {ApiError,unexpectedError,OWN_BUILD} from './api.js';
 
-export const OWN_BUILD=new URL('.',import.meta.url).pathname.split('/').filter(Boolean).pop()||'';
+export {OWN_BUILD};
 const KEY='fmuc.stale-reload';
 
 /** What a page that failed to draw does. If the server has a newer bundle than this one, reload once onto it, or, with

@@ -59,6 +59,119 @@ def test_non_rotation_catalogues_keep_the_2000_row_bound(h):
     assert h.get('coordinator', '/api/catalogues', status=409)['error']['code'] == 'CATALOGUE_LIMIT'
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_content_catalogue_invalidates_at_the_list_boundary_and_after_deletion(h):
+    from apps.api import models as m
+    from apps.api.db import transaction
+
+    value = {'name': 'Synthetic overflow link', 'kind': 'link', 'url': 'https://example.org/resource',
+             'starts_on': '2020-01-01'}
+    with transaction(h.app.state.engine, write=True) as db:
+        # Legacy content with tied revisions and no command history must still contribute to currency.
+        rows = [m.DepartmentContent(department_id=h.seed['department_id'], name=f'Synthetic link {i}',
+                    kind='link', url=value['url'], starts_on=date(2020, 1, 1)) for i in range(2000)]
+        db.add_all(rows)
+        db.flush()
+        removed = rows[0].id
+    client = h.client('coordinator')
+    path = '/api/catalogues?include=department_content'
+    first = client.get(path)
+    assert first.status_code == 200 and len(first.json()['department_content']) == 2000
+    overflow = h.configure('department_content', value)['record']
+    response = client.get(path, headers={'If-None-Match': first.headers['etag']})
+    assert response.status_code == 409 and response.json()['error']['code'] == 'CATALOGUE_LIMIT'
+    assert h.command('admin', 'catalogue.undo_create', {'catalogue': 'department_content',
+        'reason': 'Undo synthetic link creation'}, overflow['id'], overflow['revision'])['removed'] == 1
+    assert client.get(path, headers={'If-None-Match': first.headers['etag']}).status_code == 304
+
+    with transaction(h.app.state.engine, write=True) as db:
+        db.delete(db.get(m.DepartmentContent, removed))
+    replacement = h.configure('department_content', value)['record']
+    response = client.get(path, headers={'If-None-Match': first.headers['etag']})
+    assert response.status_code == 200
+    ids = {row['id'] for row in response.json()['department_content']}
+    assert len(ids) == 2000 and removed not in ids and replacement['id'] in ids
+
+
+def test_content_catalogue_does_not_label_an_older_fragment_with_a_new_etag(h, monkeypatch):
+    from .test_announcement_receipts import notice
+
+    row = notice(h)
+    client = h.client('coordinator')
+    path = '/api/catalogues?include=department_content'
+    first = client.get(path)
+    endpoint = next(route.endpoint for route in h.app.routes if getattr(route, 'path', None) == '/api/catalogues')
+    cache_state = getclosurevars(endpoint).nonlocals
+    key, = (key for key in cache_state['list_cache'] if key[-1] == 'department_content')
+    h.configure('department_content', {'name': 'Synthetic new heading', 'starts_on': '2020-01-01'},
+                row['id'], row['revision'], role='coordinator')
+    with monkeypatch.context() as rebuild:
+        rebuild.setitem(cache_state['list_building'], key, SimpleNamespace(wait=lambda timeout: False))
+        waiting = client.get(path, headers={'If-None-Match': first.headers['etag']})
+    assert waiting.status_code == 503 and waiting.json()['error']['code'] == 'CATALOGUE_BUSY'
+    current = client.get(path, headers={'If-None-Match': first.headers['etag']})
+    assert current.status_code == 200
+    assert current.json()['department_content'][0]['name'] == 'Synthetic new heading'
+
+
+@pytest.mark.postgres
+def test_concurrent_content_create_and_undo_do_not_poison_catalogue_cache(pg):
+    from sqlalchemy import event
+
+    client = pg.client('coordinator')
+    path = '/api/catalogues?include=department_content'
+    engine = pg.app.state.engine
+    created = []
+
+    def create_after_stamp(_connection, _cursor, statement, *_):
+        if not created and 'sha256' in statement and 'announcement_receipts' in statement:
+            created.append(None)
+            created[0] = pg.configure('department_content', {'name': 'Synthetic transient link', 'kind': 'link',
+                'url': 'https://example.org/resource', 'starts_on': '2020-01-01'})['record']
+
+    event.listen(engine, 'after_cursor_execute', create_after_stamp)
+    try:
+        concurrent = client.get(path)
+    finally:
+        event.remove(engine, 'after_cursor_execute', create_after_stamp)
+    assert created and concurrent.status_code == 503
+    row = created[0]
+    pg.command('admin', 'catalogue.undo_create', {'catalogue': 'department_content',
+               'reason': 'Undo synthetic link'}, row['id'], row['revision'])
+    assert client.get(path).json()['department_content'] == []
+
+
+@pytest.mark.postgres
+def test_content_catalogue_handles_deletion_between_version_and_receipt_reads(pg):
+    from sqlalchemy import event
+    from apps.api import models as m
+    from apps.api.db import transaction
+
+    link = pg.configure('department_content', {'name': 'Synthetic removable link', 'kind': 'link',
+        'url': 'https://example.org/resource', 'starts_on': '2020-01-01'})['record']
+    client = pg.client('coordinator')
+    path = '/api/catalogues?include=department_content'
+    before = client.get(path)
+    assert before.status_code == 200
+    engine = pg.app.state.engine
+    deleted = []
+
+    def remove_before_receipts(_connection, _cursor, statement, *_):
+        if not deleted and 'department_content.id IN (' in statement:
+            deleted.append(link['id'])
+            with transaction(engine, write=True) as db:
+                db.delete(db.get(m.DepartmentContent, link['id']))
+
+    event.listen(engine, 'before_cursor_execute', remove_before_receipts)
+    try:
+        response = client.get(path)
+    finally:
+        event.remove(engine, 'before_cursor_execute', remove_before_receipts)
+    assert deleted and response.status_code == 200 and response.json()['department_content'] == []
+    current = client.get(path, headers={'If-None-Match': before.headers['etag']})
+    assert current.status_code == 200 and current.json()['department_content'] == []
+
+
 def test_edits_show_immediately_and_unchanged_reads_are_not_resent(h):
     client = h.client('coordinator')
     path = '/api/catalogues?people_scope=department'

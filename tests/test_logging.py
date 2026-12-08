@@ -5,6 +5,7 @@ import json
 import logging
 import pytest
 from apps.api.logging_setup import JsonFormatter
+from packages.web_assets import bundle_directory
 
 
 def capture():
@@ -21,7 +22,8 @@ def test_request_entry_and_response_with_correlation_and_no_secrets(h):
     client = h.client("coordinator")
     stream, stop = capture()
     try:
-        response = client.get("/api/me", headers={"authorization": "Bearer hunter2-token"})
+        # A current bundle names itself; one without the header adds a legacy_web_client line (test_legacy_web_client.py).
+        response = client.get("/api/me", headers={"authorization": "Bearer hunter2-token", "X-Rota-Client": bundle_directory().name})
     finally:
         stop()
     lines = [json.loads(x) for x in stream.getvalue().splitlines()]
