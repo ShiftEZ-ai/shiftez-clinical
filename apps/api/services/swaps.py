@@ -1069,7 +1069,10 @@ def automatically_publish(db, row):
 
 def archive_amendment(db, row):
     """A closed swap takes its unpublished rota change with it (issue 2740): archived with its review withdrawn and
-    evidence kept, so it never lingers as a live draft that overlaps the next swap. Restore brings it back."""
+    evidence kept, so it never lingers as a live draft that overlaps the next swap. Restore brings it back.
+
+    Closing the swap never depends on it: a refused archive (a check queued or running on the change, say) rolls back
+    alone and is audited; the change stays, and publication refuses it because its consent is closed."""
     from . import planning
     from .workspace_access import access_record
     workspace = db.get(m.Workspace, row.workspace_id) if row.workspace_id else None
@@ -1078,10 +1081,19 @@ def archive_amendment(db, row):
     actor = system_actor(db, row.department_id)
     # A fixed reason: the participants' own notes stay on the swap, never on the rota.
     reason = f"Automatic archive: the swap this rota change carried was {row.status}"
-    planning.archive_workspace(db, actor, workspace, access_record(db, workspace), reason)
-    db.add(m.AuditEvent(department_id=row.department_id, actor_id=actor.identity_id, action="workspace.archive",
-                        target_id=workspace.id, reason=reason, detail={"swap_id": row.id, "automatic": True},
-                        correlation_id=db.info.get("correlation_id", "swap-automation")))
+    audit = dict(department_id=row.department_id, actor_id=actor.identity_id, target_id=workspace.id,
+                 correlation_id=db.info.get("correlation_id", "swap-automation"))
+    try:
+        with db.begin_nested():
+            planning.archive_workspace(db, actor, workspace, access_record(db, workspace), reason)
+            db.add(m.AuditEvent(action="workspace.archive", reason=reason, detail={"swap_id": row.id, "automatic": True},
+                                **audit))
+    except Problem as exc:
+        # The same evidence shape as a refused command (services/command_refusals.py).
+        db.add(m.AuditEvent(action="command.refused", reason="Automatic archive skipped: " + exc.message,
+                            detail={"error_code": exc.code, "command_kind": "workspace.archive", "status": exc.status,
+                                    "target_id": workspace.id, "target_kind": "workspace", "roles": [],
+                                    "swap_id": row.id, "automatic": True}, **audit))
 
 
 def swap_command(db, actor, command):

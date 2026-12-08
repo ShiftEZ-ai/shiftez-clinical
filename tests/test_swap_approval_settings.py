@@ -263,6 +263,11 @@ def test_automatic_publication_keeps_current_consent_and_route_checks(h, monkeyp
         settings(h, swap_review_route_id=None)
     w = h.detail(result["swap"]["workspace_id"])["workspace"]
     assert h.lifecycle(w, "approve", "approver", status=409)["error"]["code"] == code
+    if change == "withdraw":
+        # Restoring the archived change cannot approve withdrawn consent.
+        w = h.command("coordinator", "workspace.restore", {"reason": "Restore the withdrawn swap change"},
+                      w["id"], w["revision"])["workspace"]
+        assert h.lifecycle(w, "approve", "approver", status=409)["error"]["code"] == "SWAP_WITHDRAWN"
     assert len(h.get("coordinator", "/api/publications")["publications"]) == 1
 
 
@@ -773,3 +778,32 @@ def test_leave_outdating_a_swap_review_closes_it_in_one_step_without_a_leftover_
     review = h.get("approver", "/api/workspaces/" + nxt["workspace_id"])
     assert h.lifecycle(review["workspace"], "approve", "approver")["workspace"]["status"] == "published"
     assert h.get("staff", "/api/swaps/" + nxt["id"])["swap"]["status"] == "published"
+
+
+@pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+@pytest.mark.parametrize("job_status", ["queued", "running"])
+@pytest.mark.parametrize("closing", ["reject", "withdraw"])
+def test_closing_a_swap_never_waits_on_archiving_its_rota_change(request, database, job_status, closing):
+    """Issue 2740 review: a check queued or running on the swap's rota change refuses its archive. The swap still
+    closes, the skipped archive is audited, and the change it leaves stays unpublishable because its consent is closed."""
+    h = request.getfixturevalue(database)
+    result, _ = agree(h)
+    row = result["swap"]
+    amendment = h.detail(row["workspace_id"])["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Job(department_id=h.seed["department_id"], workspace_id=amendment["id"], kind="validation",
+                     status=job_status, requested_by=h.seed["identities"]["coordinator"],
+                     input_fingerprint="", input_snapshot={}))
+    closed = (transition(h, row, "reject", "approver", {"reason": "Declined while a check runs"}) if closing == "reject"
+              else transition(h, row, "withdraw", "staff_two"))["swap"]
+    assert closed["status"] == ("rejected" if closing == "reject" else "withdrawn")
+    left = h.detail(amendment["id"])["workspace"]
+    assert left["archived_at"] is None and left["status"] == "submitted"
+    with transaction(h.app.state.engine) as db:
+        events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == amendment["id"],
+            m.AuditEvent.action.in_(["command.refused", "workspace.archive"]))))
+        assert [(e.action, e.detail["error_code"], e.detail["swap_id"], e.detail["automatic"]) for e in events] == [
+            ("command.refused", "ROTA_JOB_RUNNING", row["id"], True)]
+    refused = h.lifecycle(left, "approve", "approver", status=409)["error"]["code"]
+    assert refused == ("SWAP_REJECTED" if closing == "reject" else "SWAP_WITHDRAWN")
+    assert len(h.get("coordinator", "/api/publications")["publications"]) == 1
