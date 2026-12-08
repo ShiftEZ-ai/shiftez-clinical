@@ -15,6 +15,7 @@ from packages.domain.resources import date_set_closes, resource_intervals
 from packages.domain.date_sets import DateSetRangeError, prepare_date_sets
 from packages.domain.rule_map import NUMBERS, adjustable, rule_number, weakens_safety
 from packages.domain.rule_serialization import stored_definition
+from packages.domain.validation_scope import ASSIGNMENT_FIELDS
 from packages.domain.assignment_override import assignment_reason_allowed, ZERO_LIMIT_FINDING_CODES
 
 from apps.api import models as m, snapshots
@@ -28,6 +29,7 @@ from .common import scoped, expected, bump_inputs, outbox
 from . import reviews, swaps, schedule
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
 from .planning_groups import require_change_authority
+from .rule_masks import rule_masks
 from .wishes import SETTLED, require_no_override_overlap
 
 MANUAL_PLACEMENT_BLOCKERS = frozenset({'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
@@ -238,6 +240,13 @@ def archive(db, actor, command):
         return {'workspace': {**record(workspace, exclude=('validation',)),
                               'allowed_actions': allowed_actions(db, actor, workspace)}}
 
+    archive_workspace(db, actor, workspace, access, command.payload['reason'])
+    return {'workspace': {**record(workspace, exclude=('validation',)),
+                          'allowed_actions': allowed_actions(db, actor, workspace)}}
+
+
+def archive_workspace(db, actor, workspace, access, reason):
+    """Archive a live rota (also a closed swap's amendment, services/swaps.py); Restore brings back its captured state."""
     require(workspace.archived_at is None, 'WORKFLOW_STATE', 'This rota is already archived', 409)
     require(_running_workspace_job(db, workspace.id) is None, 'ROTA_JOB_RUNNING',
             'A check or auto-schedule is running on this rota. Try again when it finishes.', 409)
@@ -245,16 +254,14 @@ def archive(db, actor, command):
     if workspace.status in {'submitted', 'approved'}:
         # Review withdrawal and archive are one transaction; review evidence is retained.
         from . import reviews
-        reviews.withdraw(db, actor, workspace, command.payload['reason'])
+        reviews.withdraw(db, actor, workspace, reason)
     workspace.archive_state = state
     workspace.archived_at, workspace.archived_by = m.now(), actor.identity_id
-    workspace.archive_reason = command.payload['reason']
+    workspace.archive_reason = reason
     from .generation_resume import clear_generation_resume
     clear_generation_resume(db, workspace_id=workspace.id)
     workspace.revision += 1
     db.flush()
-    return {'workspace': {**record(workspace, exclude=('validation',)),
-                          'allowed_actions': allowed_actions(db, actor, workspace)}}
 
 
 def _check_manifest(manifest):
@@ -488,8 +495,9 @@ def pending_assignment_check(db, workspace, before, *, admission=None):
     changed = [row for row in current if row['participants'] != old[row['id']]['participants']]
     scope = admission[0].get('_assignment_settle_scope') if admission is not None else None
     if scope is None:
-        scope_for = bounded_assignment_scope if admission is not None else assignment_scope
-        scope = scope_for(data, [old[row['id']] for row in changed], changed)
+        before_rows = [old[row['id']] for row in changed]
+        scope = (bounded_assignment_scope(data, before_rows, changed, masks=rule_masks(db, workspace))
+                 if admission is not None else assignment_scope(data, before_rows, changed))
     if scope is None:
         return None
     # Names decorate conflicts only; no rule, scoring or diagnostic graph is needed.
@@ -524,7 +532,7 @@ def assignment_check(db, workspace, before, *, shared_inputs=None):
     current = [row for row in data['shifts'] if row['id'] in focus]
     old = {row['id']: row for row in before['shifts']}
     changed = [row for row in current if row['participants'] != old[row['id']]['participants']]
-    scope = bounded_assignment_scope(data, [old[row['id']] for row in changed], changed)
+    scope = bounded_assignment_scope(data, [old[row['id']] for row in changed], changed, masks=rule_masks(db, workspace))
     if scope is None:
         return None
     def compute():
@@ -609,9 +617,8 @@ def assignment_check_scope(data, before):
     changed = []
     for row in old:
         current = now[row['id']]
-        ignored = {'participants', 'revision', 'series_modified'}
-        if ({key: value for key, value in row.items() if key not in ignored}
-                != {key: value for key, value in current.items() if key not in ignored}):
+        if ({key: value for key, value in row.items() if key not in ASSIGNMENT_FIELDS}
+                != {key: value for key, value in current.items() if key not in ASSIGNMENT_FIELDS}):
             return None
         if row['participants'] != current['participants']:
             changed.append(current)
@@ -1093,7 +1100,8 @@ def zero_limit_trial_results(db, trials):
 
 
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
-                source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None):
+                source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None,
+                source_people=()):
     if existing:
         require(existing.workspace_id == workspace.id, "NOT_FOUND", "Session not found", 404)
         require(not existing.locked, "ASSIGNMENT_LOCKED", "Explicitly unlock the session before editing", 409)
@@ -1111,12 +1119,28 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         checked(m.Location, value.location_id)
         for service_id in value.service_ids:
             checked(m.Service, service_id)
-        for participant in value.participants:
-            checked(m.Person, participant.person_id)
-            if participant.supervisor_person_id:
-                checked(m.Person, participant.supervisor_person_id)
         if 'organisation' not in known:
             known['organisation'] = db.get(m.Organisation, actor.organisation_id)
+        if source != 'import' and value.participants:
+            from .people import picker_person_access
+            organisation = known['organisation']
+            day = value.start.astimezone(ZoneInfo(organisation.timezone)).date()
+            references = {p.person_id: p.person_id in previous for p in value.participants}
+            for p in value.participants:
+                if sid := p.supervisor_person_id:
+                    prior = previous.get(p.person_id)
+                    references[sid] = references.get(sid, True) and bool(prior and prior.supervisor_person_id == sid)
+            # Only local authority is cached across sessions. A new shared reference is checked on its own day.
+            local_people = known.setdefault('department_people', {})
+            for person_id, saved in references.items():
+                if (m.Person, person_id) not in known:
+                    picker_person_access(db, actor, person_id, organisation, day,
+                                         saved=saved or person_id in source_people, local_people=local_people)
+        else:
+            for participant in value.participants:
+                checked(m.Person, participant.person_id)
+                if participant.supervisor_person_id:
+                    checked(m.Person, participant.supervisor_person_id)
     zone = known['organisation'].timezone
     require(local_midnight(workspace.starts_on, zone) <= value.start and value.end <= local_midnight(workspace.ends_on, zone),
             "OUTSIDE_WORKSPACE", "The full session, including its overnight end, must lie inside the workspace")
@@ -1280,15 +1304,19 @@ def remove_shifts(db, ids):
         db.execute(delete(m.Shift).where(m.Shift.id.in_(chunk)))
 
 
-def prime_shift_batch(db, actor, batch, references):
-    """Read each referenced catalogue/person group once; retain the existing access checks."""
+def prime_shift_batch(db, actor, batch, references, *, saved_people=False):
+    """Read each catalogue group once; saved IDs come from an authorised source record."""
     known = batch.setdefault('inputs', {})
     for cls, ids in references:
         for chunk in chunks(sorted(ids)):
             query = select(cls).where(cls.id.in_(chunk))
             if cls is m.Person:
-                people = {row.id: row for row in db.scalars(query.where(
-                    department_person(actor.organisation_id, actor.department_id)))}
+                if saved_people:
+                    from .people import organisation_people_by_id
+                    people = organisation_people_by_id(db, actor, chunk)
+                else:
+                    people = {row.id: row for row in db.scalars(query.where(
+                        department_person(actor.organisation_id, actor.department_id)))}
                 require(people.keys() == set(chunk), "NOT_FOUND", "Person not found", 404)
                 known.update({(cls, ident): row for ident, row in people.items()})
                 continue
@@ -1304,7 +1332,7 @@ def prime_series_batch(db, actor, batch, series_rows):
         (m.AssignmentType, {row.assignment_type_id for row in series_rows}),
         (m.Location, {row.location_id for row in series_rows}),
         (m.Service, {sid for definition in definitions for sid in definition.service_ids}),
-        (m.Person, {pid for definition in definitions for pid in definition.default_person_ids})))
+        (m.Person, {pid for definition in definitions for pid in definition.default_person_ids})), saved_people=True)
 
 
 def selected_series(db, actor, ids):
@@ -1320,8 +1348,9 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     lo, hi = local_midnight(workspace.starts_on, zone), local_midnight(workspace.ends_on, zone)
     prime_shift_batch(db, actor, batch, (
-        (m.Person, {p['person_id'] for old in source['shifts'] for p in old['participants']}),
-        (m.Service, {sid for old in source['shifts'] for sid in old['service_ids']})))
+        (m.Person, {pid for old in source['shifts'] for p in old['participants']
+                    for pid in (p['person_id'], p.get('supervisor_person_id')) if pid}),
+        (m.Service, {sid for old in source['shifts'] for sid in old['service_ids']})), saved_people=True)
     for old in source["shifts"]:
         lineage = old.get('lineage_id')
         if not preserve_ids:
@@ -1437,7 +1466,8 @@ def create_workspace(db, actor, command, settings):
             (m.Location, {r['location_id'] for r in source_shifts}),
             (m.Service, {sid for r in source_shifts for sid in r['service_ids']}),
             (m.Person, {pid for r in source_shifts for p in r['participants']
-                        for pid in (p['person_id'], p.get('supervisor_person_id')) if pid} if value.copy_people else set())))
+                        for pid in (p['person_id'], p.get('supervisor_person_id')) if pid} if value.copy_people else set())),
+            saved_people=True)
         for old in source_shifts:
             if old['cancelled']:
                 continue
@@ -1996,7 +2026,8 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
     def check_admission():
         if draft_assignment_save and assignment_check_scope(data, before):
             changed_rows = [row for row in touched if row['participants'] != old[row['id']]['participants']]
-            settle_scope = bounded_assignment_scope(data, [old[row['id']] for row in changed_rows], changed_rows)
+            settle_scope = bounded_assignment_scope(data, [old[row['id']] for row in changed_rows], changed_rows,
+                                                    masks=rule_masks(db, workspace) if db is not None else None)
             if settle_scope is not None:
                 comparison, result = compare(defer_limits=True)
                 if comparison['comparison_complete'] and not blocking_findings(comparison['new_or_worse_findings']):
@@ -2685,7 +2716,8 @@ def materialise_occurrence(db, actor, workspace, series, definition, occurrence,
                         'start': a.isoformat(), 'end': b.isoformat()})
     row = write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=series.assignment_type_id,
         location_id=series.location_id, service_ids=definition.service_ids, attributes=definition.attributes,
-        participants=participants, **occurrence), series_id=series.id, batch=batch, source='recurring')
+        participants=participants, **occurrence), series_id=series.id, batch=batch, source='recurring',
+        source_people=definition.default_person_ids)
     row.template_skipped = skipped
     series_snapshots = batch.setdefault('series_snapshots', {}) if batch is not None else {}
     key = series.id, series.revision
@@ -2820,7 +2852,8 @@ def reconcile_series(db, actor, command):
             participants.extend(forced)
         data = s.ShiftInput(assignment_type_id=series.assignment_type_id, location_id=series.location_id,
             service_ids=definition.service_ids, attributes=definition.attributes, participants=participants, **occurrence)
-        row = write_shift(db, actor, workspace, data, existing=row, series_id=series.id, preserve_source=True)
+        row = write_shift(db, actor, workspace, data, existing=row, series_id=series.id, preserve_source=True,
+                          source_people=definition.default_person_ids)
         row.series_revision, row.occurrence_on = series.revision, day
         row.series_snapshot = record(series)
         if definition.usual_assignees_fixed:

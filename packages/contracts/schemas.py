@@ -323,6 +323,7 @@ class LivePulse(Schema):
     activity: int
     roles: list[RoleName]
     unread: int
+    push_enabled: bool = False
     as_of: datetime
     build: str | None
     department_id: ID
@@ -2399,6 +2400,7 @@ class DepartmentSettingsInput(Schema):
     organisation_name: Name
     timezone: str = Field(min_length=1, max_length=80)
     week_start: int = Field(ge=0, le=6, strict=True)
+    share_people_between_departments: bool | None = Field(default=None, strict=True)
     # Weekend days, Monday 0 … Sunday 6 (unset keeps the department's); calendars shade them.
     weekend_days: list[Annotated[int, Field(ge=0, le=6, strict=True)]] | None = Field(default=None, max_length=6)
     # Omission preserves the selection; explicit null clears it.
@@ -4635,6 +4637,19 @@ class TargetOverrideInput(Schema):
     person_id: ID
     amount: float | None = Field(default=None, ge=0, le=100000)
     reason: Reason
+
+
+class PeoplePickerPerson(Schema):
+    id: ID
+    name: str
+    ambiguous: bool | None = None
+
+
+class PeoplePickerPage(Schema):
+    people: list[PeoplePickerPerson]
+    sharing: bool
+    has_more: bool
+    saved_people: dict[ID, str] | None = None
 
 
 class PeopleCounts(Schema):
@@ -9034,6 +9049,7 @@ class PwaRollbackInput(Schema):
 
 class PwaSystemSettings(Schema):
     enabled: bool = False
+    calendar_feeds_enabled: bool = True
     provider_hosts: list[str] = Field(default_factory=lambda: ['fcm.googleapis.com', 'updates.push.services.mozilla.com'], max_length=100)
     provider_suffixes: list[str] = Field(default_factory=lambda: ['push.apple.com'], max_length=100)
     timeout_seconds: int = Field(default=30, ge=1, le=300)

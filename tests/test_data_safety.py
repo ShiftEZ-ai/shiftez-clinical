@@ -1404,7 +1404,7 @@ def test_definition_history_scope_migration_preserves_rows_and_guards(session_li
     from .migration_support import historical_seed
 
     cfg = manage.alembic_config(session_limits_database)
-    command.upgrade(cfg, '0167_cover_alert_lead_times')
+    command.upgrade(cfg, '0168_people_picker_sharing')
     engine = make_engine(session_limits_database)
     history = m.DefinitionHistory.__table__
     ownership = m.TypeLeadOwnership.__table__
@@ -1483,24 +1483,24 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
     engine = make_engine(url)
     binding = m.RoleBinding.__table__
     try:
-        with transaction(engine, write=True) as db:
+        # Seed the 0154 schema through reflected tables: the current ORM maps later additive columns.
+        with engine.begin() as db:
             if populated:
                 seed = historical_seed(db)
-                departments = Table('departments', MetaData(), autoload_with=db.connection())
+                departments = Table('departments', MetaData(), autoload_with=db)
                 later_id = m.uid()
                 db.execute(departments.insert().values(id=later_id, revision=1, created_at=m.now(),
                            organisation_id=seed['organisation_id'], name='Later test department', generation_defaults={}))
-                start = date(2026, 1, 1)
-                db.add_all([
-                    m.RoleBinding(department_id=later_id, identity_id=seed['identities']['operator'],
-                                  role='admin', starts_on=start),
-                    m.RoleBinding(department_id=seed['department_id'], identity_id=seed['identities']['coordinator'],
-                                  role='admin', starts_on=start, revoked=True, created_at=datetime(2025, 1, 1, tzinfo=timezone.utc)),
-                    m.RoleBinding(department_id=seed['department_id'], identity_id=seed['identities']['staff'],
-                                  role='admin', starts_on=start, ends_on=date(2099, 1, 1),
-                                  created_at=datetime(2025, 1, 1, tzinfo=timezone.utc)),
-                ])
-            db.flush()
+                start, earlier = date(2026, 1, 1), datetime(2025, 1, 1, tzinfo=timezone.utc)
+                bindings = Table('role_bindings', MetaData(), autoload_with=db)
+                for created_at, values in (
+                        (m.now(), {'department_id': later_id, 'identity_id': seed['identities']['operator']}),
+                        (earlier, {'department_id': seed['department_id'], 'identity_id': seed['identities']['coordinator'],
+                                   'revoked': True}),
+                        (earlier, {'department_id': seed['department_id'], 'identity_id': seed['identities']['staff'],
+                                   'ends_on': date(2099, 1, 1)})):
+                    db.execute(bindings.insert().values(**{'id': m.uid(), 'revision': 1, 'created_at': created_at,
+                                                           'role': 'admin', 'starts_on': start, 'revoked': False, **values}))
             original = list(db.execute(binding.select().order_by(binding.c.id)))
 
         command.upgrade(cfg, revision)
@@ -1568,27 +1568,29 @@ def test_installation_admin_upgrade_waits_for_pending_admin_to_accept(session_li
     command.upgrade(cfg, previous)
     engine = make_engine(url)
     try:
-        with transaction(engine, write=True) as db:
+        # Write the 0154 schema through reflected tables: the current ORM maps later additive columns.
+        old = MetaData()
+        old.reflect(bind=engine, only=('role_bindings', 'accounts'))
+        bindings, accounts = old.tables['role_bindings'], old.tables['accounts']
+        with engine.begin() as db:
             seed = historical_seed(db)
             admin_id = seed['identities']['admin']
-            grant = db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == admin_id,
-                m.RoleBinding.role == 'admin')).one()
-            grant_id = grant.id
-            grant.ends_on = date(2099, 1, 1)
+            grant_id = db.execute(select(bindings.c.id).where(bindings.c.identity_id == admin_id,
+                bindings.c.role == 'admin')).scalar_one()
+            db.execute(bindings.update().where(bindings.c.id == grant_id).values(ends_on=date(2099, 1, 1)))
         with pytest.raises(RuntimeError, match='No active permanent administrator'):
             command.upgrade(cfg, revision)
-        with transaction(engine, write=True) as db:
-            db.get(m.RoleBinding, grant_id).ends_on = None
-            account = m.Account(identity_id=admin_id, username='pending.setup', email='pending.setup@example.test')
-            db.add(account)
-            db.flush()
-            account_id = account.id
+        with engine.begin() as db:
+            db.execute(bindings.update().where(bindings.c.id == grant_id).values(ends_on=None))
+            account_id = m.uid()
+            db.execute(accounts.insert().values(id=account_id, revision=1, created_at=m.now(), identity_id=admin_id,
+                                                username='pending.setup', email='pending.setup@example.test'))
         with pytest.raises(RuntimeError, match='reissue-first-admin'):
             command.upgrade(cfg, revision)
-        with transaction(engine, write=True) as db:
+        with engine.begin() as db:
             assert db.scalar(text('SELECT version_num FROM alembic_version')) == previous
-            assert not db.scalar(select(m.RoleBinding).where(m.RoleBinding.role == INSTALLATION_ADMIN_ROLE))
-            db.get(m.Account, account_id).accepted_at = m.now()
+            assert not db.scalar(select(bindings.c.id).where(bindings.c.role == INSTALLATION_ADMIN_ROLE))
+            db.execute(accounts.update().where(accounts.c.id == account_id).values(accepted_at=m.now()))
         command.upgrade(cfg, revision)
         with transaction(engine) as db:
             grant = db.scalars(select(m.RoleBinding).where(m.RoleBinding.role == INSTALLATION_ADMIN_ROLE)).one()
@@ -2196,6 +2198,7 @@ def test_integration_migration_preserves_existing_rows(tmp_path, previous):
         pending = {r.revision for r in scripts.iterate_revisions(head, previous)}
         assert_only_scoring_defaults_and_installation_admin_added(
             before, snapshot(db), columns, scoring_defaults='0109_fair_share_dials' in pending)
+        assert db.execute('SELECT DISTINCT share_people_between_departments FROM organisations').fetchall() == [(0,)]
         assert db.execute('SELECT count(*) FROM policy_seed_lines').fetchone() == (0,)
         assert db.execute('SELECT version_num FROM alembic_version').fetchall() == [(head,)]
         assert db.execute('SELECT count(*) FROM integration_credentials').fetchone() == (0,)

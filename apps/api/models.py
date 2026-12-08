@@ -110,6 +110,7 @@ class Organisation(Record, Base):
     name: Mapped[str] = mapped_column(String(160))
     timezone: Mapped[str] = mapped_column(String(80), default="Asia/Riyadh")
     week_start: Mapped[int] = mapped_column(Integer, default=6)  # Python: Monday=0
+    share_people_between_departments: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     input_revision: Mapped[int] = mapped_column(Integer, default=1)
     availability_revision: Mapped[int] = mapped_column(Integer, default=1)
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
@@ -1523,6 +1524,32 @@ class Outbox(InsertionOrdered, Record, DepartmentRecord, Base):
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_error: Mapped[str | None] = mapped_column(String(500))
     __table_args__ = (Index("ix_outbox_state_attempt", "state", "next_attempt_at"),)
+
+
+@event.listens_for(OrmSession, "before_flush")
+def capture_outbox_delivery_switches(db, _context, _instances):
+    """Record the switches on the source event before delayed worker fan-out."""
+    parents = [row for row in db.new if isinstance(row, Outbox) and row.kind not in ('email', 'push', 'push_test')]
+    if not parents:
+        return
+    pending_departments = {row.id: row for row in db.new if isinstance(row, Department)}
+    switches = {}
+    for row in parents:
+        if row.department_id not in switches:
+            switches[row.department_id] = delivery_switches(db, row.department_id, pending_departments.get(row.department_id))
+        row.payload = {**row.payload, 'delivery_at_enqueue': switches[row.department_id]}
+
+
+def delivery_switches(db, department_id, department=None):
+    """Delivery switches as they stand now; Core inserts that bypass the flush hook record them too."""
+    from .services import pwa
+    department = department or db.get(Department, department_id)
+    email = (department.email_settings or {}) if department else {}
+    return {
+        'smtp': email.get('smtp_enabled', False),
+        'microsoft': email.get('m365_enabled', False),
+        'push': pwa.system(db)[0].enabled and pwa.policy(db, department_id)[0]['push_enabled'],
+    }
 
 
 @event.listens_for(OrmSession, "before_flush")

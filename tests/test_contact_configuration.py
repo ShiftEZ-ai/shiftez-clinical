@@ -16,6 +16,7 @@ from apps.api.services import contacts
 from apps.api.services.people import visible_people
 from packages.contracts import schemas as s
 from tests.governance_support import identity, second_department
+from tests.migration_support import current_seed_columns
 from tests.test_data_safety import session_limits_database
 
 pytestmark = pytest.mark.postgres
@@ -285,9 +286,9 @@ def test_migration_retains_all_existing_data(session_limits_database):
     cfg = alembic_config(session_limits_database)
     command.upgrade(cfg, '0135_applied_population_index')
     engine = make_engine(session_limits_database)
-    with transaction(engine, write=True) as db:
+    with engine.begin() as db:  # the 0135 schema: no current-ORM session hooks
         seed = historical_seed(db)
-        table = Table('people', MetaData(), autoload_with=db.connection())
+        table = Table('people', MetaData(), autoload_with=db)
         db.execute(table.update().where(table.c.id == seed['people'][0]).values(
             active=False, pager='4417', work_phone='+15550101', work_email='retained@example.test'))
     old = MetaData()
@@ -351,7 +352,8 @@ def test_seeded_pager_name_upgrade_preserves_edits_and_is_idempotent(session_lim
                         select(typ.department_id, typ.name, typ.revision).where(typ.id == pager_id))}
 
     try:
-        with transaction(engine, write=True) as db:
+        # The current ORM seeds the 0159 schema through the bridge, which restores that schema before upgrading.
+        with current_seed_columns(engine), transaction(engine, write=True) as db:
             organisation = m.Organisation(name='Synthetic organisation', timezone='UTC')
             db.add(organisation)
             db.flush()

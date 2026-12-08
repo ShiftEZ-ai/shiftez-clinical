@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from tests.governance_support import identity
+from tests.governance_support import DELIVERY_OFF, identity
 from tests.test_requests_search import read
 from tests.test_scheduling_fact_approvals import attention
 from tests.test_scheduling_facts_api import workload
@@ -90,7 +90,7 @@ def test_permitted_self_approval_is_offered_but_requires_real_reason_and_records
         assert version.reason == reason and version.actor_id == activated["approved_by"]
         notice = db.scalar(select(m.Outbox).where(m.Outbox.kind == "self_approval"))
         assert notice.payload == {"action": "rule.activate", "target_id": fact["id"],
-                                  "actor_id": activated["approved_by"]}
+                                  "actor_id": activated["approved_by"], "delivery_at_enqueue": DELIVERY_OFF}
     assert read(h, reviewer)["counts"]["to_decide"] == 0
     assert "scheduling_facts" not in attention(h, reviewer)
 

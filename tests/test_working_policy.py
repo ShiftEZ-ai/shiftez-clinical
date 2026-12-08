@@ -775,7 +775,7 @@ def pytest_runtest_makereport(item, call):
             env = {key: value for key, value in os.environ.items() if key != "POLICY_YAML_PATH"}
             env["POLICY_PYTHON"] = sys.executable
             result = subprocess.run([git_bash(), "-e", "-c", script], cwd=repo, env=env, capture_output=True, text=True)
-        self.assertEqual((result.returncode, result.stdout), (0, "False\n"), result.stderr)
+        self.assertEqual((result.returncode, result.stdout), (0, "None\n"), result.stderr)
 
     def test_static_runs_context_budget_from_protected_controls_after_privacy(self):
         import yaml
@@ -1717,6 +1717,10 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if args[0] == "ls-tree": return inventory
             if args == ("diff", "--no-renames", "--name-only", "-z", base, candidate, "--") and census_sources:
                 return b"tests/test_a.py\0" + (b"tests/conftest.py\0" if census_external_change else b"")
+            if args == ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, candidate, "--"):
+                # The pull request changes no CI or test control, so the current-base guard never reads the default branch.
+                self.assertEqual((event, branch), ("pull_request", default))
+                return b""
             if args[0] == "show": return json.dumps(after if args[1] == candidate+":"+policy.KNOWN else before).encode()
             if args[:4] == ("rev-list", "--parents", "-n", "1"):
                 return (f"{candidate} {target} {head}" if args[4] == candidate else f"{head} {'6' * 40}").encode()

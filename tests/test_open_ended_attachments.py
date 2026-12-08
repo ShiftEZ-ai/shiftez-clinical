@@ -3,6 +3,7 @@ import copy
 from datetime import date
 import importlib
 import json
+from uuid import uuid4
 
 from alembic import command
 from alembic.operations import Operations
@@ -141,14 +142,15 @@ def test_sqlite_attachment_upgrade_preserves_rows_and_guards(tmp_path, monkeypat
     command.upgrade(alembic_config(url), '0069_schedule_view_scope')
     engine = make_engine(url)
     try:
-        with transaction(engine, write=True) as db:
+        with engine.begin() as db:  # the 0069 schema: no current-ORM session hooks
             seed = historical_seed(db)
-            attachment = m.Mentorship(department_id=seed['department_id'], person_id=seed['people'][0],
-                mentor_id=seed['people'][1], starts_on=date(2026, 10, 1), ends_on=date(2026, 11, 1),
-                assignment_type_ids=[seed['type']], service_ids=[seed['services'][0]], strength='required')
-            db.add(attachment)
-            db.flush()
-            saved = dict(db.execute(sa.text('SELECT * FROM mentorships WHERE id = :id'), {'id': attachment.id}).mappings().one())
+            # Reflect the seeded revision so later ORM columns cannot change this historical fixture.
+            mentorships, key = sa.Table('mentorships', sa.MetaData(), autoload_with=db), str(uuid4())
+            db.execute(mentorships.insert(), {'id': key, 'revision': 1, 'created_at': m.now(),
+                'department_id': seed['department_id'], 'person_id': seed['people'][0], 'mentor_id': seed['people'][1],
+                'starts_on': date(2026, 10, 1), 'ends_on': date(2026, 11, 1), 'assignment_type_ids': [seed['type']],
+                'service_ids': [seed['services'][0]], 'strength': 'required'})
+            saved = dict(db.execute(sa.text('SELECT * FROM mentorships WHERE id = :id'), {'id': key}).mappings().one())
         migrate(url)
         assert_migrated_attachment_guards(engine, saved)
     finally:

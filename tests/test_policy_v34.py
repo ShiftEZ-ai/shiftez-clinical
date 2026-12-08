@@ -822,7 +822,7 @@ class ImporterV34Tests(unittest.TestCase):
             self.assertAlmostEqual(record['p95_minutes'], p95_seconds / 60, places=6)
             return math.ceil(p95_seconds * 1.25 / 60), max(event['max_seconds'] for event in events.values())
 
-        for name in ('ci.yml', 'ci-tests.yml', 'working-policy.yml', 'dependency-graph.yml'):
+        for name in ('ci.yml', 'ci-tests.yml', 'working-policy.yml', 'dependency-graph.yml', 'conflict-cancel.yml'):
             doc=yaml.load((root/name).read_text(),Loader=yaml.BaseLoader)
             jobs = doc['jobs']
             if name == 'working-policy.yml':

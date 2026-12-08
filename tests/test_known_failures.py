@@ -466,7 +466,7 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             base_kind=None, candidate_kind=None, base_registry=(), candidate_registry=None, reviewed_skip=False,
             base_retired=(), candidate_retired=(), base_legacy=False, candidate_legacy=False,
             browser_shards=1, merge_group_shards=None, default="dev", replicas=None, missing_browser=False,
-            plan_base=None, event_base=None, changed_files=()):
+            plan_base=None, event_base=None, changed_files=(), main_tip=None, main_changed=()):
         sources = historical_verdict_sources
         folder = tmp_path / label
         base, head = "a" * 40, "c" * 40
@@ -557,6 +557,7 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             ("rev-list", "--parents", "-n", "1", candidate): f"{candidate} {base} {head}".encode(),
             ("merge-base", "--is-ancestor", event_base or base, base): b"",
             ("merge-base", "--is-ancestor", base, "refs/remotes/origin/" + branch): b"",
+            ("merge-base", "--is-ancestor", base, main_tip): b"",
             ("rev-list", "--max-parents=0", candidate): root_evidence["base_sha"].encode(),
             ("merge-base", root_evidence["base_sha"], root_evidence["sha"]): root_evidence["base_sha"].encode(),
         }
@@ -564,14 +565,15 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
         def git(*args):
             if args[0] == "ls-tree":
                 if "--name-only" in args:
-                    return ratchet.KNOWN.encode()
+                    return ratchet.KNOWN.encode() + (b"\0" if "-z" in args else b"")
                 return inventory
             if args[0] == "show":
                 revision, name = args[1].split(":", 1)
                 return read_file(revision, name)
             if args[:6] == ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z"):
-                assert args[-3:] == (base, candidate, "--")
-                return b"".join(path.encode() + b"\0" for path in changed_files)
+                assert args[-3:] in {(base, candidate, "--"), (base, main_tip, "--")}
+                paths = changed_files if args[-2] == candidate else main_changed
+                return b"".join(path.encode() + b"\0" for path in paths)
             if args[0] == "diff":
                 return b""
             return git_answers[args]
@@ -585,6 +587,8 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
         def fetch(ref, expected=None):
             if branch.startswith("release/"):
                 assert ref == expected, "Release verdicts use event commits, not the trunk ref"
+            if main_tip is not None and ref == "refs/heads/" + default:
+                return main_tip
             return expected or base
 
         with monkeypatch.context() as patch:
@@ -614,7 +618,9 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             patch.setattr(target.policy, "fetch", fetch)
             patch.setattr(target.policy, "accepted_dev_commit", lambda tree, tip: base)
             patch.setattr(target.policy, "read_file", read_file)
-            patch.setattr(target.hardening, "load", lambda: {"canaries": False, "node_census": False})
+            # The current-base guard classifies default-branch pull requests with the real control classifier.
+            patch.setattr(target.hardening, "load",
+                          lambda: {"canaries": False, "node_census": False, "content_classifier": True})
             settings = {"unit_shards": 1, "browser_shards": 1, "unit_workers": 1, "browser_workers": 1,
                         "unstable_limit": 80, "unstable_issue": 1, "unstable_expires_on": "2026-12-19", "cleanup_issue": 1}
             if merge_group_shards is None:
@@ -703,6 +709,153 @@ def test_pr_verdict_binds_evidence_to_verified_base_with_stale_event(trusted_res
     assert error is None and verdict["passed"] is True
     (error, verdict), _ = trusted_result("event-base", **options, plan_base=event_base)
     assert error == "Evidence is not bound to the independently resolved candidate/target" and verdict is None
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push"])
+@pytest.mark.parametrize("changed", [".github/workflows/ci.yml", "apps/api/main.py"], ids=["control", "product"])
+@pytest.mark.parametrize("landed", [".github/scripts/trusted_ci.py", "apps/web/src/app.ts"],
+                         ids=["main-control", "main-product"])
+def test_default_branch_control_pr_must_be_tested_with_main_controls(trusted_result, monkeypatch, event, changed,
+                                                                      landed):
+    import trusted_verdict as trusted
+
+    classified = []
+
+    def controls(paths, base, revision):
+        classified.append((paths, base, revision))
+        path, = paths
+        return path + " (fixture control)" if path.startswith(".github/") else None
+
+    monkeypatch.setattr(trusted, "pr_test_controls", controls)
+    options = {"branch": "main", "default": "main", "event": event, "outcome": "passed",
+               "changed_files": (changed,), "main_changed": (landed,)}
+    (error, verdict), _ = trusted_result("current", **options)
+    assert error is None and verdict["passed"] is True
+    expected = [({changed}, "a" * 40)] if event == "pull_request" else []
+    assert [(paths, base) for paths, base, _ in classified] == expected
+    classified.clear()
+    tip = "d" * 40
+    (error, verdict), _ = trusted_result("moved", **options, main_tip=tip)
+    if event == "pull_request" and changed.startswith(".github/") and landed.startswith(".github/"):
+        assert error == ("Pipeline control .github/workflows/ci.yml (fixture control) changed here and "
+                         ".github/scripts/trusted_ci.py (fixture control) changed on main since tested base "
+                         "aaaaaaaaaaaa; main is now dddddddddddd; merge main and push")
+        assert verdict is None
+    else:
+        assert error is None and verdict["passed"] is True
+    expected = []
+    if event == "pull_request":
+        expected.append(({changed}, "a" * 40))
+        if changed.startswith(".github/"):
+            expected.append(({landed}, "a" * 40))
+    assert [(paths, base) for paths, base, _ in classified] == expected
+    assert [revision for _, _, revision in classified][1:] == ([tip] if len(expected) == 2 else [])
+
+
+RETIREMENT = (QUARANTINE, quarantine_registry.QUARANTINE_RETIRED)
+
+
+@pytest.mark.parametrize(("changed", "main_change", "refusal"), [
+    pytest.param(".github/scripts/tool.py", ".github/scripts/main_tool.py",
+                 "Pipeline control .github/scripts/tool.py (CI policy, allowance or mechanically derived helper) "
+                 "changed here and .github/scripts/main_tool.py (CI policy, allowance or mechanically derived "
+                 "helper) changed on main since tested base {base}; main is now {tip}; merge main and push",
+                 id="control-with-main-control"),
+    pytest.param(".github/scripts/tool.py", None, None, id="control-on-current-main"),
+    pytest.param(".github/scripts/tool.py", "NOTES.txt", None, id="control-with-main-product"),
+    pytest.param("apps/api/tool.py", ".github/scripts/main_tool.py", None, id="product-with-main-control"),
+    pytest.param(".github/scripts/tool.py", "unrelated",
+                 "Pipeline control .github/scripts/tool.py (CI policy, allowance or mechanically derived helper) "
+                 "changed here and main changes since tested base {base} could not be read; main is now {tip}; "
+                 "merge main and push", id="control-with-rewritten-main"),
+    pytest.param(".github/scripts/tool.py", "missing",
+                 "Pipeline control .github/scripts/tool.py (CI policy, allowance or mechanically derived helper) "
+                 "changed here and main changes since tested base {base} could not be read; main is now {tip}; "
+                 "merge main and push", id="control-with-unreadable-main"),
+    pytest.param(".github/scripts/tool.py", "unfetchable",
+                 "Pipeline control .github/scripts/tool.py (CI policy, allowance or mechanically derived helper) "
+                 "changed here and main could not be read; merge main and push", id="control-with-unfetchable-main"),
+    pytest.param(RETIREMENT, ".github/scripts/main_tool.py", None, id="retirement-with-main-control"),
+    pytest.param(".github/scripts/tool.py", RETIREMENT, None, id="control-with-main-retirement"),
+    pytest.param("apps/api/tool.py", "unfetchable", None, id="product-with-unfetchable-main"),
+])
+def test_current_base_guard_reads_live_main_and_the_control_classifier(tmp_path, monkeypatch, changed, main_change,
+                                                                       refusal):
+    import trusted_verdict as trusted
+
+    work = tmp_path / "work"
+    identity = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+
+    def git(*args, cwd=work):
+        return subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                              cwd=cwd, check=True, capture_output=True, env={**os.environ, **identity}).stdout
+
+    def write(path, text):
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text(text, encoding="utf-8")
+
+    def commit(message):
+        git("add", "-A")
+        git("commit", "-q", "-m", message)
+        return git("rev-parse", "HEAD").decode().strip()
+
+    git("init", "-q", "--bare", "-b", "main", str(tmp_path / "origin.git"), cwd=tmp_path)
+    git("init", "-q", "-b", "main", str(work), cwd=tmp_path)
+    git("remote", "add", "origin", str(tmp_path / "origin.git"))
+    for path in (".github/scripts/tool.py", ".github/scripts/main_tool.py", "apps/api/tool.py"):
+        write(path, "VALUE = 1\n")
+    for path in RETIREMENT:
+        write(path, '[{"nodeid": "tests/test_a.py::test_a"}]\n')
+    base = commit("Base")
+    git("switch", "-q", "-c", "feature")
+    for path in changed if isinstance(changed, tuple) else (changed,):
+        write(path, "[]\n" if path in RETIREMENT else "VALUE = 2\n")
+    commit("Change")
+    git("switch", "-q", "--detach", base)
+    git("merge", "-q", "--no-ff", "-m", "Merge", "feature")
+    candidate = git("rev-parse", "HEAD").decode().strip()
+    git("switch", "-q", "main")
+    if main_change == "unrelated":
+        git("switch", "-q", "--orphan", "rewritten")
+        write("NOTES.txt", "rewritten\n")
+        commit("Rewritten main")
+        git("push", "-q", "--force", "origin", "rewritten:main")
+    else:
+        if main_change == RETIREMENT:
+            for path in RETIREMENT:
+                write(path, "[]\n")
+            commit("Later main")
+        elif main_change not in {None, "missing", "unfetchable"}:
+            write(main_change, "later\n")
+            commit("Later main")
+        git("push", "-q", "origin", "main")
+    tip = git("ls-remote", "origin", "refs/heads/main").decode().split()[0]
+    monkeypatch.setattr(trusted, "git", git)
+    monkeypatch.setattr(trusted.policy, "git", git)
+    if main_change == "missing":
+        tip = "f" * 40
+    if main_change == "unfetchable":
+        git("remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    fetched, read = [], trusted.policy.fetch
+
+    def fetch(ref):
+        fetched.append(ref)
+        return tip if main_change == "missing" else read(ref)
+
+    monkeypatch.setattr(trusted.policy, "fetch", fetch)
+    if main_change == RETIREMENT or changed == RETIREMENT:
+        # Without the unit selector's exclusion, the quarantine files classify as pipeline controls.
+        retired = git("rev-parse", "main" if main_change == RETIREMENT else candidate).decode().strip()
+        assert trusted.pr_test_controls(set(RETIREMENT), base, retired) is not None
+    if refusal is None:
+        assert trusted.require_current_base(base, candidate, "main") is None
+    else:
+        with pytest.raises(ValueError) as error:
+            trusted.require_current_base(base, candidate, "main")
+        assert str(error.value) == refusal.format(base=base[:12], tip=tip[:12])
+    # Only a pull request that changes a control reads the default branch.
+    assert fetched == ([] if changed in {RETIREMENT, "apps/api/tool.py"} else ["refs/heads/main"])
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group", "push"])

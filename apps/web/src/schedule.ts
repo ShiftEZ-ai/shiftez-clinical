@@ -144,9 +144,11 @@ export const sessionPieces=(start:string,end:string,max:number)=>{const out:[str
   for(let a=start;a<end;a=addDays(a,max))out.push([a,[addDays(a,max),end].sort()[0]]);return out;};
 
 const LEAVE_READS={cap:1,scopes:['availability','catalogue','access','settings']} as const;
-/** One shared leave read for the drawn days. Large export ranges use the same bounded pieces as session reads. */
+/** One shared leave read for the drawn days. Large export ranges use the same bounded pieces as session reads. Kept per
+ *  reader and leave display setting: the server discloses a type as both allow (leave_disclosure.py), so an account
+ *  whose setting changed reads again before any live change forgets the kept reply. */
 export function scheduleLeave(me:Me,start:string,end:string,source:DutyRevisions){
-  const key=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.organisation.timezone,
+  const key=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.department.leave_reason_display,me.organisation.timezone,
     Math.max(me.organisation.input_revision,source.current_input_revision),
     Math.max(me.organisation.availability_revision,source.current_availability_revision),start,end]);
   return keptRead(key,()=>{

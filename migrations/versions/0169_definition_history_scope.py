@@ -4,7 +4,7 @@ import sqlalchemy as sa
 
 
 revision = '0169_definition_history_scope'
-down_revision = '0167_cover_alert_lead_times'
+down_revision = '0168_people_picker_sharing'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 

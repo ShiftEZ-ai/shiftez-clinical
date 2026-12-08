@@ -138,9 +138,11 @@ def _record_fields(mapper, exclude):
     return [field for field in mapper.column_attrs if field.key not in exclude]
 
 
-def record(row, exclude=()):
+def record(row, exclude=(), *, replaced=()):
+    """`replaced` fields keep their place as None, unread and unconverted; the caller sets each before use."""
     mapper = inspect(row).mapper
-    value = {field.key: json_value(getattr(row, field.key)) for field in _record_fields(mapper, exclude)}
+    value = {field.key: None if field.key in replaced else json_value(getattr(row, field.key))
+             for field in _record_fields(mapper, exclude)}
     return _finish_record(mapper.local_table.name, value, row)
 
 

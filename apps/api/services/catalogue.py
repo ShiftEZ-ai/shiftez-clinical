@@ -336,6 +336,32 @@ def person_short_code_taken(short_code):
     return Problem(409, "SHORT_CODE_TAKEN", f"Short code {short_code} is already used by another person")
 
 
+_ACTIVE_CODE_ERRORS = {
+    "assignment_types": ("DUTY_CODE_TAKEN", "Duty", "duty type"),
+    "services": ("SERVICE_CODE_TAKEN", "Service", "service"),
+    "locations": ("LOCATION_CODE_TAKEN", "Location", "location"),
+}
+
+
+def _check_active_short_code(db, actor, kind, value, row):
+    code = value.short_code
+    department = actor.department_id
+    if not code or not value.active or not (db.get(m.Department, department).display_settings or {}).get(
+            "avoid_duplicate_codes", True):
+        return
+    model = CATALOGUES[kind]
+    candidates = list(db.scalars(select(model).where(
+        model.department_id == department, model.active.is_(True),
+        model.short_code == code, model.id != (row.id if row else ""))))
+    if db.info.get("bulk"):
+        candidates.extend(other for other in set(db.new) | set(db.dirty) if isinstance(other, model))
+    # A query can return an object whose pending edit no longer matches its stored values.
+    clash = any(other not in db.deleted and other is not row and other.department_id == department
+                and other.active and other.short_code == code for other in candidates)
+    error, label, noun = _ACTIVE_CODE_ERRORS[kind]
+    require(not clash, error, f"{label} short code {code} is already used by an active {noun} in this department", 422)
+
+
 def write_catalogue(db, actor, command, update=False, *, preview_only=False, resolved_occurrence=None,
                     series_context=None, permission=None, staffing_proposal=None, proposal_only=False):
     payload = CatalogueWrite.model_validate(command.payload)
@@ -471,18 +497,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                 for person in (*db.dirty, *db.deleted)):
             # Release the stored code before another person claims it under the unique index.
             db.flush()
-    if kind == "assignment_types" and value.short_code and value.active and \
-            (db.get(m.Department, actor.department_id).display_settings or {}).get("avoid_duplicate_codes", True):
-        candidates = list(db.scalars(select(m.AssignmentType).where(
-            m.AssignmentType.department_id == actor.department_id, m.AssignmentType.active.is_(True),
-            m.AssignmentType.short_code == value.short_code, m.AssignmentType.id != (row.id if row else ""))))
-        if db.info.get("bulk"):
-            candidates.extend(other for other in set(db.new) | set(db.dirty) if isinstance(other, m.AssignmentType))
-        clash = next((other for other in candidates if other not in db.deleted and other is not row
-                      and other.department_id == actor.department_id and other.active and
-                      other.short_code == value.short_code), None)
-        require(clash is None, "DUTY_CODE_TAKEN",
-                f"Duty short code {value.short_code} is already used by an active duty type in this department", 422)
+    if kind in _ACTIVE_CODE_ERRORS:
+        _check_active_short_code(db, actor, kind, value, row)
     staffing_reduction = False
     if kind == 'assignment_types' and row:
         from packages.domain.validation import weakens_type_staffing

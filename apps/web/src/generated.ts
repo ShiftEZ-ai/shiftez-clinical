@@ -1711,6 +1711,7 @@ export type DepartmentSettingsInput = {
   "organisation_name": string;
   "timezone": string;
   "week_start": number;
+  "share_people_between_departments"?: boolean | null;
   "weekend_days"?: Array<number> | null;
   "operating_calendar_id"?: string | null;
   "leave_reason_display"?: "none" | "type" | "details" | null;
@@ -3158,6 +3159,7 @@ export type LivePulse = {
   "activity": number;
   "roles": Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
   "unread": number;
+  "push_enabled"?: boolean;
   "as_of": string;
   "build": string | null;
   "department_id": string;
@@ -3588,6 +3590,19 @@ export type PasswordSet = {
 export type PeopleCounts = {
   "active_people": number;
   "people_without_current_rank": number;
+};
+
+export type PeoplePickerPage = {
+  "people": Array<PeoplePickerPerson>;
+  "sharing": boolean;
+  "has_more": boolean;
+  "saved_people"?: Record<string, string> | null;
+};
+
+export type PeoplePickerPerson = {
+  "id": string;
+  "name": string;
+  "ambiguous"?: boolean | null;
 };
 
 export type PeriodReadiness = {
@@ -4666,6 +4681,7 @@ export type PwaStatus = {
 
 export type PwaSystemInput = {
   "enabled"?: boolean;
+  "calendar_feeds_enabled"?: boolean;
   "provider_hosts"?: Array<string>;
   "provider_suffixes"?: Array<string>;
   "timeout_seconds"?: number;

@@ -355,16 +355,31 @@ def check(snapshot, *, progress=None, cancelled=None):
             if progress:
                 progress({**update, 'check_phase': phase})
         attempts = []
-        for seconds in (snapshot['check_seconds'], snapshot.get('second_pass_seconds')):
-            if seconds is None or attempts and seconds <= snapshot['check_seconds']:
-                break
-            began = time.monotonic()
-            result = generate(data, seconds, workers=1,
-                              progress=report, cancelled=cancelled, feasibility_only=True)
-            attempts.append({'limit_seconds': seconds, 'status': result['status'],
-                             'solver_status': result.get('solver_status'), 'elapsed_seconds': time.monotonic() - began})
-            if result['status'] != 'unknown_time_limit':
-                break
+        second_pass = snapshot.get('second_pass_seconds')
+        # The longer attempt reuses this phase's preparation; nothing outlives the phase.
+        reuse = {'_prepared_cache': {}} if second_pass is not None and second_pass > snapshot['check_seconds'] else {}
+        try:
+            for seconds in (snapshot['check_seconds'], second_pass):
+                if seconds is None or attempts and seconds <= snapshot['check_seconds']:
+                    break
+                began = time.monotonic()
+                result = generate(data, seconds, workers=1,
+                                  progress=report, cancelled=cancelled, feasibility_only=True, **reuse)
+                timings = result.get('phase_timings') or {}
+                attempts.append({'limit_seconds': seconds, 'status': result['status'],
+                                 'solver_status': result.get('solver_status'), 'elapsed_seconds': time.monotonic() - began,
+                                 'preparation_seconds': timings.get('preparation_seconds', 0),
+                                 'search_seconds': timings.get('search_seconds', 0),
+                                 'preparation_reused': bool(result.get('preparation_reused'))})
+                if result['status'] != 'unknown_time_limit':
+                    break
+        finally:
+            reuse.get('_prepared_cache', {}).clear()
+        if len(attempts) > 1:
+            # The phase took every attempt's preparation and search, not only the last attempt's.
+            result['phase_timings'] = {**(result.get('phase_timings') or {}),
+                                       **{name: sum(a[name] for a in attempts)
+                                          for name in ('preparation_seconds', 'search_seconds')}}
         result['search_attempts'] = attempts
         # Check receipts cannot be applied as assignment proposals.
         result.pop('additions', None)

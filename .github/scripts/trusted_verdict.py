@@ -20,9 +20,9 @@ import hardening
 from impact_coverage import merge_observations
 from trusted_ci import (BUCKET_COLLECTION_SUFFIX, MAIN_BROWSER_SWEEP, PR_UNIT_ONLY, affected_files, census_files,
                         default_branch_pr, main_browser_sweep, main_browser_sweep_shards,
-                        partition_nodes, pr_changed_files, pr_required_files, pr_scope, pr_unit_files, pr_unit_shards,
-                        quarantine_policy, quarantine_revision,
-                        require_plan_allowance_date, settings, verify_nightly_selection)
+                        partition_nodes, pr_changed_files, pr_required_files, pr_scope, pr_test_controls, pr_unit_files,
+                        pr_unit_shards, quarantine_policy, quarantine_revision,
+                        require_plan_allowance_date, settings, unit_scope, verify_nightly_selection)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
 from latest_reports import artifact_shard, earlier_reports, validate_selected_reports
 import stale_evidence
@@ -198,6 +198,36 @@ def pr_stale_evidence(nodes, *, repository, branch, base, candidate, scope):
         return {}
 
 
+def require_current_base(base, candidate, default):
+    """Refuse a CI or test control change when other control changes reached the default branch after its base."""
+    # ponytail: the default branch is read once, when this gate runs. A pull request with a green gate that waits
+    # on another required check can still merge after another control change lands. A merge queue or a strict
+    # required check closes that gap for every pull request.
+    # Both sides classify what the unit selector classifies, so quarantine retirements never count as controls.
+    control = pr_test_controls(unit_scope(pr_changed_files(base, candidate, git)), base, candidate)
+    if control is None:
+        return
+    unreadable = (OSError, ValueError, subprocess.SubprocessError)
+    try:
+        tip = policy.fetch("refs/heads/" + default)
+    except unreadable:
+        raise ValueError(f"Pipeline control {control} changed here and {default} could not be read; "
+                         f"merge {default} and push") from None
+    if tip == base:
+        return
+    advice = f"{default} is now {tip[:12]}; merge {default} and push"
+    try:
+        policy.require_ancestor(base, tip, "the tested base is not in its history")
+        # The net range is what the run did not test; a control change reverted within it changes nothing.
+        landed = pr_test_controls(unit_scope(pr_changed_files(base, tip, git)), base, tip)
+    except unreadable:
+        raise ValueError(f"Pipeline control {control} changed here and {default} changes since tested base "
+                         f"{base[:12]} could not be read; {advice}") from None
+    if landed is not None:
+        raise ValueError(f"Pipeline control {control} changed here and {landed} changed on {default} since tested "
+                         f"base {base[:12]}; {advice}")
+
+
 def stale_options(kind, branch, data, base, candidate, scope):
     default = policy.default_branch(data)
     if kind == "pull_request" and branch == default:
@@ -302,6 +332,8 @@ def main():
     source_tree = policy.tree(candidate)
     if plan["sha"] != candidate or plan["tree"] != source_tree or plan["base_sha"] != base:
         raise ValueError("Evidence is not bound to the independently resolved candidate/target")
+    if kind == "pull_request" and branch == default:
+        require_current_base(base, candidate, default)
     nightly_nodes = verify_nightly_selection(plan, merge_group=kind == "merge_group")
     if nightly_nodes and not flags["node_census"]:
         raise ValueError("Nightly selection requires the base and candidate node census")
