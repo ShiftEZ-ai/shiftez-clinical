@@ -2941,7 +2941,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.rota_summary import current_check, live_amendment, workspace_validation
             from .workspace_baselines import attach as attach_baseline
             undo, can_redo = edit_availability(db, actor, workspace)
-            data = {"workspace": {**attach_baseline(db, workspace, record(workspace)),
+            # The stored check is replaced below by its read projection (workspace_validation).
+            data = {"workspace": {**attach_baseline(db, workspace, record(workspace, replaced=("validation",))),
                                   **undo,
                                   "name": visible_rota_name(db, actor, workspace.id, workspace.name),
                                   "publication_id": publication_id,

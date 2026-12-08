@@ -11,10 +11,10 @@ from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
 from apps.api.serialization import record, json_value
-from apps.api.snapshots import domain_snapshot, snapshot_hash
+from apps.api.snapshots import domain_snapshot, fingerprints, snapshot_hash
 from .common import scoped, history_many
 from . import independence
-from .planner_tools import PLANNER_ROLES
+from .planner_tools import PLANNER_ROLES, clock_projected_inputs
 
 
 def ownership_id(policy_id, type_id):
@@ -99,8 +99,16 @@ def lead_context(db, actor, workspace_id, value: s.LeadContextInput) -> s.LeadCo
     workspace = scoped(db, m.Workspace, workspace_id, actor)
     typ = scoped(db, m.AssignmentType, value.shift.assignment_type_id, actor)
     scoped(db, m.Location, value.shift.location_id, actor)
+    # The input fingerprint only binds context_hash. The revision-keyed fingerprint projection the rota read stores is
+    # the value a complete snapshot computes at the same input stamp, unless inputs follow the clock; with it, the
+    # snapshot skips its input manifest. Otherwise the snapshot computes the fingerprint as before. Reading the stored
+    # check's currency instead would cost what the manifest saves.
+    # Amendments qualify too: stamps skip them for their checks (base in-force window), which this token never reads.
+    current = None if clock_projected_inputs(db, workspace) else fingerprints(
+        db, [workspace], checks={workspace.id: {}}, rebuild=lambda _workspace: False).get(workspace.id)
     # domain_snapshot applies the shared live-safety overlay for draft qualification.
-    data = domain_snapshot(db, workspace)
+    data = domain_snapshot(db, workspace, include_manifest=current is None)
+    fingerprint = data['fingerprint'] if current is None else current
     services = {ident for ident, row in data['services'].items() if row['department_id'] == actor.department_id}
     require(set(value.shift.service_ids) <= services, 'NOT_FOUND', 'Service not found in this department', 404)
     old = next((row for row in data['shifts'] if row['id'] == value.shift_id and row['id'] in data['focus_ids']), None)
@@ -144,4 +152,4 @@ def lead_context(db, actor, workspace_id, value: s.LeadContextInput) -> s.LeadCo
     context = {'workspace_revision': workspace.revision, 'input_revision': data['organisation']['input_revision'],
                'segments': json_value(segments), 'people': json_value(people)}
     return s.LeadContext(**context, context_hash=snapshot_hash({'context': context, 'shift': shift,
-                                                              'fingerprint': data['fingerprint']}))
+                                                              'fingerprint': fingerprint}))
