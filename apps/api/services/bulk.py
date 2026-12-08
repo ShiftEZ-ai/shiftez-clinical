@@ -2524,8 +2524,15 @@ def read_reply(db, actor, result, *, receipt=None):
     from .availability import project_absence_receipt
     from .leave_disclosure import bulk_overlap_labels
 
+    from .series_conflicts import conflict_details
+
     project_absence_receipt(db, actor, 'bulk.apply', result, receipt=receipt)
-    return bulk_overlap_labels(db, actor, result)
+    result = bulk_overlap_labels(db, actor, result)
+    for row in [*result.get('items', ()), *result.get('rows', ())]:
+        for reply in row.get('results', ()):
+            if 'overlap_conflicts' in reply:
+                conflict_details(reply)
+    return result
 
 
 def preview(db, actor, command, settings):
