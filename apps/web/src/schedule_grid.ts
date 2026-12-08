@@ -99,7 +99,6 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const cls=counts?'people-grid tl-grid ct-grid sg-grid':'people-grid tl-grid sg-grid';
   const grid=el('div',{class:cls+(time?'':' sg-cat'),role:'grid','aria-label':`${counts?'Counts':'Timeline'}, ${rowsWord.many} by ${time?axes.columns:dimWord(axes.columns as Dim).toLowerCase()}, ${formatDate(days[0],zone)} to ${formatDate(days.at(-1)!,zone)}`});
   grid.style.setProperty('--days',String(Math.max(1,columns.length)));
-  if(!counts&&itemSaysWords(propertiesOf(weekView.props,'chip')))grid.classList.add('it-words');
   // A weekend or today column's shading is that entry in the key, on its head and every cell (every mark has one).
   const shade=<E extends Element>(n:E,b:Bucket):E=>{if(b.weekend)markWeekend(key,n);if(b.today)markToday(key,n);return n;};
   const ctxCls=(b:Bucket)=>(b.weekend?' weekend':'')+(b.today?' today':'')+(time&&axes.columns==='day'&&data.context&&(b.key<data.workspace.starts_on||b.key>=data.workspace.ends_on)?' sd-ctx':'');
@@ -170,6 +169,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     for(const u of sorted){const parts=partsOf(u),k=parts.map(x=>x.key+':'+x.text).join('|')||'t:'+u.s.assignment_type_id;const l=bySaid.get(k);if(l)l.units.push(u);else bySaid.set(k,{parts,units:[u]});}
     const codes=[...bySaid.values()],drawn=codes.length>2&&!weekView.forPrint?codes.slice(0,1):codes;  // print shows every one
     for(const {parts,units} of drawn){
+      if(itemSaysWords(parts))grid.classList.add('it-words');  // what is drawn decides, never the property alone
       if(units.length===1){node.append(chip(units[0],label+', ',parts));continue;}
       const c=chip(units[0],'',parts);c.classList.add('sg-more');c.setAttribute('aria-label',`${units.length} ${units[0].s.type_snapshot.name} sessions, ${label}`);
       const head=c.querySelector<HTMLElement>(':scope>b');if(head)head.textContent=`${units.length}×${head.textContent}`;else c.prepend(el('b',{},`${units.length}×`));

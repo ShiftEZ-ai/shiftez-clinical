@@ -4231,10 +4231,13 @@ const leavesOf=(n:Conditions|Condition):Condition[]=>'conditions' in n?n.conditi
  *  published: every group is empty. */
 function exportGroups(list:PlannerSession[],days:string[]):ExportGroups{
   const live=list.filter(s=>!s.cancelled),memo=new Map<string,ReturnType<ExportGroups['of']>>();
+  // The saved views as drawn: a save stores its print settings on the view, and the refresh that follows clears plannerMemo
+  // before the later groups are read.
+  const views=plannerMemo?.views||[];
   const active=catalogues.people.filter(p=>p.active!==false).map(p=>p.id);
   const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))]:[]);
   return {everyone,of:id=>{
-    if(!memo.has(id)){const v=plannerMemo?.views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
+    if(!memo.has(id)){const v=views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
       const members=new Set<string>(),kept=new Set<string>();
       if(v&&live.length&&!tree)for(const p of everyone)members.add(p);
       else if(v&&tree){const t=sessionTest(tree);
