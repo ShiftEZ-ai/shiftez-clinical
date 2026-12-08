@@ -33,19 +33,22 @@ def source_fingerprint(db, actor, workspace, command):
     return token
 
 
+def clock_projected_inputs(db, workspace):
+    """Whether scheduling inputs can change with the clock alone: projected protected events expire without a write,
+    including across quota windows, so no revision-keyed stamp can stand for them."""
+    department = db.get(m.Department, workspace.department_id)
+    departments = select(m.Department.id).where(m.Department.organisation_id == department.organisation_id)
+    event = m.Event
+    return db.scalar(select(event.id).where(event.department_id.in_(departments), event.cancelled.is_(False),
+            event.repeat['anchor'].as_string().is_not(None),
+            event.occurrence_data['type']['blocks_duties'].as_boolean().is_(True)).limit(1)) is not None
+
+
 def assignment_stamp(db, workspace, shift_id):
     from apps.api.snapshots import _baseline_hint
     from .read_projections import input_stamp
 
-    if workspace.base_publication_id:
-        return None
-    department = db.get(m.Department, workspace.department_id)
-    departments = select(m.Department.id).where(m.Department.organisation_id == department.organisation_id)
-    event = m.Event
-    # Projected protected events can expire without a write, including across quota windows.
-    if db.scalar(select(event.id).where(event.department_id.in_(departments), event.cancelled.is_(False),
-            event.repeat['anchor'].as_string().is_not(None),
-            event.occurrence_data['type']['blocks_duties'].as_boolean().is_(True)).limit(1)) is not None:
+    if workspace.base_publication_id or clock_projected_inputs(db, workspace):
         return None
     return s.ASSIGNMENT_STAMP_PREFIX + snapshot_hash([workspace.id, shift_id, _baseline_hint(db, workspace),
                                                      input_stamp(db, workspace)])
@@ -294,9 +297,12 @@ def assert_precondition(db, actor, command):
             "Inputs changed since the impact preview. Refresh the preview before applying this change.", 409)
 
 
-def preview(db, actor, command):
-    """Run the SAME bounded mutation and validation in an always-rolled-back savepoint."""
-    from . import planning
+def preview(db, actor, command, plan=None, *, replay=False):
+    """Run the SAME bounded mutation and validation in an always-rolled-back savepoint.
+
+    With a preparation ``plan``, each check computes after this transaction ends (see
+    ``planning_preparation.prepare_then_replay``) and the replay reuses it."""
+    from . import planning, planning_preparation
     require_role(actor, "coordinator")
     require(command.kind in PREVIEW_KINDS, "PREVIEW_UNSUPPORTED", "Only supported draft mutations can be previewed")
     assert_precondition(db, actor, command)
@@ -310,27 +316,33 @@ def preview(db, actor, command):
         "shift.update": lambda db, actor, cmd: planning.save_shift(db, actor, cmd, update=True),
         "workspace.undo": planning.undo, "workspace.redo": planning.redo}
     savepoint = db.begin_nested()
-    had_preview = '_planner_preview' in db.info
-    previous_preview = db.info.get('_planner_preview')
+    flags = ('_planner_preview', '_planning_preparation')
+    previous = {key: db.info[key] for key in flags if key in db.info}
     try:
         db.info['_planner_preview'] = True
+        if plan is not None:
+            planning_preparation.bind(db, plan, replay=replay)
         result = methods[command.kind](db, actor, command)
+        if plan is not None and replay:
+            require(db.info['_planning_preparation']['next_check'] == len(plan['checks']), 'STALE_INPUTS',
+                    'The rota or its scheduling inputs changed during the preview; preview again', 409,
+                    {'recoverable': True})
         # Every draft mutation returns the sessions its single validation pass read.
         removed = set(result['removed_shift_ids'])
         after = {row['id']: row for row in before['shifts'] if row['id'] not in removed}
         after.update((row['id'], row) for row in result['shifts'])
-        preview_result = json_value({"preview": True, "committed": False, "source_revision": before["workspace"]["revision"],
-            "source_fingerprint": source_fingerprint, "validation": result["validation"],
-            "impact": difference(before["shifts"], sorted(after.values(), key=lambda row: (aware(row['start']), row['id']))),
-            "counts": {k: v for k, v in result.items() if k.endswith("_count")},
-            "message": "Nothing has been saved. Apply with the same revision and source fingerprint to revalidate atomically."},
-            copy_containers=False)
+        # The trial's after-state is saved before rollback; comparing it needs no lock.
+        after = sorted(after.values(), key=lambda row: (aware(row['start']), row['id']))
+        validation, counts = result["validation"], {k: v for k, v in result.items() if k.endswith("_count")}
     finally:
         try:
             savepoint.rollback()
         finally:
-            if had_preview:
-                db.info['_planner_preview'] = previous_preview
-            else:
-                db.info.pop('_planner_preview', None)
-    return preview_result
+            for key in flags:
+                db.info.pop(key, None)
+            db.info.update(previous)
+    return json_value({"preview": True, "committed": False, "source_revision": before["workspace"]["revision"],
+        "source_fingerprint": source_fingerprint, "validation": validation,
+        "impact": difference(before["shifts"], after), "counts": counts,
+        "message": "Nothing has been saved. Apply with the same revision and source fingerprint to revalidate atomically."},
+        copy_containers=False)

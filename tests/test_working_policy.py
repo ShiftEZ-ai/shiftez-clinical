@@ -1717,6 +1717,10 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if args[0] == "ls-tree": return inventory
             if args == ("diff", "--no-renames", "--name-only", "-z", base, candidate, "--") and census_sources:
                 return b"tests/test_a.py\0" + (b"tests/conftest.py\0" if census_external_change else b"")
+            if args == ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, candidate, "--"):
+                # The pull request changes no CI or test control, so the current-base guard never reads the default branch.
+                self.assertEqual((event, branch), ("pull_request", default))
+                return b""
             if args[0] == "show": return json.dumps(after if args[1] == candidate+":"+policy.KNOWN else before).encode()
             if args[:4] == ("rev-list", "--parents", "-n", "1"):
                 return (f"{candidate} {target} {head}" if args[4] == candidate else f"{head} {'6' * 40}").encode()
@@ -1819,12 +1823,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                 stack.enter_context(patch.dict(sys.modules, {"make_known_failures": maker}))
                 stack.enter_context(patch.object(verifier, "git", side_effect=fake_git))
                 stack.enter_context(patch.object(policy, "git", fake_git))
-                def fake_fetch(ref, expected=None):
-                    # A default-branch target has not moved past the tested merge base.
-                    if expected is None and branch == default and ref == "refs/heads/" + default:
-                        return base
-                    return expected or trusted
-                fetched = stack.enter_context(patch.object(policy, "fetch", side_effect=fake_fetch))
+                fetched = stack.enter_context(
+                    patch.object(policy, "fetch", side_effect=lambda ref, expected=None: expected or trusted))
                 stack.enter_context(patch.object(policy, "accepted_dev_commit", return_value=base))
                 stack.enter_context(patch.object(policy, "event", return_value=payload))
                 stack.enter_context(patch.object(policy, "read_file", side_effect=object_read))

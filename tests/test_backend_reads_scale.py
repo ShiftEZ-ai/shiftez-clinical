@@ -51,6 +51,31 @@ def test_fingerprint_reuses_issued_manifest_and_rebuilds_after_invalidation(h, m
         assert calls == [1], 'Writer comparisons always acquire authoritative inputs'
 
 
+def test_rule_map_judges_check_currency_without_rebuilding_the_fix_list(h, monkeypatch):
+    """A map read only asks whether the stored check is current; its Fix list summary is not part of that answer."""
+    from apps.api import snapshots
+    from apps.api.services.workspace_reads import check_projection
+    from packages.domain import rota_summary as summaries
+
+    w = h.shift(h.workspace())['workspace']
+    path = f'/api/workspaces/{w["id"]}/rule-map'
+    summaries_built, summary = [], summaries.rota_summary
+    monkeypatch.setattr(summaries, 'rota_summary', lambda *a, **k: summaries_built.append(1) or summary(*a, **k))
+    for stale in (False, True):
+        if stale:
+            with transaction(h.app.state.engine, write=True) as db:
+                db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+        result = h.get('coordinator', path)
+        assert summaries_built == [], 'A rule-map read must not rebuild the Fix list summary'
+        with transaction(h.app.state.engine) as db:
+            workspace = db.get(m.Workspace, w['id'])
+            projected = check_projection(workspace, workspace.validation)
+            current = snapshots.cheap_fingerprints(db, [workspace], checks={workspace.id: projected}).get(workspace.id)
+            expected = workspace.validation['fingerprint'] == current
+        summaries_built.clear()
+        assert result['checked'] and result['fresh'] is expected is (not stale)
+
+
 def scale_read_quota(h, workspace):
     first = date.fromisoformat(workspace['starts_on'])
     last = date.fromisoformat(workspace['ends_on'])

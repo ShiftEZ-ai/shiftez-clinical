@@ -1667,7 +1667,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 content_stamp, receipt_stamp = announcements.catalogue_stamp(
                     db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues-v2", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v3", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
@@ -2236,20 +2236,25 @@ def create_app(settings: Settings | None = None, engine=None):
                 actor = actor_for(request, db, write=True)
                 queued = jobs.queue_planner_preview(db, actor, command)
             return JSONResponse(json_value(queued), status_code=202)
-        def operation(db):
-            actor = actor_for(request, db, write=True)
-            return disclose_leave(db, actor, planner_tools.preview(db, actor, command))
-        if engine.dialect.name == 'postgresql':
-            # The trial rolls back its writes. One snapshot keeps admission and both
-            # views consistent without acquiring the instance-wide writer.
-            trial = engine.execution_options(isolation_level='REPEATABLE READ')
-            try:
-                return JSONResponse(retry_write(trial, operation, serialize=False))
-            except OperationalError as exc:
-                if getattr(exc.orig, 'sqlstate', None) in {'40001', '40P01'}:
-                    raise DatabaseWriteTimeout() from None
-                raise
-        return JSONResponse(retry_write(engine, operation))
+        from .services.planning_preparation import prepare_then_replay
+        postgres = engine.dialect.name == 'postgresql'
+        # The trial rolls back its writes. One snapshot per pass keeps admission and both views
+        # consistent without the instance-wide writer; SQLite needs its writer for each short pass.
+        trial = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
+
+        def attempt(plan, replay):
+            def operation(db):
+                actor = actor_for(request, db, write=True)
+                result = planner_tools.preview(db, actor, command, plan, replay=replay)
+                return disclose_leave(db, actor, result) if replay else None
+            # Checks compute between passes, so neither row locks nor the writer wait on them.
+            return retry_write(trial, operation, attempts=1, serialize=not postgres)
+        try:
+            return JSONResponse(prepare_then_replay(command.kind, attempt))
+        except OperationalError as exc:
+            if postgres and getattr(exc.orig, 'sqlstate', None) in {'40001', '40P01'}:
+                raise DatabaseWriteTimeout() from None
+            raise
 
     @app.get("/api/workspaces/{workspace_id}/compare")
     def workspace_comparison(workspace_id: str, other_id: str, request: Request,
@@ -2427,6 +2432,37 @@ def create_app(settings: Settings | None = None, engine=None):
                                     "coverage_gaps": [g for g in gaps if r.id in (g['before_workspace_id'], g['after_workspace_id'])]}
                                    for r in rows], "total": total, "coverage_gaps": gaps, "previous_workspace_id": previous,
                     "limit": limit, "offset": offset, "has_more": offset + len(rows) < total}
+
+    @app.get("/api/people-picker", response_model=s.PeoplePickerPage, response_model_exclude_none=True)
+    def people_picker(request: Request, response: Response, workspace_id: s.ID | None = None,
+                      shift_id: s.ID | None = None, day: date | None = None, q: str = Query('', max_length=160),
+                      offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=200)):
+        from .services.common import scoped
+        from .services.people import picker_people, saved_session_people
+        from .services.planning import require_open_draft
+        from .services.workspace_access import require_edit
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            organisation = db.get(m.Organisation, actor.organisation_id)
+            if workspace_id is None:
+                require_role(actor, 'admin')
+                require(shift_id is None and day is None, 'PICKER_DAY', 'Invitations use the current day')
+                day = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
+            else:
+                require_role(actor, 'coordinator')
+                workspace = scoped(db, m.Workspace, workspace_id, actor)
+                require_edit(db, actor, workspace)
+                require_open_draft(workspace)
+                require(day is not None and workspace.starts_on <= day < workspace.ends_on,
+                        'PICKER_DAY', 'Choose a session day within the rota')
+            response.headers['Cache-Control'] = 'private, no-store'
+            saved = None
+            if shift_id is not None:
+                shift = db.get(m.Shift, shift_id)
+                require(shift is not None and shift.workspace_id == workspace_id, 'NOT_FOUND', 'Session not found', 404)
+                saved = saved_session_people(db, actor, shift.id)
+            return {**picker_people(db, actor, organisation, day, search=q, offset=offset, limit=limit),
+                    'saved_people': saved}
 
     @app.post("/api/workspaces/{workspace_id}/lead-context", response_model=s.LeadContext)
     def workspace_lead_context(workspace_id: s.ID, value: s.LeadContextInput, request: Request):
@@ -2723,21 +2759,22 @@ def create_app(settings: Settings | None = None, engine=None):
             # A stored check is compared with its dirty hint only.  Rebuilding a full
             # scheduling snapshot just to label a cached map as fresh made the first
             # rules read pay the whole rota cost before the map cache could help.
+            # The currency test reads only the stored check's scope and input manifest, as approval replies pass it;
+            # projecting the check first rebuilt its whole Fix list summary on every map read (issue 1227).
             from .snapshots import cheap_fingerprints
-            from .services.workspace_reads import check_projection
-            check = check_projection(workspace, workspace.validation)
-            current = (cheap_fingerprints(db, [workspace], checks={workspace.id: check}).get(workspace.id)
+            current = (cheap_fingerprints(db, [workspace], checks={workspace.id: workspace.validation}).get(workspace.id)
                        if validation else None)
             began = time.perf_counter()
             adjusted = [r["policy_id"] for r in workspace.rule_adjustments or []]
             originals = {p.id: record(p) for p in db.scalars(select(m.Policy).where(m.Policy.id.in_(adjusted)))} if adjusted else {}
             from .services.read_projections import cached as cached_projection, CANONICAL_AUDIENCE
+            from .services.rule_masks import rule_masks
             from .services.workspace_reads import rule_map_content_stamp
             prepared = {}
             def build_map(_):
                 data = domain_snapshot(db, workspace, include_fairness=False, mandatory_rules=False, rule_map_bindings=True)
                 prepared['data'] = data
-                return rule_map(data, originals)
+                return rule_map(data, originals, masks=rule_masks(db, workspace))
             # One body per rota content for every planner who can open it; the viewer's names, proposals and
             # check status are added below on copies, so the shared value is never changed.
             shared = cached_projection(db, [workspace.id], 'rule_map', {workspace.id: rule_map_content_stamp(db, workspace)},
@@ -2941,7 +2978,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.rota_summary import current_check, live_amendment, workspace_validation
             from .workspace_baselines import attach as attach_baseline
             undo, can_redo = edit_availability(db, actor, workspace)
-            data = {"workspace": {**attach_baseline(db, workspace, record(workspace)),
+            # The stored check is replaced below by its read projection (workspace_validation).
+            data = {"workspace": {**attach_baseline(db, workspace, record(workspace, replaced=("validation",))),
                                   **undo,
                                   "name": visible_rota_name(db, actor, workspace.id, workspace.name),
                                   "publication_id": publication_id,

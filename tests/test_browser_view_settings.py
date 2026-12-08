@@ -264,7 +264,7 @@ def test_view_settings_choices_redraw_without_reading_again_after_two_minutes(br
         numbers = page.locator("#schedule-view " + (".tl-cover" if phone else ".wk-day .wk-cov"))
         expect(numbers.first).to_be_visible()
         # Three minutes later without firing timers (no live poll or refresh resets the memo's age).
-        page.clock.set_system_time(page.evaluate("Date.now()") + 180_000)
+        page.clock.set_system_time(page.evaluate("new Date(Date.now() + 180_000).toISOString()"))
         reads.clear()
         bar = page.locator(".planner-toolbar")
         box = view_settings(bar).get_by_label("Staffing numbers", exact=True)

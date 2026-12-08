@@ -32,6 +32,7 @@ class SolverControl:
         self.started = time.monotonic()
         self.deadline = None
         self.reserve_seconds = 0
+        self.preparation_reused = False
         self.phase_timings = {'preparation_seconds': 0, 'search_seconds': 0}
         self._phase, self._phase_started = 'preparation', self.started
         self.first_solution_seconds = None

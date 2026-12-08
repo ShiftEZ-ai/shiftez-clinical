@@ -73,7 +73,7 @@ def test_a_refused_effect_read_is_the_lines_own_error_without_retry(browser, liv
         with page.expect_response(refused) as answer:
             panel.get_by_label('Minimum', exact=True).fill('40')
             panel.get_by_label('Maximum', exact=True).fill('1')
-        assert answer.value.status == 422 and answer.value.json()['code'] == 'RULE_CHECK_FAILED'
+        assert answer.value.status == 422 and answer.value.json()['error']['code'] == 'RULE_CHECK_FAILED'
         expect(panel.locator('.rc-effect-box')).to_have_count(0)  # the refusal was handled: no effect, no failure note
         expect(panel.get_by_role('alert')).to_have_count(1)
         expect(panel.get_by_role('alert')).to_contain_text(RANGE)
