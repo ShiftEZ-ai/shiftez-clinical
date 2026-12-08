@@ -663,7 +663,7 @@ def test_access_change_during_the_link_password_hash_is_not_queued(acc, monkeypa
 
 @BOTH_DATABASES
 def test_failed_password_write_leaves_the_link_unused(acc):
-    """The pre-made hash is still written last: a sign-in service failure rolls the whole acceptance back."""
+    """A failed users-file write rolls the whole acceptance back, and the link still works afterwards."""
     result = invite(acc)
     target, token = result["record"]["id"], token_of(result)
     path = f"/api/account-links/{token}"
@@ -683,6 +683,27 @@ def test_failed_password_write_leaves_the_link_unused(acc):
     assert used is not None and revoked is None and accepted_at is not None and changed is not None and audited
     stored = users_file(acc)["new.person"]
     assert stored["disabled"] is False and HASHER.verify(stored["password"], PASSWORD)
+
+
+@BOTH_DATABASES
+def test_late_acceptance_failure_leaves_the_users_file_untouched(acc, monkeypatch):
+    """The ready hash is written last: a failure after the database changes rolls them back and never reaches the
+    users file, so the person cannot sign in with a password whose link was never used."""
+    from apps.api.errors import Problem
+    from apps.api.services import accounts
+    result = invite(acc)
+    target, token = result["record"]["id"], token_of(result)
+    before = users_file(acc)["new.person"]
+
+    def fail_late(*args, **kwargs):
+        raise Problem(503, "SYNTHETIC_LATE_FAILURE", "Synthetic failure after the database changes")
+
+    monkeypatch.setattr(accounts, "end_sessions", fail_late)
+    failed = anonymous(acc).post(f"/api/account-links/{token}", json={"password": PASSWORD})
+    assert failed.status_code == 503 and failed.json()["error"]["code"] == "SYNTHETIC_LATE_FAILURE", \
+        outcome("link acceptance", "only", failed)
+    assert link_state(acc, token, target) == (None, None, None, None, None)
+    assert users_file(acc)["new.person"] == before
 
 
 def test_legacy_first_provider_sign_in_binds_an_old_accepted_invitation(acc):
