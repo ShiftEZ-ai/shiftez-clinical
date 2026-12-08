@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
 import {readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
@@ -515,7 +515,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   const source=o.source||{workspace:''};
   const sourceLabel=(option:RulesSourceOption)=>option.workspace_id
     ? `${option.label}, as captured${option.captured_at?' '+formatDate(option.captured_at.slice(0,10)):''}` : 'Live rules';
-  const chooseSource=(id:string)=>{if(id!==source.workspace){source.workspace=id;void draw().catch(err=>{if(!sessionChanged(err))reportError(err);});}};
+  const chooseSource=(id:string)=>{if(id!==source.workspace){closePopover();source.workspace=id;void draw().catch(err=>{if(!sessionChanged(err))reportError(err);});}};
   const sourceControl=()=>{
     const sources=data.source_options||[];
     if(sources.length<2)return source.workspace?button('Live rules',()=>chooseSource(''),'secondary'):'';

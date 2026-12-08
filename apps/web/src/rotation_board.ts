@@ -1,4 +1,4 @@
-import {el,legend,icon,button,iconButton,empty,badge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
+import {el,legend,icon,button,iconButton,empty,badge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
@@ -39,6 +39,10 @@ type ColourBy=NonNullable<TimelineViewSettings['colour_by']>;
 const COLOUR_BY:[ColourBy,string][]=[['rotation_type','Rotation type'],['service','Service'],['cohort','Cohort']];
 /** The board's properties, from the contract (one definition): the Filter offers them and `matches` reads them. */
 const TABLE='rotation-board';
+const TOOLBAR_POPOVERS=['View settings','Filter','Group','Sort','Saved views','Search options'].map(l=>`${TABLE}:${l}`);
+const holdToolbarPopovers=()=>{const releases=TOOLBAR_POPOVERS.map(awaitAdoption);return ()=>{for(const release of releases)release();};};
+const loadSerial=new WeakMap<HTMLElement,number>();
+const liveRedraw=new WeakMap<HTMLElement,()=>void>();
 const PROPS=Object.values(TABLE_CONDITION_DEFINITIONS[TABLE]).map(f=>({key:f.key,label:f.label}));
 const TRAINEES:Record<string,string>={local:'Local trainees',external:'External rotators'};
 const SHOWN_PROPS=[{key:'programme',label:'Programme'},{key:'cohort',label:'Cohort'}];
@@ -73,18 +77,23 @@ const sameAs=(d:TableViewDefinition)=>{const n=(x:TableViewDefinition)=>{const t
   return JSON.stringify([x.filters||{},x.conditions||null,x.group||'',x.sort||null,t.zoom||'year',t.hidden||[],t.properties??null,t.density||'comfortable',t.weekends!==false,t.bar_label||'name_length',t.colour_by||'rotation_type']);};
   return n(d)===n(definition());};
 
-export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
+export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePopover?:()=>void){
   const {ctx}=deps,today=departmentToday();
+  const seq=(loadSerial.get(target)||0)+1;loadSerial.set(target,seq);
   const win=timelineWindow(view.zoom,view.from||today),{start,end}=win;
   // The footer's status is one node: the shell lifts it into the footer, and each draw updates it there.
   const box=el('div',{class:'rb-page'}),foot=footerStatus();target.append(box,foot);
-  const again=()=>{target.replaceChildren();void rotationBoard(target,deps);};
+  let released=false;
+  const doneAdoption=()=>{if(released)return;released=true;releasePopover?.();};
+  const isCurrentLoad=()=>loadSerial.get(target)===seq&&box.parentElement===target&&(!releasePopover||box.isConnected);
+  const again=()=>{if(!target.isConnected)return;const release=holdToolbarPopovers();liveRedraw.delete(target);target.replaceChildren();void rotationBoard(target,deps,release);};
   const loading=skeleton('timeline','Loading the rotation board…');box.append(loading);
   let board:Board;
   try{board=await get<Board>(`/api/rotation-board?start=${start}&end=${end}`);}
-  catch(e){loading.remove();if(sessionChanged(e))return;
-    box.append(readFailed('the rotation board',e,again));return;}
+  catch(e){loading.remove();doneAdoption();if(sessionChanged(e)||!isCurrentLoad())return;
+    box.append(readFailed('the rotation board',e,again));if(box.isConnected)closeOrphanPopover();return;}
   await settle(loading);loading.remove();
+  if(!isCurrentLoad()){doneAdoption();return;}
   const named=(kind:keyof Board['names'],id:string|null|undefined)=>id?board.names[kind][id]||'Unavailable':'';
   // Indexed once per load (PI-1): every lookup below was a scan of the whole board, about 3.2M comparisons per draw at
   // 150 trainees × 12 rotations.
@@ -116,7 +125,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
   const nowDay=today>=start&&today<end?today:start;
   const current=(id:string)=>rotationsOf(id).find(r=>r.starts_on<=nowDay&&r.ends_on>nowDay);
   const away=(id:string,day=today)=>leaveOf(id).some(x=>x.starts_on<=day&&x.ends_on>day);
-  const redraw=()=>{keepFocus(box,()=>{box.replaceChildren();draw();});if(box.isConnected)closeOrphanPopover();};
+  const redraw=()=>{if(!isCurrentLoad())return;keepFocus(box,()=>{box.replaceChildren();draw();});if(box.isConnected)closeOrphanPopover();};
+  const redrawLive=()=>{if(target.isConnected)liveRedraw.get(target)?.();};
   const reload=again;
   const on=(layer:string)=>!view.hidden.includes(layer);
   /** Days two rotations of one trainee share: a trainee is on one rotation at a time. */
@@ -217,10 +227,10 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       view:{label:()=>`Timeline, ${view.zoom}`,active:()=>view.zoom!==DEFAULTS.zoom||view.hidden.some(k=>k!==RETIRED_LEGEND)||view.density!==DEFAULTS.density||view.label!==DEFAULTS.label||view.colourBy!==DEFAULTS.colourBy,
         tip:'View settings (zoom, layers, name column, density, bar label, colour)',
         build:panel=>timelineSettings(panel,{zoom:view.zoom,setZoom:z=>{view.zoom=z;keep();reload();},layers:layers(),
-          setLayer:(k,v)=>{view.hidden=v?view.hidden.filter(x=>x!==k):[...view.hidden,k];keep();redraw();},
-          properties:deps.mine?undefined:SHOWN_PROPS.map(p=>({...p,on:view.props.includes(p.key)})),setProperty:(k,v)=>{view.props=SHOWN_PROPS.map(p=>p.key).filter(x=>x===k?v:view.props.includes(x));keep();redraw();},
-          density:view.density,setDensity:d=>{view.density=d;keep();redraw();},weekends:view.weekends,setWeekends:v=>{view.weekends=v;keep();redraw();},
-          barLabel:{value:view.label,set:v=>{view.label=v;keep();redraw();}},
+          setLayer:(k,v)=>{view.hidden=v?view.hidden.filter(x=>x!==k):[...view.hidden,k];keep();redrawLive();},
+          properties:deps.mine?undefined:SHOWN_PROPS.map(p=>({...p,on:view.props.includes(p.key)})),setProperty:(k,v)=>{view.props=SHOWN_PROPS.map(p=>p.key).filter(x=>x===k?v:view.props.includes(x));keep();redrawLive();},
+          density:view.density,setDensity:d=>{view.density=d;keep();redrawLive();},weekends:view.weekends,setWeekends:v=>{view.weekends=v;keep();redrawLive();},
+          barLabel:{value:view.label,set:v=>{view.label=v;keep();redrawLive();}},
           colourBy:{label:'Colour rotations by',options:COLOUR_BY,value:view.colourBy,set:v=>{view.colourBy=v as ColourBy;keep();reload();}}})},
       actions:actions()});
     box.append(toolbar.root);sync=toolbar.sync;toolbar.shown(shown.length,board.people.length,['trainee','trainees']);
@@ -560,5 +570,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
     },'Copy rotations');
   }
 
-  draw();
+  liveRedraw.set(target,redraw);
+  try{draw();}
+  finally{doneAdoption();if(box.isConnected)closeOrphanPopover();}
 }
