@@ -268,5 +268,8 @@
   "tests/test_browser_autoschedule_review.py::test_review_counts_places_numbers_and_week_ranges[case-ciepcdmlhfmbohaigngdfndddigllkgoliaeblelplecnjfhedceoghjadbkpngn]",
   "tests/test_browser_autoschedule_review.py::test_review_counts_places_numbers_and_week_ranges[case-enbloijbadnkcecgmakmdfggjijbpdjihkjpfgegjcedhpjomaiianlgpcijmonh]",
   "tests/test_browser_fe_c12.py::test_operations_never_offers_run_details_the_server_refuses[case-mnnanfkigcdpfabkjacapdhhbampobljmmgojnkmnpknaejckgekciginockalng]",
-  "tests/test_browser_kept_replies_live.py::test_a_people_change_on_home_forgets_every_kept_reply"
+  "tests/test_browser_kept_replies_live.py::test_a_people_change_on_home_forgets_every_kept_reply",
+  "tests/test_browser_cp_sat.py::test_auto_schedule_steps_review_issues_show_apply_and_undo[case-encibpahokhpnfnfecahjogkljbelhbedldcfhinchbloopjooadmjcbdnjenhlf]",
+  "tests/test_browser_cp_sat.py::test_auto_schedule_steps_review_issues_show_apply_and_undo[case-jcdnihnbbnhlkabfkmfiipknaeahblodckilcnkhokaaojjmdnilmlbooaoildae]",
+  "tests/test_browser_cp_sat.py::test_planner_configures_generates_and_applies_cp_sat"
 ]
