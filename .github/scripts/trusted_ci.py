@@ -1,6 +1,8 @@
 """Protected planner/runner; candidate code supplies test outcomes, never policy code."""
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import math
 import os
@@ -11,6 +13,7 @@ import secrets
 import statistics
 import subprocess
 import sys
+import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
 
@@ -29,6 +32,7 @@ PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
 PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE,
             "tests/test_legacy_prefix_guard.py"}
 PR_UNIT_ONLY = {"reason": "pr-unit-only"}
+UNRELATED_BASE = "the PR base is not an ancestor of the main commit running the selector"
 PR_UNIT_TARGET_SECONDS = 60
 PR_UNIT_HEAVY_SECONDS = 280
 PR_UNIT_NODE_BUCKETS = 2
@@ -128,14 +132,19 @@ def quarantine_revision(branch, default, base, candidate):
 
 
 def direct_ownership_unchanged(git, base, trusted_sha):
+    return ownership_drift(git, base, trusted_sha) is None
+
+
+def ownership_drift(git, base, trusted_sha):
+    """None when trusted ownership equals the PR base's; otherwise the first reason it may differ."""
     if base == trusted_sha:
-        return True
+        return None
     try:
         git("merge-base", "--is-ancestor", base, trusted_sha)
     except subprocess.CalledProcessError as error:
         if error.returncode != 1:
             raise
-        return False
+        return UNRELATED_BASE
     delta = policy.paths(git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z",
                              base, trusted_sha, "--"))
     for status, path in zip(delta[::2], delta[1::2], strict=True):
@@ -147,9 +156,9 @@ def direct_ownership_unchanged(git, base, trusted_sha):
                             b"setup.cfg", b"tox.ini", b"pytest.ini", b"pytest.toml"}
                 or name.endswith((b".lock", b"-lock.json", b".pth"))
                 or (status != b"M" and name.endswith(b".py"))):
-            return False
+            return f"{status.decode()} {path.decode(errors='replace')}"
     # Direct ownership reads test contents and resolves imports against Python module paths.
-    return True
+    return None
 
 
 def pr_scope(data, git, trusted_sha, base, candidate):
@@ -253,21 +262,22 @@ def affected_files(changed, files, *, exact_base=False, release_base=None):
 
 
 def pr_test_controls(changed, base, candidate):
+    """The first changed test control as "path (why)", or None."""
     if not changed:
-        return False
+        return None
     inventory = policy.control_inventory(base)
     for path in sorted(changed):
         try:
             before, after = policy.read_file(base, path), policy.read_file(candidate, path)
             if path.startswith("tests/") and after is None:
-                return True
-            tier, _ = policy.tier(path, before, after, inventory)
+                return f"{path} (deleted test file)"
+            tier, reason = policy.tier(path, before, after, inventory)
         except ValueError:
             # Working Policy refuses unreadable controls independently.
-            return True
+            return f"{path} (unreadable)"
         if tier == 1:
-            return True
-    return False
+            return f"{path} ({reason})"
+    return None
 
 
 def quarantine_removal_files(base, candidate):
@@ -291,31 +301,75 @@ def quarantine_removal_files(base, candidate):
     return QUARANTINE_GUARDS | {node.partition("::")[0] for node in removed}
 
 
+def full_unit_causes(changed, scope, labels):
+    """Every path-level reason a PR runs the full unit inventory, one "kind: paths" line each."""
+    kinds = {
+        "CI control or protected path": lambda path: policy.protected(path.encode()),
+        "lockfile": lambda path: path.endswith((".lock", ".lock.json", "-lock.json")),
+        "generated contracts (generated.ts)": lambda path: Path(path).name == "generated.ts",
+        "pytest configuration (conftest.py)": lambda path: Path(path).name == "conftest.py",
+    }
+    causes = ["full-ci label"] if any(label["name"] == "full-ci" for label in labels) else []
+    if QUARANTINE_RETIRED in changed and QUARANTINE not in changed:
+        causes.append(f"quarantine ledger changed without its registry: {QUARANTINE_RETIRED}")
+    for kind, matches in kinds.items():
+        if paths := sorted(path for path in scope if matches(path)):
+            causes.append(f"{kind}: {', '.join(paths)}")
+    return causes
+
+
+@contextlib.contextmanager
+def revision_tree(revision):
+    """A verified commit's files as data in a scratch directory, read through Working Policy's git."""
+    with tempfile.TemporaryDirectory(prefix="ci-ownership-") as scratch:
+        root = Path(scratch) / "tree"
+        root.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(policy.git("archive", "--format=tar", revision))) as archive:
+            archive.extractall(root, filter="data")
+        yield root
+
+
 def pr_unit_files(changed, files, *, base, candidate, trusted_sha, labels=()):
     scope = changed - {QUARANTINE, QUARANTINE_RETIRED}
-    full = any(label["name"] == "full-ci" for label in labels) or (
-        QUARANTINE_RETIRED in changed and QUARANTINE not in changed
-    ) or any(
-        policy.protected(path.encode()) or path.endswith((".lock", ".lock.json", "-lock.json"))
-        or Path(path).name in {"generated.ts", "conftest.py"} for path in scope
-    )
-    owners = None
-    if (not full and direct_ownership_unchanged(policy.git, base, trusted_sha)
-            and not pr_test_controls(scope, base, candidate)):
+    causes = full_unit_causes(changed, scope, labels)
+    owners, ownership_base = None, None
+    if not causes:
+        drift = ownership_drift(policy.git, base, trusted_sha)
+        # Log only the base and the differing path; the selector commit is in the job's outputs.
+        if drift == UNRELATED_BASE:
+            causes.append(f"{UNRELATED_BASE}: {base}")
+        elif drift is not None:
+            # The base is trusted history, so its tests are read as data by the trusted selector.
+            print(f"PR unit selection: reading test ownership from PR base {base}; "
+                  f"main differs first at {drift}")
+            ownership_base = base
+    if not causes and (control := pr_test_controls(scope, base, candidate)):
+        causes.append(f"test configuration or control: {control}")
+    if not causes:
         retirements = quarantine_removal_files(base, candidate) if QUARANTINE in changed else set()
-        if retirements is not None and retirements <= files:
-            if scope:
-                selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
-                owners = selector["direct_test_owners"](
-                    sorted(scope), files, direct_only=True,
-                    optional_unowned={path for path in scope if path.endswith(".md")},
-                )
+        if retirements is None or not retirements <= files:
+            causes.append(f"quarantine removal is not a verified retirement: {QUARANTINE}")
+        elif scope:
+            selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
+            options = {"direct_only": True, "optional_unowned": {path for path in scope if path.endswith(".md")}}
+            if ownership_base is None:
+                owners = selector["direct_test_owners"](sorted(scope), files, **options)
             else:
-                owners = set()
-            if owners is not None:
-                if not isinstance(owners, set) or not owners <= files:
-                    raise ValueError("Could not verify affected test ownership for the pull request")
-                owners = owners | retirements
+                try:
+                    with revision_tree(ownership_base) as root:
+                        owners = selector["direct_test_owners"](sorted(scope), files, root=root, **options)
+                except (OSError, tarfile.TarError, subprocess.CalledProcessError) as error:
+                    causes.append(f"PR base tree unreadable ({type(error).__name__}): {ownership_base}")
+            if owners is None and not causes:
+                causes.append("unresolved direct test ownership (see the selector line above)")
+        else:
+            owners = set()
+        if owners is not None:
+            if not isinstance(owners, set) or not owners <= files:
+                raise ValueError("Could not verify affected test ownership for the pull request")
+            owners = owners | retirements
+    for cause in causes:
+        print(f"PR unit selection: FULL ({cause})")
     if owners is None:
         print("PR unit selection: full inventory (explicit selection, shared input or unresolved ownership)")
         owners = files
@@ -497,9 +551,10 @@ def require_plan_allowance_date(plan):
 
 def runner_plan(base, measurement, suite, shard, seal, *, pr_unit_only=False):
     path = os.getenv("CI_CHECKS_PLAN")
-    # The first unit shard independently checks the entire plan on every PR.
+    # The first unit shard independently checks the entire plan on every PR, except a sealed unit-only plan:
+    # ci-gate re-derives that selection and its shards from trusted code and refuses any difference.
     if (not path or measurement or os.getenv("GITHUB_EVENT_NAME") != "pull_request"
-            or os.getenv("TRUSTED_BOOTSTRAP") == "true" or (suite == "unit" and shard == 1)):
+            or os.getenv("TRUSTED_BOOTSTRAP") == "true" or (suite == "unit" and shard == 1 and not pr_unit_only)):
         return plan(base, measurement, pr_unit_only=pr_unit_only)
     event = policy.event()
     branch = event["pull_request"]["base"]["ref"]
@@ -517,6 +572,8 @@ def runner_plan(base, measurement, suite, shard, seal, *, pr_unit_only=False):
         raise ValueError("Checks plan differs from the verified target parent")
     if candidate["inventory_sha256"] != hosted.digest(test_inventory()):
         raise ValueError("Checks plan differs from the shard test inventory")
+    if suite == "unit" and shard == 1 and candidate.get("selection") != PR_UNIT_ONLY:
+        return plan(base, measurement, pr_unit_only=pr_unit_only)
     print("Using the sealed Checks plan")
     return candidate
 
