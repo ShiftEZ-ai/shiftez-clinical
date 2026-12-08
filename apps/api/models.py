@@ -1525,6 +1525,32 @@ class Outbox(InsertionOrdered, Record, DepartmentRecord, Base):
 
 
 @event.listens_for(OrmSession, "before_flush")
+def capture_outbox_delivery_switches(db, _context, _instances):
+    """Record the switches on the source event before delayed worker fan-out."""
+    parents = [row for row in db.new if isinstance(row, Outbox) and row.kind not in ('email', 'push', 'push_test')]
+    if not parents:
+        return
+    pending_departments = {row.id: row for row in db.new if isinstance(row, Department)}
+    switches = {}
+    for row in parents:
+        if row.department_id not in switches:
+            switches[row.department_id] = delivery_switches(db, row.department_id, pending_departments.get(row.department_id))
+        row.payload = {**row.payload, 'delivery_at_enqueue': switches[row.department_id]}
+
+
+def delivery_switches(db, department_id, department=None):
+    """Delivery switches as they stand now; Core inserts that bypass the flush hook record them too."""
+    from .services import pwa
+    department = department or db.get(Department, department_id)
+    email = (department.email_settings or {}) if department else {}
+    return {
+        'smtp': email.get('smtp_enabled', False),
+        'microsoft': email.get('m365_enabled', False),
+        'push': pwa.system(db)[0].enabled and pwa.policy(db, department_id)[0]['push_enabled'],
+    }
+
+
+@event.listens_for(OrmSession, "before_flush")
 def bump_outbox_payload_revision(db, _context, _instances):
     """Payload assignments invalidate revision-based projections exactly once.
 

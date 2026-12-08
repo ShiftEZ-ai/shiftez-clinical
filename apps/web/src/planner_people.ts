@@ -230,7 +230,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     layer.clear();placed.clear();key.clear();
     // Row height › Same for every row: one line per cell, a day's further duties behind "+n"; print always fits content.
     const uniform=weekView.sameRows&&!weekView.forPrint;
-    const grid=el('div',{class:'people-grid'+(itemSaysWords(props)?' it-words':'')+(uniform?' uniform':''),role:'grid','aria-label':'Duties by person and day'});grid.style.setProperty('--days',String(days.length));
+    const grid=el('div',{class:'people-grid'+(uniform?' uniform':''),role:'grid','aria-label':'Duties by person and day'});grid.style.setProperty('--days',String(days.length));
     grid.style.setProperty('--totals',String(totals.length));grid.classList.toggle('no-totals',!totals.length);
     const totalClass=(key:string)=>key==='hours'?'pg-hours':'pg-tot';
     // A chip is its duty type's code and hue, and Colour by's entry (dom.ts legend): one stamp for this grid's own chips and
@@ -287,6 +287,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             // supervisor's code (paper: their name, on a line of its own); its accessible name and card always say who.
             const trainee=p.participation==='trainee',lead=leadOf(shift,p);
             const parts=itemParts(ctx,shift,person.id,zone,props,{only:ITEM_DRAWS.chip}),words=itemWords(parts);
+            if(itemSaysWords(parts))grid.classList.add('it-words');  // what is drawn decides, never the property alone
             const chip=el('button',{type:'button','data-session':shift.id,'data-person':person.id,class:`pg-chip${shift.cancelled?' cancelled':''}${shift.context?' sd-greychip':''}${trainee&&!lead?' alone':''}`,
               'aria-label':`${fullNameOf(person)} · ${shift.type_snapshot.name}${shift.cancelled?' · cancelled':''}${parts.some(x=>x.key==='location')?'':' · '+labelOf(placeOf.get(shift.location_id))} · ${formatDate(shift.start,zone)} ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${lead?' · with '+fullNameOf(lead):trainee?' · without their supervisor':''}${words.length?' · '+words.join(' · '):''}${problem.length?' · '+issueLabel(problem):''}`},
               // The view's properties in its order and form (TL and OT as the key's tags by default); the head in bold.

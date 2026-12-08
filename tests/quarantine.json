@@ -360,16 +360,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_be18_check.py::test_a_check_refused_for_the_persons_own_access_only_says_so",
-    "reason": "unstable: Red in only some observations of runs 44114266718 and 44131154009; see ci/bootstrap-union-evidence.json.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-10",
-    "issue": 967,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_bidi_names.py::test_mixed_script_names_keep_render_order_and_raw_values",
     "reason": "unstable: Different measured outcomes between replicas in run 44114266718, attempt 1.",
     "owner": "maintainers",
@@ -500,16 +490,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_kept_replies_live.py::test_a_people_change_on_home_forgets_every_kept_reply",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-11",
-    "issue": 803,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_legends.py::test_empty_planner_has_no_legend",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
@@ -576,16 +556,6 @@
     "added": "2026-11-19",
     "expires": "2026-12-15",
     "issue": 837,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_planner_why.py::test_why_tab_explains_everyone_and_acts_with_undo",
-    "reason": "unstable: Red in only some observations of runs 44114266718 and 44131154009; see ci/bootstrap-union-evidence.json.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-10",
-    "issue": 982,
     "milestone": "v0.2.0",
     "blocker": false
   },

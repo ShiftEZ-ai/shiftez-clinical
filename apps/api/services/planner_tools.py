@@ -33,19 +33,22 @@ def source_fingerprint(db, actor, workspace, command):
     return token
 
 
+def clock_projected_inputs(db, workspace):
+    """Whether scheduling inputs can change with the clock alone: projected protected events expire without a write,
+    including across quota windows, so no revision-keyed stamp can stand for them."""
+    department = db.get(m.Department, workspace.department_id)
+    departments = select(m.Department.id).where(m.Department.organisation_id == department.organisation_id)
+    event = m.Event
+    return db.scalar(select(event.id).where(event.department_id.in_(departments), event.cancelled.is_(False),
+            event.repeat['anchor'].as_string().is_not(None),
+            event.occurrence_data['type']['blocks_duties'].as_boolean().is_(True)).limit(1)) is not None
+
+
 def assignment_stamp(db, workspace, shift_id):
     from apps.api.snapshots import _baseline_hint
     from .read_projections import input_stamp
 
-    if workspace.base_publication_id:
-        return None
-    department = db.get(m.Department, workspace.department_id)
-    departments = select(m.Department.id).where(m.Department.organisation_id == department.organisation_id)
-    event = m.Event
-    # Projected protected events can expire without a write, including across quota windows.
-    if db.scalar(select(event.id).where(event.department_id.in_(departments), event.cancelled.is_(False),
-            event.repeat['anchor'].as_string().is_not(None),
-            event.occurrence_data['type']['blocks_duties'].as_boolean().is_(True)).limit(1)) is not None:
+    if workspace.base_publication_id or clock_projected_inputs(db, workspace):
         return None
     return s.ASSIGNMENT_STAMP_PREFIX + snapshot_hash([workspace.id, shift_id, _baseline_hint(db, workspace),
                                                      input_stamp(db, workspace)])

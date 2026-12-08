@@ -66,13 +66,18 @@ def due_checks(db, now, limit):
 def enqueue(db, checks):
     insert = postgres_insert if db.bind.dialect.name == 'postgresql' else sqlite_insert
     table = m.Outbox.__table__
+    switches = {}
     for check in checks:
+        department_id = check['department_id']
+        if department_id not in switches:
+            # This Core insert skips the ORM flush hook, so record the delivery switches here.
+            switches[department_id] = m.delivery_switches(db, department_id)
         db.execute(insert(table).on_conflict_do_nothing(index_elements=[table.c.event_key]), [{
-            'department_id': check['department_id'], 'kind': cover.KIND, 'event_key': check['event_key'],
+            'department_id': department_id, 'kind': cover.KIND, 'event_key': check['event_key'],
             'next_attempt_at': check['next_attempt_at'],
             'payload': {'publication_id': check['publication_id'], 'shift_id': check['shift_id'],
                         'lead_hours': check['lead_hours'], 'duty_start': check['duty_start'],
-                        'duty_date': check['duty_date']},
+                        'duty_date': check['duty_date'], 'delivery_at_enqueue': switches[department_id]},
         }])
 
 
