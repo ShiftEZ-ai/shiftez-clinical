@@ -11,7 +11,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {FOCUS_CONTROLS,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
+import {FOCUS_CONTROLS,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -790,6 +790,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   window.clearTimeout(checkDueTimer);checkDueTimer=undefined;window.clearTimeout(checkSettleTimer);checkSettleTimer=undefined;
   window.clearTimeout(recheckTimer);recheckTimer=undefined;
   autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;checkExplicit=false;
+  quietRenderSerial=0;deferredPlannerBar=null;
   checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
   leaveCheck=null;
   plannerPutBack.end();
@@ -2090,6 +2091,20 @@ function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement){
   if(slot){keepFocus(slot,()=>slot.replaceWith(bar));bar.closest('.topbar')?.classList.add('has-planner');}else fallback.append(bar);
   adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));
 }
+/** Quiet live-update renders that may still yield to an open popover/dialog/save defer top-bar swaps until commit and
+ *  never replace the live planner body with a skeleton while reading. */
+let quietRenderSerial=0,deferredPlannerBar:{serial:number;apply:()=>void}|null=null;
+function commitPlannerBar(serial:number,apply:()=>void){
+  if(quietRenderSerial===serial){deferredPlannerBar={serial,apply};return;}
+  apply();
+}
+function swapStaleScheduleBody(serial:number,target:HTMLElement,nextKey:string,title:string,shape:Shape){
+  if(quietRenderSerial===serial)return false;
+  const stale=document.querySelector<HTMLElement>('#main .planner-body'),staleKey=stale?.querySelector<HTMLElement>('#schedule-view')?.dataset.viewKey;
+  if(!stale||target.contains(stale)||staleKey===undefined||staleKey===nextKey)return false;
+  stale.replaceChildren(skeleton(shape,`Loading ${title}…`,{fill:true}));
+  return true;
+}
 /** A Schedule redraw that found its grid off screen (another redraw's or the load's skeleton) rebuilds the frame, which
  *  drops a focused top bar or toolbar control: the newest drawn page gives focus back to the same control. */
 let lostFocus:ControlKey|null=null;
@@ -2121,7 +2136,7 @@ let latestRender:Promise<void>=Promise.resolve();
 function renderPage(live=false,readsBefore?:number){return latestRender=drawPage(live,readsBefore);}
 async function drawPage(live=false,readsBefore?:number){
   const leaving=leaveCheck;
-  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);reuseFor=reusePlanner?serial:0;reusePlanner=false;leaveCheck=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
+  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);const waitToolbar=view==='schedule'&&!schedSubPage()&&view===renderedView?awaitAdoptionPrefix('schedule:'):()=>{};reuseFor=reusePlanner?serial:0;reusePlanner=false;leaveCheck=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage)configNavScroll=null;
   if(changedPage||view!=='rules'||routeParts.length)rulesSource.workspace='';
@@ -2183,6 +2198,7 @@ async function drawPage(live=false,readsBefore?:number){
   // What the frame shows for it (title, actions, footer status) is kept, so the redraw can give way at the swap (below).
   const frameShown=quiet&&!keep&&previous.length?{title:document.querySelector('.topbar .page-title'),actions:[...document.querySelector('.topbar .page-actions')?.childNodes||[]],
     status:[...document.querySelector('.app-footer .page-status')?.childNodes||[]],leave:leaving}:null;
+  const holdableLive=quiet&&(!!frameShown||keep);
   // The same page already on screen: if this read fails at the server or the connection, it stays (with the stale banner).
   const shownBefore=!changedPage&&!keep&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
   const keptBanner=refreshFailed&&staleBanner&&shownBefore.includes(staleBanner.node)?staleBanner.node:null;
@@ -2205,13 +2221,13 @@ async function drawPage(live=false,readsBefore?:number){
       main.append(empty('Restricted page','This page needs another role. Your account does not have access to this page.',button('Go to Home',()=>navigate('home'),'secondary'),'lock'));
       main.setAttribute('data-loaded-view','restricted');
     }
-    waitDrafts();orient();return;
+    waitToolbar();waitDrafts();orient();return;
   }
-  if(phoneLite()&&!fitsPhone(view,routeParts,routeQuery)){main.append(desktopOnly());main.setAttribute('data-loaded-view','desktop-only');waitDrafts();orient();return;}
+  if(phoneLite()&&!fitsPhone(view,routeParts,routeQuery)){main.append(desktopOnly());main.setAttribute('data-loaded-view','desktop-only');waitToolbar();waitDrafts();orient();return;}
   const body=el('div',{});
   // Another rota is loading: the previous rota's grid stays visible but cannot be used (a click there would act on the
   // rota being left, e.g. open a session panel the new rota then drops).
-  if(keep&&plannerRota&&plannerRota.id!==workspaceId)main.querySelector('.planner-main')?.setAttribute('inert','');
+  if(keep&&!quiet&&plannerRota&&plannerRota.id!==workspaceId)main.querySelector('.planner-main')?.setAttribute('inert','');
   // maintenance: Configuration keeps its section nav usable while the next section loads (another pick replaces it): only
   // the section left is inert, never the nav (an inert nav ignored every pointer click until the read finished).
   // Moving the page detaches its scrollers, which resets their native positions: put them back at once (not only when
@@ -2226,6 +2242,7 @@ async function drawPage(live=false,readsBefore?:number){
   // Pages that use deferred lists wait for them; Home and messages read their own bounded endpoints.
   const keepScheduleCatalogues=keep&&reuseFor===serial&&plannerMemo?.id===workspaceId&&plannerMemo.offset===workspaceListOffset;
   try{if(needsDeferredCatalogues()&&!keepHeldCatalogues(keepScheduleCatalogues))await ensureCatalogues();
+    if(serial===renderSerial){quietRenderSerial=holdableLive?serial:0;deferredPlannerBar=null;}
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
     home:t=>{const phone=phoneLite();return homePage(ctx(),t,{openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
     schedule:schedulePage,
@@ -2275,10 +2292,19 @@ async function drawPage(live=false,readsBefore?:number){
   // (its reply, in place); drawn, the older answers would put the value before the save back on screen (#1772). The
   // update is read again at once, after the save (refresh joins the run on its way: it runs once more).
   const savedMeanwhile=ownSaveCount!==savesAtStart;
-  if(serial===renderSerial&&frameShown&&(readerBusy()||savedMeanwhile)){if(savedMeanwhile)void refresh(true);if(frameShown.title)document.querySelector('.topbar .page-title')?.replaceWith(frameShown.title);
-    document.querySelector('.topbar .page-actions')?.replaceChildren(...frameShown.actions);document.querySelector('.app-footer .page-status')?.replaceChildren(...frameShown.status);
-    leaveCheck=frameShown.leave;main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);redrawOwed=refreshSkipped=true;return;}
-  if(serial===renderSerial){renderedSerial=serial;pageFailed=false;renderedHash=location.hash;liftHeader(content);liftFooterStatus(content);
+  if(serial===renderSerial&&holdableLive&&(readerBusy()||savedMeanwhile)){
+    if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
+    if(savedMeanwhile)void refresh(true);
+    if(frameShown){
+      if(frameShown.title)document.querySelector('.topbar .page-title')?.replaceWith(frameShown.title);
+      document.querySelector('.topbar .page-actions')?.replaceChildren(...frameShown.actions);
+      document.querySelector('.app-footer .page-status')?.replaceChildren(...frameShown.status);
+      leaveCheck=frameShown.leave;
+    }else leaveCheck=leaving;
+    main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);waitToolbar();waitDrafts();redrawOwed=refreshSkipped=true;return;}
+  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;pageFailed=false;renderedHash=location.hash;
+      if(deferredPlannerBar?.serial===serial){const apply=deferredPlannerBar.apply;deferredPlannerBar=null;apply();}
+      liftHeader(content);liftFooterStatus(content);
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
       const shownDraft=view==='schedule'&&!schedSubPage()?scheduleCache.drafts.get(workspaceId)||plannerMemo?.window:undefined;if(shownDraft)markProposal(shownDraft);
       const rehover=keepHover();body.inert=false;body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();}
@@ -2292,7 +2318,7 @@ async function drawPage(live=false,readsBefore?:number){
       endStalePreview();  // a rule row the old page showed is gone now; its preview goes with it (planner_rules.ts)
       buildingPage(null);sayCheck();sayCancel();  // likewise the check's job: answered while this footer was detached, its words and Cancel were missed
       void liveModule?.then(m=>m.pageShown());  // the new footer replaced the run's strip: back in now, not at its next tick
-      waitDrafts();closeOrphanPopover();requestAnimationFrame(rehover);trackStatusFooter(document.querySelector<HTMLElement>('.app-footer')!);phoneBanner(main);if(!windowOnScreen)main.setAttribute('data-loaded-view',view);
+      waitToolbar();waitDrafts();closeOrphanPopover();requestAnimationFrame(rehover);trackStatusFooter(document.querySelector<HTMLElement>('.app-footer')!);phoneBanner(main);if(!windowOnScreen)main.setAttribute('data-loaded-view',view);
       const refreshed=readsDone()>(readsBefore??readsAtStart);
       if(refreshed)refreshFailed=false;
       // Perf instrumentation (as rk-decorate): a page's render, start to drawn; requests included when it made any.
@@ -2323,7 +2349,8 @@ async function drawPage(live=false,readsBefore?:number){
             else if(publishedShift)readOnlySession(publishedShift);
           }}
       });}}}
-  catch(e){waitDrafts();if(serial===renderSerial){
+  catch(e){waitToolbar();waitDrafts();if(serial===renderSerial){
+    if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
     drawFailure={what:failedPageName(),cause:e};
@@ -2556,7 +2583,7 @@ const checkCancelShown=()=>checkCancellable(checkJob)&&!checksEnded.has(String(c
 // B7: when the running check started (the footer's clock), the check its Cancel set aside, and why a check stopped (the
 // line above the grid). Either leaves the previous results shown, marked "Not checked".
 // shortcut: Cancel stops waiting here; the server's check still finishes (a synchronous command). Make it a cancellable job with maintenance.
-let checkStarted=0,checkCancelled='',checkStop:{rota:string;revision:number;lead:string;cause:string;refused:boolean}|null=null;
+let checkStarted=0,checkCancelled='',checkStop:{rota:string;revision:number;lead:string;cause:string;refused:boolean;explicit?:boolean}|null=null;
 const checkStopFor=(w:Row)=>checkStop?.rota===w.id&&checkStop.revision===Number(w.revision)?checkStop:null;
 /** A rota check runs as a validation job when a worker is serving jobs (maintenance): Cancel then stops it on the server
  *  (job.cancel, audited) and the saved results stay as they were. Without a worker the check is the synchronous
@@ -2576,7 +2603,7 @@ function clearSettledCheck(id:string,revision:number){
   }
   if(checkCancelled.startsWith(prefix))checkCancelled='';
   if(checkUnstarted.startsWith(prefix))checkUnstarted='';
-  if(checkStop?.rota===id&&checkStop.revision<=revision)checkStop=null;
+  if(checkStop?.rota===id&&(checkStop.revision<revision||!checkStop.refused&&!checkStop.explicit&&checkStop.revision===revision))checkStop=null;
   if(jobsOf(confirmedJobs(id)).some(j=>j.kind==='validation'&&['queued','running'].includes(j.status)))lastJobs=null;
 }
 /** The one automatic fallback (rule_check_api.ts checkTakeover). `checkTaken`: the jobs and rota versions already taken
@@ -2863,7 +2890,7 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   // A cancelled check's late answer is left alone: the person chose to go on with the previous results.
   if(existing){checkStoppable(existing,key,w);void redraw();}  // the footer shows it now, not at the next draw
   void runCheck(w,key,existing).then(job=>{if(checkCancelled===key||superseded())return;autoChecking=false;checkExplicit=false;keepCheckRow(job);
-    settle(job,fixCache.get(w.id)?.list.summary.since?.cleared||0);}).catch(e=>{if(checkCancelled===key||superseded())return;autoChecking=false;checkExplicit=false;
+    settle(job,fixCache.get(w.id)?.list.summary.since?.cleared||0);}).catch(e=>{if(checkCancelled===key||superseded())return;const wasExplicit=checkExplicit;autoChecking=false;checkExplicit=false;
     // The page's own take-over failed too: the check hasn't started (the footer pill says so), with why.
     if(checkUnstarted===key){if(!sessionChanged(e))reportError(e);}
     // It names what stopped it (maintenance's cause) above the grid with Check again, never a toast that goes away (B7).
@@ -2873,7 +2900,7 @@ function autoCheck(data:WorkspaceData,existing?:Row){
       const err=e as ApiError,job=e instanceof CheckJobStopped;
       const ran=job||err.code==='STALE_INPUTS'||!(err.status>=400&&err.status<500);
       const s=stoppedWords(Date.now()-checkStarted,err.details,ran),refused=checkRefused(err.code,err.status);
-      checkStop={rota:w.id,revision:Number(w.revision),lead:job&&!s.cause?err.message:s.lead,cause:s.cause||(job?'':err.message),refused};
+      checkStop={rota:w.id,revision:Number(w.revision),lead:job&&!s.cause?err.message:s.lead,cause:s.cause||(job?'':err.message),refused,explicit:wasExplicit};
       say((ran?'The rota check stopped.':s.lead)+(refused?'':' '+CHECK_AGAIN+'.'));
     }settle();});
 }
@@ -3111,6 +3138,9 @@ async function captureDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
 /** Why the page chose the rota it opened on its own (SR-03), said in the rota switcher; '' once someone picks one. */
 let draftWhy='';
 async function schedulePage(target:HTMLElement){const mySerial=renderSerial,viewAtStart=plannerViewId;
+  // The toolbar is drawn again after the reads, and a body from another view goes to its skeleton first, toolbar
+  // included (S-27): an open toolbar popover (key 'schedule:…', collectionToolbar below) waits for its new button.
+  awaitAdoptionOnShow('schedule:');
   if(routeParts[0]==='issues'){const id=issuesDraft();
     // The Fix list (D9) by default; All checks (its other saved view) is the per-check table, resolved in batches.
     if(permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR))return routeQuery.get('view')==='checks'?issuesPage(target,id,issueHooks(mySerial)):fixPage(target,id);
@@ -3619,15 +3649,15 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const bar=el('div',{class:'planner-bar review-bar'},planner?switcher:el('div',{class:'department-title page-title'},el('h1',{},'Schedule')),statusPill||'',driftButton||'',planning&&w?groupScopeButton(w.id,planning):'',changeChip||'',el('span',{class:'grow'}),help||'',undoButton||'',redoButton||'',tools||'',auto||'',workflow);  // the main action (workflow) last, next to the bell
   // A load that finishes after you have moved on must not take over the new page's top bar.
   if(mySerial!==renderSerial)return;
-  swapPlannerBar(bar,target);
-  // Fit after the swap so fitRow can release the outgoing toolbar's observers.
-  fitRow(bar,['tight','tighter','tightest'],()=>phoneQuery.matches||[bar,...bar.querySelectorAll<HTMLElement>('.health-pills')].some(e=>e.scrollWidth>e.clientWidth+1));
+  commitPlannerBar(mySerial,()=>{
+    swapPlannerBar(bar,target);
+    // Fit after the swap so fitRow can release the outgoing toolbar's observers.
+    fitRow(bar,['tight','tighter','tightest'],()=>phoneQuery.matches||[bar,...bar.querySelectorAll<HTMLElement>('.health-pills')].some(e=>e.scrollWidth>e.clientWidth+1));
+  });
   // The bar now names the new rota or view. A body still on screen from another rota or view goes to its skeleton at
   // once, toolbar included, so the two states never mix while this one loads (S-27); a live redraw of the same view
-  // keeps what it shows.
-  const stale=document.querySelector<HTMLElement>('#main .planner-body'),staleKey=stale?.querySelector<HTMLElement>('#schedule-view')?.dataset.viewKey;
-  if(stale&&!target.contains(stale)&&staleKey!==undefined&&staleKey!==`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`)
-    stale.replaceChildren(skeleton(scheduleSkeleton(schedView),`Loading ${w?w.name:'the schedule'}…`,{fill:true}));
+  // or a quiet live update that may yield to an open popover/dialog keeps what it shows until commit.
+  swapStaleScheduleBody(mySerial,target,`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,w?.name||'the schedule',scheduleSkeleton(schedView));
 
   // ---- Body: the view, the auto-schedule panel beside it, rules in context ----
   const bodyWrap=el('planner-scroll-box',{class:'planner-body'+(autoChecking&&draft&&!fresh?' is-working':'')});const mainCol=el('planner-scroll-box',{class:'planner-main'});bodyWrap.append(mainCol,side);
@@ -5538,7 +5568,7 @@ async function fixPage(target:HTMLElement,id:string){
     // Only what someone on the rota holds that day (F-09: no retired or test programmes, no rank nobody has).
     fields:[{key:'category_ids',label:'Rank',choices:choices(rows('categories').filter(r=>heldBy(ranks).has(r.id)))},{key:'programme_ids',label:'Programme',choices:choices(rows('programmes').filter(r=>heldBy(programmes).has(r.id)))},{key:'tags',label:'Tag',choices:tagChoices}]}));
   if(mySerial!==renderSerial)return;
-  if(data)swapPlannerBar(fixBar(data,openAuto),target);
+  if(data)commitPlannerBar(mySerial,()=>swapPlannerBar(fixBar(data,openAuto),target));
   const pageGate=rotaFixGateCheck(id,scheduleCache.drafts.get(id)||data,list.summary);
   const summary=checkSummary({...list.summary,checking:pageGate.kind==='waiting'||pageGate.kind==='running'}),health=fixHealth(id,summary,data),retry=summary.check_stop?.tryAgain;
   target.append(footerStatus(retry?staleHealth(health,button(CHECK_AGAIN,retry,'secondary small')):health));

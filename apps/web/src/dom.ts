@@ -1275,7 +1275,7 @@ export function awaitAdoption(key: string): () => void {
     if (awaited !== mine) return;
     awaited = null;
     // After the new button's own hand-over (a microtask queued when it was built); one waiting for a frame is pendingAdopt's.
-    queueMicrotask(() => { if (openPopover?.key === key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome()) openPopover.close(); });
+    queueMicrotask(() => { if (openPopover?.key === key && awaited?.key !== key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome()) openPopover.close(); });
   };
 }
 /** A screen redrew itself while its popover was open: the popover stays open and now belongs to the new button.
@@ -1994,6 +1994,22 @@ export const buildingPage=(content:HTMLElement|null)=>{
 /** Whether a late answer may still draw into `node`: it is on screen, or in the page being built. Never `isConnected`
  *  alone, which drops an answer that lands before the page is shown; a replaced page's detached nodes stay gone. */
 export const alive=(node:Node|null|undefined)=>!!node&&(node.isConnected||!!pageBuilding?.contains(node));
+/** Holds any open popover whose key starts with `prefix` open across an overlapping render setup (before its new
+ *  building page exists) until the caller releases it or a newer wait supersedes it. */
+export function awaitAdoptionPrefix(prefix:string):()=>void{
+  const key=openPopover?.key;
+  return key?.startsWith(prefix)?awaitAdoption(key):()=>{};
+}
+/** D-057: a page that rebuilds the buttons whose popover keys start with `prefix` (its toolbar) after its reads: the open
+ *  popover among them waits for its new button until the page being built is shown, and a newer build replacing it (a
+ *  second choice before the first is shown) takes the wait over instead of closing it as an orphan meanwhile. */
+export function awaitAdoptionOnShow(prefix:string){
+  const key=openPopover?.key;if(!key?.startsWith(prefix))return;
+  wireMountReset();
+  const done=awaitAdoption(key);
+  const follow=()=>{if(pageBuilding)mountWaiters.push({node:pageBuilding,run:done,abandon:follow});else done();};
+  follow();
+}
 /** Run `run` once `node` is mounted in the live document: immediately if already connected, or when the current building
  *  page mounts if `node` belongs to it. If `node` is attached synchronously later in the same turn (such as a panel
  *  built before its caller appends it), resolves in a microtask. Abandoned builds invalidate pending waiters immediately
