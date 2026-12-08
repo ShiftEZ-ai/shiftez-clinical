@@ -155,7 +155,6 @@ def current_people(db, actor, day, *, person_ids=(), people=None):
     result = project_people(data, day)
     members = {row['person_id'] for row in data['memberships']}
     active_members = [facts for person_id, facts in result['people'].items() if facts['active'] and person_id in members]
-    result['current_member_ids'] = members
     result['active_people'] = len(active_members)
     result['people_without_current_rank'] = sum(not facts['current_category_ids'] for facts in active_members)
     return result

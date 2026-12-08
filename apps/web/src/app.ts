@@ -6749,8 +6749,9 @@ async function peoplePage(target:HTMLElement){
       // dated facts as rules), so Home's "without a rank" count and this column agree.
       // Another day: the dated memberships themselves, on that day.
       const ranks:string[]=day?(ranksOf.get(p.id)||[]).filter(current).map(r=>String(r.category_id)):p.current_category_ids||[];
-      // Department membership on that day: today the server's own answer, another day the dated memberships.
-      const member=day?(ranksOf.get(p.id)||[]).some(current):p.current_department_member===true;
+      // Department membership on that day (today included): the dated memberships every list role holds, never a
+      // field added to the role-safe people projection.
+      const member=(ranksOf.get(p.id)||[]).some(current);
       const programmes:string[]=day?(programmesOf.get(p.id)||[]).filter(current).map(r=>String(r.programme_id)):p.current_programme_ids||[];
       const services=[...new Set((eligibleOf.get(p.id)||[]).filter(current).map(r=>String(r.service_id)))];
       const skills=(grantsOf.get(p.id)||[]).filter(current).map(r=>String(r.capability_id));

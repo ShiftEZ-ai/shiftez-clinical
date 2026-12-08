@@ -1,5 +1,6 @@
 import {request} from './api.js';
-import {button, byLabel, el, select, type Choice} from './dom.js';
+import {byLabel, el, readFailed, select, type Choice} from './dom.js';
+import {skeleton} from './loading.js';
 import {showDay} from './date_picker.js';
 import {selectSearch} from './picker.js';
 import type {PeoplePickerPage} from './generated.js';
@@ -20,17 +21,15 @@ export function searchChoices(people: PeoplePickerPage['people'], saved?: string
 export function peoplePickerScope(workspace?: string, localChoices?: (day?: string) => Choice[], shift?: string,
   settled?: () => void) {
   const fields = new Set<{draw: () => void; sharedPick: () => SharedPick | undefined}>();
-  const message = el('span', {role: 'status'});
-  const retry = button('Retry people list', () => load(day), 'link-button');
-  const status = el('div', {class: 'hint span-2'}, message, retry);
-  let day: string | undefined, state: 'empty' | 'loading' | 'ready' | 'failed' = 'empty';
+  const status = el('div', {class: 'hint span-2'});
+  let day: string | undefined, state: 'empty' | 'loading' | 'ready' | 'failed' = 'empty', failure: unknown;
   let choices: Choice[] = [], sharing = false, pending: AbortController | undefined;
   let retained = new Map<string, string>(), savedNames: Record<string, string> = {};
 
   function draw() {
-    message.textContent = state === 'failed' ? 'Could not load people.' : state === 'loading' ? 'Loading people…' : '';
-    retry.hidden = state !== 'failed';
-    status.hidden = !message.textContent;
+    status.replaceChildren(...state === 'loading' ? [skeleton('line', 'Loading people…')]
+      : state === 'failed' ? [readFailed('the people list', failure, () => void load(day))] : []);
+    status.hidden = !status.firstChild;
     for (const field of fields) field.draw();
   }
 
@@ -91,9 +90,10 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       retained = fresh;
       sharing = page.sharing;
       state = 'ready';
-    } catch {
+    } catch (e) {
       if (load.signal.aborted) return;
       state = 'failed';
+      failure = e;
     }
     draw();
     settled?.();

@@ -1530,8 +1530,7 @@ def create_app(settings: Settings | None = None, engine=None):
         if kind == "people":
             from .services.people import current_people, imported_aliases
             from packages.domain.people import person_aliases
-            projected = current_people(db, actor, today, people={row['id']: row for row in out})
-            current, members = projected['people'], projected['current_member_ids']
+            current = current_people(db, actor, today, people={row['id']: row for row in out})['people']
             aliases = imported_aliases(db, actor, current)
             employee_number_redacted = not actor.permits('admin', 'coordinator')
             for person in out:
@@ -1542,8 +1541,6 @@ def create_app(settings: Settings | None = None, engine=None):
                 person['employee_number_redacted'] = employee_number_redacted
             from .services.people import visible_people
             out = visible_people(db, actor, out)
-            for person in out:
-                person['current_department_member'] = person['id'] in members
         if kind == "tags":
             from .services.tags import usage
             used = (usage(db, actor.department_id, rows) if can_read_rules(actor)
