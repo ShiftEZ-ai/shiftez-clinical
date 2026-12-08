@@ -14,6 +14,7 @@ import {zipStore} from './zip.js';
 import {savedViewItems,builtinViewItems,fetchViews,type SavedView} from './table_view.js';
 import {PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
 import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
+import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 
 export interface ExportSource{
@@ -35,7 +36,7 @@ export interface ExportSource{
   weekStart?:number;
   /** Each group (People × Days, drawn with `groups`): who is in each group over the whole range, and blocking leave by
    *  person and day (absent: this role cannot read leave). */
-  group?:ExportGroups;away?:Map<string,Set<string>>;
+  group?:ExportGroups;away?:Map<string,Set<string>>;leavePartial?:boolean;
   /** Structured Week/Month schedule data for the dedicated data-driven paper renderer (schedule_print.ts). */
   data?:PrintData;
 }
@@ -603,7 +604,7 @@ function sliceDayGrid(base:HTMLElement,kind:'people'|'week-dom',keep:ReadonlySet
   }
   return clone;
 }
-/** Detect a day-column schedule and expand it into week-aware horizontal slices when it exceeds `box.width` at `zTest`. */
+/** Detect a day-column schedule and expand it into week-aware horizontal slices when Fit on one page exceeds `box.width` at `floor`. */
 function prepareSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,floor:number,defaultWeekStart:number):PreparedSlice[]{
   const incKey=s.include.includes('key');
   let copy:HTMLElement,legends:HTMLElement[],dropDutyTypes=false;
@@ -618,8 +619,8 @@ function prepareSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<type
     legends.forEach(n=>n.remove());
   }
   const single:PreparedSlice={src,owner,copy,legends,dropDutyTypes,period:src.period,subtitle:null};
-  if(s.scale!=='fit_page'&&s.scale!=='custom')return [single];
-  const zTest=s.scale==='fit_page'?floor:s.scale_percent!/100;
+  if(s.scale!=='fit_page')return [single];
+  const zTest=floor;
   let kind:'data'|'people'|'week-dom'|null=null,days:string[]=[];
   if(src.data&&src.data.mode==='week'&&src.data.days.length>1){
     kind='data';days=src.data.days;
@@ -680,8 +681,9 @@ function layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTyp
   sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[],owners:number[]):{clipped:boolean;tall:number;floorLimited:boolean}{
   const {src,copy,legends,dropDutyTypes,period,subtitle}=slice;
   const inc=(k:Print['include'][number])=>s.include.includes(k);
+  const warning=src.leavePartial?TERMS.leaveIncomplete:'';
   const makeFooter=(keyEl:HTMLElement|null,meta:string,pageNum=''):{foot:HTMLElement;right:HTMLElement}=>{
-    const right=el('div',{class:'export-foot-right'},meta?el('span',{class:'export-foot-meta'},meta):'',pageNum?el('span',{class:'export-page-num'},pageNum):'');
+    const right=el('div',{class:'export-foot-right'},warning?el('strong',{},warning):'',meta?el('span',{class:'export-foot-meta'},meta):'',pageNum?el('span',{class:'export-page-num'},pageNum):'');
     return {foot:el('footer',{class:'export-foot'},keyEl||'',right),right};
   };
   const isSplit=!!subtitle;
@@ -1346,11 +1348,13 @@ export function exportDialog(host:ExportHost){
       if(saving)return;
       if(each){const px=pagePixels(s,dpiOf(s)),n=groupIds().length+(s.groups!.everyone_else?1:0),combos=sets.length/Math.max(1,n);
         summary.textContent=failed||(sets.length>MAX_SETS?`At most ${MAX_SETS} sets in one download. Remove a group, a view or a date range.`:!n?'Add a group or choose Everyone else.':nobody?NOBODY
-          :[combos>1?plural(sets.length,'set'):'Published schedule',plural(n,'group'),combos>1||groupPages===null?'':plural(groupPages,'page'),`${px.width} × ${px.height} px`,G!.leave?'':'without leave'].filter(Boolean).join(' · '));}
+          :[combos>1?plural(sets.length,'set'):'Published schedule',plural(n,'group'),combos>1||groupPages===null?'':plural(groupPages,'page'),`${px.width} × ${px.height} px`,G!.leave?'':'without leave',
+            sources.some(x=>x.leavePartial)?TERMS.leaveIncomplete:''].filter(Boolean).join(' · '));}
       else if(many){const px=pagePixels(s,dpiOf(s));
         summary.textContent=failed||(sets.length>MAX_SETS?`At most ${MAX_SETS} sets in one download. Remove a view or a date range.`:short?plural(sets.length,'set')
           :[plural(sets.length,'set'),datesOn?`${plural(views.length,'view')} × ${plural(dates.length,'date range')}`:plural(views.length,'view'),
-            s.format==='csv'?'':`${s.paper.toUpperCase()} ${s.orientation}`,s.format==='png'?`${px.width} × ${px.height} px`:''].filter(Boolean).join(' · '));}
+            s.format==='csv'?'':`${s.paper.toUpperCase()} ${s.orientation}`,s.format==='png'?`${px.width} × ${px.height} px`:''].filter(Boolean).join(' · '));
+        if(!failed&&sets.length<=MAX_SETS&&s.format!=='csv'&&sources.some(x=>x.leavePartial))summary.textContent+=' · '+TERMS.leaveIncomplete;}
       // An image is one page: its exact pixels, and which page of how many (the PDF holds every page).
       else if(s.format==='png'&&pages){const px=pagePixels(s,dpiOf(s));
         summary.textContent=(pages<2?'1 page':pick==='all'?`${pages} pages`:`Page ${pick} of ${pages}`)+` · ${px.width} × ${px.height} px`+notes;}
@@ -1454,7 +1458,7 @@ export function exportDialog(host:ExportHost){
         if(!laid||stale())return;
         const {doc,count:n,clipped,tall,floorLimited}=laid;
         show(doc);info[i]={...info[i],images:n,days:daysIn(sources)};paintSets();
-        notes=exportNotes(s,clipped,tall,floorLimited?n:0);
+        notes=(sources.some(x=>x.leavePartial)?' · '+TERMS.leaveIncomplete:'')+exportNotes(s,clipped,tall,floorLimited?n:0);
         if(n!==pages){pages=n;pickPage();}
         if(!saving)summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
         ready=true;able();
@@ -1468,7 +1472,7 @@ export function exportDialog(host:ExportHost){
     const bundle=async()=>{
       const print={...s},runSets=sets.map(x=>({...x})),n=runSets.length,short=phoneQuery.matches,table=print.format==='csv',chunk=!table&&(print.page_break==='week'||print.page_break==='month')?print.page_break:null;
       const items:BundleItem[]=[],files:{name:string;data:Uint8Array}[]=[],all:ExportSource[]=[];let i=0,department='';
-      const each=grouped(),ids=groupIds(),skipped:string[]=[];let last='',raw:ExportSource[]=[];
+      const each=grouped(),ids=groupIds(),skipped:string[]=[];let last='',raw:ExportSource[]=[],leavePartial=false;
       const knownCounts:(number|undefined)[]=runSets.map((_,k)=>info[k]?.images);
       const totalImages=()=>Math.max(files.length+1,knownCounts.reduce<number>((a,c)=>a+(c??1),0));
       // One cancellable progress line ("Making images · i of N"), with elapsed clock for Each group.
@@ -1500,7 +1504,8 @@ export function exportDialog(host:ExportHost){
           if(want!==last){const next=await hostDraw({view_id:x.view_id,range:print.range,from:x.from,to:x.to,chunk,table,groups:each},()=>!closed);if(!next||!next.length||closed)return;raw=next;last=want;}
           drawn='';department||=raw[0]?.department||'';let srcs=raw;
           if(each){const got=groupSources(raw,x.group!,x.group_name!,ids);
-            if(!got){skipped.push(x.group_name!);knownCounts[i]=0;info[i]={...info[i],images:0,days:daysIn(raw),state:'ready',page:''};paintSets();continue;}srcs=got;}
+            if(!got){skipped.push(x.group_name!);knownCounts[i]=0;info[i]={...info[i],images:0,days:daysIn(raw),state:'ready',page:''};paintSets();continue;}srcs=got;
+            leavePartial||=srcs.some(z=>z.leavePartial);}
           const draft=srcs.some(z=>z.draft),d=daysIn(srcs),start=items.length;info[i]={...info[i],days:d};
           if(table){const csv=csvOf(srcs[0].view);if(!csv)throw new Error('Nothing to list for these days and filters.');
             items.push({view:srcs[0].title||x.name,asked:d.asked,shown:d.shown,page:1,pages:1,draft,ext:'csv'});files.push({name:'',data:new TextEncoder().encode('﻿'+csv)});}
@@ -1531,7 +1536,7 @@ export function exportDialog(host:ExportHost){
         const list=bundleFiles(items),enc=new TextEncoder();
         if(closed)return;
         download(new Blob([zipStore([{name:list.contentsName,data:enc.encode(list.contents)},...files.map((f,k)=>({...f,name:list.names[k]}))])],{type:'application/zip'}),bundleName(department,items));
-        if(each){const done=groupsSaved(files.length,[...new Set(skipped)]);notify(done.text,done.tone);}
+        if(each){const done=groupsSaved(files.length,[...new Set(skipped)]);notify(leavePartial?`${done.text} ${TERMS.leaveIncomplete}`:done.text,leavePartial?'warning':done.tone);}
         else notify(`Saved ${plural(files.length,table?'file':'image')} (.zip)`,'success');
         close();
       }catch(error){

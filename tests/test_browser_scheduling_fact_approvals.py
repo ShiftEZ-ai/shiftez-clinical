@@ -15,6 +15,7 @@ from .governance_support import identity
 from .test_browser import browser, live_server, fonts_ready, navigate, toolbar, whole_list_if_waiting  # noqa: F401
 from .test_browser_requests import rows, no_horizontal_scroll
 from .test_browser_rule_catalogue_v2 import themed, facts_panel, choose, reason
+from .test_browser_rule_checks import checked_rule_server  # noqa: F401
 from .test_scheduling_facts_api import workload
 
 pytestmark = pytest.mark.browser
@@ -178,9 +179,9 @@ def test_pure_approver_discovers_terminal_calendar_protection_and_restores_it(br
     fact = decide(h, fact)['fact']
     fact = decide(h, fact, action='retire')['fact']
     assert h.get('approver', '/api/me')['roles'] == ['approver']
-    context, page = themed(browser, live_server, 'approver', width)
+    context, page = themed(browser, live_server, 'approver', width, theme)
     try:
-        page.emulate_media(color_scheme=theme)
+        expect(page.locator('html')).to_have_attribute('data-theme', theme)
         assert [row['id'] for row in h.get('approver', '/api/requests/all?decided=true&type=other&status=withdrawn')['items']] == [fact['id']]
         navigate(page, 'requests?type=other&status=withdrawn')
         row = page.locator(f'#main [data-row="{fact["id"]}"]')
@@ -234,5 +235,399 @@ def test_staff_and_lead_staff_person_filter_preserves_person_and_programme_scope
                 expect(page.locator(f'#main [data-row="{records[member]}"]')).to_have_count(0)
             else:
                 expect(page.locator(f'#main [data-row="{records[member]}"]')).to_have_count(1)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width,theme,proposed_solver_status', [
+    (1440, 'light', 'INFEASIBLE'),
+    (390, 'dark', 'UNKNOWN'),
+], ids=['infeasible-desktop-light', 'unknown-phone-dark'])
+def test_infeasible_rota_fact_approval_shows_new_mandatory_findings_before_acknowledgement(
+    browser, checked_rule_server, h, monkeypatch, width, theme, proposed_solver_status,
+):
+    """#122: an infeasible rota fact check shows new mandatory findings inline before the existing
+    acknowledgement alongside unresolved feasibility (INFEASIBLE or UNKNOWN), enforces acknowledgement
+    and stale-input refusal, and approves only after explicit acknowledgement on fresh inputs."""
+    from uuid import uuid4
+    from apps.worker.main import process_one
+    from packages.contracts.schemas import FINDING_MESSAGES
+    from packages.domain import feasibility
+
+    duty_type = h.configure('assignment_types', {'name': 'Existing staffing shortage', 'starts_on': '2026-01-01',
+        'definition': {'requirements': [{'minimum': 20, 'maximum': 20}]}})['record']
+    rota_name = 'ExistingShortageRotaWithVeryLongUnbreakableIdentifier0123456789' if width == 390 else 'Existing shortage rota'
+    workspace = h.shift(h.workspace(rota_name), typ=duty_type['id'], people=[])['workspace']
+    assigned = h.shift(workspace, start='2026-10-05T20:00:00+02:00', end='2026-10-06T08:00:00+02:00')
+    workspace = assigned['workspace']
+    fact = h.command('coordinator', 'calendar.protection.propose', {
+        'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': h.seed['people'][0],
+        'line': {'id': str(uuid4()), 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}},
+        'reason': 'Synthetic protection for an assigned person',
+    })['fact']
+
+    if proposed_solver_status == 'UNKNOWN':
+        generate = feasibility.generate
+
+        def proposed_timeout(data, *args, **kwargs):
+            if any(row['id'] == fact['id'] for row in data['scheduling_facts']):
+                return {'status': 'unknown_time_limit', 'solver_status': 'UNKNOWN'}
+            return generate(data, *args, **kwargs)
+
+        monkeypatch.setattr(feasibility, 'generate', proposed_timeout)
+
+    before = h.detail(workspace)['shifts']
+    context, page = themed(browser, checked_rule_server, 'approver', width, theme)
+    try:
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        expect(page.locator('html')).to_have_attribute('data-theme', theme)
+        need = page.locator('.home-needs li').filter(has_text='Person fact to approve')
+        expect(need).to_be_visible()
+        need.get_by_role('button', name='Review, Person fact to approve,').click()
+        side = page.get_by_role('region', name='Calendar protection')
+        expect(side).to_be_visible()
+        side.get_by_role('button', name='Approve', exact=True).click()
+        review = page.get_by_role('dialog', name='Review Calendar protection', exact=True)
+        expect(review.get_by_text('Not checked', exact=True)).to_be_visible()
+        approve = review.get_by_role('button', name='Approve', exact=True)
+        expect(approve).to_be_disabled()
+        review.get_by_role('button', name='Check rota', exact=True).click()
+        expect(review.get_by_text('Waiting to check', exact=True)).to_be_visible()
+        job = h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
+        assert process_one(h.app.state.engine)
+        checked = h.get('approver', '/api/jobs/' + job['id'])['job']
+        result = checked['result']
+        assert result['saved_assignments_compared'] is True
+        assert 'findings' not in result['checks']['baseline'] and 'findings' not in result['checks']['proposed']
+        assert result['checks']['baseline']['solver_status'] == 'INFEASIBLE'
+        assert result['checks']['proposed']['solver_status'] == proposed_solver_status
+        assert not result['full_feasibility_established']
+        findings = result['new_or_worse_findings']
+        # Overnight shift splits at midnight into evening (5 Oct 20:00–6 Oct 00:00) and morning (6 Oct 00:00–08:00).
+        assert len(findings) == 4
+        assert {finding['code'] for finding in findings} == {'RESTRICTION', 'COVERAGE_GAP'}
+
+        review.get_by_role('button', name='Refresh checks', exact=True).click()
+        summary = review.locator('.review-fact-summary')
+        expect(summary).to_be_visible()
+        # Fresh comparison uses the authoritative server marker, never the legacy fallback wording.
+        expect(summary.locator('h3')).to_have_text(f'New mandatory findings on {rota_name} (4)')
+        expect(summary).not_to_contain_text('did not compare saved assignments')
+        expect(summary).not_to_contain_text('Problems from stored check')
+        expect(summary).to_contain_text('saved assignments')
+        # Unresolved feasibility status (verbatim solver status) is shown alongside the mandatory findings,
+        # never dressed up as a green pass or "existing problems unchanged".
+        expect(review.locator('table .review-result')).to_contain_text([proposed_solver_status])
+        expect(review.locator('table .review-result.ok')).to_have_count(0)
+        expect(review).not_to_contain_text('No new problems from this rule')
+        expect(review).not_to_contain_text('Activate with the existing problems unchanged')
+        expect(summary).to_contain_text(proposed_solver_status)
+        for finding in findings:
+            expected_text = FINDING_MESSAGES.get(finding['code'], finding['message'])
+            expect(summary.locator('.review-findings')).to_contain_text(expected_text)
+        # Overnight finding span keeps both start and end dates via shared spanLabel (never drops the end date).
+        expect(summary.locator('.review-findings')).to_contain_text('5 Oct 2026 20:00 – 6 Oct 2026 00:00')
+        expect(summary.locator('.review-findings')).not_to_contain_text('5 Oct 2026 20:00–00:00')
+        expect(summary.locator('.review-findings')).to_contain_text('6 Oct 2026 00:00–08:00')
+
+        acknowledgement = review.get_by_label(
+            'Activate even though some affected rotas are not checked or still have problems.', exact=True)
+        expect(acknowledgement).to_be_visible()
+        expect(acknowledgement).not_to_be_checked()
+        # Mandatory findings appear before the acknowledgement in document order without opening a separate details dialog.
+        before_ack = review.evaluate(
+            """(dialog) => {
+                const findings = dialog.querySelector('.review-fact-summary');
+                const ack = dialog.querySelector('input[type="checkbox"]');
+                return Boolean(findings && ack && (findings.compareDocumentPosition(ack) & Node.DOCUMENT_POSITION_FOLLOWING));
+            }"""
+        )
+        assert before_ack
+
+        # No horizontal overflow on desktop or phone (including 320px narrow mobile wrapping).
+        no_horizontal_scroll(page)
+        dialog_overflow = review.evaluate(
+            '(d) => d.querySelector(".dialog-body").scrollWidth > d.querySelector(".dialog-body").clientWidth + 1'
+            ' || d.querySelector(".review-fact-summary").scrollWidth > d.querySelector(".review-fact-summary").clientWidth + 1'
+        )
+        assert not dialog_overflow
+        if width == 390:
+            page.set_viewport_size({'width': 320, 'height': 844})
+            no_horizontal_scroll(page)
+            narrow_overflow = review.evaluate(
+                '(d) => d.querySelector(".dialog-body").scrollWidth > d.querySelector(".dialog-body").clientWidth + 1'
+                ' || d.querySelector(".review-fact-summary").scrollWidth > d.querySelector(".review-fact-summary").clientWidth + 1'
+            )
+            assert not narrow_overflow
+            page.set_viewport_size({'width': width, 'height': 844})
+
+        # Acknowledgement is still required by the server before activation.
+        review.get_by_label('Reason', exact=True).fill('Independent review of infeasible rota fact')
+        with page.expect_response(lambda r: r.request.method == 'POST' and r.url.endswith('/api/commands')
+                                  and r.request.post_data_json['kind'] == 'calendar.protection.activate') as refused:
+            approve.click()
+        assert refused.value.status == 409
+        assert refused.value.json()['error']['code'] == 'RULE_CHECK_UNRESOLVED'
+        assert refused.value.request.post_data_json['payload']['acknowledge_unresolved'] is False
+        expect(review.get_by_text(
+            'Not activated: Review and acknowledge the unresolved rota findings before activation',
+            exact=True)).to_be_visible()
+        assert h.detail(workspace)['shifts'] == before
+
+        # Stale-input refusal: changing the rota after the check refuses approval and clears stale findings on refresh.
+        acknowledgement.check()
+        workspace = h.shift(workspace, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00',
+                            people=[])['workspace']
+        with page.expect_response(lambda r: r.request.method == 'POST' and r.url.endswith('/api/commands')
+                                  and r.request.post_data_json['kind'] == 'calendar.protection.activate') as stale:
+            approve.click()
+        assert stale.value.status == 409
+        assert stale.value.json()['error']['code'] == 'RULE_CHECK_REQUIRED'
+        expect(review.get_by_text(f'Not activated: {rota_name} needs a fresh check of this rule first.',
+                                  exact=True)).to_be_visible()
+        review.get_by_role('button', name='Refresh checks', exact=True).click()
+        expect(review.get_by_text('Inputs changed — check again', exact=True)).to_be_visible()
+        expect(summary).to_be_hidden()
+        expect(approve).to_be_disabled()
+
+        # Recheck fresh inputs, verify acknowledgement resets for the new findings, then approve cleanly.
+        review.get_by_role('button', name='Check rota', exact=True).click()
+        expect(review.get_by_text('Waiting to check', exact=True)).to_be_visible()
+        assert process_one(h.app.state.engine)
+        review.get_by_role('button', name='Refresh checks', exact=True).click()
+        expect(summary).to_be_visible()
+        for finding in findings:
+            expected_text = FINDING_MESSAGES.get(finding['code'], finding['message'])
+            expect(summary.locator('.review-findings')).to_contain_text(expected_text)
+        expect(acknowledgement).to_be_visible()
+        expect(acknowledgement).not_to_be_checked()
+        acknowledgement.check()
+        with page.expect_response(lambda r: r.request.method == 'POST' and r.url.endswith('/api/commands')
+                                  and r.request.post_data_json['kind'] == 'calendar.protection.activate') as approved:
+            approve.click()
+        assert approved.value.status == 200
+        assert approved.value.request.post_data_json['payload']['acknowledge_unresolved'] is True
+        expect(review).to_have_count(0)
+        expect(page.locator('#toast-tray .toast', has_text='Change approved.')).to_be_visible()
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_infeasible_rota_workload_fact_formats_multiday_span_before_acknowledgement(browser, checked_rule_server, h):
+    """Multi-day whole-day findings (e.g. calendar-week personal workload) reuse spanLabel cleanly
+    without rendering 00:00–00:00."""
+    from apps.worker.main import process_one
+
+    duty_type = h.configure('assignment_types', {'name': 'Existing staffing shortage', 'starts_on': '2026-01-01',
+        'definition': {'requirements': [{'minimum': 20, 'maximum': 20}]}})['record']
+    workspace = h.shift(h.workspace('Weekly workload rota'), typ=duty_type['id'], people=[])['workspace']
+    first = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
+    workspace = h.shift(first['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
+    fact = h.command('coordinator', 'person.workload.propose', workload(h, 1, person_id=h.seed['people'][0]))['fact']
+    job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
+        'fact_changes': [{'fact_id': fact['id'], 'expected_revision': fact['revision']}]},
+        revision=workspace['revision'])['job']
+    assert process_one(h.app.state.engine)
+
+    context, page = themed(browser, checked_rule_server, 'approver', 1440, 'dark')
+    try:
+        expect(page.locator('html')).to_have_attribute('data-theme', 'dark')
+        navigate(page, f'requests?open={fact["id"]}')
+        side = page.get_by_role('region', name='Personal workload')
+        side.get_by_role('button', name='Approve', exact=True).click()
+        review = page.get_by_role('dialog', name='Review Personal workload', exact=True)
+        summary = review.locator('.review-fact-summary')
+        expect(summary).to_be_visible()
+        expect(summary.locator('h3')).to_contain_text('New mandatory findings on Weekly workload rota')
+        expect(summary).to_contain_text('The 1 new mandatory problem below shows what this change breaks on the saved assignments.')
+        expect(summary).not_to_contain_text('did not compare saved assignments')
+        expect(summary).not_to_contain_text('Problems from stored check')
+        expect(summary).to_contain_text('INFEASIBLE')
+        expect(summary.locator('.review-findings')).to_contain_text(re.compile(r'\d+–\d+ Oct 2026'))
+        expect(summary.locator('.review-findings')).not_to_contain_text('00:00–00:00')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('proposed_solver_status,theme', [
+    ('INFEASIBLE', 'light'),
+    ('UNKNOWN', 'dark'),
+], ids=['infeasible-light', 'unknown-dark'])
+def test_infeasible_rota_fact_approval_zero_saved_findings_shows_positive_comparison_and_requires_ack(
+    browser, checked_rule_server, h, monkeypatch, proposed_solver_status, theme,
+):
+    """A fresh unresolved fact check with zero new mandatory findings on saved assignments trusts the
+    authoritative empty server comparison, shows positive zero-findings wording (not legacy fallback),
+    enforces acknowledgement, and clears stale checks before approval."""
+    from uuid import uuid4
+    from apps.worker.main import process_one
+    from packages.domain import feasibility
+
+    duty_type = h.configure('assignment_types', {'name': 'Existing staffing shortage', 'starts_on': '2026-01-01',
+        'definition': {'requirements': [{'minimum': 20, 'maximum': 20}]}})['record']
+    workspace = h.shift(h.workspace('Zero-finding shortage rota'), typ=duty_type['id'], people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
+                        people=[h.seed['people'][0]])['workspace']
+    fact = h.command('coordinator', 'calendar.protection.propose', {
+        'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': h.seed['people'][1],
+        'line': {'id': str(uuid4()), 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}},
+        'reason': 'Synthetic protection for an unassigned clinician on an infeasible rota',
+    })['fact']
+
+    if proposed_solver_status == 'UNKNOWN':
+        generate = feasibility.generate
+
+        def proposed_timeout(data, *args, **kwargs):
+            if any(row['id'] == fact['id'] for row in data['scheduling_facts']):
+                return {'status': 'unknown_time_limit', 'solver_status': 'UNKNOWN'}
+            return generate(data, *args, **kwargs)
+
+        monkeypatch.setattr(feasibility, 'generate', proposed_timeout)
+
+    job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
+        'fact_changes': [{'fact_id': fact['id'], 'expected_revision': fact['revision']}]},
+        revision=workspace['revision'])['job']
+    assert process_one(h.app.state.engine)
+    checked = h.get('approver', '/api/jobs/' + job['id'])['job']
+    result = checked['result']
+    assert result['saved_assignments_compared'] is True
+    assert result['new_or_worse_findings'] == []
+    assert 'findings' not in result['checks']['baseline'] and 'findings' not in result['checks']['proposed']
+    assert result['checks']['proposed']['solver_status'] == proposed_solver_status
+    assert not result['full_feasibility_established']
+
+    context, page = themed(browser, checked_rule_server, 'approver', 1440, theme)
+    try:
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        expect(page.locator('html')).to_have_attribute('data-theme', theme)
+        navigate(page, f'requests?open={fact["id"]}')
+        side = page.get_by_role('region', name='Calendar protection')
+        side.get_by_role('button', name='Approve', exact=True).click()
+        review = page.get_by_role('dialog', name='Review Calendar protection', exact=True)
+        summary = review.locator('.review-fact-summary')
+        expect(summary).to_be_visible()
+        expect(summary.locator('h3')).to_have_text('Feasibility check on Zero-finding shortage rota')
+        expect(summary).to_contain_text(proposed_solver_status)
+        expect(summary).to_contain_text('No new mandatory problems were found on the saved assignments')
+        expect(summary).not_to_contain_text('did not compare saved assignments')
+        expect(summary).not_to_contain_text('Problems from stored check')
+        expect(summary.locator('.review-findings')).to_have_count(0)
+        expect(review.locator('table .review-result.ok')).to_have_count(0)
+
+        acknowledgement = review.get_by_label(
+            'Activate even though some affected rotas are not checked or still have problems.', exact=True)
+        expect(acknowledgement).to_be_visible()
+        expect(acknowledgement).not_to_be_checked()
+        review.get_by_label('Reason', exact=True).fill('Independent approval with zero saved-assignment findings')
+        approve = review.get_by_role('button', name='Approve', exact=True)
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                                  and r.request.post_data_json['kind'] == 'calendar.protection.activate') as refused:
+            approve.click()
+        assert refused.value.status == 409
+        assert refused.value.json()['error']['code'] == 'RULE_CHECK_UNRESOLVED'
+
+        # Editing the rota invalidates the check and requires a fresh check before approval.
+        h.shift(workspace, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00',
+                people=[h.seed['people'][0]])
+        review.get_by_role('button', name='Refresh checks', exact=True).click()
+        expect(review.get_by_text('Inputs changed — check again', exact=True)).to_be_visible()
+        expect(approve).to_be_disabled()
+        review.get_by_role('button', name='Check rota', exact=True).click()
+        expect(review.get_by_text('Waiting to check', exact=True)).to_be_visible()
+        assert process_one(h.app.state.engine)
+        review.get_by_role('button', name='Refresh checks', exact=True).click()
+        expect(summary).to_contain_text('No new mandatory problems were found on the saved assignments')
+        expect(acknowledgement).not_to_be_checked()
+        acknowledgement.check()
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                                  and r.request.post_data_json['kind'] == 'calendar.protection.activate') as approved:
+            approve.click()
+        assert approved.value.status == 200
+        assert approved.value.request.post_data_json['payload']['acknowledge_unresolved'] is True
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('legacy_shape', ['missing-comparison', 'empty-without-saved-eval', 'explicit-false-with-phase-findings'])
+def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(browser, checked_rule_server, h, legacy_shape):
+    """Older stored fact-check results without saved-assignment comparison (or with an explicit false marker)
+    still show unresolved feasibility, preserve valid older diagnostic evidence, never claim saved assignments
+    had zero findings, and require acknowledgement."""
+    from uuid import uuid4
+    from apps.api.serialization import job_result_projection
+    from apps.worker.main import process_one
+
+    duty_type = h.configure('assignment_types', {'name': 'Legacy shortage', 'starts_on': '2026-01-01',
+        'definition': {'requirements': [{'minimum': 20, 'maximum': 20}]}})['record']
+    workspace = h.shift(h.workspace('Legacy shortage rota'), typ=duty_type['id'], people=[])['workspace']
+    fact = h.command('coordinator', 'calendar.protection.propose', {
+        'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': h.seed['people'][0],
+        'line': {'id': str(uuid4()), 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}},
+        'reason': 'Synthetic legacy receipt check',
+    })['fact']
+    job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
+        'fact_changes': [{'fact_id': fact['id'], 'expected_revision': fact['revision']}]},
+        revision=workspace['revision'])['job']
+    assert process_one(h.app.state.engine)
+    stored = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
+    legacy = dict(stored)
+    legacy.pop('saved_assignments_compared', None)
+    legacy['checks'] = {phase: {k: v for k, v in check.items() if k != 'findings'}
+                        for phase, check in stored['checks'].items()}
+    if legacy_shape == 'missing-comparison':
+        legacy.pop('new_or_worse_findings', None)
+        legacy.pop('comparison_complete', None)
+        legacy.pop('unchanged_existing_count', None)
+    else:
+        if legacy_shape == 'explicit-false-with-phase-findings':
+            legacy['saved_assignments_compared'] = False
+        legacy['new_or_worse_findings'] = []
+        legacy['comparison_complete'] = False
+        # Even when diagnostics match so diff.added is empty, an empty legacy new_or_worse_findings
+        # without saved_assignments_compared (or with explicit False) must not claim zero problems.
+        legacy['checks']['proposed']['diagnostics'] = list(legacy['checks']['baseline'].get('diagnostics') or [])
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Job, job['id'])
+        payload = db.get(m.JobFeasibilityResult, (job['id'], row.attempts))
+        if payload is not None:
+            db.delete(payload)
+        row.result = legacy
+        row.result_summary = job_result_projection('feasibility', legacy)
+
+    context, page = themed(browser, checked_rule_server, 'approver', 1440, 'light')
+    try:
+        if legacy_shape == 'explicit-false-with-phase-findings':
+            # Verify explicit saved_assignments_compared=false wins even if phase findings arrays are present.
+            def inject_phase_findings(route):
+                response = route.fetch()
+                body = response.json()
+                for phase in ('baseline', 'proposed'):
+                    body['job']['result']['checks'][phase]['findings'] = []
+                route.fulfill(response=response, json=body)
+            page.route(f'**/api/jobs/{job["id"]}', inject_phase_findings)
+        expect(page.locator('html')).to_have_attribute('data-theme', 'light')
+        navigate(page, f'requests?open={fact["id"]}')
+        side = page.get_by_role('region', name='Calendar protection')
+        side.get_by_role('button', name='Approve', exact=True).click()
+        review = page.get_by_role('dialog', name='Review Calendar protection', exact=True)
+        summary = review.locator('.review-fact-summary')
+        expect(review.locator('table .review-result')).to_contain_text(['Feasibility unresolved'])
+        expect(review.locator('table .review-result.ok')).to_have_count(0)
+        expect(summary).to_contain_text('did not compare saved assignments')
+        if legacy_shape == 'missing-comparison':
+            expect(summary.locator('h3')).to_have_text('Problems from stored check on Legacy shortage rota (1)')
+            expect(summary.locator('.review-findings')).to_contain_text('Legacy shortage')
+        else:
+            expect(summary.locator('h3')).to_have_text('Feasibility check on Legacy shortage rota')
+            expect(summary.locator('.review-findings')).to_have_count(0)
+        expect(review).not_to_contain_text('No new mandatory problems were found on the saved assignments')
+        expect(review).not_to_contain_text('No new problems from this rule')
+        expect(review.get_by_label(
+            'Activate even though some affected rotas are not checked or still have problems.',
+            exact=True)).to_be_visible()
     finally:
         context.close()

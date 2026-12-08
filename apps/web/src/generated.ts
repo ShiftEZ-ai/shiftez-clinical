@@ -459,6 +459,30 @@ export type AvailabilityInput = {
   "private_reason": string;
 };
 
+export type AvailabilityList = {
+  "availability": Array<AvailabilityListItem>;
+  "availability_partial": boolean;
+};
+
+export type AvailabilityListItem = {
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "department_id": string;
+  "person_id": string;
+  "start": string;
+  "end": string;
+  "kind": string;
+  "leave_type": string;
+  "leave_type_id": string | null;
+  "manual_type_override": boolean;
+  "counts_as_unavailable": boolean;
+  "recorded_by": string;
+  "request_id": string | null;
+  "retracted": boolean;
+  "leave_type_name": string;
+};
+
 export type AvailabilityPatternInput = {
   "person_id": string;
   "weekdays": Array<number>;
@@ -988,6 +1012,7 @@ export type CalendarDuty = {
   "pair_ranks": Record<string, string>;
   "team_lead": boolean;
   "overtime": boolean;
+  "own_report_status"?: "submitted" | "approved" | null;
 };
 
 export type CalendarFeedChangeInput = {
@@ -4480,6 +4505,7 @@ export type PublishedScheduleShift = {
   "usual_assignee_unavailability"?: Array<Record<string, unknown>> | null;
   "double_booking_conflicts"?: Array<ScheduleReadOverlap>;
   "absence_reports": Array<PublishedAbsenceReport>;
+  "own_approved_leave_ids"?: Array<string>;
   "staffing"?: PublishedScheduleStaffing | null;
 };
 
@@ -5693,12 +5719,15 @@ export type ScheduleSession = {
   "usual_assignee_unavailability"?: Array<Record<string, unknown>>;
   "double_booking_conflicts"?: Array<SeriesOverlapConflict>;
   "absence_reports"?: Array<PublishedAbsenceReport>;
+  "own_approved_leave_ids"?: Array<string>;
 };
 
 export type ScheduleWindow = {
   "starts_on": string;
   "ends_on": string;
   "timezone": string;
+  "current_input_revision": number;
+  "current_availability_revision": number;
   "sources": Array<PublishedScheduleSource>;
   "shifts": Array<PublishedScheduleShift>;
   "coverage": Array<PublishedCoverageInterval>;
@@ -7505,6 +7534,7 @@ export const COVER_ALERT_LEAD_TIMES = {"default": [24, 2], "min_hours": 1, "max_
 export const COVER_ALERT_EVENT_ID = "cover_shortfall" as const;
 export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_SESSIONS_MAX_DAYS = 92 as const;
+export const AVAILABILITY_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_EXPORT_PATH = "/api/schedule/export" as const;
 export const SCHEDULE_EXPORT_MAX_SHIFTS = 2000 as const;
 export const TAG_FIELDS: Readonly<Record<string, string>> = {"assignment_type_ids": "assignment_types", "eligible_service_ids": "services", "location_ids": "locations", "person_ids": "people", "programme_ids": "programmes", "service_ids": "services", "usual_assignee_ids": "people"};

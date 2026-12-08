@@ -36,8 +36,9 @@ make_candidate = partial(ratchet.candidate_list, cleanup_cap=10, root_evidence_s
 
 @pytest.fixture(autouse=True)
 def no_ci_event(monkeypatch):
-    """Tests choose their event explicitly; the hosted job's own GITHUB_EVENT_NAME must not leak in."""
+    """Tests choose their event explicitly; the hosted job's own GITHUB_EVENT_NAME and GITHUB_REF must not leak in."""
     monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
+    monkeypatch.delenv("GITHUB_REF", raising=False)
 
 
 def listing(fails=(), unstable=(), cleanup=(), cap=10):
@@ -1286,6 +1287,34 @@ def test_pr_retry_cannot_move_a_baseline_entry_to_unstable(monkeypatch):
     with pytest.raises(ValueError, match="two full runs with different results"):
         check(current, base, [{RED: "failed"}], group=ratchet.first_attempt_gate({"replicas": [1]}),
               recovered={RED: "failed"})
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_full_suite_single_replica_needs_the_verified_default_branch(monkeypatch, event):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    # Without a ref the reader never claims the default branch, so it needs no policy module or payload.
+    monkeypatch.setitem(sys.modules, "working_policy", None)
+    assert ratchet.single_replica_event() is False
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    with pytest.raises(ImportError):
+        ratchet.single_replica_event()
+
+    policy = ModuleType("working_policy")
+    policy.default_branch = lambda data: data["repository"]["default_branch"]
+    policy.event = lambda: {"repository": {"default_branch": "main"}}
+    monkeypatch.setitem(sys.modules, "working_policy", policy)
+    for ref, single in (("refs/heads/main", True), ("refs/heads/release/v1.2.3", False),
+                        ("refs/pull/7/merge", False)):
+        monkeypatch.setenv("GITHUB_REF", ref)
+        assert ratchet.single_replica_event() is single
+
+    def unreadable():
+        raise KeyError("GITHUB_EVENT_PATH")
+
+    policy.event = unreadable
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    with pytest.raises(KeyError):
+        ratchet.single_replica_event()
 
 
 @pytest.mark.parametrize(("replicas", "smoke"), [([1, 2], False), ([1], True)])
