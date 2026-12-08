@@ -91,12 +91,16 @@ def require_item_reviewer(db, actor, workspace, value):
 
 
 def review_items(workspace, *, current=None):
+    acknowledged = audit_rows(workspace)
+    if not acknowledged:
+        # The Fix list only filters acknowledgements; with none, rebuilding it cannot change the items.
+        return adjustment_review_items(workspace)
     current = current if current is not None else rota_summary(workspace.validation,
         accepted_issues=workspace.accepted_issues or [])['fix_list']
     active = {c['id'] for c in current['causes'] if c['acknowledgement']}
     return adjustment_review_items(workspace) + [
         {'id': row['cause_id'], 'kind': 'acknowledged_gap', 'reason': row['reason'], 'source': row}
-        for row in audit_rows(workspace) if row['cause_id'] in active]
+        for row in acknowledged if row['cause_id'] in active]
 
 
 def reject_items(db, actor, workspace, value):
