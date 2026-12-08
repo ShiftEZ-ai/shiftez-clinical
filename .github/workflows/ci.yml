@@ -595,7 +595,7 @@ jobs:
     strategy:
       fail-fast: false
       # Limit Browser fan-out on pull requests and allow wider full-suite runs.
-      max-parallel: ${{ github.event_name == 'pull_request' && 3 || 56 }}
+      max-parallel: ${{ github.event_name == 'pull_request' && 3 || needs.checks.outputs.browser_sweep == 'true' && 12 || 56 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}

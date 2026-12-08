@@ -418,6 +418,7 @@ class ImporterV34Tests(unittest.TestCase):
                 'group': '${{ github.workflow }}-${{ github.run_id }}', 'cancel-in-progress': 'false',
             },
             'main-guard.yml': {'group': 'main-guard', 'cancel-in-progress': 'true'},
+            'main-browser-sweep.yml': {'group': 'main-browser-sweep', 'cancel-in-progress': 'false'},
         }
         files = sorted(workflows.glob('*.yml')) + sorted(workflows.glob('*.yaml'))
         self.assertTrue(expected.keys() <= {path.name for path in files})
@@ -750,7 +751,9 @@ class ImporterV34Tests(unittest.TestCase):
                 runner_jobs.remove('browser-coverage')
                 limits = {
                     'unit': "${{ github.event_name == 'pull_request' && 12 || 36 }}",
-                    'browser': "${{ github.event_name == 'pull_request' && 3 || 56 }}",
+                    # The coalesced main browser sweep runs 12 at a time so it does not crowd PR shards.
+                    'browser': "${{ github.event_name == 'pull_request' && 3 || "
+                               "needs.checks.outputs.browser_sweep == 'true' && 12 || 56 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard]['strategy'].get('max-parallel'), limit)
@@ -822,7 +825,8 @@ class ImporterV34Tests(unittest.TestCase):
             self.assertAlmostEqual(record['p95_minutes'], p95_seconds / 60, places=6)
             return math.ceil(p95_seconds * 1.25 / 60), max(event['max_seconds'] for event in events.values())
 
-        for name in ('ci.yml', 'ci-tests.yml', 'working-policy.yml', 'dependency-graph.yml'):
+        deviations = (Path(__file__).resolve().parents[1] / 'DELIVERY.md').read_text(encoding='utf-8')
+        for name in ('ci.yml', 'ci-tests.yml', 'working-policy.yml', 'dependency-graph.yml', 'main-browser-sweep.yml'):
             doc=yaml.load((root/name).read_text(),Loader=yaml.BaseLoader)
             jobs = doc['jobs']
             if name == 'working-policy.yml':
@@ -856,7 +860,9 @@ class ImporterV34Tests(unittest.TestCase):
                                  "${{ needs.checks.outputs.pr_unit_only == 'true' }}")
                 limits = {
                     'unit': "${{ github.event_name == 'pull_request' && 12 || 36 }}",
-                    'browser': "${{ github.event_name == 'pull_request' && 3 || 56 }}",
+                    # The coalesced main browser sweep runs 12 at a time so it does not crowd PR shards.
+                    'browser': "${{ github.event_name == 'pull_request' && 3 || "
+                               "needs.checks.outputs.browser_sweep == 'true' && 12 || 56 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')
@@ -875,8 +881,13 @@ class ImporterV34Tests(unittest.TestCase):
                                      '${{ fromJSON(needs.checks.outputs.replicas) }}')
             for job_id, job in jobs.items():
                 with self.subTest(workflow=name, job=job_id):
-                    if name == 'ci.yml' and job_id in ('unit', 'pr-unit', 'browser'):
+                    if name == 'ci.yml' and job_id in ('unit', 'pr-unit', 'browser') or (
+                            name == 'main-browser-sweep.yml' and job_id == 'sweep'):
                         self.assertNotIn('timeout-minutes', job)
+                    elif name == 'main-browser-sweep.yml' and job_id == 'spacing':
+                        # It sleeps up to an hour before each sweep; only its DELIVERY.md deviation allows this.
+                        self.assertIn('| Main browser sweep spacing job limit |', deviations)
+                        self.assertEqual(job.get('timeout-minutes'), '70')
                     elif name == 'ci-tests.yml':
                         unit_limit, unit_max = job_limit('ci.yml', 'unit')
                         self.assertLessEqual(unit_limit, 60)

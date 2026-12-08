@@ -1,0 +1,80 @@
+name: Main browser sweep
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: main-browser-sweep
+  # One sweep runs to completion; the newest pending push replaces older pending ones.
+  cancel-in-progress: false
+jobs:
+  spacing:
+    name: Space main browser sweeps
+    if: vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    # Longer than SPACING in sweep_spacing.py; DELIVERY.md Deviations records this limit.
+    timeout-minutes: 70
+    outputs:
+      sweep: ${{ steps.spacing.outputs.sweep }}
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.sha }}
+        sparse-checkout: .github/scripts/sweep_spacing.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Wait an hour after the previous sweep and sweep only the newest push
+      id: spacing
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -I .github/scripts/sweep_spacing.py
+  sweep:
+    name: Main browser sweep
+    needs: spacing
+    if: needs.spacing.outputs.sweep == 'true'
+    # A called workflow can only lower these scopes, so they cover every scope ci.yml's jobs request.
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      issues: read
+    uses: ./.github/workflows/ci.yml
+  red-sweep-bug:
+    name: File the red sweep bug
+    needs: [spacing, sweep]
+    if: ${{ !cancelled() && (needs.spacing.result == 'failure' || needs.sweep.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.sha }}
+        sparse-checkout: .github/scripts/red_sweep_bug.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: File or update today's red sweep bug
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: python3 -I .github/scripts/red_sweep_bug.py
+'on':
+  # Every push to main; each sweep covers all commits since the previous sweep.
+  push:
+    branches:
+    - main

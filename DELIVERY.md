@@ -92,16 +92,18 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   ownership or inventory runs all Tier 1 checks. Verified quarantine retirements use the scoped checks below.
   Require `review-verdict` after its App cutover (§ Review).
 - **Tier 2, main fast guard.** Each push to `main` builds, typechecks and runs fast integration checks. A shared
-  concurrency group cancels superseded guards. Target 2–4 min.
+  concurrency group cancels superseded guards. Target 2–4 min. Each push also queues the main browser sweep of the
+  whole browser suite: coalesced, at most hourly, every main commit covered. A red sweep files that day's bug.
 - **Tier 3, full suite.** Run on `main` at least daily. This tier takes browser and end-to-end tests, compatibility
   matrices and full CodeQL out of PR admission, and runs the full unit, integration and property suites. High or
   critical code-scanning findings fail promotion. The exact main SHA that passes everything becomes the last
   known good revision (LKGR). Only that SHA qualifies for DEV promotion or a release candidate. If the suite or
   deployment gate fails, DEV keeps its previous good artifact. See § Deploys and § Releases.
-- **Broken trunk.** When Tier 2 or 3 goes red, Delivery bisects the affected main range, including commits whose
-  guards were cancelled. Revert the cause through a Tier 1 PR within about 15 min, file the failing test as a bug
-  for the author's lead and run the affected tier to green. Fix forward with a regression test. File flaky tests
-  as High-priority bugs and fix or revert them. Test assertions should identify the cause of failure.
+- **Broken trunk.** When Tier 2, the main browser sweep or Tier 3 goes red, Delivery bisects the affected main
+  range, including commits whose guards were cancelled. Revert the cause through a Tier 1 PR within about 15 min,
+  file the failing test as a bug for the author's lead and run the affected tier to green. Fix forward with a
+  regression test. File flaky tests as High-priority bugs and fix or revert them. Test assertions should identify
+  the cause of failure.
 
 ### Current workflows
 - A default-branch pull request runs all Static checks and the protected smoke tests, affected hard-limit tests
@@ -126,14 +128,23 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
-- Pushes to `main` run the fast guard in `main-guard.yml`. Release-branch pushes, the nightly schedule and manual
-  dispatches run both full suites. Scheduled and manually dispatched runs on `main` collect browser coverage for
-  the candidate selected by Checks. Checks seals one UTC allowance date into the shard plan. Consumers accept
-  only today or yesterday in UTC, including when a rerun retains the original Checks output.
+- Pushes to `main` run the fast guard in `main-guard.yml` and queue `main-browser-sweep.yml`. Its spacing job waits
+  until an hour after the previous sweep started, then calls `ci.yml`. A run that had to wait hands over to a newer
+  waiting push instead, at most once between sweeps. If earlier runs cannot be read, it sweeps at once. The sweep
+  plans every browser file in at most 36 Browser shards run 12 at a time, skips Unit and uses one replica with the
+  first-attempt verdict. A new push replaces a pending sweep and never cancels a running one. When the spacing job
+  or the sweep fails, its `red-sweep-bug` job opens one issue per UTC day with the commit and run link, and comments
+  on that issue for later failures that day. It is the only job in the sweep with a write scope (`issues`).
+  Re-running an old sweep run makes it the latest sweep, so the newest commit can wait for the following one.
+  Release-branch pushes, the nightly schedule and manual dispatches run both full suites. Scheduled and manually
+  dispatched runs on `main` collect browser coverage for the candidate selected by Checks. Checks seals one UTC
+  allowance date into the shard plan. Consumers accept only today or yesterday in UTC, including when a rerun
+  retains the original Checks output.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports from the current run. If the nightly capacity check denies the run or cannot read capacity, the gate fails.
   The nightly capacity job records the reason and census duration in its summary.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
+  Only `main-browser-sweep.yml` may call `ci.yml`.
   Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
   after evidence upload is reported as a warning, and the hosted runner discards the VM.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
@@ -462,6 +473,7 @@ rules and sessions before increasing slot limits or running larger rotas.
 | Zero failed or skipped tests before a v0.1.1 tag | The approved v0.1.1 exception retains visible failures and reviewed skips while their causes are repaired. No hard-limit test may be quarantined, skipped or known failing. Keep the count of quarantined tests still failing at or below the v0.1.1-rc.12 count of 258, each with an open issue, owner and due date. Before the first production deploy, clear safety, tenancy, privacy and data-safety quarantine and halve the rest. | Ends at the first production deploy, review 2026-12-09 |
 | CI setup retries | The hosted browser dependency install still retries mirror or installation failures so it can produce test evidence. The install budget is tracked in issue 1458. Test verdicts use first attempts as described above. | 2026-12-09 |
 | CI job limits | Browser, Checks, `ci-gate` and image publishing keep longer limits than the timing sample supports while artifact transfer and browser setup are addressed and more image runs are measured (issues 856 and 1458). Include release-branch and tag events in measurement. | 2026-12-09 |
+| Main browser sweep spacing job limit | The spacing job in `main-browser-sweep.yml` sleeps on one hosted runner for up to an hour before each sweep, so it keeps a 70 min limit instead of the default 10 min for unmeasured jobs. ponytail: it holds a runner while it waits; the upgrade path is an environment wait timer, which holds no runner. | 2026-12-15 |
 | Tier 1 feedback and merge-queue duration | Over the 24 hours to 8 Dec, 218 completed PR runs into `main` took p50 17.6 min and p95 76.5 min from run creation to `ci-gate` completion, against the 2 min p95 target. Most runs that fanned out Unit shards ran at most four at once, below the configured limit of 12. `main` has no merge queue, so no merge-queue duration is measured. The inventory of jobs moved to Tier 3 still needs to be recorded. | 2026-12-11 |
 | Formatter and pre-commit coverage | Hosted static checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks and a staged-file pre-commit hook are pending. | 2026-12-23 |
 | Dependency update groups and PR review | The dependency graph submits the locked dependencies for alerts. Weekly grouped update configuration and a PR dependency-review workflow are absent. | 2026-12-23 |
@@ -557,8 +569,8 @@ rules and sessions before increasing slot limits or running larger rotas.
   includes first-commit-to-main lead time and where it waited.
 - Proposal reconciliation uses the department's existing diagnostic time. The deployment setting
   `ROTA_PROPOSAL_SUBSET_SEARCH_PERCENT` in `apps/api/settings.py` reserves part of that time for finding a safe subset.
-- PR runs cancel superseded runs for the same PR. The current CI workflow groups other events by run ID.
-  After cutover, only the Tier 2 guard coalesces runs among main, tag and deploy workflows. Push privacy and
-  other per-event screening use a unique run group with cancellation off. Matrix limits cap test jobs within a
-  run, and GitHub queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and
-  at least once per release. Track the job-pickup p95 against 30 s during the transition.
+- PR runs cancel superseded runs for the same PR. The current CI workflow groups other events by run ID. After
+  cutover, only the Tier 2 guard and the main browser sweep coalesce runs among main, tag and deploy workflows. Push
+  privacy and other per-event screening use a unique run group with cancellation off. Matrix limits cap test jobs
+  within a run, and GitHub queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes,
+  and at least once per release. Track the job-pickup p95 against 30 s during the transition.

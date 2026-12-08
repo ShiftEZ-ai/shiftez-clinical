@@ -20,6 +20,7 @@ HELPERS = Path(__file__).resolve().parents[1] / ".github/scripts"
 if not HELPERS.is_dir():
     HELPERS = Path(__file__).resolve().parent
 sys.path.insert(0, str(HELPERS))
+import sweep_spacing
 import workflow_privacy
 
 SHELL = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else shutil.which("bash")
@@ -259,9 +260,50 @@ class DefaultBranchTests(unittest.TestCase):
                     offenders.append(where)
         self.assertEqual(offenders, [])
         for name, branches in (("ci.yml", ["release/*"]), ("main-guard.yml", ["main"]),
-                               ("dependency-graph.yml", ["main"]), ("image.yml", ["main"])):
+                               ("dependency-graph.yml", ["main"]), ("image.yml", ["main"]),
+                               ("main-browser-sweep.yml", ["main"])):
             doc = yaml.load((self.REPO / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
             self.assertEqual(doc["on"]["push"]["branches"], branches)
+        sweep = yaml.load((self.REPO / ".github/workflows/main-browser-sweep.yml").read_text(), Loader=yaml.BaseLoader)
+        # Every push to main starts a sweep; the concurrency group coalesces pending pushes.
+        self.assertEqual(sweep["on"], {"push": {"branches": ["main"]}})
+        self.assertEqual(sweep["permissions"], {"actions": "read", "contents": "read"})
+        self.assertEqual(sweep["concurrency"], {"group": "main-browser-sweep", "cancel-in-progress": "false"})
+        self.assertEqual(set(sweep["jobs"]), {"spacing", "sweep", "red-sweep-bug"})
+        # Each sweep waits for the spacing gate, which sweeps only the newest push at most once per SPACING.
+        spacing = sweep["jobs"]["spacing"]
+        self.assertEqual(spacing["if"], "vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private")
+        self.assertNotIn("permissions", spacing)
+        self.assertGreater(int(spacing["timeout-minutes"]), sweep_spacing.SPACING.total_seconds() / 60)
+        self.assertEqual(spacing["steps"][0], workflow_privacy.HOSTED_STEP)
+        self.assertEqual(spacing["steps"][1]["with"]["sparse-checkout"], ".github/scripts/sweep_spacing.py")
+        self.assertEqual(spacing["steps"][2]["run"], "python3 -I .github/scripts/sweep_spacing.py")
+        self.assertEqual(spacing["outputs"], {"sweep": "${{ steps.spacing.outputs.sweep }}"})
+        # A called workflow can only lower the caller's scopes, so the sweep grants every scope ci.yml requests.
+        called = {}
+        for name in ("ci.yml", "ci-tests.yml"):
+            doc = yaml.load((self.REPO / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
+            for job in doc["jobs"].values():
+                called.update(job.get("permissions", doc["permissions"]))
+        self.assertEqual(set(called.values()), {"read"})
+        self.assertEqual(sweep["jobs"]["sweep"], {
+            "name": "Main browser sweep", "uses": workflow_privacy.PIPELINE_WORKFLOW, "needs": "spacing",
+            "if": "needs.spacing.outputs.sweep == 'true'", "permissions": called})
+        self.assertEqual(set(called), {"actions", "contents", "pull-requests", "issues"})
+        self.assertTrue(sweep_spacing.SWEEP_JOBS.startswith(sweep["jobs"]["sweep"]["name"] + " / "))
+        bug = sweep["jobs"]["red-sweep-bug"]
+        # A failed spacing job leaves commits unswept, so it files the bug as well.
+        self.assertEqual(bug["needs"], ["spacing", "sweep"])
+        self.assertEqual(bug["if"], "${{ !cancelled() && (needs.spacing.result == 'failure' "
+                                    "|| needs.sweep.result == 'failure') }}")
+        # The only write scope in this workflow: the bug job files or comments on one issue.
+        self.assertEqual(bug["permissions"], {"contents": "read", "issues": "write"})
+        self.assertEqual(bug["steps"][0], workflow_privacy.HOSTED_STEP)
+        checkout, filing = bug["steps"][1:]
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(checkout["with"]["persist-credentials"], "false")
+        self.assertEqual(filing["run"], "python3 -I .github/scripts/red_sweep_bug.py")
+        self.assertEqual(filing["env"]["GH_TOKEN"], "${{ github.token }}")
         ci = yaml.load((self.REPO / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertNotIn("branches", ci["on"]["pull_request"])
         self.assertNotIn("merge_group", ci["on"])
