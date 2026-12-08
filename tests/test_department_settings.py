@@ -369,7 +369,11 @@ def test_swap_approval_settings_validate_boolean_values_and_scoped_active_routes
     refused = h.command('admin', 'department.settings', {**payload, 'swap_review_route_id': routine['id']},
                         dept['id'], org['revision'], status=409)
     assert refused['error']['code'] == 'ROUTE_PURPOSE'
-    assert h.get('admin', '/api/me')['department'] == dept
+    me = h.get('admin', '/api/me')
+    assert me['department'] == dept
+    # The other department added above is a scheduling input change; the swap route saved below is not.
+    assert me['organisation']['input_revision'] == org['input_revision'] + 1
+    org = me['organisation']
     saved = h.command('admin', 'department.settings', {**payload, 'swap_review_route_id': active['id']}, dept['id'], org['revision'])
     assert saved['department']['swap_review_route_id'] == active['id'] and saved['organisation'] == org
 

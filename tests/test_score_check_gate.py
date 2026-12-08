@@ -201,9 +201,13 @@ def test_toggle_preserves_ordinary_fingerprints_scores_and_optimizer_inputs(depa
         with transaction(h.app.state.engine) as db:
             workspace = db.get(m.Workspace, draft['id'])
             snapshot = snapshots.domain_snapshot(db, workspace)
-            # Saving the toggle changes its audited metadata, not scheduling inputs.
+            # Saving the toggle changes its audited metadata, not scheduling inputs. The same metadata is on
+            # every copy of the department record and in the manifest's department revision hint.
             for key in ('revision', 'catalogue_revision', 'score_check_enabled'):
                 snapshot['department'].pop(key)
+                for row in (*snapshot['departments'].values(), *(snapshot.get('_live_safety_departments') or ())):
+                    row.pop(key, None)
+            snapshot['input_manifest']['dirty_hint'].pop('department_revisions', None)
             checked = planning.revalidate(db, workspace, store=False)
             if amendment:
                 assert checked['scope'] == 'published_changes' and 'score' not in checked

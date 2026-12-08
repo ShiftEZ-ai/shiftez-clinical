@@ -19,7 +19,7 @@ import time
 from typing import Callable
 from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
-from sqlalchemy.orm import Session, load_only, with_loader_criteria
+from sqlalchemy.orm import MANYTOONE, Session, load_only, with_loader_criteria
 from sqlalchemy.sql.expression import RollbackToSavepointClause
 from packages.contracts import schemas as s
 from .errors import Problem
@@ -234,6 +234,11 @@ def _snapshot_attribute_changes(row, name, old, new, exclusions):
     # A selected operating calendar makes weekend days display-only.
     if name in exclusions or (name == 'weekend_days' and isinstance(row, m.Department)
                               and row.operating_calendar_id is not None):
+        return False
+    # A reference changes only its own foreign key columns, so it is excluded when they all are.
+    relation = inspect(type(row)).relationships.get(name)
+    if relation is not None and relation.direction is MANYTOONE and all(
+            column.key in exclusions for column in relation.local_columns):
         return False
     keys = {key.split('.', 1)[1] for key in exclusions if key.startswith(name + '.')}
     if keys and isinstance(old, (dict, type(None))) and isinstance(new, (dict, type(None))):

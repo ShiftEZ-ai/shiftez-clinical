@@ -8,7 +8,7 @@ from apps.api import models as m, snapshots
 from apps.api import db as database
 from apps.api.db import snapshot_input_listener_classes, transaction
 from apps.api.errors import Problem
-from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS, GenerationOptions
+from packages.contracts.schemas import AGENT_GRANT_LIMITS, GENERATION_RUNTIME_OPTIONS, GenerationOptions
 from tests.test_fix_list_performance import backend
 from .test_events import event, event_type, repeat
 
@@ -271,6 +271,74 @@ def test_only_declared_exclusions_suppress_modified_rows(backend):
         department.event_horizon_days += 1
         db.flush()
         assert org.input_revision == before + 1
+
+
+def test_non_scheduling_department_settings_leave_inputs_and_every_other_setting_stamps(backend):
+    """Issue 703: one list names the settings that leave rotas current; anything else invalidates them."""
+    h = backend
+    listed = snapshots.DEPARTMENT_NON_SCHEDULING_SETTINGS
+    fields = snapshots.SNAPSHOT_INPUT_BASELINE['departments'].fields
+    # A setting a draft baseline captures for its checks, score or search cannot be a non-scheduling setting.
+    assert all(set(fields[name]) <= {'display'} for name in listed if '.' not in name)
+    with transaction(h.app.state.engine, write=True) as db:
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        department = db.get(m.Department, h.seed['department_id'])
+        route = m.ReviewRoute(department_id=department.id, name='Synthetic swap route', purpose='swap',
+                              starts_on=datetime(2020, 1, 1).date(), definition={}, created_by=h.seed['identities']['admin'])
+        db.add(route)
+        db.flush()
+        before = (org.input_revision, org.availability_revision)
+        lowest = AGENT_GRANT_LIMITS['min']
+        changes = {
+            'score_check_enabled': not department.score_check_enabled,
+            'agent_access_enabled': not department.agent_access_enabled,
+            'agent_idle_days': lowest if department.agent_idle_days != lowest else lowest + 1,
+            'agent_max_days': (department.agent_max_days or lowest) + 1,
+            'swap_offer_window_days': department.swap_offer_window_days + 1,
+            'swap_open_offer_cap': department.swap_open_offer_cap + 1,
+            'swap_kinds_allowed': department.swap_kinds_allowed[:1],
+            'swap_open_offers': not department.swap_open_offers,
+            'swap_review_route_id': route.id,
+            'swap_auto_prepare': not department.swap_auto_prepare,
+            'swap_auto_publish': not department.swap_auto_publish,
+            'policy_retire_approvals_required': department.policy_retire_approvals_required % 2 + 1,
+            'display_settings': {**(department.display_settings or {}), 'names_default': 'code',
+                                 'autoschedule_animation': {'mode': 'roll'}, 'generation_controls': {'extension_minutes': 12},
+                                 'print_min_scale': 0.5},
+        }
+        assert set(changes) == {name for name in listed if '.' not in name}
+        for name, value in changes.items():
+            assert getattr(department, name) != value, name
+            setattr(department, name, value)
+            db.flush()
+            assert (org.input_revision, org.availability_revision) == before, name
+    # Scheduling settings, and any key or column the list does not name, still invalidate rotas.
+    stamped = {
+        'wish_settings': lambda row: {**(row.wish_settings or {}), 'synthetic': True},
+        'generation_defaults': lambda row: {**(row.generation_defaults or {}), 'mode': 'fill_gaps'},
+        'name': lambda row: row.name + ' (renamed)',
+        'event_receipt_window_days': lambda row: row.event_receipt_window_days + 1,
+    }
+    for name, value in stamped.items():
+        with transaction(h.app.state.engine, write=True) as db:
+            org = db.get(m.Organisation, h.seed['organisation_id'])
+            department = db.get(m.Department, h.seed['department_id'])
+            before = (org.input_revision, org.availability_revision)
+            new = value(department)
+            assert getattr(department, name) != new, name
+            setattr(department, name, new)
+            db.flush()
+            assert (org.input_revision, org.availability_revision) == (before[0] + 1, before[1]), name
+
+
+def test_a_reference_counts_as_changed_unless_all_its_foreign_keys_are_excluded():
+    exclusions = {spec.model: spec.exclusions for spec in snapshots.snapshot_input_specs()}
+    changed = database._snapshot_attribute_changes
+    # Sharing a private draft sets its access version, which no scheduling reader uses.
+    assert 'access_version_id' in exclusions[m.Workspace]
+    assert not changed(m.Workspace(), 'access_version', None, object(), exclusions[m.Workspace])
+    assert changed(m.TagMember(), 'tag', None, object(), exclusions[m.TagMember])
+    assert changed(m.RotationAttachment(), 'mentorship', None, object(), exclusions[m.RotationAttachment])
 
 
 @pytest.mark.parametrize('selected_calendar', [True, False])

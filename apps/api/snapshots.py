@@ -61,6 +61,21 @@ class SnapshotInputSpec(NamedTuple):
     baseline: SnapshotInputBaseline
 
 
+# The one list of department settings that no check, score, fingerprint or auto-schedule search reads.
+# Saving one moves the department revision and its audit history, never the scheduling input revision,
+# so rotas and runs stay current. Every other column and key is a scheduling input and invalidates them.
+# A dotted entry names one key of a JSON settings column.
+DEPARTMENT_NON_SCHEDULING_SETTINGS = frozenset({
+    'score_check_enabled', 'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
+    'swap_offer_window_days', 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers',
+    'swap_review_route_id', 'swap_auto_prepare', 'swap_auto_publish', 'policy_retire_approvals_required',
+    *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS),
+    # Labels, views, animation, run and print controls. A run reads its animation from the frozen
+    # draft baseline, and only to pace live previews.
+    'display_settings',
+})
+
+
 # One registry owns the tables that can change a prepared snapshot's inputs.
 # ``shape`` describes how the row is projected by ``_snapshot_inputs``; rows
 # with ``shape=None`` are read by the live domain-snapshot stages below.
@@ -128,10 +143,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('people', m.Person, 'general', 'organisation', 'people', frozenset(),
         SnapshotInputBaseline('live', ('people',))),
     SnapshotInputSpec('departments', m.Department, 'general', 'organisation', 'departments', frozenset({
-        'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',
-        'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
-        *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS),
-    }),
+        'revision', 'catalogue_revision', 'events_checked_on', *DEPARTMENT_NON_SCHEDULING_SETTINGS}),
         SnapshotInputBaseline('captured', fields={
             'generation_defaults': ('score', 'auto'), 'wish_settings': ('score',), 'display_settings': ('display',),
             'weekend_days': ('calendars',), 'operating_calendar_id': ('calendars',),
