@@ -443,7 +443,8 @@ class ImporterV34Tests(unittest.TestCase):
 
     def test_ci_gate_runs_unconditionally_and_checks_actual_producer_results(self):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
-        gate = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']['ci-gate']
+        jobs = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
+        gate = jobs['ci-gate']
         self.assertEqual(gate['name'], 'ci-gate')
         self.assertEqual(gate['if'], 'always()')
         producers = ('checks', 'static', 'unit', 'browser')
@@ -481,7 +482,23 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertIn(fallback, following['if'])
         by_name = {following.get('name'): following for following in gate['steps']}
         self.assertNotIn('Verify reused merge-group reports', by_name)
-        self.assertEqual(by_name['Trusted source/node/canary/allowance verdict']['if'], fallback)
+        trusted = by_name['Trusted source/node/canary/allowance verdict']
+        self.assertEqual(trusted['if'], fallback)
+        review = by_name['Verify independent critical review verdict']
+        review_checkout = by_name['Load candidate history for independent review']
+        technical_verdict = gate['steps'].index(trusted)
+        self.assertEqual(gate['steps'][technical_verdict + 1], review)
+        self.assertLess(gate['steps'].index(review_checkout), technical_verdict)
+        for review_step in (review, review_checkout):
+            self.assertEqual(review_step['if'], fallback + " && github.event_name == 'pull_request'")
+        pins = {s['uses'] for job in jobs.values() for s in job.get('steps', [])
+                if s.get('uses', '').startswith('actions/checkout@')}
+        self.assertEqual(pins, {review_checkout['uses']})
+        self.assertRegex(review_checkout['uses'], r'^actions/checkout@[0-9a-f]{40}$')
+        self.assertEqual(review_checkout['with'], {
+            'ref': '${{ needs.checks.outputs.candidate_sha }}', 'path': 'candidate', 'fetch-depth': '0',
+            'persist-credentials': 'false', 'submodules': 'false', 'lfs': 'false',
+        })
         success = dict.fromkeys(producers, 'success')
         skipped = dict.fromkeys(producers, 'skipped')
         affected_results = dict(skipped, checks='success')

@@ -17,6 +17,20 @@ def js(client_modules, expression, payload):
     return json.loads(result.stdout)
 
 
+@pytest.mark.parametrize('status,context,checked', [('published', False, []), ('draft', True, []),
+                                                    ('draft', False, ['checked'])])
+def test_published_attendance_uses_current_conflicts_and_reports(client_modules, status, context, checked):
+    shift = {'id': 'duty', 'context': context, 'absence_reports': [{'person_id': 'report'}],
+             'double_booking_conflicts': [{'code': 'EXTERNAL_ROTATION', 'person_id': 'rotation'},
+                                          {'code': 'UNAVAILABLE', 'person_id': 'blocked'},
+                                          {'code': 'TIME_OVERLAP', 'person_id': 'overlap'}]}
+    findings = [{'shift_id': sid, 'code': 'UNAVAILABLE', 'person_id': who}
+                for sid, who in [('duty', 'checked'), ('other-duty', 'elsewhere')]]
+    absent = js(client_modules, '[...m.absentFrom(input.shift,input.status,input.findings)].sort()',
+                {'shift': shift, 'status': status, 'findings': findings})
+    assert absent == sorted(['blocked', 'report', 'rotation', *checked])
+
+
 @pytest.mark.parametrize('day,expected',[
     ('2026-10-03',False),('2026-10-04',True),('2026-10-05',True),('2026-10-06',False)])
 def test_overnight_sessions_appear_on_each_actual_local_date(client_modules,day,expected):
