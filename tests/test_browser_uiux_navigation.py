@@ -1,9 +1,12 @@
 """Page changes orient keyboard users after the asynchronous shell render."""
 import re
+from datetime import date
 
 import pytest
 from playwright.sync_api import expect
 from packages.contracts.schemas import BRANDING_DEFAULTS
+from apps.api import models as m
+from apps.api.db import transaction
 from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -38,10 +41,16 @@ def test_home_people_attention_opens_exact_active_gap_and_replaces_saved_filters
     person = h.configure('people', {'display_name': 'Fictional active review'})['record']
     inactive = h.configure('people', {'display_name': 'Fictional inactive review', 'active': False})['record']
     other = h.configure('people', {'display_name': 'Fictional other gap'})['record']
+    h.configure('people', {'display_name': 'Fictional nonmember'})
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = h.seed['department_id']
+        ended = m.Category(department_id=dept, name='Ended rank', starts_on=date(2020, 1, 1), ends_on=date(2026, 10, 3))
+        db.add(ended)
+        db.flush()
+        db.add(m.Membership(department_id=dept, person_id=person['id'], starts_on=date(2020, 1, 1),
+                            category_id=h.seed['category'] if gap == 'no_eligibility' else ended.id))
     if gap == 'no_eligibility':
-        if role == 'credentialer':
-            add_current_rank(h, person['id'], other['id'])
-            h.configure('people', {'display_name': 'Fictional unranked review'})
+        add_current_rank(h, other['id'])
         h.command('credentialer', 'eligibility.create', {'person_id': other['id'],
             'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
         label, facts = 'Person without clinics', 'eligibilities'

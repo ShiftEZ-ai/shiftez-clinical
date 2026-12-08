@@ -110,6 +110,7 @@ class Organisation(Record, Base):
     name: Mapped[str] = mapped_column(String(160))
     timezone: Mapped[str] = mapped_column(String(80), default="Asia/Riyadh")
     week_start: Mapped[int] = mapped_column(Integer, default=6)  # Python: Monday=0
+    share_people_between_departments: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     input_revision: Mapped[int] = mapped_column(Integer, default=1)
     availability_revision: Mapped[int] = mapped_column(Integer, default=1)
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)

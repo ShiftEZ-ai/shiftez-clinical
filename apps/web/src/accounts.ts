@@ -1,6 +1,6 @@
 /** Sign-in accounts: the public invitation / password-reset page, changing your own password, and the admin's
  *  invitation, one-time link and session-limit dialogs (Access & roles). Passwords only ever go to the API. */
-import {brandRow,el,field,area,check,select,multi,button,note,formDialog,showDialog,notify,formatDate,sectionHead,withIcon,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save} from './dom.js';
+import {brandRow,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,sectionHead,withIcon,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save} from './dom.js';
 import {documentTitle} from './brand.js';
 import {request,command,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
@@ -10,6 +10,7 @@ import {csvText} from './schedule_export.js';
 import {ACCOUNT_ONBOARDING_LIMITS,type AccountOnboarding,type AccountOnboardingApply} from './generated.js';
 import {accountSetUp} from './account_memory.js';
 import type {Row} from './types.js';
+import {peoplePickerScope} from './people_picker.js';
 
 /** A rough, local guide to how guessable a password is (the server enforces the actual rules). */
 export function strength(password:string):{label:string;tone:string}{
@@ -91,7 +92,7 @@ export function linkDialog(title:string,who:string,result:{one_time_link?:string
 
 /** `roles`: every role, those this person may not give disabled with why (role_grants.ts, maintenance). The invitation
  *  grants roles, so it takes a reason like every other grant (maintenance): the access history records it. */
-export function inviteDialog(people:Choice[],refresh:()=>Promise<void>,roles:Choice[]){
+export function inviteDialog(choices:Choice[],refresh:()=>Promise<void>,roles:Choice[]){
   formDialog('Invite a person','They get a sign-in to this app. You give them a one-time link; they choose their own password. You never see or set it.',form=>{
     const name=field('Name shown in the app','text','',{required:true,maxLength:160});
     const email=field('Email','email','',{required:true,maxLength:254,autocomplete:'off'});
@@ -99,9 +100,11 @@ export function inviteDialog(people:Choice[],refresh:()=>Promise<void>,roles:Cho
     username.wrap.append(el('small',{class:'hint'},'What they type to sign in. Lowercase letters, digits, “.”, “-” or “_”.'));
     let edited=false;username.input.addEventListener('input',()=>{edited=true;});
     email.input.addEventListener('input',()=>{if(!edited)username.input.value=usernameFrom(email.input.value);});
-    const person=select('Their staff profile',people,'',false,'None (not on rotas)');
+    const people=peoplePickerScope(undefined,()=>choices);
+    const person=people.picker('Their staff profile',{required:false,emptyLabel:'None (not on rotas)'});
+    void people.load();
     const picked=multi('Access roles',roles,[roleForCapability(CAPABILITY.STAFF)]),reason=area('Reason');reason.input.required=true;
-    form.append(name.wrap,email.wrap,username.wrap,person.wrap,picked.wrap,reason.wrap);
+    form.append(name.wrap,email.wrap,username.wrap,person.wrap,people.status,picked.wrap,reason.wrap);
     return async()=>{
       const result=await command('account.invite',{display_name:name.input.value,email:email.input.value.trim(),username:username.input.value,person_id:person.input.value||null,roles:picked.values(),reason:reason.input.value.trim()});
       await refresh();linkDialog('Invitation link',name.input.value,result);
