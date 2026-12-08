@@ -4396,13 +4396,19 @@ b.tl-more{color:var(--accent-text)}
 .badge.rc-level[data-level=mandatory]{background:var(--accent-soft);color:var(--accent-text);box-shadow:none}
 .badge.rc-level[data-level=inherit]{box-shadow:inset 0 0 0 1px var(--line-2);border-style:dashed;color:var(--muted)}
 /* Review <rule>: one answer per rota, in words with an icon (colour is never the only signal). */
-.review-result{display:inline-flex;align-items:flex-start;gap:6px}
+.review-result{display:inline-flex;align-items:flex-start;gap:6px;min-width:0}
+.review-result>span{min-width:0;overflow-wrap:anywhere}
 .review-result>.icon{flex:none;width:14px;height:14px;margin-top:3px}
 .review-result.ok{color:var(--ok-text)}.review-result.err{color:var(--err-text)}.review-result.warn{color:var(--warn-text)}
 .review-findings{margin:4px 0 12px;padding:0;list-style:none;display:grid;gap:6px}
 .review-findings[hidden]{display:none}
-.review-finding{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line);font-size:13px}
+.review-finding{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line);font-size:13px;min-width:0}
 .review-finding>.button{flex:none}
+.review-fact-summary{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin:0;min-width:0}
+.review-fact-summary[hidden]{display:none}
+.review-fact-rota{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--subtle)}
+.review-fact-rota>h3{margin:0;font-size:13.5px;font-weight:600;color:var(--ink);min-width:0;overflow-wrap:anywhere}
+.review-fact-rota>.notice,.review-fact-rota>.review-findings{margin:0;min-width:0}
 /* One compact bar for every issue of a rule's lines (never a banner per issue). */
 .rc-checkbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 8px;padding:6px 12px;border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);box-shadow:inset 0 0 0 1px var(--warn-line);font-size:13px}
 .rc-checkbar:empty{display:none}

@@ -108,6 +108,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   and unit tests selected from the verified diff. A `full-ci` label,
   changes to CI or test controls and tool configuration, dependency locks, generated inputs, shared fixtures or
   unresolved ownership select the full Unit inventory. The label applies when a new PR run starts.
+  Checks prints one `PR unit selection: FULL (...)` line per cause. When `main` moved past the PR base in ways that
+  can change ownership, the trusted selector reads ownership from the verified base tree instead. A TypeScript
+  source with no direct test owner selects the unit tests that read a compiled bundle importing it.
   A verified removal-only change to `tests/quarantine.json` selects the Unit files containing the removed nodes
   and the quarantine and policy guard tests, alongside coverage for other changed files. The optional change to
   `tests/quarantine-retired.json` may only append matching nodes. Invalid or unreadable changes to either list
@@ -147,7 +150,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   completed shards, with three downloads cut off at the old limit. Archive requests log elapsed time and received bytes.
   Default-branch PR shards receive the sealed Checks plan through a bounded job output and build web assets from
   the exact candidate and installed locks. These shards fetch the browser bundle when they need it.
-  The gate keeps the Checks plan artifact for verification and the first unit shard still replans independently.
+  The gate keeps the Checks plan artifact for verification. The first unit shard replans independently, except
+  on a unit-only PR, where the gate re-derives the selection and its shards.
 - The CI toolchain build runs when its recipe, workflow, build script, runtime installer or dependency inputs change.
   The image label fingerprints those inputs and the scan policy. The build checks the signed Debian snapshot
   indexes and the locked Chromium and FFmpeg archive hashes, then verifies Python, Node and Chromium offline.
