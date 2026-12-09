@@ -180,16 +180,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_operations_history_query.py::test_operations_queries_find_old_events_and_preserve_role_actions[case-pndgicbcehegpaapbjieijjmolpnbibkmccacpocagoieemmkbhalocjmdlldkia]",
-    "reason": "unstable: Different measured outcomes between replicas in run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-17",
-    "issue": 974,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_operator_governance_actions.py::test_ui_end_self_approval_permission_reloads_ended_and_refuses_own_rule_activation",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
