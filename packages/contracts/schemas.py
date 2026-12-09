@@ -11515,6 +11515,8 @@ RULE_KINDS = (
     ('travel_buffer', 'Travel time', 'Leave time to move between two locations.', '30 minutes from Clinic A to UCC'),
     ('minimum_cover', 'Minimum cover', 'Require at least a number of eligible people matching a scope.', 'At least 1 consultant in UCC'),
     ('maximum_participants', 'Maximum people', 'Cap how many matching people are scheduled at once.', 'At most 3 residents per clinic'),
+    (STAFFING_COMBINATION_KIND, 'Staffing combinations', 'Prefer an ordered list of staffing mixes for a session.',
+     'Prefer 1 senior and 2 trainees, then 2 seniors and 1 trainee'),
     ('supervision_limit', 'Supervision', 'Limit which trainees a supervisor takes, or how many.', 'Up to 2 residents per consultant'),
     ('spread_evenly', 'Spread evenly', 'Distribute selected members evenly across supported session holders.', 'Level residents across the consultants in a session'),
     ('block_quota', 'Quota or commitment', 'A minimum, maximum and target amount over a period, each week or month.', 'Between 6 and 8 session units a week, aim for 7'),
@@ -11541,6 +11543,7 @@ RULE_HELP = {
     'travel_buffer': 'Leaves enough minutes between duties at two places for the person to get from one to the other.',
     'minimum_cover': 'Each matching session needs at least this many matching people who are eligible and available.',
     'maximum_participants': 'No more than this many matching people on a session, or in a clinic, at the same time.',
+    STAFFING_COMBINATION_KIND: 'On a staffing line, list how many people from each group should work together. The first matching combination is used for advisory scoring.',
     'supervision_limit': 'Limits which trainee ranks each supervisor in scope takes, or how many trainees at once.',
     'spread_evenly': 'Distributes selected members evenly across the supported holders in each session.',
     'block_quota': 'Counts duties, hours, session units or credits over a block, or each week or month, against a minimum, maximum or target. People with their own amount get a line in the per-person table.',
@@ -11563,7 +11566,8 @@ RULE_NUMBER_FIELD = {
     }.items()
 } | {'travel_buffer': ('minutes', 'Minutes'), 'team_lead_requirement': ('minimum', 'Minimum leaders')}
 RULE_TOPICS = (
-    {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly'),
+    {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'minimum_cover', 'maximum_participants',
+                                           'supervision_limit', 'spread_evenly', STAFFING_COMBINATION_KIND),
      'icon': 'people', 'hint': 'How many people each session needs, and how selected members are distributed.', 'hue': 'teal'},
     {'name': 'Limits & rest', 'kinds': ('min_rest', 'rest_after_duty_run', 'max_hours', 'max_duties', 'max_consecutive_days',
                                     'max_consecutive_duty_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer'),
