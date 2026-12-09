@@ -787,6 +787,23 @@ def test_pr_unit_selection_refuses_malformed_ownership(monkeypatch, owners):
                                  base="base", candidate="candidate", trusted_sha="base")
 
 
+@pytest.mark.parametrize("changed", ["tests/test_new_unit.py", "tests/nested/test_unit.py", "tests/shared_helpers.py"])
+def test_pr_unit_selection_checks_inventory_for_test_source_changes(monkeypatch, changed):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    owner = "tests/test_owner.py"
+    guard = "tests/test_shard_features.py"
+    files = trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS | {owner, guard, "tests/test_unrelated.py"}
+    monkeypatch.setattr(trusted_ci, "pr_test_controls", lambda *args: None)
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": lambda *a, **kw: {owner}})
+
+    selected = trusted_ci.pr_unit_files({changed}, files, base="base", candidate="candidate", trusted_sha="base")
+
+    assert {guard, owner} <= selected
+    assert "tests/test_unrelated.py" not in selected
+
+
 @pytest.mark.parametrize("state", ["failure", "cancelled", "skipped", "", "unknown"])
 def test_aggregate_refuses_every_non_success(state):
     needs = {name: {"result": "success"} for name in ("checks", "unit", "browser")}
