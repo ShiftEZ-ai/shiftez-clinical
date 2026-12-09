@@ -520,7 +520,8 @@ console.log(JSON.stringify([await read(),await read('selected'),await read('',tr
 def test_the_auto_schedule_panel_starts_from_the_settings_captured_with_the_rota(client_modules):
     """The set-up panel's defaults are the ones the rota's job list returns (captured with the draft), over the
     engine's; only a reply without them falls back to the department's current values. A baseline capture or refresh,
-    or a department settings save, drops the jobs read. Apply updates the run already held."""
+    or a department settings save, drops the jobs read. Apply updates the run already held. Undo or Redo drops it and
+    counts an epoch, so a jobs read begun before it (one that still says the run is applied) is never drawn after it."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     defaults = cut(source, r'\n\s*(const defaults = \{ \.\.\.capability\.default_options, .*?\};)\n')
     patch_jobs = cut(source, r"\n\s*(if \(kind === 'generation\.apply'\).*?)\n\s*const id = r\?")
@@ -539,12 +540,14 @@ console.log(JSON.stringify({
   none:panel({generation_defaults:{}}),
   older:panel({jobs:[]}),
   drops:['workspace.baseline.capture','workspace.baseline.refresh.apply','department.settings','generation.apply','shift.update'].map(kind=>patched(kind)===null),
-  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).outcome.data.jobs[0].status}));""")
+  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).outcome.data.jobs[0].status,
+  undone:['workspace.undo','workspace.redo'].map(kind=>{const before=generationApplyEpoch;return [patched(kind)===null,generationApplyEpoch-before];})}));""")
     assert got['captured'] == {'search_minutes': 4, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['none'] == {'search_minutes': 5, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['older'] == {'search_minutes': 6, 'max_search_minutes': 30, 'mode': 'fill_gaps'}
     assert got['drops'] == [True, True, True, True, False]
     assert got['applied'] == 'applied'
+    assert got['undone'] == [[True, 1], [True, 1]]
 
 
 def test_a_failed_refresh_toasts_only_when_the_page_shows_nothing_of_its_own(client_modules):

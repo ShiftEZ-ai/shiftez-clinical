@@ -486,7 +486,10 @@ function patchDraft(r:Row,kind:string):boolean{
       const next={...held,jobs:jobs.map(j=>j.id===job.id&&j.revision<=job.revision?job:j)};
       lastJobs={...kept,outcome:{status:next.jobs.length?'loaded':'empty',data:next}};
     }else lastJobs=null;
-  }else if(kind==='department.settings'||kind.startsWith('workspace.baseline.'))lastJobs=null;
+  // Undo or Redo of the draft can take an applied run off it (or put it back): a jobs read begun before it is not drawn
+  // after it, even when this reply cannot be patched in below (the draft is being read whole meanwhile).
+  }else if(kind==='workspace.undo'||kind==='workspace.redo'){generationApplyEpoch++;lastJobs=null;}
+  else if(kind==='department.settings'||kind.startsWith('workspace.baseline.'))lastJobs=null;
   const id:string=r?.workspace?.id||'',row=plannerMemo?.page?.workspaces.find(x=>x.id===id),held=scheduleCache.drafts.get(id);
   // SW3-B-03: a submit or an approval answers with the rota's new state (no health): the list takes it too, so the page
   // redraws in that state reading only the rota, not the whole rota list (minutes under load, and a failed read left
@@ -3182,7 +3185,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // The open rota's auto-schedule jobs are asked for with its sessions, not after the page is drawn (one round trip
   // less before the Auto-schedule panel can show its setup or a run in progress); the panel takes this read once.
   jobsEarly=planner&&needDraft&&earlyId&&permits(CAPABILITY.COORDINATOR)&&!windowFirst(earlyId)&&!keptPanelJobs(earlyId,!!memo)
-    ?{id:earlyId,woke:panelWakes,read:get<Row>('/api/jobs?workspace_id='+encodeURIComponent(earlyId)).then(jobs=>({jobs}),error=>({error}))}:null;
+    ?{id:earlyId,woke:panelWakes,epoch:generationApplyEpoch,read:get<Row>('/api/jobs?workspace_id='+encodeURIComponent(earlyId)).then(jobs=>({jobs}),error=>({error}))}:null;
   const savedViewsOutcome:Promise<ReadOutcome<SavedView<PlannerSaved>[]>>=memo?.views
     ?Promise.resolve({status:memo.views.length?'loaded':'empty',data:memo.views})
     :readViews<PlannerSaved>('planner',plannerViewsLast);
@@ -9376,7 +9379,8 @@ async function appliedAnyway(jobId:string,e:unknown):Promise<typeof APPLY_CONFIR
 let lastJobs:{id:string;outcome:ReadOutcome<Row>;activity?:number|null;woke:number}|null=null;
 const jobsOf=(data?:Row):Row[]=>((data?.jobs||[]) as Row[]);
 const confirmedJobs=(id:string):Row|undefined=>lastJobs?.id===id&&lastJobs.outcome.status!=='unavailable'?lastJobs.outcome.data:undefined;
-// A jobs read started before Apply may still say the run is ready for review.
+// A jobs read started before Apply may still say the run is ready for review; one started before Undo or Redo, that it
+// is still applied (patchDraft counts both).
 let generationApplyEpoch=0;
 /** The rota and revision last read again because a run was applied after the draft on screen (SW3-A-05): once each. */
 let behindRead='';
@@ -9520,7 +9524,7 @@ let panelVisibility:(()=>void)|null=null,stopPanelPoll:(()=>void)|null=null;
  *  started after a return never joins one started before it (readAfresh). */
 let panelWakes=0;document.addEventListener('visibilitychange',()=>{if(!document.hidden){panelWakes++;readAfresh();}});
 /** The open rota's job list, read alongside its sessions by the Schedule (renderSchedule) for the panel's first draw. */
-let jobsEarly:{id:string;read:Promise<{jobs:Row}|{error:unknown}>;woke:number}|null=null;
+let jobsEarly:{id:string;read:Promise<{jobs:Row}|{error:unknown}>;woke:number;epoch:number}|null=null;
 const panelPulse=ownedListener('jobs-changed');
 let panelJob='',releasePanelJob:(()=>void)|null=null;
 function watchPanelJob(id:string){if(id===panelJob)return;releasePanelJob?.();panelJob=id;releasePanelJob=id?watchJob(id):null;}
@@ -9558,6 +9562,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const peopleKey=peoplePopoverKey(w.id),handover=awaitAdoption(peopleKey);
   try{
   let initialJobs:Row;
+  // The epoch the first jobs read began in (generationApplyEpoch): a list held from before is current (patchDraft drops it).
+  const readEpoch=useInitialRead&&!reused&&prefetched?prefetched.epoch:generationApplyEpoch;
   try{
     const result=useInitialRead?(reused?{jobs:reused.jobs}:await prefetched?.read):undefined;
     if(result&&'error' in result)throw result.error;
@@ -10305,7 +10311,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(keep&&document.activeElement!==had)refocusSpot(feedback,keep);
     }finally{if(forOpen)openLoads--;}
   };
-  await load(initialJobs,firstWoke).catch(e=>{if(!sessionChanged(e))throw e;});  // the jobs just read above: no second request, unless back on the tab since
+  // The jobs just read above: no second request, unless back on the tab since or an Apply, Undo or Redo landed meanwhile.
+  await load(readEpoch===generationApplyEpoch?initialJobs:undefined,firstWoke).catch(e=>{if(!sessionChanged(e))throw e;});
   // Opening the panel reads again; a failure says so in the panel (failed), not only in a toast over a skeleton.
   reload=(onlyIfUndrawn=false)=>{if(onlyIfUndrawn&&(drawn||openLoads))return Promise.resolve();return load().catch(failed);};
   if(!target.hidden&&!drawn&&!openLoads&&!gone())void reload(true);
