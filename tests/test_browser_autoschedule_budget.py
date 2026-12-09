@@ -60,8 +60,9 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
         wait_run_created(page)
-        first = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
-        assert first['effective_options']['search_minutes'] == 7
+        queued = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
+        assert queued['effective_options']['search_minutes'] == 7
+        assert queued['input_fingerprint'] is None
         # D76: while queued the run offers only Cancel; more time once its search runs (below).
         expect(panel.get_by_role('button', name=re.compile(r'^Add \d+ min$'))).to_have_count(0)
         expect(panel.get_by_role('button', name='Cancel auto-schedule', exact=True)).to_be_visible()
@@ -73,6 +74,8 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
                     'phase_timings': {'preparation_seconds': 180, 'search_seconds': 420,
                                       'validation_seconds': 0, 'summary_seconds': 0}}
         assert process_one(h.app.state.engine, scheduler=needs_time)
+        first = h.get('coordinator', '/api/jobs/' + queued['id'])['job']
+        assert first['input_fingerprint']
         # Expired preparation still continues the frozen inputs and explains the rebuild.
         with transaction(h.app.state.engine, write=True) as db:
             old = db.get(m.Job, first['id'])
