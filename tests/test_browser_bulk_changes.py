@@ -1287,7 +1287,7 @@ def test_saved_views_that_do_not_load_draw_today_with_retry_and_a_retry_redraws_
         expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
         expect(main.locator('button.dt-saved')).to_be_enabled()
         failing['on'] = False
-        notice.get_by_role('button', name='Retry', exact=True).click()
+        notice.get_by_role('button', name='Retry loading saved views', exact=True).click()
         expect(notice).to_have_count(0)
         menu = toolbar(main, 'Saved views')
         expect(menu.get_by_role('menuitemradio', name=re.compile('^' + name))).to_be_visible()
@@ -1327,7 +1327,7 @@ def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, li
             h.command('coordinator', 'table_view.delete', {}, view['id'], view['revision'])
         with holding(page) as held:
             held.hold(views)  # the last route added answers first: the Retry's read is held, then let through
-            notice.get_by_role('button', name='Retry', exact=True).focus()
+            notice.get_by_role('button', name='Retry loading saved views', exact=True).focus()
             page.keyboard.press('Enter')  # from the keyboard: focus must follow the notice
             wait_held(page, held[views])
             expect(notice).to_be_visible()
