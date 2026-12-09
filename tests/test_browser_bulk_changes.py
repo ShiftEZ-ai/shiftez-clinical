@@ -11,6 +11,7 @@ from apps.api.settings import Settings
 
 from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
 from .test_browser import whole_list
+from .test_browser_live_scopes import command
 
 pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
@@ -2197,9 +2198,17 @@ def test_a_server_selection_with_an_exclusion_survives_a_redraw_of_the_list(brow
         expect(bar(page)).to_contain_text('209')
         page.evaluate('document.activeElement.blur()')  # nobody typing: a live update is drawn at once
         if redraw == 'activity':
-            with page.expect_request(lambda r: '/api/bulk/rows' in r.url):
-                tag = h.configure('tags', {'name': 'elsewhere', 'labels': ['services']})
-                assert tag['record']
+            # Another person adds a tag through the live server, as a deployment gets it: its stream announces the
+            # change at once and the list is read again. A harness write is made outside the server, which only the
+            # stream's 20 s re-check or the minute's check would find (issue 3295).
+            other, elsewhere = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
+            try:
+                with page.expect_request(lambda r: '/api/bulk/rows' in r.url):
+                    command(elsewhere, 'catalogue.create', {'catalogue': 'tags', 'value': {'name': 'elsewhere', 'labels': ['services']},
+                                                            'reason': 'Synthetic configuration for independent acceptance'})
+            finally:
+                other.close()
+            assert any(t['name'] == 'elsewhere' for t in h.get('admin', '/api/catalogues')['tags'])
         elif redraw == 'layout':
             toolbar(main, 'View settings').get_by_role('radio', name='Cards', exact=True).click()
             toolbar(main, 'View settings').get_by_role('radio', name='Table', exact=True).click()
