@@ -57,7 +57,9 @@ def without_installation_admin_backfill(snapshot, columns=None):
 
 
 def historical_seed(db):
-    connection, metadata = db.connection(), sa.MetaData()
+    """Seed through a Session or a plain Connection; a Connection skips the current ORM's session hooks."""
+    connection = db if isinstance(db, sa.engine.Connection) else db.connection()
+    metadata = sa.MetaData()
     base = {'revision': 1, 'created_at': datetime(2026, 1, 1, tzinfo=timezone.utc)}
 
     def insert(table_name, **values):
@@ -90,9 +92,14 @@ def historical_seed(db):
 @contextmanager
 def current_seed_columns(engine):
     """Temporarily bridge only models used by demo_data; restore the exact old schema before upgrading."""
+    tables = (m.Organisation.__table__, m.Person.__table__, m.Department.__table__,
+              m.Category.__table__, m.DefinitionHistory.__table__)
+    if engine.dialect.name == 'postgresql':
+        with _postgres_seed_columns(engine, tables):
+            yield
+        return
     if engine.dialect.name != 'sqlite':
-        raise ValueError('Historical seed columns are only for disposable SQLite test fixtures')
-    tables = (m.Person.__table__, m.Department.__table__, m.Category.__table__, m.DefinitionHistory.__table__)
+        raise ValueError('Historical seed columns are only for disposable SQLite or PostgreSQL test fixtures')
     quote = engine.dialect.identifier_preparer.quote
     guards = "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger', 'view') ORDER BY type, name"
     added = []
@@ -129,3 +136,35 @@ def current_seed_columns(engine):
             assert list(db.exec_driver_sql('SELECT version_num FROM alembic_version')) == revision
             assert list(db.exec_driver_sql(guards)) == guard_definitions
             assert db.exec_driver_sql('PRAGMA foreign_keys').scalar_one() == foreign_keys_enabled
+
+
+@contextmanager
+def _postgres_seed_columns(engine, tables):
+    """The PostgreSQL bridge: add the missing current columns, then drop them and prove the old shape is back."""
+    quote = engine.dialect.identifier_preparer.quote
+
+    def shape():
+        with engine.connect() as db:
+            inspector = inspect(db)
+            return ({table.name: ([(c['name'], str(c['type']), c['nullable'], c['default'])
+                                   for c in inspector.get_columns(table.name)],
+                                  inspector.get_check_constraints(table.name), inspector.get_foreign_keys(table.name),
+                                  inspector.get_indexes(table.name)) for table in tables},
+                    list(db.exec_driver_sql('SELECT version_num FROM alembic_version')))
+    original = shape()
+    added = []
+    try:
+        with engine.begin() as db:
+            for table in tables:
+                present = {column[0] for column in original[0][table.name][0]}
+                for column in table.columns:
+                    if column.name not in present:
+                        definition = str(CreateColumn(column).compile(dialect=engine.dialect))
+                        db.exec_driver_sql(f'ALTER TABLE {quote(table.name)} ADD COLUMN {definition}')
+                        added.append((table.name, column.name))
+        yield
+    finally:
+        with engine.begin() as db:
+            for table, column in reversed(added):
+                db.exec_driver_sql(f'ALTER TABLE {quote(table)} DROP COLUMN IF EXISTS {quote(column)}')
+        assert shape() == original

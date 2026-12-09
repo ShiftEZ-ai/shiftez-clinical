@@ -56,7 +56,7 @@ def test_catalogue_uniqueness_preflight_preserves_retained_rows(session_limits_d
     table = model.__table__
     read_rows = select(table).order_by(table.c.id)
     try:
-        with transaction(engine, write=True) as db:
+        with engine.begin() as db:
             seed = historical_seed(db)  # reads the 0161 schema; current models may have later columns
             distinct = {'short_code': ''} if model is m.Person else {'status': 'retired'}
             db.execute(table.insert(), [row(seed), row(seed, **distinct)])
@@ -155,17 +155,17 @@ def test_seeded_upgrade_preflights_retained_rows(session_limits_database, duplic
     command.upgrade(config, '0157_leave_balance_policy')
     engine = make_engine(url)
     try:
-        with transaction(engine, write=True) as db:
+        with engine.begin() as db:
             seed = historical_seed(db)  # reads the 0157 schema; current models may have later columns
             owner = seed['identities']['coordinator']
             workspace_id = m.uid()
-            workspaces = Table('workspaces', MetaData(), autoload_with=db.connection())
+            workspaces = Table('workspaces', MetaData(), autoload_with=db)
             db.execute(workspaces.insert().values(
                 id=workspace_id, department_id=seed['department_id'], name='Retained test rota',
                 starts_on=date(2026, 1, 1), ends_on=date(2026, 1, 2), status='draft',
                 created_by=owner, last_edited_by=owner, revision=1, content_revision=1, created_at=m.now()))
             if duplicate == 'calendar_feed':
-                table = Table('calendar_feeds', MetaData(), autoload_with=db.connection())
+                table = Table('calendar_feeds', MetaData(), autoload_with=db)
                 values = [{'id': m.uid(), 'revision': 1, 'created_at': m.now(),
                            'department_id': seed['department_id'], 'identity_id': seed['identities']['staff'],
                            'person_id': seed['people'][0], 'token_hash': uuid4().hex} for _ in range(2)]

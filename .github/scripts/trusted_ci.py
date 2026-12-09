@@ -353,8 +353,13 @@ def revision_tree(revision):
         yield root
 
 
+def unit_scope(changed):
+    """Changed paths the unit selector classifies; quarantine files are checked as retirements instead."""
+    return changed - {QUARANTINE, QUARANTINE_RETIRED}
+
+
 def pr_unit_files(changed, files, *, base, candidate, trusted_sha, labels=()):
-    scope = changed - {QUARANTINE, QUARANTINE_RETIRED}
+    scope = unit_scope(changed)
     causes = full_unit_causes(changed, scope, labels)
     owners, ownership_base = None, None
     if not causes:

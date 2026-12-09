@@ -183,6 +183,9 @@ class Settings:
     max_body_bytes: int = 2_000_000
     command_lock_timeout_ms: int = 3_000
     command_statement_timeout_ms: int = 30_000
+    # PostgreSQL connection default, so a runaway read cannot hold a pooled connection or snapshot indefinitely.
+    # Write transactions set their own limits; migrations opt out (make_engine long_statements). 0 keeps the server's.
+    read_statement_timeout_ms: int = 30_000
     command_write_budget_ms: int = 120_000
     command_lock_diagnostic_timeout_ms: int = 500
     # Keep pg_locks scans visible during a storm without running one per timed-out request.
@@ -319,7 +322,7 @@ class Settings:
                             "worker_supersession_interval_seconds", "worker_supersession_workspaces", "worker_supersession_batch_size",
                             "worker_supersession_retry_max_seconds",
                             "password_login_account_limit", "password_login_pair_limit", "password_login_address_limit", "password_login_window_seconds", "password_login_audit_retention_days",
-                            "command_lock_timeout_ms", "command_statement_timeout_ms", "command_write_budget_ms", "command_lock_diagnostic_timeout_ms", "command_lock_diagnostic_interval_seconds",
+                            "command_lock_timeout_ms", "command_statement_timeout_ms", "read_statement_timeout_ms", "command_write_budget_ms", "command_lock_diagnostic_timeout_ms", "command_lock_diagnostic_interval_seconds",
                             "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow",
                             "db_idle_tx_timeout_minutes", "catalogue_cache_entries", "verified_baseline_cache_entries", "catalogue_build_wait_seconds", "memory_reclaim_threshold_mb",
                             "live_history_size", "live_history_topics",
@@ -407,6 +410,8 @@ class Settings:
             ceiling = 2_147_483_647 // 1000 if name == "db_pool_timeout_seconds" else 2_147_483_647
             if not 1 <= getattr(self, name) <= ceiling:
                 raise RuntimeError(f"ROTA_{name.upper()} must be from 1 to {ceiling}")
+        if not 0 <= self.read_statement_timeout_ms <= 2_147_483_647:
+            raise RuntimeError("ROTA_READ_STATEMENT_TIMEOUT_MS must be from 0 to 2147483647")
         if not 1 <= self.command_lock_diagnostic_timeout_ms <= 5000:
             raise RuntimeError("ROTA_COMMAND_LOCK_DIAGNOSTIC_TIMEOUT_MS must be from 1 to 5000")
         if not 1 <= self.command_lock_diagnostic_interval_seconds <= 3600:

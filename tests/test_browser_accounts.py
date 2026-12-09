@@ -15,6 +15,7 @@ from packages.contracts.schemas import SYSTEM_ROLES
 from .test_browser import browser, live_server, sign_in, navigate, new_context, open_app, route_fetch, wait_held, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import shot
 from .governance_support import developer
+from .test_people_picker import other_department_people
 
 pytestmark = pytest.mark.browser
 
@@ -29,6 +30,11 @@ def users_file(h, tmp_path):
 
 def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
     # The owner's set-up (Admin + Developer): it invites, and it reads the audit log the invitation lands in.
+    with transaction(h.app.state.engine, write=True) as db:
+        organisation = db.get(m.Organisation, h.seed['organisation_id'])
+        _, shared, *_ = other_department_people(
+            db, organisation.id, 'Fictional Shared Profile', 'Synthetic Caf\u00e9 Profile', 'Synthetic\u00a0Cafe\u0301 Profile')
+        organisation.share_people_between_departments = True
     context, page = sign_in(browser, live_server, developer(h))
     try:
         navigate(page,"access/people")
@@ -37,6 +43,25 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         form.get_by_label("Name shown in the app", exact=True).fill("Invited Person (test)")
         form.get_by_label("Email", exact=True).fill("invited.person@example.test")
         expect(form.get_by_label("Sign-in name", exact=True)).to_have_value("invited.person")
+        profile = form.get_by_label("Their staff profile", exact=True)
+        expect(profile.locator(f'option[value="{h.seed["people"][0]}"]')).to_have_count(1)
+        expect(profile.locator(f'option[value="{shared}"]')).to_have_count(0)
+        profile.click()
+        picker = page.get_by_role("listbox", name="Their staff profile")
+        expect(picker.get_by_role("option", name=re.compile("Fictional Shared Profile"))).to_have_count(0)
+        search = page.get_by_role("combobox", name="Search Their staff profile")
+        search.fill("Caf\u00e9 Profile")
+        matches = picker.get_by_role("option", name=re.compile(r"Synthetic\s+Caf(?:\u00e9|e\u0301) Profile"))
+        expect(matches).to_have_count(2)
+        for match in matches.all():
+            expect(match).to_be_disabled()
+            expect(match).to_contain_text("More than one person has this name")
+        search.press("Enter")
+        expect(search).to_be_focused()
+        expect(profile).to_have_value("")
+        search.fill("Shared Profile")
+        picker.get_by_role("option", name=re.compile("Fictional Shared Profile")).click()
+        expect(profile).to_have_value(shared)
         form.get_by_label("Reason", exact=True).fill("Fictional invitation for a test account")
         form.get_by_role("button", name="Create invitation", exact=True).click()
         shown = page.get_by_role("dialog").filter(has_text="Invitation link")
@@ -55,6 +80,9 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
     finally:
         context.close()
     assert json.loads(users_file.read_text(encoding="utf-8"))["users"]["invited.person"]["disabled"] is True
+    with transaction(h.app.state.engine) as db:
+        account = db.scalar(select(m.Account).where(m.Account.username == 'invited.person'))
+        assert db.get(m.Identity, account.identity_id).person_id == shared
 
     password = secrets.token_urlsafe(18)  # a throwaway test value, never printed
     guest = browser.new_context(viewport={"width": 390, "height": 844}, locale="en-GB", timezone_id="Etc/GMT-2")
