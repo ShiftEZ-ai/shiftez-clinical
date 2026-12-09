@@ -68,7 +68,6 @@ export const TREND_LINES=8;
 const PERSON_FIELDS=new Set(['person_ids','category_ids','capability_ids','programme_ids','rotation_type_ids','cohort_ids','tags','eligible_service_ids']);
 const DEFAULT:View={period:'last_12_months',metric:'duties',assignment_type_ids:[],service_ids:[],location_ids:[],within:true,group_by:'',pairing:'present',sort:'gap',hidden:[],density:'comfortable',who:null,rows:null,cols:null,trend_who:null};
 const measureLabel=(m:string)=>METRIC_WORDS[m as keyof typeof METRIC_WORDS]||m;
-const num=(n:number|null|undefined,d=1)=>n==null?'—':String(Math.round(n*10**d)/10**d);
 /** Singular forms for API unit strings (packages/domain/fairness.py UNIT_FORMS); countUnit uses dom.ts plural(). */
 const UNIT_ONE:Record<string,string>={duties:'duty',units:'unit',weekends:'weekend','overtime duties':'overtime duty','lead turns':'lead turn',
   'trainee sessions supervised':'trainee session supervised','sessions together':'session together','preference points':'preference point'};
@@ -78,12 +77,7 @@ export const countUnit=(n:number|null|undefined,unit:string|null|undefined,d=1)=
   const rounded=Math.round(n*10**d)/10**d,u=(unit||'').trim();
   return u?plural(rounded,UNIT_ONE[u]||u,u):String(rounded);
 };
-const unitFor=(n:number|null|undefined,unit:string|null|undefined)=>{
-  const u=(unit||'').trim();if(!u)return '';
-  return n!=null&&Math.round(n)===1?UNIT_ONE[u]||u:u;
-};
-/** A fair-share target as a person says it (maintenance): "5", or "about 5" for a share like 5.3; the drill-down tables keep num. */
-const aim=(n:number|null|undefined)=>n==null?'—':Math.abs(n-Math.round(n))<0.05?String(Math.round(n)):`about ${Math.round(n)}`;
+const num=(n:number|null|undefined,d=1)=>countUnit(n,null,d);
 const signed=(n:number,d=1)=>(n>0?'+':n<0?'−':'±')+num(Math.abs(n),d);
 
 type Saved={fairness:View};
@@ -561,7 +555,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const rows=(goal.pairs?.length?goal.pairs:goal.people) as Row[],out=rows.filter(r=>r.status!=='within'),nobody=!rows.length;
       const trend=(goal.trend||[]).map((t:Row)=>t.score);
       const person=(r:Row)=>{const b=el('button',{type:'button',class:'fx-link'},(()=>{const who=r.name+(r.partner_name?' · '+r.partner_name:''),shown=personName(r.person_id,r.name)+(r.partner_name?' · '+personName(r.partner_id,r.partner_name):'');
-        return el('span',{class:'truncate','data-ctip':who},shown,shown===who?'':el('span',{class:'sr-only'},', '+who));})(),el('small',{class:'muted'},`${num(r.actual)} of ${aim(r.expected)} ${unitFor(r.expected,goal.unit)}`.trimEnd()));
+        return el('span',{class:'truncate','data-ctip':who},shown,shown===who?'':el('span',{class:'sr-only'},', '+who));})(),el('small',{class:'muted'},`${num(r.actual)} of ${countUnit(r.expected,goal.unit)}`));
         const workload=goal.metric==='workload';
         b.addEventListener('click',()=>drillFor(r,workload?{metric:goal.metric,workspace_id:g.workspace.id,goal_id:goal.goal_id}
           :goal.metric==='pair_exposure'?{metric:'pair_exposure',other_person_id:r.partner_id,other_name:r.partner_name}:{metric:goal.metric},
@@ -623,7 +617,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       list.replaceChildren(...shown.map(r=>{
         const kept=built.get(r.person_id);
         if(kept){const b=kept.firstElementChild as HTMLElement;scale(b,r);marks(b,r);return kept;}
-        const b=el('button',{type:'button',class:'fx-drow','aria-label':`${spokenName(personName(r.person_id,r.name),String(r.name||''))}: ${countUnit(r.value,d.unit)}${r.expected!=null?`, expected ${aim(r.expected)} (band ${num(r.low)}–${num(r.high)}), ${words(r)}`:''}. Show sessions`},
+        const b=el('button',{type:'button',class:'fx-drow','aria-label':`${spokenName(personName(r.person_id,r.name),String(r.name||''))}: ${countUnit(r.value,d.unit)}${r.expected!=null?`, expected ${num(r.expected)} (band ${num(r.low)}–${num(r.high)}), ${words(r)}`:''}. Show sessions`},
           el('span',{class:'fx-name truncate'},personName(r.person_id,r.name)),
           el('span',{class:'fx-track','aria-hidden':'true'},r.low!=null?el('span',{class:'fx-band'}):'',el('span',{class:'fx-fill '+(r.status||'')}),r.expected!=null?el('span',{class:'fx-exp'}):''),
           el('span',{class:'fx-val'},num(r.value)),el('span',{class:'fx-expv muted'},r.expected!=null?num(r.expected):'—'),
