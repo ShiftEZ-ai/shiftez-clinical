@@ -33,6 +33,7 @@ GOAL = {'balance_goal': {'metric': 'duties', 'period': 'rota'}}
 def tab(panel, name):
     panel.get_by_role('tab', name=name, exact=True).click()
     shown = panel.get_by_role('tabpanel', name=name, exact=True)
+    expect(shown).to_be_visible()  # no loading left in a panel that was never drawn proves nothing
     expect(shown.locator('.loading')).to_have_count(0)
     return shown
 

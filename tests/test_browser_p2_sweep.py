@@ -59,6 +59,9 @@ def test_sweep_planning(browser, cp_server, h, size, scheme):
             auto_setup(panel)  # D76: the setup's fields open under Change
             expect(page.locator('#auto-panel').get_by_label(re.compile('^Leave room for'))).to_be_visible()
             save(page, 'g2-autoschedule', size, scheme)
+            # Its own journey ends here: closed, so no redraw of it can land on the merge that follows.
+            panel.get_by_role('button', name='Close auto-schedule', exact=True).click()
+            expect(panel).to_be_hidden()
         open_rota(page, draft['id'])
         expect(page.locator('.planner-bar .rota-status')).to_have_text('Private draft')
         save(page, 'g1-private-draft', size, scheme)
@@ -66,6 +69,8 @@ def test_sweep_planning(browser, cp_server, h, size, scheme):
         expect(page.get_by_role('dialog', name=re.compile('^Share '))).to_be_visible()
         save(page, 'g1-share', size, scheme)
         page.keyboard.press('Escape')
+        expect(page.get_by_role('dialog', name=re.compile('^Share '))).to_have_count(0)
+        expect(page.locator('#auto-panel')).to_be_hidden()
         run_jobs(h)
         page.locator('.planner-bar').get_by_role('button', name='Merge into rota…').click()
         panel = page.locator('.dock-panel.merge-panel')
