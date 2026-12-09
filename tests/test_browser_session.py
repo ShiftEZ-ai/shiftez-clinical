@@ -98,7 +98,15 @@ def test_two_tabs_share_renewal_and_keep_a_pending_read_and_edit(browser, live_s
         with other.expect_request('**/auth/refresh'):
             other.evaluate(start)
         page.evaluate(start)
-        page.wait_for_function("async () => (await navigator.locks.query()).pending.some(l => l.name === 'rota.session-renewal')")
+        page.wait_for_function("""() => {
+            if (window.renewalQueued === undefined) {
+                window.renewalQueued = false;
+                navigator.locks.query().then(({pending}) => {
+                    window.renewalQueued = pending.some(lock => lock.name === 'rota.session-renewal') || undefined;
+                });
+            }
+            return window.renewalQueued === true;
+        }""")
         renewals[0].continue_()
         page.evaluate("window.renewal")
         other.evaluate("window.renewal")

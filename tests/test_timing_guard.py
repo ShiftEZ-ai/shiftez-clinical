@@ -6,6 +6,7 @@ under test (e.g. "nothing redraws during the next poll"), add it here with the c
 each test once and never retries a failure. Reviewed tests/quarantine.json entries still execute as expected failures;
 expired entries stay active and are reported for triage.
 """
+import ast
 import re
 from pathlib import Path
 
@@ -51,3 +52,49 @@ def test_polled_predicates_are_functions_under_csp():
             for p in Path(__file__).parent.glob("test_*.py") if p.name != Path(__file__).name
             for text in [p.read_text(encoding="utf-8")] for m in BARE_PREDICATE.finditer(text)]
     assert not bare, f"wait_for_function with a bare expression at {bare}; pass a function, e.g. '() => window.ready'"
+
+
+ASYNC_PREDICATE = re.compile(r"\s*(?:\(\s*)*async\b(?:\s+function\b|\s*\(|\s+[$\w]+\s*=>)")
+
+
+def async_wait_predicate_lines(source):
+    if "wait_for_function" not in source:
+        return []
+    lines = []
+    for call in ast.walk(ast.parse(source)):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+            continue
+        if call.func.attr != "wait_for_function":
+            continue
+        expression = call.args[0] if call.args else next(
+            (kw.value for kw in call.keywords if kw.arg == "expression"), None)
+        if isinstance(expression, ast.JoinedStr) and expression.values:
+            expression = expression.values[0]
+        if isinstance(expression, ast.Constant) and isinstance(expression.value, str):
+            if ASYNC_PREDICATE.match(expression.value):
+                lines.append(call.lineno)
+    return sorted(lines)
+
+
+def test_wait_for_function_uses_synchronous_predicates():
+    async_waits = [
+        f"{path.relative_to(Path(__file__).parent)}:{line}"
+        for path in sorted(Path(__file__).parent.rglob("*.py"))
+        if path != Path(__file__)
+        for line in async_wait_predicate_lines(path.read_text(encoding="utf-8"))
+    ]
+    assert not async_waits, (
+        f"Async wait_for_function predicate at {async_waits}. Playwright tests the Promise for truthiness. "
+        "Await the check separately or poll its result with a synchronous predicate."
+    )
+
+
+def test_async_wait_guard_distinguishes_predicates_from_awaited_checks():
+    source = (
+        'page.wait_for_function("async () => await ready()")\n'
+        'page.wait_for_function(expression="async function (id) { return ready(id); }")\n'
+        'page.wait_for_function(f"async id => ready(id, {arg})")\n'
+        'page.evaluate("async () => await ready()")\n'
+        'page.wait_for_function("() => window.ready === true")\n'
+    )
+    assert async_wait_predicate_lines(source) == [1, 2, 3]

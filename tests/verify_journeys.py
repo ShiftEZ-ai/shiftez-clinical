@@ -361,7 +361,15 @@ def read_announcement(run):
 def edit_draft(run):
     h = run.h
     page = run.page
-    page.wait_for_function("async () => (await fetch('/health/service')).ok", polling=250)
+    page.wait_for_function("""() => {
+        if (window.verificationWorkerReady === undefined) {
+            window.verificationWorkerReady = false;
+            fetch('/health/service', {cache: 'no-store'}).then(
+                response => { window.verificationWorkerReady = response.ok || undefined; },
+                () => { delete window.verificationWorkerReady; });
+        }
+        return window.verificationWorkerReady === true;
+    }""", polling=250)
     day = run.day(20)
     following = day + timedelta(days=1)
     workspace = h.workspace("Verification draft " + run.token, str(day), str(day + timedelta(days=3)))
