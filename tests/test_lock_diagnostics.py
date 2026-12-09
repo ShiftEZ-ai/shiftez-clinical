@@ -2,17 +2,14 @@
 from dataclasses import replace
 import json
 import logging
-import uuid
 
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
-from sqlalchemy.engine import make_url
 import pytest
 
 from apps.api import db
 from apps.api.main import create_app
 from apps.api.settings import Settings
-from .conftest import postgres_database
 from .test_password_login import PASSWORD, provision
 
 
@@ -183,21 +180,18 @@ def test_gone_row_lock_blocker_is_an_empty_diagnostic(diagnostic_engine, caplog)
 
 
 @pytest.mark.postgres
-def test_row_lock_in_a_sibling_database_is_not_a_blocker(pg, postgres_worker_url, postgres_template, monkeypatch,
-                                                         caplog):
+def test_row_lock_in_a_sibling_database_is_not_a_blocker(pg, postgres_template, monkeypatch, caplog):
     # pg_locks spans the whole server, and databases cloned from one template share relation OIDs, so a lock on
-    # another database's identities table must not be reported as a blocker in this one.
-    template = make_url(postgres_template[0])
+    # another database's identities table must not be reported as a blocker in this one. This test's database is
+    # cloned from the worker template, so the template is such a sibling.
     settings = replace(pg.settings, command_lock_diagnostic_timeout_ms=1000,
                        command_lock_diagnostic_interval_seconds=1)
     engine = db.make_engine(settings.database_url, settings=settings)
     # A rate-limited diagnostic returns [] without scanning, so the scan must be allowed to run.
     monkeypatch.setattr(db, "_lock_diagnostic_last_at", None)
     monkeypatch.setattr(db, "_lock_diagnostic_suppressed", 0)
-    with postgres_database(postgres_worker_url, "rota_test_" + uuid.uuid4().hex, template.database) as url, \
-            caplog.at_level(logging.WARNING, logger="rota.db"):
-        sibling_engine = db.make_engine(make_url(url).update_query_dict(template.query).render_as_string(
-            hide_password=False))
+    with caplog.at_level(logging.WARNING, logger="rota.db"):
+        sibling_engine = db.make_engine(postgres_template[0])
         sibling = sibling_engine.connect()
         try:
             sibling.execute(text("BEGIN"))
