@@ -962,3 +962,36 @@ console.log(JSON.stringify({sentWhilePending, toasts, shownCounts, seenUnread}))
         'shownCounts': [1, 2],
         'seenUnread': 2,
     }, got
+
+
+def test_the_start_up_pulse_read_is_the_live_check_while_the_stream_is_up(client_modules):
+    """Issue 3230: the pulse the app reads as it starts is the minute's fallback check. With the stream live, the 10 s
+    timer's first tick reads nothing (it used to read the pulse again and, racing a change the stream had not named yet,
+    reload the account and every list); a minute after the start-up read it checks once, and once the stream has gone
+    quiet it checks every 10 s again. boot's pulse handler and the tick are the compiled app's own."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    started = cut(source, r"background\('/api/pulse'\)\.then\((p => \{ if \(stale\(\)\).*?\} \}), \(\) => \{ \}\)\]\);")
+    tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
+    got = node(r"""
+let now=1_000_000;const Date={now:()=>now};
+let me={identity_id:'i'},seenActivity=null,deferredPulse=null,stream={},streamResume=0,streamSeen=0,lastPoll=0;
+const view='schedule',routeParts=[],opsBusy=false,document={visibilityState:'visible'};
+const nothing=()=>{},stale=()=>false,resuming=()=>false,noticeNewVersion=nothing,setUnreadBaseline=nothing,showUnread=nothing,listen=nothing;
+const reads=[],onPulse=()=>{reads.push(now);};
+let liveTick;const window={setInterval:fn=>{liveTick=fn;}};
+""" + tick + r"""
+const handled=""" + started + r""";
+handled({activity:7,build:'b',unread:0});  // the start-up read
+const at=(s)=>{now=1_000_000+s*1000;};
+at(1);streamSeen=now;                      // the stream's first pulse: live
+at(10);liveTick();const first=reads.length;
+at(30);streamSeen=now;liveTick();          // a ping keeps it live
+at(50);streamSeen=now;liveTick();const beforeMinute=reads.length;
+at(60);liveTick();const atMinute=reads.length;
+at(110);liveTick();const quiet=reads.length; // nothing heard for 60 s: no longer live
+at(120);liveTick();
+console.log(JSON.stringify({seenActivity,first,beforeMinute,atMinute,quiet,after:reads.length}));""")
+    assert got['seenActivity'] == 7, got
+    assert (got['first'], got['beforeMinute']) == (0, 0), got  # no fallback read while the stream is live
+    assert got['atMinute'] == 1, got                           # the minute's check, counted from the start-up read
+    assert (got['quiet'], got['after']) == (2, 3), got          # stream quiet: every 10 s

@@ -607,6 +607,9 @@ def test_apply_patches_the_draft_without_reading_the_whole_app(browser, cp_serve
         reads, callers = [], _api_callers(page)
         page.on('request', lambda r: reads.append((r.method, r.url.split('/api/')[-1].split('?')[0])) if '/api/' in r.url else None)
         with holding(page) as held:
+            # A held check keeps its onPulse waiting, so stream pulses that land meanwhile wait for it too (merged, then
+            # applied on release): rare, since it needs the minute's check to fall in this window. The start-up read
+            # counting as that check is test_client_app_fragments.py's start-up pulse test.
             held.hold('**/api/pulse')
             _apply(page, h, panel, 'Apply 2 changes')
             expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
