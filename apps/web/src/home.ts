@@ -4,7 +4,7 @@ import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,are
 import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
-import {openFiltered} from './table_view.js';
+import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
 import {upcoming,type DutyCalendar} from './agenda.js';
@@ -238,7 +238,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
   // A day in another year says its year (SW3-C-01: "Tue 7 Sep" ten months away).
   const year=toLocal(new Date().toISOString(),zone).slice(0,4);
   const when=(r:Row)=>formatDay(r.start,zone,toLocal(String(r.start),zone).slice(0,4)!==year)+' '+formatTime(r.start,zone);
-  const people=(filter:Record<string,string[]>)=>()=>{openFiltered('people',{...filter,status:['Active']});ctx.navigate('people');};
+  const people=(filter:Record<string,string[]>)=>()=>{openAsOf('people','');openFiltered('people',{...filter,status:['Active'],membership:['Current member']});ctx.navigate('people');};
   const s=(n:number,one:string,many:string)=>n===1?one:many;
   const out:Need[]=[],done=new Set<Item>();
   // G-02 / G-05: one duty is one row with its action; several are one row listing each sampled duty with its own action,

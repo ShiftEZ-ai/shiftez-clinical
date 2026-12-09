@@ -54,6 +54,36 @@ def restore_replay(plan):
                                for index, (_, result) in enumerate(plan['checks'])}
 
 
+def prepare_then_replay(kind, attempt, *, restarts=3):
+    """Compute each check between rolled-back attempts, then replay the checks in one short attempt.
+
+    ``attempt(plan, replay)`` runs one transaction that rolls back its trial writes. It ends before any
+    check computes, so no row or writer lock waits on a check. A database conflict restarts with fresh
+    evidence, as command preparation does."""
+    from apps.api.db import is_transient_database_error
+    from sqlalchemy.exc import OperationalError
+    for restart in range(restarts):
+        plan = {'seed': m.uid(), 'at': m.now(), 'checks': [], 'kind': kind}
+        try:
+            while True:
+                try:
+                    attempt(plan, False)
+                    break
+                except ComputePreparation as pending:
+                    for key, compute in [*pending.pending, (pending.key, pending.compute)]:
+                        computed = compute()
+                        plan['checks'].append((key, pickle.dumps(computed, protocol=pickle.HIGHEST_PROTOCOL)
+                                               if kind == 'shift.update' else computed))
+                    if pending.final:
+                        break
+            if kind == 'shift.update':
+                restore_replay(plan)
+            return attempt(plan, True)
+        except OperationalError as error:
+            if not is_transient_database_error(error) or restart + 1 == restarts:
+                raise
+
+
 def command_compute(db, kind, data, compute, *, options=None, final=False, input_token=None, defer=False,
                     refresh_on_replay=False):
     state = db.info.get('_planning_preparation')
@@ -92,9 +122,11 @@ def command_evaluate(db, data, **kwargs):
 
 
 class ComputePreparation(Exception):
+    planned_rollback = True
+
     def __init__(self, key, compute, *, final=False, pending=()):
         self.key, self.compute, self.final, self.pending = key, compute, final, pending
 
 
 class RollbackPreparation(Exception):
-    pass
+    planned_rollback = True

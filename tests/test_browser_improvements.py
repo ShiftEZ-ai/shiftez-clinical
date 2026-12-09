@@ -719,7 +719,7 @@ def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server,
         # Keep a replay in flight before advancing past the confirmation window.
         wait_held(page, requests, count=2)
         with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.status == 500):
-            page.clock.set_system_time(page.evaluate('Date.now()') + 181_000)
+            page.clock.set_system_time(page.evaluate('new Date(Date.now() + 181_000).toISOString()'))
             requests[1].abort('failed')
         page.wait_for_function("() => window.calendarFailure === 'SAVE_UNCONFIRMED'")
         assert len(requests) >= 2 and len({r.request.headers['idempotency-key'] for r in requests}) == 1

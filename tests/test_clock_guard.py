@@ -105,3 +105,60 @@ def test_everything_reads_the_one_clock():
             if MACHINE_CLOCK.search(line) and "real clock" not in line:
                 found.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
     assert not found, "Read packages.domain.time.now() (apps.api.models.now) instead of the machine clock:\n" + "\n".join(found)
+
+
+# Playwright for Python reads a bare number given to these clock calls as seconds (playwright/_impl/_clock.py
+# parse_time), while the page's Date.now() is milliseconds. run_for and fast_forward take milliseconds and are not listed.
+PAGE_CLOCK_INSTANTS = {'pause_at', 'set_system_time', 'set_fixed_time', 'install'}
+
+
+def millisecond_clock_instants(source):
+    """Lines that pass a number built from the page's Date.now() to a Playwright clock call that takes an instant."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in PAGE_CLOCK_INSTANTS
+                and ast.unparse(node.func.value).split('.')[-1] == 'clock'):
+            continue
+        instants = [keyword.value for keyword in node.keywords if keyword.arg == 'time']
+        if node.func.attr != 'install':
+            instants += node.args
+        found += [node.lineno for instant in instants if page_milliseconds(instant)]
+    return found
+
+
+def page_milliseconds(expression):
+    """A number read from the page's Date.now(), alone or in arithmetic; a value converted to a date is not one."""
+    if isinstance(expression, ast.BinOp):
+        return page_milliseconds(expression.left) or page_milliseconds(expression.right)
+    if isinstance(expression, ast.UnaryOp):
+        return page_milliseconds(expression.operand)
+    if not (isinstance(expression, ast.Call) and isinstance(expression.func, ast.Attribute)
+            and expression.func.attr == 'evaluate' and expression.args and isinstance(expression.args[0], ast.Constant)):
+        return False
+    script = str(expression.args[0].value)
+    return 'Date.now()' in script and 'new Date' not in script and 'toISOString' not in script
+
+
+@pytest.mark.parametrize('source,forbidden', [
+    ("page.clock.pause_at(page.evaluate('Date.now()') + 1000)", True),
+    ('page.clock.set_system_time(page.evaluate("Date.now()") + 180_000)', True),
+    ("context.clock.set_fixed_time(page.evaluate('Date.now() + 5000'))", True),
+    ("page.clock.install(time=page.evaluate('Date.now()'))", True),
+    ("page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))", False),
+    ("page.clock.pause_at(-1000 + page.evaluate('Date.now()'))", True),
+    ("page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000)'))", False),
+    ("page.clock.install(time=datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc))", False),
+    ("clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)", False),
+    ("page.clock.run_for(page.evaluate('Date.now()'))", False),
+    ('fake.install(page)', False),
+])
+def test_page_clock_guard_recognises_millisecond_instants(source, forbidden):
+    assert bool(millisecond_clock_instants(source)) is forbidden
+
+
+def test_page_clock_instants_are_dates_not_page_milliseconds():
+    found = [f"{path.relative_to(ROOT).as_posix()}:{number}" for path in sorted((ROOT / 'tests').rglob('*.py'))
+             for number in millisecond_clock_instants(path.read_text(encoding='utf-8'))]
+    assert not found, ('Playwright reads a number as seconds, so Date.now() milliseconds move the page clock tens of thousands of '
+                       "years ahead. Pass a date instead, e.g. page.evaluate('new Date(Date.now() + 1000).toISOString()'):\n"
+                       + '\n'.join(found))
