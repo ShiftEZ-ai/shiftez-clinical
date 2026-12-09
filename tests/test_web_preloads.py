@@ -61,6 +61,15 @@ def test_current_local_artifact_preloads_the_complete_reachable_graph():
     assert actual and [Path(name).name for name in actual] == module_names(dist)
 
 
+def test_the_start_up_recovery_is_requested_before_the_module_graph():
+    """Issue 3273: the browser asks for the page's files in document order. Asked for after the app's module preloads
+    and the app module, the start-up script failed with them in one burst of failed requests, and the start-up screen
+    stayed with no app, no error and no Retry. It comes before the whole module graph."""
+    html = (ROOT / 'apps/web/dist/index.html').read_text(encoding='utf-8')
+    startup = [m.start() for m in re.finditer(r'<script src="/assets/[0-9a-f]{64}/startup\.js">', html)]
+    graph = [m.start() for m in re.finditer(r'<link rel="modulepreload"|<script type="module"', html)]
+    assert len(startup) == 1 and graph and startup[0] < min(graph), (startup, graph[:1])
+
 def version(dist):
     return re.search(r'/assets/([0-9a-f]{64})/', (dist / 'index.html').read_text()).group(1)
 
