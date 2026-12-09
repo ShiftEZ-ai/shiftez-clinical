@@ -12,7 +12,14 @@ from apps.api.services import swaps
 from tests.outbox_support import dispatch_batch_after_undo
 from .governance_support import swap_automation, transition
 from .test_open_swaps import audience_ready
-from .test_staff_swaps import fixed_clock, offered, source_pair  # noqa: F401
+from .test_staff_swaps import _seed_ticks, fixed_clock, offered, source_pair  # noqa: F401
+from .unit_seed import (  # noqa: F401
+    pg_scenario_pool,
+    restore_scenario,
+    scenario_h as h,
+    scenario_pg as pg,
+    sqlite_scenario_pool,
+)
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)], ids=['sqlite', 'postgres'])
@@ -20,9 +27,16 @@ def store(request):
     return request.getfixturevalue(request.param)
 
 
+def manual_source(h):
+    def build(target):
+        swap_automation(target, prepare=False, publish=False)
+        return source_pair(target, third=True)
+
+    return restore_scenario(h, 'manual_source', build, clock_context=_seed_ticks)
+
+
 def setup_offer(h, kind='exchange'):
-    swap_automation(h, prepare=False, publish=False)
-    publication, first, second, _ = source_pair(h, third=True)
+    publication, first, second, _ = manual_source(h)
     return offered(h, publication, first, kind=kind), second
 
 
@@ -114,8 +128,7 @@ def test_old_swap_link_rechecks_department_person_current_role_and_request_filte
 
 
 def test_old_open_offer_link_cannot_reveal_a_different_recipients_later_thread(h):
-    swap_automation(h, prepare=False, publish=False)
-    publication, first, second, _ = source_pair(h, third=True)
+    publication, first, second, _ = manual_source(h)
     original = h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': publication,
         'assignment_id': first, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
         'reason': 'Participant-only original offer reason'})['swap']

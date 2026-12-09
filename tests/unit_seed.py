@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import make_url
 
@@ -328,6 +329,37 @@ class PgTemplatePool:
 
     def close(self):
         self.stack.close()
+
+
+@pytest.fixture(scope="module")
+def sqlite_scenario_pool(tmp_path_factory, database_template):
+    path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp("sqlite-scenarios"), path, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def scenario_h(sqlite_scenario_pool):
+    return sqlite_scenario_pool.prepare_test()
+
+
+@pytest.fixture(scope="module")
+def pg_scenario_pool(postgres_worker_url, postgres_template):
+    url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, url, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def scenario_pg(pg_scenario_pool):
+    with pg_scenario_pool.test_harness() as harness:
+        yield harness
 
 
 @contextmanager

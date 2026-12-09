@@ -10,6 +10,12 @@ from apps.api.services import availability, swaps
 from .governance_support import identity, transition
 from .test_open_swaps import audience_ready
 from .test_staff_swaps import fixed_clock, source_pair  # noqa: F401
+from .unit_seed import (  # noqa: F401
+    pg_scenario_pool,
+    scenario_h as h,
+    scenario_pg as pg,
+    sqlite_scenario_pool,
+)
 
 
 @pytest.fixture(params=["h", pytest.param("pg", marks=pytest.mark.postgres)], ids=["sqlite", "postgres"])
