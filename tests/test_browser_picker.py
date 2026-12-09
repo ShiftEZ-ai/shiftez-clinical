@@ -324,14 +324,14 @@ def test_a_group_option_is_reached_and_chosen_by_keyboard(browser, live_server, 
         context.close()
 
 
-def synthetic_people(h, *, ranked=False):
-    """Ten people added out of name order, one in lower case, all in the same picker group."""
+def synthetic_people(h):
+    """Ten current department members added out of name order, one in lower case, all in the same picker group.
+    People pickers list only current members (issue 125), so each holds the seeded rank."""
     name = lambda n: f'synthetic person {n}' if n == 3 else f'Synthetic person {n}'
     for n in (7, 10, 2, 9, 1, 4, 8, 3, 6, 5):
         person = h.configure('people', {'display_name': name(n)})['record']
-        if ranked:
-            h.command('coordinator', 'membership.create', {'person_id': person['id'],
-                'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+        h.command('coordinator', 'membership.create', {'person_id': person['id'],
+            'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
     return [name(n) for n in range(1, 11)]
 
 
@@ -363,7 +363,7 @@ def test_the_participant_picker_lists_people_by_name_whatever_order_they_were_ad
 
 
 def test_the_invite_profile_picker_lists_people_by_name_whatever_order_they_were_added(users_file, browser, live_server, h):
-    expected = synthetic_people(h, ranked=True)
+    expected = synthetic_people(h)
     unranked = 'Synthetic person without a rank'
     h.configure('people', {'display_name': unranked})
     context, page = sign_in(browser, live_server, 'admin')

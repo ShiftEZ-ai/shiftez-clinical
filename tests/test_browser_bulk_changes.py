@@ -1053,7 +1053,11 @@ def test_a_filtered_link_opens_people_on_its_own_day_with_a_dated_view_remembere
     ranked = h.configure('people', {'display_name': 'Fictional Ranked Since 2022'})['record']
     h.command('coordinator', 'membership.create', {'person_id': ranked['id'], 'category_id': h.seed['category'],
                                                    'starts_on': '2022-01-01'})
-    h.configure('people', {'display_name': 'Fictional Never Ranked'})
+    # Home counts current department members only (issue 125): a member whose only rank has ended.
+    unranked = h.configure('people', {'display_name': 'Fictional No Current Rank'})['record']
+    ended = h.configure('categories', {'name': 'Ended rank', 'starts_on': '2020-01-01', 'ends_on': '2020-06-01'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': unranked['id'], 'category_id': ended['id'],
+                                                   'starts_on': '2020-01-01'})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         remembered_dated_view(h, page)
@@ -1064,7 +1068,7 @@ def test_a_filtered_link_opens_people_on_its_own_day_with_a_dated_view_remembere
         page.locator('.home-needs-list li', has_text=re.compile('without a rank')).get_by_role('button', name='Show').click()
         expect_loaded(page, 'people')
         main = page.locator('#main')
-        expect(main.locator('tr', has_text='Fictional Never Ranked')).to_have_count(1)
+        expect(main.locator('tr', has_text='Fictional No Current Rank')).to_have_count(1)
         # No rank on the remembered view's day, a rank today: not among today's people without a rank.
         expect(main.locator('tr', has_text='Fictional Ranked Since 2022')).to_have_count(0)
         expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
