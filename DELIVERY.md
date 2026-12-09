@@ -118,11 +118,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   and the quarantine and policy guard tests, alongside coverage for other changed files. The optional change to
   `tests/quarantine-retired.json` may only append matching nodes. Invalid or unreadable changes to either list
   select the full Unit inventory.
-  Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
+  Small Unit selections can use one job. Larger affected selections and the full inventory use shards balanced by
   committed durations, up to the protected shard cap. On default-branch unit-only PRs, a selection that needs
   more shards than the Unit `max-parallel` (`unit_wave` in `.github/ci-settings.json`) fills whole waves. It adds
-  a wave, or keeps each file in its full-inventory shard, while any shard, node buckets included, would be longer
-  than the longest full-inventory shard. Other affected selections keep plain duration sharding.
+  a wave or keeps each file in its full-inventory shard to stay within the longest shard planned from the verified
+  Unit inventory. The same bound applies after node splitting. Other affected selections keep plain duration sharding.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
   the agent context budget, generated contracts, the migration head and the protected pipeline tests. For the default
   branch, Static checks [the tracked UTF-8 byte counts](ci/agent-context-budget.json). Every PR needs
@@ -469,6 +469,7 @@ rules and sessions before increasing slot limits or running larger rotas.
 | Zero failed or skipped tests before a v0.1.1 tag | The approved exception retains visible failures and reviewed skips. On the exact release tree, the QA Lead verifies that every quarantined test has an open issue with an owner and a due date. At most 258 quarantined tests may fail. Hard-limit tests must stay out of quarantine, known failures and skips. Before the first production deploy, the QA Lead clears safety, tenancy, privacy and data-safety quarantine and halves the rest. [Issue 3244](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3244). | Ends at the first production deploy, review 2026-12-10 |
 | CI setup retries | The hosted browser dependency install still retries a mirror or installation failure so it can produce test evidence. PR 3186 cuts the install from 3 attempts to 2 of 600 s each. Across 2,156 runs from 1 to 8 Dec, online fallback installs took 549 s at p99.9, and all 5 stalls recovered on the second attempt. The 2-attempt bound stays unproven on a live runner until an online fallback install runs; the last one ran on 3 Dec. The root fix in issue 1458 is one verified, version-matched browser package input, which retires the per-shard online installs. Test verdicts use first attempts as described above. | 2026-12-15 |
 | CI job limits | Browser, Checks, `ci-gate` and image publishing keep longer limits than the timing sample supports while artifact transfer and browser setup are addressed and more image runs are measured (issues 856 and 1458). In the week to 8 Dec, the browser job p95 was 1,069 s. The browser limit can come down only after the online fallback install is retired, because one stall plus a slow shard needs about 41 min. The slowest impact-mode unit shard takes 17.2–17.6 min against the 20 min unit limit, and the 27 Nov timing sample predates impact coverage. Include release-branch and tag events in measurement. | 2026-12-15 |
+| CI budget increase enforcement | The Delivery Lead clears this deviation once the weekly budget check enforces the required PR label and the combined job limit across workflow runs. [Issue 3173](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3173). | 2026-12-11 |
 | Tier 1 feedback and merge-queue duration | Over the 24 hours to 08:00 UTC on 8 Dec, 218 completed PR runs into `main` took p50 17.6 min and p95 76.5 min from run creation to `ci-gate` completion, against the 2 min p95 target. Most runs that fanned out Unit shards ran at most four at once, below the configured limit of 12. `main` has no merge queue, so no merge-queue duration is measured. The inventory of jobs moved to Tier 3 still needs to be recorded. | 2026-12-11 |
 | Formatter and pre-commit coverage | Hosted static checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks and a staged-file pre-commit hook are pending. | 2026-12-23 |
 | Dependency update groups and PR review | The dependency graph submits the locked dependencies for alerts. Weekly grouped update configuration and a PR dependency-review workflow are absent. | 2026-12-23 |
@@ -575,7 +576,7 @@ rules and sessions before increasing slot limits or running larger rotas.
   GitHub's account limit, so it changes only with that share, never from observed peaks. Runs together may
   exceed the pool only while an unexpired `budget_increases` entry there records the measured burst and ends
   within 30 days, and its PR carries the `ci-budget-increase` label with reason, cost and expiry lines.
-  `tests/test_ci_job_pool.py` checks each entry's shape and dates and fails once one expires. The label and the
-  total across runs stay policy, not checks, until the weekly budget check enforces them (issue 3173).
+  `tests/test_ci_job_pool.py` checks each entry's shape and dates and fails once one expires. See § Deviations
+  for enforcement of the label and combined job limit.
   GitHub queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at least
   once per release. Track the job-pickup p95 against 30 s during the transition.

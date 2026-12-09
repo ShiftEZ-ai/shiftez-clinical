@@ -206,6 +206,11 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
     small = not full and path == "apps/api/services/test_owner.py"
     heavy = path == "apps/api/services/test_heavy_owner.py"
     seconds = dict.fromkeys(unit_inventory, 24 if small or heavy else 130)
+    # An unrelated long test sets the bound for the verified full inventory.
+    seconds["tests/test_unrelated.py"] = 260
+    if small:
+        del seconds[unit]
+        seconds.update({f"tests/test_retired_{index}.py": 3000 for index in range(len(seconds))})
     if heavy:
         seconds[unit] = 450
 
@@ -257,6 +262,8 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
     assert plan["suites"]["browser"]["shards"] == []
     shards = plan["suites"]["unit"]["shards"]
     assert len(shards) == (1 if small else 4 if full or heavy else 3)
+    if small:
+        assert shards[0]["expected_seconds"] == 24 * len(required)
     expected = unit_inventory if full else required
     assert {path for shard in shards for path in shard["files"]} == expected
 
@@ -468,18 +475,18 @@ def test_heavy_pr_unit_files_use_only_available_shards(monkeypatch):
     from trusted_ci import pr_unit_shards
 
     seconds = {"one.py": 450, "other.py": 300, "threshold.py": 280}
-    full = pr_unit_shards(list(seconds), seconds, 3, 3, workers=4)
+    full = pr_unit_shards(list(seconds), seconds, 3, 3, inventory=list(seconds), workers=4)
     assert len(full) == 3 and all("node_bucket" not in row for row in full)
-    bounded = pr_unit_shards(list(seconds), seconds, 4, 4, workers=4)
+    bounded = pr_unit_shards(list(seconds), seconds, 4, 4, inventory=list(seconds), workers=4)
     assert len(bounded) == 4
     assert [row["node_bucket"] for row in bounded if "node_bucket" in row] == [
         {"file": "one.py", "bucket": index, "buckets": 2} for index in range(2)]
-    assert pr_unit_shards(list(reversed(seconds)), seconds, 4, 4, workers=4) == bounded
+    assert pr_unit_shards(list(reversed(seconds)), seconds, 4, 4, inventory=list(seconds), workers=4) == bounded
     assert sorted(path for row in bounded for path in row["files"]) == ["one.py", "one.py", "other.py", "threshold.py"]
-    single_file = pr_unit_shards(["one.py"], seconds, 25, 25, workers=4)
+    single_file = pr_unit_shards(["one.py"], seconds, 25, 25, inventory=list(seconds), workers=4)
     assert len(single_file) == 2
     assert all(row["files"] == ["one.py"] and row["expected_seconds"] == 225 for row in single_file)
-    assert pr_unit_shards(["threshold.py"], seconds, 25, 25, workers=4) == [
+    assert pr_unit_shards(["threshold.py"], seconds, 25, 25, inventory=list(seconds), workers=4) == [
         {"files": ["threshold.py"], "expected_seconds": 280}]
 
 
@@ -490,7 +497,7 @@ def test_pr_unit_shards_fill_whole_matrix_waves(monkeypatch, selected, expected,
     from trusted_ci import PR_UNIT_WAVE, pr_unit_shards
 
     seconds = {f"test_{index:03}.py": 100 for index in range(340)}
-    shards = pr_unit_shards(sorted(seconds)[:selected], seconds, 34, 34, workers=4)
+    shards = pr_unit_shards(sorted(seconds)[:selected], seconds, 34, 34, inventory=list(seconds), workers=4)
     # A 60-second target would ask for 25 or more shards; whole waves need fewer, and no shard
     # outgrows a full-inventory shard of 1,000 planned seconds.
     assert len(shards) == expected and (expected == 34 or expected % PR_UNIT_WAVE == 0)
@@ -504,11 +511,11 @@ def test_pr_unit_node_buckets_stay_in_the_last_wave(monkeypatch):
 
     seconds = {f"heavy_{index}.py": 300 for index in range(10)} | {f"light_{index:03}.py": 100 for index in range(300)}
     # Ten shards leave two free slots in the wave, so only the two heaviest files split.
-    shards = pr_unit_shards(sorted(seconds)[:10], seconds, 34, 34, workers=4)
+    shards = pr_unit_shards(sorted(seconds)[:10], seconds, 34, 34, inventory=list(seconds), workers=4)
     assert len(shards) == PR_UNIT_WAVE
     assert [row["node_bucket"]["file"] for row in shards if "node_bucket" in row] == [
         "heavy_0.py", "heavy_0.py", "heavy_1.py", "heavy_1.py"]
-    heavy = pr_unit_shards(sorted(seconds)[:3], seconds, 34, 34, workers=4)
+    heavy = pr_unit_shards(sorted(seconds)[:3], seconds, 34, 34, inventory=list(seconds), workers=4)
     assert len(heavy) == 6 and all("node_bucket" in row for row in heavy)
 
 
@@ -520,7 +527,7 @@ def test_pr_unit_waves_never_outgrow_the_longest_full_inventory_shard(monkeypatc
                for index in range(17)}
     selected = sorted(file for file in seconds if file.startswith("mid_"))
     # The full inventory plans 34 shards of 1,000 s; one wave of 12 would put two 700 s files in five shards.
-    shards = pr_unit_shards(selected, seconds, 34, 34, workers=4)
+    shards = pr_unit_shards(selected, seconds, 34, 34, inventory=list(seconds), workers=4)
     assert max(row["expected_seconds"] for row in shards) <= 1000
     assert {path for row in shards for path in row["files"]} == set(selected)
 
@@ -540,10 +547,60 @@ def test_pr_unit_shards_keep_full_plan_shards_when_no_wave_fits(monkeypatch):
 
     monkeypatch.setattr(trusted_ci.hosted, "balance", lopsided)
     full = [set(row["files"]) for row in balance(sorted(seconds), seconds, 34)]
-    shards = trusted_ci.pr_unit_shards(sorted(seconds)[:150], seconds, 34, 34, workers=4)
+    shards = trusted_ci.pr_unit_shards(sorted(seconds)[:150], seconds, 34, 34, inventory=list(seconds), workers=4)
     assert max(row["expected_seconds"] for row in shards) <= 1000
     assert all(any(set(row["files"]) <= files for files in full) for row in shards)
     assert sorted(path for row in shards for path in row["files"]) == sorted(seconds)[:150]
+
+
+def test_pr_unit_bound_ignores_timings_for_retired_files(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import pr_unit_shards
+
+    selected = [f"affected_{index:02}.py" for index in range(17)]
+    other = [f"other_{index:02}.py" for index in range(17)]
+    inventory = sorted(selected + other)
+    # One new file has no timing yet. The verified median is 250 s even with retired rows.
+    seconds = dict.fromkeys(selected[:-1], 400) | dict.fromkeys(other[:-1], 100)
+    retired = {f"retired_{index:02}.py": 3000 for index in range(17)}
+    shards = pr_unit_shards(selected, seconds | retired, 34, 34, inventory=inventory, workers=4)
+    assert shards == pr_unit_shards(selected, seconds, 34, 34, inventory=inventory, workers=4)
+    assert {path for row in shards for path in row["files"]} == set(selected)
+    assert max(row["expected_seconds"] for row in shards) <= 400
+    assert pr_unit_shards(selected[-1:], seconds | retired, 34, 34, inventory=inventory, workers=4) == [
+        {"files": selected[-1:], "expected_seconds": 250}]
+    with pytest.raises(ValueError, match="do not cover any verified Unit test files"):
+        pr_unit_shards(selected, retired, 34, 34, inventory=inventory, workers=4)
+
+
+def test_pr_unit_shards_keep_full_plan_when_node_buckets_overrun(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    groups = [(300, 50), (170, 100, 80), (140, 210), (80, 160, 110),
+              (180, 30, 140), (140, 210), (80, 120, 150)]
+    projected = [{"files": [f"selected_{group}_{index}.py" for index in range(len(weights))],
+                  "expected_seconds": sum(weights)} for group, weights in enumerate(groups)]
+    seconds = {file: weight for row, weights in zip(projected, groups) for file, weight in zip(row["files"], weights)}
+    selected = sorted(seconds)
+    other = [f"other_{index}.py" for index in range(6)]
+    seconds.update(dict.fromkeys(other, 350))
+    inventory = sorted(seconds)
+    balance = hosted_ci.balance
+
+    def whole_file_plan(files, weights, count):
+        if files == inventory:
+            return projected + [{"files": [file], "expected_seconds": weights[file]} for file in other]
+        if count == 1:
+            return balance(files, weights, count)
+        rows = [files[count - 1:]] + [[file] for file in files[:count - 1]]
+        return [{"files": row, "expected_seconds": sum(weights[file] for file in row)} for row in rows]
+
+    monkeypatch.setattr(trusted_ci.hosted, "balance", whole_file_plan)
+    # The fallback fits at 350 s per shard. Rebalancing around the split 300 s file reaches 360 s.
+    assert trusted_ci.longest(trusted_ci.pr_unit_node_shards(projected, selected, seconds, 13)) == 360
+    shards = trusted_ci.pr_unit_shards(selected, seconds, 13, 13, inventory=inventory, workers=1)
+    assert shards == projected
 
 
 def test_pr_unit_wave_matches_the_unit_matrix_limit(monkeypatch):
@@ -1308,7 +1365,7 @@ def test_bucket_runner_and_verdict_require_exact_execution_of_each_partition(tmp
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: "a" * 40)
-    shards = trusted_ci.pr_unit_shards([source], {source: 450}, 25, 25, workers=4)
+    shards = trusted_ci.pr_unit_shards([source], {source: 450}, 25, 25, inventory=[source], workers=4)
     plan = {"sha": "a" * 40, "tree": "a" * 40, "replicas": [1], "smoke": False,
             "selection": trusted_ci.PR_UNIT_ONLY, "suites": {"unit": {"shards": shards}, "browser": {"shards": []}}}
     reports = tmp_path / "artifacts"
