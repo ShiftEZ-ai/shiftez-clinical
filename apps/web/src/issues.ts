@@ -1,7 +1,7 @@
 import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,unavailableNote,reportError,spanLabel,type Child} from './dom.js';
 import {dataTable,type Column} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
-import {command,request,get,undoInPlace,takeUndo,ApiError,rotaWhole,readOutcome,sessionChanged} from './api.js';
+import {command,request,get,undoInPlace,takeUndo,ApiError,rotaWhole,readOutcome,sessionChanged,serverChecking} from './api.js';
 import {scheduleSession} from './edit_delta.js';
 import {savingMark,savedMark,failedMark,conflict} from './loading.js';
 import {leaveDates,leavePill,issueKind,findingNumbers,alsoShort,causeText,causeHead,issueKey} from './findings.js';
@@ -43,6 +43,15 @@ export {issueKey};
 
 type Issue={key:string;f:Row;shift?:Row;resolved?:string;saving?:string;failed?:{retry?:()=>void}};
 type Preview={plan:Row[];plan_hash:string;replaceable:number;open:number;keys:Set<string>};
+
+/** The counts line. A batch's or an Undo's reply can come before its complete check (DESIGN.md: an eligible assignment save
+ *  finishes before some limits are checked; the worker runs the rest): its counts are the reply's own, so the line says
+ *  "Checking…" until the complete check lands, the same scope the Fix list reads (api.ts serverChecking). */
+export const countsLine=(open:number,resolved:number,{fresh,checking,canEdit}:{fresh:boolean;checking:boolean;canEdit:boolean})=>
+  [`${open} open`,`${resolved} resolved`,...(!fresh?['needs checking']:checking?['Checking…']:[]),...(fresh&&!canEdit?['read only']:[])].join(' · ');
+/** A batch's Undo, once done: "checked again" only when its replies carry the complete check, never while it is queued. */
+export const undoneWords=(done:{result?:Row}[])=>done.some(d=>serverChecking(d.result?.validation||d.result?.workspace?.validation))
+  ?'Undone. The previous arrangement is back. Checking the rota…':'Undone. The previous arrangement is back and checked again.';
 
 /** The last batch's header Undo: it outlives a redraw of the page (a refresh, a reconnect, a live update), not a visit. */
 type LastBatch={workspaceId:string;said:string;slot:HTMLElement;run:()=>Promise<void>};
@@ -239,7 +248,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     const left=open(),done=rows.length-left.length;
     // The counts are said once, here (the empty state says "No issues" on its own); the footer adds only the selection.
     counts.hidden=!rows.length;
-    counts.textContent=`${left.length} open · ${done} resolved${!fresh?' · needs checking':canEdit?'':' · read only'}`;
+    counts.textContent=countsLine(left.length,done,{fresh,checking:serverChecking(w.validation),canEdit});
     foot.textContent=picked().length?`${picked().length} selected`:'';
   }
   const banner=el('div',{class:'notice warning issues-preview',role:'status'});banner.hidden=true;
@@ -326,7 +335,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     let used=false,dismiss:(()=>void)|undefined;
     const batch:LastBatch={workspaceId,said,slot:undoSlot,run:async()=>{if(used)return;used=true;dismiss?.();
       if(lastBatch===batch){batch.slot.replaceChildren();lastBatch=null;}
-      try{await undo.run();notify(undo.done||'Undone. The previous arrangement is back and checked again.');}catch(e){reportError(e);}}};
+      try{const done=await undo.run();notify(undo.done||undoneWords(done));}catch(e){reportError(e);}}};
     lastBatch=batch;showUndo();
     dismiss=notify(said,'success',{label:'Undo',run:batch.run});
   }
