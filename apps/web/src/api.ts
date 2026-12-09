@@ -82,7 +82,13 @@ async function sessionDeadline<T>(path:string,run:(signal:AbortSignal)=>Promise<
 /** D-1: the server as this tab's requests find it (app.ts footer): 'down' after no answer or a gateway error (502–504,
  *  a restart or overload), else 'ok'. Event `server-health` on change. A slow answer is not an outage (maintenance): a read
  *  that waits says so on its page (loading.ts "Still loading · 0:18"), a save in the save state (savingWords). */
-let serverDown=false,health='ok';
+let serverDown=false,health='ok',serverClockOffsetMs:number|null=null;
+/** Aligns a local `Date.now()` reading to the server's clock using the latest `X-Server-Time` response header. */
+export function noteServerTime(header:string|null|undefined,now=Date.now()){
+  const ts=typeof header==='string'&&header?Date.parse(header):NaN;
+  if(Number.isFinite(ts))serverClockOffsetMs=ts-now;
+}
+export const serverNow=(now=Date.now())=>serverClockOffsetMs===null?now:now+serverClockOffsetMs;
 // The request path also runs without a page (Node checks of api.ts): the event only where a window is.
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
@@ -161,7 +167,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   }
   // A read asked while this write was on its way may answer from before it: once the write settles, reads start anew.
   finally{if(!reading)inflight.clear();}
-  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));
+  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
     try{const p=JSON.parse(text);if(p?.state==='updating')busy=p;}catch{/* not the envelope: read below as any 202 */}
@@ -1164,7 +1170,7 @@ export async function downloadBlob(path:string,options:BinaryDownloadOptions={},
     recordError(`${method} ${path.split('?')[0]} · no response`,'network');
     throw new ApiError('READ_UNAVAILABLE','Connection lost. The server could not be reached.',0);
   }
-  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));
+  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   if(!response.ok){
     const text=await response.text().catch(()=>'');
     requireSession(generation);left();

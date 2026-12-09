@@ -333,8 +333,8 @@ function runStrip(){
       said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${noteLabel?'. '+noteLabel:''}`;
       if(!step.textContent||m.reduced)step.textContent=text;else if(how==='retype')retype(step,text,m);else roll(step,text,m);
       bar.classList.toggle('done',n===5);}
-    else if(stateKey!==shownState&&noteLabel){
-      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}. ${noteLabel}`;
+    else if(stateKey!==shownState){
+      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${noteLabel?'. '+noteLabel:''}`;
     }
     if(stateKey!==shownState){
       shownState=stateKey;

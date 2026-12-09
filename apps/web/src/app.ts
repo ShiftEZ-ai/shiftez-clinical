@@ -1,4 +1,4 @@
-import {watchJob,watchedJobs,ownChange} from './api.js';
+import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,checkSettledWords,checkBoundMs,summaryGateCheck} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
@@ -2029,9 +2029,11 @@ async function boot(card?:HTMLElement|null){
     readAhead(true);rulesAhead=rulesListFirst()?readRulesAhead(ctx()):null;
     // Lists this device remembers a saved view for start their views read now: one that waits for them waits less (issue 2414).
     readTableViewsAhead();
-    await Promise.all([loadCatalogues(needsDeferredCatalogues(),leave),background<Row>('/api/pulse').then(p=>{if(stale())return;seenActivity=p.activity;noticeNewVersion(p.build);if(typeof p.unread==='number'){setUnreadBaseline(p.unread);showUnread(p.unread);}},()=>{})]);
+    await Promise.all([loadCatalogues(needsDeferredCatalogues(),leave),background<Row>('/api/pulse').then(p=>{if(stale())return;seenActivity=p.activity;noticeNewVersion(p.build);lastPoll=Date.now();if(typeof p.unread==='number'){setUnreadBaseline(p.unread);showUnread(p.unread);}},()=>{})]);
     // Live updates from the pulse just read, not from the first 10 s fallback tick: a change committed meanwhile that only
     // the stream announces (a worker's check completing) was missed, the stream's baseline being taken after it.
+    // That read is also the minute's fallback check (lastPoll): with the stream live the next one is a minute on. The
+    // first 10 s tick re-read the pulse before the stream named a change, so it read the account and lists again.
     if(stale())return;connected=true;booting=false;if(!stream)listen();void loadNavBadges(true,undefined,undefined,ahead?.list);forgetPushStatus();
     // Opened from an alert (/n/{id}): the page address becomes the app's own, then the alert's item opens.
     const alert=/^\/n\//.test(location.pathname)?await alertNotification(new URL(location.href)):undefined;
@@ -3661,7 +3663,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
 
   // ---- Body: the view, the auto-schedule panel beside it, rules in context ----
   const bodyWrap=el('planner-scroll-box',{class:'planner-body'+(autoChecking&&draft&&!fresh?' is-working':'')});const mainCol=el('planner-scroll-box',{class:'planner-main'});bodyWrap.append(mainCol,side);
-  let reloadScheduling:(()=>Promise<void>)|undefined;
+  let reloadScheduling:((onlyIfUnknown?:boolean)=>Promise<void>)|undefined,pendingOpenReload=false;
   // The top bar is redrawn in place (a rota check landing): a press it replaces mid-way still acts (dom.ts footerAct).
   if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule',()=>loadWhole(auto,()=>currentAuto()?.click()));
   else if(auto?.classList.contains('auto-button')&&!whole)auto.addEventListener('click',()=>{schedulingSettings.open=true;switchView('week');void redraw();});
@@ -3670,7 +3672,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     // (bar swapped in first, body after) toggles its own panel, which then attaches open or closed.
     if(!side.isConnected&&currentAuto()!==auto){currentAuto()?.click();return;}schedulingSettings.open=side.hidden;side.hidden=!schedulingSettings.open;auto!.setAttribute('aria-expanded',String(schedulingSettings.open));if(schedulingSettings.open){closeWeekPanel();side.querySelector<HTMLElement>('summary,button')?.focus({preventScroll:true});
     // Below 1180px the panel stacks under the schedule (CSS): bring it into view, or the button seems to do nothing.
-    if(matchMedia('(max-width:1180px)').matches)side.scrollIntoView({block:'start'});void reloadScheduling?.().catch(e=>{reportError(e);});}}));
+    if(matchMedia('(max-width:1180px)').matches)side.scrollIntoView({block:'start'});
+    if(reloadScheduling)void reloadScheduling().catch(e=>{reportError(e);});
+    else pendingOpenReload=true;}}));
   target.append(bodyWrap);target=mainCol;
   if(w&&draftData&&(whole||windowDraft)){const data=draftData;
     // Hover uses the rule map on the visible window. Opening the rules panel reads the whole draft first.
@@ -3694,7 +3698,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       // breakpoint change briefly exposes only the loading skeleton and drops the step rail.
       const panelLoad=schedulingPanel(side,data,draft,!!memo,returnFromAuto);
       if(autoOpen)reloadScheduling=await panelLoad;
-      else void panelLoad.then(r=>{reloadScheduling=r;},e=>{if(!sessionChanged(e))reportError(e);});
+      else void panelLoad.then(r=>{reloadScheduling=r;if(pendingOpenReload&&!side.hidden&&(mySerial===renderSerial||side.isConnected)){pendingOpenReload=false;void r(true).catch(e=>{if(!sessionChanged(e))reportError(e);});}},e=>{if(!sessionChanged(e))reportError(e);});
     }
     // ME-26: the review strip says what an amendment changes and the coordinator's note, where the approver decides.
     if(!w.archived_at&&w.review_snapshot&&['submitted','approved'].includes(w.status)){const strip=reviewPanel(ctx(),data);
@@ -9545,9 +9549,10 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // polled while no run is going (PL-03), so the department's activity says when to read again.
   const prefetched=jobsEarly?.id===w.id?jobsEarly:null;jobsEarly=null;
   const reused=keptPanelJobs(w.id,reuse,!target.hidden);
-  let reload:(()=>Promise<void>)|undefined;
+  let reload:((onlyIfUnknown?:boolean)=>Promise<void>)|undefined;
   const start=async(useInitialRead=false)=>{
   const serial=renderSerial,firstWoke=(useInitialRead?(reused??prefetched)?.woke:undefined)??panelWakes;
+  const targetGone=()=>serial!==renderSerial&&!target.isConnected;
   // The panel's place shows its shape while the jobs are read, never an empty column (FD-03).
   const sk=skeleton('panel','Loading auto-schedule…');target.append(sk);
   // The page swaps in with this skeleton; an open People to schedule builder waits for its new button.
@@ -9559,11 +9564,11 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(result&&'error' in result)throw result.error;
     initialJobs=result?.jobs??await get<Row>('/api/jobs?workspace_id='+encodeURIComponent(w.id));
   }catch(e){
-    if(serial!==renderSerial||sessionChanged(e)){sk.remove();return;}
+    if(targetGone()||sessionChanged(e)){sk.remove();return;}
     const retry=readFailed('auto-schedule',e,()=>{retry.remove();return start().catch(reportError);});
     sk.replaceWith(retry);return;
   }
-  if(serial!==renderSerial){sk.remove();return;}
+  if(targetGone()){sk.remove();return;}
   const capability=initialJobs.generation_capability||{},cpSat=capability.engine==='cp_sat',maxDays=Number(capability.max_period_days)||31;
   // An unissued rota runs with the settings captured with it; the rota's job list says them (else the department's).
   const defaults={...capability.default_options,...('generation_defaults' in initialJobs?initialJobs.generation_defaults:me!.department.generation_defaults)} as GenerationOptions;
@@ -9815,7 +9820,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const runReason=()=>{if(runnable())return '';const w=editable&&!active?runScope():'',said=typeof w==='string'?w:st().scopeError;
     return said||(!editable?TERMS.cannotChangeRota:active||st().starting?TERMS.runGoing:live.length?'Every session is locked, so there is nothing to fill.':'This draft has no sessions, so there is nothing to fill.');};
   const syncRun=()=>{const w=editable&&!active?runScope():'',said=typeof w==='string'?w:st().scopeError;disabledWhy(run,runReason(),[],runWhy);if(!run.disabled)runWhy.textContent=said;};
-  autoRunSync=()=>{if(panel.isConnected)syncRun();else autoRunSync=null;};
+  if(serial===renderSerial)autoRunSync=()=>{if(panel.isConnected)syncRun();else autoRunSync=null;};
   function drawStep(){
     // ME-18b: until the latest run is known, its step is not (a result may open on Review & apply): no Run to press.
     // A closed panel waits on nothing (its results are read when opened), so it holds no skeleton: one there kept saying
@@ -9871,11 +9876,13 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(hidden===target.hidden)return;
     hidden=target.hidden;
     if(hidden)rearmPoll?.();
+    else if(!drawn&&!openLoads)void load().catch(failed);
   });
   closeWatch.observe(target,{attributes:true,attributeFilter:['hidden']});
-  stopPanelPoll?.();
-  stopPanelPoll=()=>{window.clearTimeout(timer);timer=undefined;closeWatch.disconnect();};
-  let jobsKey='',loads=0,queuedPolls=0,polling=false,known=!!st().step,workerBusy=false;
+  const stopThis=()=>{window.clearTimeout(timer);timer=undefined;closeWatch.disconnect();};
+  if(serial===renderSerial){stopPanelPoll?.();stopPanelPoll=stopThis;}
+  else{const prevStop=stopPanelPoll;stopPanelPoll=()=>{prevStop?.();stopThis();};}
+  let jobsKey='',loads=0,openLoads=0,queuedPolls=0,polling=false,known=!!st().step,drawn=false,workerBusy=false;
   let wasRunning:Row|undefined;
   let cancelRun:{job:Row;row:HTMLElement;spacer:HTMLElement;cancel:HTMLButtonElement}|undefined;
   const WORKER_POLL_MS=20_000,WORKER_NEAR_POLL_MS=5_000,WORKER_NEAR_MARGIN_MS=10_000;
@@ -9885,12 +9892,12 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const now=Date.now();
     const prev=jobWorkers.get(liveId);
     const lastAt=workerReadAt.get(liveId);
-    const before=generationLiveness(liveJob,prev,now);
+    const before=generationLiveness(liveJob,prev);
     const age=liveJob.status==='running'?before.heartbeatAgeMs:(!before.restarted&&(liveJob.search_control?.requeued_at!=null||!(Number(liveJob.attempts)>0))?before.queueAgeMs:null);
     const nearThreshold=before.maxAgeMs!=null&&age!=null&&age>=Math.max(0,before.maxAgeMs-WORKER_NEAR_MARGIN_MS);
     const unhealthy=before.nonresponding||(prev!=null&&prev.worker_liveness!=='running');
     const minWait=nearThreshold||unhealthy?WORKER_NEAR_POLL_MS:WORKER_POLL_MS;
-    if(lastAt!=null&&now-lastAt<minWait)return;
+    if(lastAt!=null&&now>=lastAt&&now-lastAt<minWait)return;
     workerBusy=true;
     void readWorkers(liveId,w,()=>{
       if(!me||gone()||!alive(panel)||!active||st().live!==liveId)return;
@@ -9928,8 +9935,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // kept alive by a tab that never changes visibility (perf SC-01).
   // A panel in the page still being built (alive) is the one that will show: it reads too, or the wake-up is lost.
   const onVisible=()=>{if(!me||!alive(panel))return;if(!document.hidden&&(polling||!target.hidden))void load().catch(failed);};
-  if(panelVisibility)document.removeEventListener('visibilitychange',panelVisibility);
-  panelVisibility=onVisible;document.addEventListener('visibilitychange',onVisible);
+  if(serial===renderSerial){if(panelVisibility)document.removeEventListener('visibilitychange',panelVisibility);
+    panelVisibility=onVisible;document.addEventListener('visibilitychange',onVisible);}
   // One polling chain: a newer load (panel opened, Retry, cancel) supersedes one still waiting for the server.
   // After every await the live view is still this panel's: same render, same rota, panel on the page. A switch to another
   // rota meanwhile must not end that rota's run nor put this one's result (and its Apply) over it.
@@ -9947,7 +9954,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // The live stream wakes a watched run at once (polling stays the fallback), panel open or closed: the grid and footer
   // follow the run through this read. A pulse naming no job wakes a closed panel only when the stream came back after
   // it dropped (streamResumed); the reconnect a new job subscription makes changes nothing for it.
-  panelPulse(e=>{const ids=(e as CustomEvent<string[]|null>).detail;
+  if(serial===renderSerial)panelPulse(e=>{const ids=(e as CustomEvent<string[]|null>).detail;
     if(me&&alive(panel)&&polling&&st().live&&!document.hidden&&(ids?ids.includes(st().live):!target.hidden||streamResumed))void load().catch(failed);});
   const finishShown=liveFinisher(st(),finishLive);
   const liveRead=async(id:string,list:Row):Promise<Row>=>{const status=(await get('/api/jobs/'+id+'/status?events=true')).job as Row,
@@ -9972,6 +9979,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     more.input.addEventListener('input',()=>{st().resume={job:latest.id,minutes:String(more.value())};go.textContent=`Continue for ${said()}`;});
     return {more,go};};
   const load=async(firstRead?:Row,since=panelWakes):Promise<void>=>{
+    const forOpen=!target.hidden;if(forOpen)openLoads++;
+    try{
     window.clearTimeout(timer);const mine=++loads,woke=firstRead?since:panelWakes,applyEpoch=generationApplyEpoch;
     // Opened before anything was read: its skeleton shows while this read is on its way.
     if(!known&&!st().step&&!target.hidden&&!body.querySelector(':scope>.loading'))drawStep();
@@ -10029,7 +10038,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     // D76: only a run makes the panel busy; a check runs beside it (the server allows one run per draft, any checks).
     active=!!liveRunning;target.closest('.planner-body')?.classList.toggle('is-working',!!running&&!liveRunning||autoChecking);syncRun();syncValidate();
     // Hidden panels still discover live jobs, but completed results are read only when opened.
-    if(!running&&target.hidden){if(!jobs.length)known=true;if(!st().step)drawStep();return;}
+    if(!running&&target.hidden){if(!jobs.length){known=true;drawn=true;drawStep();}else if(!st().step)drawStep();return;}
     if(!liveRunning&&nextKey===jobsKey)return;
     // A Run press still waiting for the server: a list read before it (none yet, or older runs) never replaces its pending
     // progress; the press reads again once the run is created. A panel rebuilt meanwhile shows that progress too.
@@ -10065,7 +10074,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       // F-12: a run seen while the panel is open never moves the step the person is on (its own Run already went to
       // Review & apply); only a panel opened on nothing goes straight to the run. Earlier steps offer Show run.
       if(st().seen!==running.id){st().seen=running.id;if(!st().step)st().step=3;}
-      const elapsed=Math.max(0,Math.floor((Date.now()-new Date(running.started_at||running.search_control?.requeued_at||running.created_at).getTime())/1000));
+      const elapsed=Math.max(0,Math.floor((serverNow()-new Date(running.started_at||running.search_control?.requeued_at||running.created_at).getTime())/1000));
       const checkingRules=running.kind!=='generation';
       const liveWorker=checkingRules?null:jobWorkers.get(String(running.id));
       const liveness=checkingRules?null:generationLiveness(running,liveWorker);
@@ -10282,7 +10291,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const linked=sequenceStepResult(full);
       const liveText=jl?.nonresponding?(j.status==='running'&&jl.heartbeatAgeMs!=null?`Last update ${duration(Math.round(jl.heartbeatAgeMs/1000))} ago`:'Not responding')
         :j.status==='queued'?(jl?.restarted?`Waiting for attempt ${jl.attempt}`:'Waiting to start')
-        :[stageLabel(String(liveItem.progress?.stage||'checking')),duration(Number(liveItem.progress?.elapsed_seconds)||Math.max(0,(Date.now()-Date.parse(j.started_at||j.created_at))/1000))].join(' · ');
+        :[stageLabel(String(liveItem.progress?.stage||'checking')),duration(Number(liveItem.progress?.elapsed_seconds)||Math.max(0,(serverNow()-Date.parse(j.started_at||j.created_at))/1000))].join(' · ');
       return el('li',{},el('span',{class:'run-what'},el('strong',{},what),el('small',{class:'muted'},stamp(j.created_at)+took(j),...(j.kind==='generation'?[' · ',scopeLine(j.generation_scope)]:[]),...(jl?.restarted&&!['queued','running'].includes(j.status)?[` · restarted (attempt ${jl.attempt})`]:[])),
           j.kind==='generation'&&full.status==='succeeded'&&nothingToApply(full)?el('small',{class:'run-why'},nothingWhy(full.result,keptExisting(full))):''),
         badge(state,tone),
@@ -10293,16 +10302,18 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         ['queued','running'].includes(j.status)?el('small',{class:'muted run-progress'},liveText)
           :button(linked?'View run details':'Review',()=>inspectSchedulingJob(j),'ghost small',{'aria-label':`${linked?'View details for':'Review'} ${what} of ${stamp(j.created_at)}`}));})));
     jobsKey=nextKey;lastSchedulingBody={id:w.id,feedback:[...feedback.childNodes],history:[...history.childNodes]};
-    known=true;drawStep();
+    known=true;drawn=true;drawStep();
     if(keep&&document.activeElement!==had)refocusSpot(feedback,keep);
+    }finally{if(forOpen)openLoads--;}
   };
   await load(initialJobs,firstWoke).catch(e=>{if(!sessionChanged(e))throw e;});  // the jobs just read above: no second request, unless back on the tab since
   // Opening the panel reads again; a failure says so in the panel (failed), not only in a toast over a skeleton.
-  reload=()=>load().catch(failed);
+  reload=(onlyIfUndrawn=false)=>{if(onlyIfUndrawn&&(drawn||openLoads))return Promise.resolve();return load().catch(failed);};
+  if(!target.hidden&&!drawn&&!openLoads&&!gone())void reload(true);
   }finally{handover();}
   };
   await start(true);
-  return async()=>{await reload?.();};
+  return async(onlyIfUndrawn=false)=>{await reload?.(onlyIfUndrawn);};
 }
 
 // Notifications: one item design for the bell menu and the inbox page.

@@ -53,3 +53,16 @@ def test_every_job_read_shows_the_requeue_marks_of_a_continued_run(h):
         assert control['attempts_before_requeue'] == 2
         assert datetime.fromisoformat(control['requeued_at']) == datetime.fromisoformat(requeued_at)
         assert not set(PRIVATE) & set(control)
+
+
+def test_authenticated_api_reads_send_server_time_including_304(h):
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    client = h.client('coordinator')
+    first = client.get('/api/jobs?workspace_id=' + workspace['id'])
+    assert first.status_code == 200
+    assert datetime.fromisoformat(first.headers['X-Server-Time'])
+    etag = first.headers.get('ETag')
+    assert etag
+    revalidated = client.get('/api/jobs?workspace_id=' + workspace['id'], headers={'If-None-Match': etag})
+    assert revalidated.status_code == 304
+    assert datetime.fromisoformat(revalidated.headers['X-Server-Time'])
