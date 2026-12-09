@@ -787,11 +787,11 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "account-link-address", [peer_key(request)], 1000, 900, "Too many attempts; wait a few minutes and try again")
         enforce(engine, "account-link-use", [digest(token)], 10, 900, "Too many attempts; wait a few minutes and try again")
         from .services import accounts
-        from .identity_store import hash_password
+        from .auth import hash_within_password_budget
         with transaction(engine) as db:
             accounts.check_link_password(db, token, data.password, settings)
         # Hash outside the account lock (issue 3213): role grants and disables queue on that lock.
-        password_hash = hash_password(data.password)
+        password_hash = hash_within_password_budget(data.password)
         return liveness_write(engine, lambda db: accounts.accept_link(db, token, data.password, settings,
                                                                       request.state.correlation_id, password_hash=password_hash),
                               context={"route": "auth.account_link"})

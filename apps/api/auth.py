@@ -20,12 +20,29 @@ from .settings import password_login_enabled
 from packages.domain.time import aware
 from packages.contracts.schemas import CATALOGUE_READS, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_NAMES
 
+from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
 from .db import (DatabaseWriteTimeout, between_read_snapshots, current_request_parent, liveness_write,
                  log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
 from . import session_activity
 # Bound concurrent 64 MiB verification/rehash work within the API's 1 GiB memory budget.
 PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
+
+
+def password_work_busy():
+    return Problem(429, "LOGIN_RATE_LIMIT", "Too many attempts; try again later", {"retry_after": 1})
+
+
+def hash_within_password_budget(password):
+    """Hash a new password inside the shared password-work budget, before any account lock is taken; a full budget
+    is refused the way sign-in refuses it."""
+    if not PASSWORD_VERIFICATIONS.acquire(blocking=False):
+        raise password_work_busy()
+    try:
+        return identity_store.hash_password(password)
+    finally:
+        PASSWORD_VERIFICATIONS.release()
+
 LOGIN_ACCOUNT_BUCKET_COUNT = 1 << 16
 _PASSWORD_SESSION_REFUSALS = {"DEPARTMENT_REQUIRED", "UNPROVISIONED_IDENTITY", "FORBIDDEN"}
 CATALOGUE_READ_ROLES = PERMISSIONS["catalogue.read"]
@@ -867,7 +884,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             if not verification_reserved:
                 db.execute(delete(RateLimit).where(RateLimit.key_hash.in_(created_delays)))
                 login_event(db, keys, "LOGIN_RATE_LIMIT", correlation_id, window=window)
-                return Problem(429, "LOGIN_RATE_LIMIT", "Too many attempts; try again later", {"retry_after": 1})
+                return password_work_busy()
         if progressive:
             failures = (prior.hits if prior and aware(prior.expires_at) > moment else 0) + 1
             # Keep a monotonic stamp through resets so an older success cannot erase a new failure.
