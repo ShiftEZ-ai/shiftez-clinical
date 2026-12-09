@@ -294,14 +294,20 @@ def test_a_credentialer_on_a_phone_gets_the_directory_never_the_collection(brows
     try:
         asked = []
         page.on('request', lambda r: asked.append(r.url) if '/api/' in r.url else None)
+        # A reload empties the tab's kept replies (api.ts keptReads), so People's read is seen here on the network. The
+        # page's resource timings cannot show it: the harness clock (new_context) fakes `performance`, whose list is empty.
+        page.reload()
         navigate(page, 'people')
-        expect(page.locator('#main .dt tbody tr').first).to_be_visible()
-        # Its rows are the directory's: this tab read /api/directory (at start, kept since: api.ts keptReads, ,
-        # so People opened now may answer from memory), and People asked for no timeline.
-        assert page.evaluate(r"() => performance.getEntriesByType('resource').some(e => /\/api\/directory$/.test(e.name))")
+        # A phone draws the list as cards (table_view cardOf), never table rows.
+        expect(page.locator('#main .dt-card[data-row]').first).to_be_visible()
+        # Its cards are the directory's: this tab read /api/directory, and asked for no timeline.
+        assert [u for u in asked if re.search(r'/api/directory$', u)], asked
         assert not [u for u in asked if re.search(r'/api/timeline\b', u)], asked
         expect(page.get_by_role('searchbox', name='Search people')).to_have_attribute('placeholder', 'Name, title, phone or extension')
         expect(page.get_by_role('columnheader', name='Clinical eligibility')).to_have_count(0)
+        # The same column on a card is a labelled field; the collection always draws it (an empty one is a "No current
+        # eligibility" badge), the directory never does.
+        expect(page.locator('#main .dt-card-props > dt').filter(has_text=re.compile(r'^\s*Clinical eligibility'))).to_have_count(0)
     finally:
         context.close()
 
