@@ -476,6 +476,57 @@ console.log(JSON.stringify({
     assert result['newExpandedAfterEscape'] == 'false'
 
 
+def test_picker_field_says_it_opens_a_dialog_and_controls_it_only_while_open(client_modules):
+    """WAI-ARIA APG combobox: a field whose popup is a dialog sets aria-haspopup="dialog" and, while the dialog is
+    shown, aria-controls naming it (as the date picker's openers say what they open). A redraw hands both to the
+    replacement field; closing drops the reference. A menu button the picker opens from keeps saying it opens a menu."""
+    result = run_node(client_modules, r"""
+const host = dom.el('div', {class: 'toolbar-host'});
+const field = dom.el('button', {type: 'button', 'data-focus-key': 'col:rank'}, 'Rank');
+field._rect = {left: 100, top: 80, right: 200, bottom: 112, width: 100, height: 32};
+host.append(field);
+document.body.append(host);
+const attrs = node => ({popup: node.getAttribute('aria-haspopup'), expanded: node.getAttribute('aria-expanded'),
+  controls: node.getAttribute('aria-controls')});
+
+picker.openPicker(field, host, {label: 'Rank', key: 'col-picker:rank', multiple: false, selected: new Set(),
+  choices: [{value: 'r1', label: 'Rank A'}, {value: 'r2', label: 'Rank B'}], onPick: () => {}});
+const panel = document.querySelector('.picker');
+const open = {...attrs(field), panelId: panel.getAttribute('id'), panelRole: panel.getAttribute('role')};
+
+const replacement = dom.el('button', {type: 'button', 'data-focus-key': 'col:rank'}, 'Rank (filtered)');
+replacement._rect = {left: 260, top: 96, right: 380, bottom: 128, width: 120, height: 32};
+picker.adoptPicker('col-picker:rank', replacement);
+field.replaceWith(replacement);
+dom.closeOrphanPopover();
+const adopted = {old: attrs(field), next: attrs(replacement)};
+pressEscape();
+const closed = attrs(replacement);
+
+const more = dom.el('button', {type: 'button', ...dom.popup('menu')}, 'More');
+more._rect = {left: 10, top: 10, right: 60, bottom: 40, width: 50, height: 30};
+host.append(more);
+const close = picker.openPicker(more, host, {label: 'Swap with', multiple: false, selected: new Set(),
+  choices: [{value: 'a', label: 'Fictional A'}], onPick: () => {}});
+const menuOpen = {...attrs(more), panelId: document.querySelector('.picker').getAttribute('id')};
+close();
+console.log(JSON.stringify({open, adopted, closed, menuOpen, menuClosed: attrs(more)}));
+""")
+    open_ = result['open']
+    assert open_['panelRole'] == 'dialog' and open_['panelId']
+    assert open_ == {'popup': 'dialog', 'expanded': 'true', 'controls': open_['panelId'],
+                     'panelId': open_['panelId'], 'panelRole': 'dialog'}
+    assert result['adopted'] == {
+        'old': {'popup': 'dialog', 'expanded': 'false', 'controls': None},
+        'next': {'popup': 'dialog', 'expanded': 'true', 'controls': open_['panelId']},
+    }
+    assert result['closed'] == {'popup': 'dialog', 'expanded': 'false', 'controls': None}
+    menu = result['menuOpen']
+    assert menu['panelId'] and menu['panelId'] != open_['panelId']
+    assert menu == {'popup': 'menu', 'expanded': 'true', 'controls': menu['panelId'], 'panelId': menu['panelId']}
+    assert result['menuClosed'] == {'popup': 'menu', 'expanded': 'false', 'controls': None}
+
+
 def test_picker_moves_to_replacement_host_and_routes_callbacks(client_modules):
     result = run_node(client_modules, r"""
 const calls = [];
