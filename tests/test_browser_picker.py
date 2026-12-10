@@ -244,6 +244,40 @@ def test_phone_sheet_follows_the_one_breakpoint_names_its_field_and_closes(brows
         context.close()
 
 
+def test_a_picker_field_says_it_opens_a_dialog_and_names_it_while_open(browser, live_server, h):
+    """WAI-ARIA APG combobox, as the date picker's openers: a select that opens the shared picker says it opens a dialog
+    before it is used, names the open dialog with aria-controls, and drops that reference when the dialog closes."""
+    context, page = sign_in(browser, live_server, "coordinator")
+    try:
+        navigate(page, "people")
+        page.evaluate(MOUNT_FIELDS)
+        # By its id: once open, the dialog and its list (placed in the fixture) carry the field's name too.
+        label = page.locator("#picker-fixture").get_by_label("Scheduling timezone", exact=True)
+        zones = page.locator("#" + label.get_attribute("id"))
+        zones.focus()
+        expect(zones).to_have_attribute("aria-haspopup", "dialog")
+        expect(zones).not_to_have_attribute("aria-controls", re.compile(".*"))
+        zones.press("Enter")
+        dialog = page.get_by_role("dialog", name="Scheduling timezone", exact=True)
+        expect(dialog).to_be_visible()
+        dialog_id = dialog.get_attribute("id")
+        assert dialog_id
+        expect(zones).to_have_attribute("aria-expanded", "true")
+        expect(zones).to_have_attribute("aria-controls", dialog_id)
+        page.keyboard.press("Escape")  # nothing typed: Esc closes it
+        expect(dialog).to_have_count(0)
+        expect(zones).to_have_attribute("aria-expanded", "false")
+        expect(zones).not_to_have_attribute("aria-controls", re.compile(".*"))
+        expect(zones).to_have_attribute("aria-haspopup", "dialog")
+        status = page.locator("#picker-fixture .pick-button")
+        expect(status).to_have_attribute("aria-haspopup", "dialog")
+        status.click()
+        multiple = page.get_by_role("dialog", name="Status", exact=True)
+        expect(status).to_have_attribute("aria-controls", multiple.get_attribute("id"))
+    finally:
+        context.close()
+
+
 def test_multiple_choice_is_a_multiselectable_listbox(browser, live_server, h):
     """X-36: the combobox's list is a listbox (aria-multiselectable) of options, each selected and checked or not; the
     highlight moving with ↓ points at an option, so screen readers announce it."""
