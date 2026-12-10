@@ -133,7 +133,7 @@ const zoneOf=(ctx:Context)=>ctx.me.organisation.timezone;
 const dayOf=(ctx:Context,iso:string)=>toLocal(iso,zoneOf(ctx)).slice(0,10);
 /** "Today 07:52", "Yesterday 18:10", or the date and time. */
 function moment(ctx:Context,iso:string){
-  const zone=zoneOf(ctx),today=dayOf(ctx,new Date().toISOString()),day=dayOf(ctx,iso);
+  const zone=zoneOf(ctx),today=departmentToday(),day=dayOf(ctx,iso);
   return `${day===today?'Today':day===addDays(today,-1)?'Yesterday':formatDate(iso,zone)} ${formatTime(iso,zone)}`;
 }
 /** "5 min", "2 h", "3 days". */
@@ -187,7 +187,7 @@ function personWorkload(ctx:Context,p:Row):HTMLElement{
     const rotas=[s.draft,s.published].filter((r):r is PersonScoreRota=>!!r);
     // Opens on the period that covers today: the published rota covering today, else this calendar month (never an
     // empty future draft); planners can still choose their draft.
-    const today=dayOf(ctx,new Date().toISOString()),current=rotas.find(r=>r.publication_id&&r.starts_on<=today&&today<r.ends_on);
+    const today=departmentToday(),current=rotas.find(r=>r.publication_id&&r.starts_on<=today&&today<r.ends_on);
     const pick=select('Period',[...rotas.map(r=>({value:r.workspace_id,label:r.publication_id||/\bdraft\b/i.test(r.name)?r.name:`${r.name} (draft)`,group:'Rotas'})),
       ...PERIODS.map(([value,label])=>({value,label,group:'Calendar'}))],current?.workspace_id||'this_month');
     const dates=el('small',{class:'muted'}),out=el('div',{class:'ph'});
@@ -292,7 +292,7 @@ function opportunityPlaces(ctx:Context,p:Row,rota:PersonScoreRota):Node[]{
 /** Leave and weekly unavailability, past six months to six months ahead; the department's leave-reason setting decides
  *  what each says (the server words it). Requests and swaps follow from the Requests list. */
 function personLeave(ctx:Context,p:Row):HTMLElement{
-  const today=dayOf(ctx,new Date().toISOString()),start=addDays(today,-183),end=addDays(today,183);
+  const today=departmentToday(),start=addDays(today,-183),end=addDays(today,183);
   return loadingSection('Leave',async t=>{
     const a=await absent(get<PersonAvailability>(personPath(p,'availability',{start,end})),{availability:[],patterns:[],availability_partial:false} as unknown as PersonAvailability),zone=zoneOf(ctx);
     const when=(r:Row)=>{const s=dayOf(ctx,r.start),e=dayOf(ctx,r.end),whole=formatTime(r.start,zone)==='00:00'&&formatTime(r.end,zone)==='00:00';
