@@ -698,7 +698,8 @@ def test_drafts_with_gaps_name_their_open_places(browser, live_server, h):
         expect(main.locator('.home-month')).to_have_count(4)
         widths = main.locator('.home-count').evaluate_all('ns => ns.map(n => Math.round(n.getBoundingClientRect().width))')
         assert len(set(widths)) == 1, widths
-        # A draft edited after its check: the old open places are stale, so the month asks for a check instead.
+        # A draft edited after its check: the old open places are stale, so the month drops them and the coordinator's
+        # footer asks for a check instead (a coordinator's month shows a check's words only while it is current).
         page.unroute_all()
 
         def stale(route):
@@ -710,7 +711,8 @@ def test_drafts_with_gaps_name_their_open_places(browser, live_server, h):
             route.fulfill(json=body)
         page.route('**/api/home/rotas?**', stale)
         page.reload()
-        expect(month).to_contain_text('needs a check')
+        expect(page.locator('.app-footer .page-status')).to_contain_text(f'{start:%B} draft · needs a check')
+        expect(month).to_contain_text('+1 draft')
         expect(month).not_to_contain_text('3 open')
         # A fresh check with no open place but a session missing its lead: that is a session, worded as one.
         page.unroute_all()
