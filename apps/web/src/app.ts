@@ -2386,9 +2386,10 @@ const failedPageName=()=>{
 /** The page's own name (its title; the Schedule's sub-pages by theirs): the phone notice says it. */
 const shownPageName=()=>view==='schedule'?routeParts[0]==='issues'?'Fix list':routeParts[0]==='benchmark'?scoreCheckTitle():'Schedule planning':paths[view]?.title||'this page';
 function desktopOnly(){
-  // Schedule planning (a draft, read-only or not) offers the published Schedule to whoever the route table lets read it on
-  // a phone: the phone menu's Schedule, no draft. Back returns here. Every other desktop page keeps two actions.
-  const published=view==='schedule'&&!schedSubPage()&&allowed('schedule')&&fitsPhone('schedule');
+  // Schedule planning (a draft, read-only or not) offers the published Schedule whenever its `phone` test lets it open on
+  // a phone: the phone menu's Schedule, no draft. Whoever sees this notice may read the Schedule (the route table shows
+  // anyone else "Restricted page" first). Back returns here. Every other desktop page keeps two actions.
+  const published=view==='schedule'&&!schedSubPage()&&fitsPhone('schedule');
   return desktopNotice(shownPageName(),el('div',{class:'desktop-only-actions'},button('Back to Home',()=>navigate('home'),'primary'),
       published?button('Open the published schedule',()=>{workspaceId='';jumpToDraft=false;void navigate('schedule',true);},'ghost desktop-only-quiet'):null,
       // H-12: Continue keeps what this visit already read (rota list, draft, the running Auto-schedule): a redraw, not a reload.
