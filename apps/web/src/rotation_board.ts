@@ -8,8 +8,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,savedViewItems,readVi
 import {dockPanel} from './side_panel.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {catalogueForm,peopleChoices,programmePeople,rotationBlocks,type Context,type RotationBlock} from './forms.js';
-import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
-import {addDays} from './planner_logic.js';
+import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {skeleton,settle} from './loading.js';
 import {HUES,timelineView,timelineAgenda,timelineSettings,timelineWindow,timelineMini,lengthWords,dayNumber,dayOf,plusMonths,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
 import type {Row} from './types.js';
@@ -50,7 +49,7 @@ export type BoardDeps={ctx:Context;zone:string;mine:boolean};
 
 const KEY='rota.board.view';
 /** "1 Oct – 31 Oct 2026" (the year once when both ends share it); `b` is the day after the last. */
-const span=(a:string,b:string)=>{const last=addDays(b,-1),first=formatDate(a);return `${a.slice(0,4)===last.slice(0,4)?first.replace(/ \d{4}$/,''):first} – ${formatDate(last)}`;};
+const span=(a:string,b:string)=>{const last=lastIncludedDate(b),first=formatDate(a);return `${a.slice(0,4)===last.slice(0,4)?first.replace(/ \d{4}$/,''):first} – ${formatDate(last)}`;};
 /** The retired Legend layer (D-147): a saved view may still list it in `hidden`; it is read past, never removed. */
 const RETIRED_LEGEND='legend';
 const DEFAULTS:Omit<View,'from'>={zoom:'year',group:'programme',sort:null,hidden:[],props:SHOWN_PROPS.map(p=>p.key),density:'comfortable',weekends:true,collapsed:[],viewId:'',palette:true,filters:{},conditions:null,label:'name_length',colourBy:'rotation_type'};
@@ -371,7 +370,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
         el('p',{},`${span(o.start,o.end)} are in both. A trainee is on one rotation at a time: change the dates of one of them.`),
         board.can_plan?el('div',{class:'actions'},withStar(button('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary small'))):null))];
       // Dates: the months around the rotation (one before, one after), it and the days it shares with another.
-      const from=plusMonths(r.starts_on,-1),until=plusMonths(addDays(r.ends_on,-1),2);
+      const from=plusMonths(r.starts_on,-1),until=plusMonths(lastIncludedDate(r.ends_on),2);
       const overview=()=>el('div',{class:'rb-overview'},el('h3',{},'Dates'),
         timelineMini({label:`${rotationName(r)}, ${span(r.starts_on,r.ends_on)}${clashes.length?`, ${plural(clashes.length,'overlap')}`:''}`,start:from,end:until,today,
           bars:[{id:r.id,start:r.starts_on,end:r.ends_on,label:rotationName(r),style:'block',hue:colour(r),external:r.department_available===false,meta:lengthWords(r.starts_on,r.ends_on),aria:''}],

@@ -7,7 +7,7 @@
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
 import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine} from './dom.js';
 import {ApiError,downloadBlob,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
-import {dateRange,dateValue} from './date_picker.js';
+import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
@@ -1031,7 +1031,7 @@ export function exportDialog(host:ExportHost){
   let exportFormat:ExportFormat=s.format,csvRows:CsvRows='list';
   const serverMode=()=>!!serverCtx&&isServerScheduleExport(exportFormat,csvRows);
   let serverWhat:ServerExportWhat=serverCtx?.teamRead?'rota':'mine',serverRange:ServerExportRangeMode='rota';
-  const rotaLastDay=(r:ServerExportRota)=>shiftIsoDay(r.ends_on,-1);
+  const rotaLastDay=(r:ServerExportRota)=>lastIncludedDate(r.ends_on);
   let serverDates:[string,string]=serverCtx?.rota?[serverCtx.rota.starts_on,rotaLastDay(serverCtx.rota)]:[...host.days];
   let serverError='',serverAbort:AbortController|null=null;
   const presetPrint=()=>builtIns.find(b=>b.id===presetId)?.print||normalise(presets.find(v=>v.id===presetId)?.definition.print);
@@ -1290,7 +1290,7 @@ export function exportDialog(host:ExportHost){
     };
     const serverRangeWords=(rota:ServerExportRota,payload:ScheduleExportInput|null)=>{
       const start=payload?.range?.start||rota.starts_on,end=payload?.range?.end||rota.ends_on;
-      return start<end?datesLabel(start,shiftIsoDay(end,-1)):`${start} – ${end}`;
+      return start<end?datesLabel(start,lastIncludedDate(end)):`${start} – ${end}`;
     };
     const paintServerAlert=()=>{
       const show=serverMode()&&!!serverError;

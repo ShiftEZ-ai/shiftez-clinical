@@ -698,7 +698,8 @@ def test_drafts_with_gaps_name_their_open_places(browser, live_server, h):
         expect(main.locator('.home-month')).to_have_count(4)
         widths = main.locator('.home-count').evaluate_all('ns => ns.map(n => Math.round(n.getBoundingClientRect().width))')
         assert len(set(widths)) == 1, widths
-        # A draft edited after its check: the old open places are stale, so the month asks for a check instead.
+        # A draft edited after its check: the old open places are stale, so the month drops them and the coordinator's
+        # footer asks for a check instead (a coordinator's month shows a check's words only while it is current).
         page.unroute_all()
 
         def stale(route):
@@ -710,7 +711,8 @@ def test_drafts_with_gaps_name_their_open_places(browser, live_server, h):
             route.fulfill(json=body)
         page.route('**/api/home/rotas?**', stale)
         page.reload()
-        expect(month).to_contain_text('needs a check')
+        expect(page.locator('.app-footer .page-status')).to_contain_text(f'{start:%B} draft · needs a check')
+        expect(month).to_contain_text('+1 draft')
         expect(month).not_to_contain_text('3 open')
         # A fresh check with no open place but a session missing its lead: that is a session, worded as one.
         page.unroute_all()
@@ -1678,3 +1680,32 @@ def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_
             expect(needs(page, 'Rota to review')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_open_give_away_on_home_reads_as_on_requests(browser, live_server, h):
+    """Issue 3245: a colleague's open give-away on Home's My requests is named as Requests names it, never '<name> and null'."""
+    from .test_open_swaps import audience_ready
+    colleague_id = h.seed['people'][1]
+    identity(h, 'staff_two', ['staff'], colleague_id)
+    start = local_today() + timedelta(days=5)
+    w = h.workspace('Home open offer rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
+    w = h.shift(w, f'{start.isoformat()}T08:00:00+02:00', f'{start.isoformat()}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
+    next_day = (start + timedelta(days=1)).isoformat()
+    w = h.shift(w, f'{next_day}T08:00:00+02:00', f'{next_day}T12:00:00+02:00', people=[colleague_id])['workspace']
+    pub = h.publish(w)['publication_id']
+    duty = h.get('staff', '/api/swaps/options')['assignments'][0]
+    h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': pub, 'assignment_id': duty['assignment_id'],
+                                      'expires_at': (clock_now() + timedelta(days=1)).isoformat(), 'reason': 'Home open offer check'})
+    audience_ready(h)
+
+    for role in ('staff_two', 'staff'):
+        context, page = sign_in(browser, live_server, role, DESKTOP)
+        try:
+            navigate(page, 'home')
+            mine = page.get_by_role('region', name='My requests')
+            item = mine.locator('.home-request-list li').first
+            expect(item).to_contain_text('Open give-away')
+            expect(item.locator('.badge')).to_have_text('Waiting for a colleague')
+            expect(mine).not_to_contain_text('null')
+        finally:
+            context.close()

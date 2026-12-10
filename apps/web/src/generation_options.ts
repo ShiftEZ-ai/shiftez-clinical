@@ -1,4 +1,5 @@
 import {probeValidity,el,field,select,check,button,armed,tabs,plural,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,type DurationField,type Tone} from './dom.js';
+import {serverNow} from './api.js';
 import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,AUTO_SCHEDULE_LIMITS,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,SCORE_WEIGHT_HELP,STRENGTH_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,MAX_SCORE_INPUT,MAX_WISH_POINTS,WISH_PRIORITY_FIELDS,type GenerationOptions,type RotaSummary,type ScoringSettings} from './generated.js';
 import type {Row} from './types.js';
 import {GENERATION_FILL_FIELDS} from './generated.js';
@@ -258,7 +259,7 @@ const ageMs=(iso:unknown,now:number):number|null=>{
 /** Single source of truth for generation worker liveness and restarted-attempt visibility (panel, footer, Recent runs).
  *  Uses the server's worker_liveness and worker_heartbeat_max_age_seconds alongside the job's status, attempts and
  *  coalesce(heartbeat_at, started_at) age. */
-export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=Date.now()):GenerationLiveness{
+export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=serverNow()):GenerationLiveness{
   const status=String(job.status||'');
   const attempts=Math.max(0,Number(job.attempts)||0);
   const maxAgeMs=worker&&Number(worker.worker_heartbeat_max_age_seconds)>0?Number(worker.worker_heartbeat_max_age_seconds)*1000:null;
@@ -346,7 +347,7 @@ const RUN_STEPS:[string,string[]][]=[['checking',['queued','checking']],['prepar
 export const LIVE_STEPS=[...RUN_STEPS.map(([key])=>stageLabel(key)),'Done'];
 /** 1–4 for a stage (an unknown or absent stage is the first step, as before stages were reported). */
 const stepOf=(stage:string)=>1+Math.max(0,RUN_STEPS.findIndex(([,stages])=>stages.includes(stage)));
-export function liveProgress(job:Row,worker?:GenerationWorker|null,now=Date.now()):LiveProgress{
+export function liveProgress(job:Row,worker?:GenerationWorker|null,now=serverNow()):LiveProgress{
   const p:Row=job.progress||{},stage=String(p.stage||'checking'),done=!['queued','running'].includes(job.status);
   const step=done?5:stepOf(stage);
   const events=((p.events||[]) as AutoscheduleLiveEvent[]).filter(e=>(e.kind??'improvement')==='improvement').map(e=>({seq:e.seq,adds:pairs(e.adds),removes:pairs(e.removes),
@@ -456,7 +457,7 @@ function progressStageLine(job:Row,liveness:GenerationLiveness,diagnostic:boolea
   return {stage,step,label,line:queued?label:`${step+1}/${LIVE_STEPS.length} ${label}`};
 }
 /** Non-ticking status summary for a persistent polite live region (phone panel, when the footer run strip is hidden). */
-export function generationAnnouncement(job:Row,diagnostic=false,worker?:GenerationWorker|null,now=Date.now()):string{
+export function generationAnnouncement(job:Row,diagnostic=false,worker?:GenerationWorker|null,now=serverNow()):string{
   const liveness=generationLiveness(job,worker,now);
   const {line}=progressStageLine(job,liveness,diagnostic);
   const parts=[line];
@@ -466,7 +467,7 @@ export function generationAnnouncement(job:Row,diagnostic=false,worker?:Generati
 }
 /** `announce`: the stage line is the live region; off where the footer's run strip or a persistent panel region announces changes. */
 /** `defaults`: the department's run options, for a run that used them (its job carries no effective_options). */
-export function generationProgress(job:Row,elapsed:number,diagnostic=false,announce=true,defaults?:GenerationOptions,worker?:GenerationWorker|null,now=Date.now()):HTMLElement{
+export function generationProgress(job:Row,elapsed:number,diagnostic=false,announce=true,defaults?:GenerationOptions,worker?:GenerationWorker|null,now=serverNow()):HTMLElement{
   const p:Row=job.progress||{},queued=job.status==='queued';
   const liveness=generationLiveness(job,worker,now);
   const {stage,line}=progressStageLine(job,liveness,diagnostic);

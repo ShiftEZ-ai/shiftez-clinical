@@ -18,7 +18,7 @@ export type DateOptions={disabled?:(day:string)=>boolean;maxDays?:number;
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 const utc=(d:string)=>new Date(d+'T12:00:00Z'),iso=(x:Date)=>x.toISOString().slice(0,10);
 export const shiftDay=(d:string,n:number)=>{const x=utc(d);x.setUTCDate(x.getUTCDate()+n);return iso(x);};
-/** Last included day of an exclusive, date-only end. */
+/** The one last included day of a period: its exclusive end (a day, or the day of a local date and time) minus one day. */
 export const lastIncludedDate=(exclusive:string)=>shiftDay(exclusive.slice(0,10),-1);
 const monthStart=(d:string)=>d.slice(0,8)+'01';
 /** Same day n months on, or the month's last day when shorter (31 Jan + 1 month = 28 Feb). */

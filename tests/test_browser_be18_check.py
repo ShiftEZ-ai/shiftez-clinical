@@ -1,6 +1,6 @@
 """Resume the real complete check queued by an assignment edit, through the existing UI."""
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -378,7 +378,25 @@ def test_undo_check_settles_after_dropped_settle_redraw_and_missed_worker_pulse(
         # Hold /status at 'running' while the server completes the job so the worker's SSE pulse arrives while
         # autoChecking && checkJob are still active. Then strip complete_check delta so settle() calls forgetSchedule()
         # and redraw() must re-read /api/workspaces, which drops once (keeping the old 'Checking the rota' DOM on screen).
-        state = {'drop_list': False, 'dropped': 0, 'hold_status': True, 'running_polls_after_done': 0, 'done': False}
+        state = {'drop_list': False, 'dropped': 0, 'hold_status': True, 'running_polls_after_done': 0, 'done': False,
+                 'status_in_flight': 0}
+        status_pattern = re.compile(r'.*/api/jobs/[^/?]+/status$')
+
+        def status_started(request):
+            if status_pattern.match(request.url):
+                state['status_in_flight'] += 1
+
+        def status_ended(request):
+            if status_pattern.match(request.url):
+                state['status_in_flight'] = max(0, state['status_in_flight'] - 1)
+
+        page.on('request', status_started)
+        page.on('requestfinished', status_ended)
+        page.on('requestfailed', status_ended)
+        # The check's own live stream (opened when its job wait starts) is held: the only pulse it gives is the
+        # worker's completion, delivered below.
+        job_streams = []
+        page.route(re.compile(r'/api/events\?(?:.*&)?job_id='), lambda route: job_streams.append(route))
 
         def status_without_delta(route):
             resp = route.fetch()
@@ -397,7 +415,7 @@ def test_undo_check_settles_after_dropped_settle_redraw_and_missed_worker_pulse(
                 return route.abort('failed')
             return route.continue_()
 
-        page.route(re.compile(r'.*/api/jobs/[^/?]+/status$'), status_without_delta)
+        page.route(status_pattern, status_without_delta)
         page.route(re.compile(r'.*/api/workspaces\?limit=50&offset=0$'), drop_list)
 
         undo_btn = page.locator('.planner-bar [data-undo-edit]')
@@ -412,10 +430,35 @@ def test_undo_check_settles_after_dropped_settle_redraw_and_missed_worker_pulse(
 
         # Finish the check on the server; wait until the SSE completion pulse has woken /status at least once
         # (proving onPulse received and handled the worker completion pulse while autoChecking held checkJob).
-        state['done'] = True
-        assert process_one(h.app.state.engine)
-        wait_until(page, lambda: state['running_polls_after_done'] >= 1,
-                   'SSE worker completion pulse did not arrive while check was running')
+        # The worker runs in this test process, and SQLite announces a change only in the process that committed it,
+        # so the API process's stream would say it only at its 20 s re-check (a deployment's PostgreSQL NOTIFY reaches
+        # every API process at once). Until then only the job wait's own backoff read woke /status, and a fresh rota
+        # read landing first (the fallback check's first 10 s tick, before issue 3230's fix) settled the check with no
+        # status read at all (issue 3280). So the pulse a deployment sends is delivered on the held stream, with the page
+        # clock paused: no timer can read /status or the rota instead.
+        from .test_browser_autoschedule_state import one_pulse
+        check = next(j for j in h.get('coordinator', f"/api/jobs?workspace_id={w['id']}")['jobs']
+                     if j['kind'] == 'validation' and j['status'] == 'queued')
+        wait_until(page, lambda: any(f"job_id={check['id']}" in r.request.url for r in job_streams),
+                   'the Undo check never subscribed to its job stream')
+        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
+        page.clock.pause_at(clock + timedelta(milliseconds=100))
+        try:
+            wait_until(page, lambda: state['status_in_flight'] == 0,
+                       'a status read was still on its way before the worker ran')
+            state['done'] = True
+            assert process_one(h.app.state.engine)
+            pulse = h.get('coordinator', '/api/pulse')
+            pulse.update(changes=[{'scope': 'jobs', 'id': check['id']},
+                                  {'scope': 'workspace', 'id': w['id'], 'job_id': check['id']}])
+            stream = next(r for r in reversed(job_streams) if f"job_id={check['id']}" in r.request.url)
+            job_streams.remove(stream)
+            stream.fulfill(status=200, content_type='text/event-stream', body=one_pulse(pulse))
+            wait_until(page, lambda: state['running_polls_after_done'] >= 1,
+                       'SSE worker completion pulse did not arrive while check was running')
+            page.clock.fast_forward(350)  # the pulse is applied after its 300 ms burst, as the stream's own would be
+        finally:
+            page.clock.resume()
 
         # Let the terminal status read land (without delta) while /api/workspaces drops so settle()'s redraw fails
         # in keep mode and leaves the old 'Checking the rota' footer with a running clock on screen.

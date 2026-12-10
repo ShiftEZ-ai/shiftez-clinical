@@ -98,7 +98,7 @@ def test_start_up_clock_matches_the_shared_clock(client_modules, tmp_path):
               "const ms=[0,999,1000,18000,59999,60000,754000,3600000,3725000];"
               f"const startup={json.dumps(startup)};"
               "const boot=runInNewContext(startup+'\\nms.map(loadingClock)',"
-              "{ms,document:{querySelector:()=>null},setTimeout(){}});"
+              "{ms,document:{querySelector:()=>null,addEventListener(){}},setTimeout(){}});"
               "console.log(JSON.stringify({boot,shared:ms.map(m.clock),limit:m.timedOutWords()}));")
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert run.returncode == 0, run.stderr

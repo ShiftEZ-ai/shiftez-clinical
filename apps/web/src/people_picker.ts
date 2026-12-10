@@ -28,7 +28,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
 
   function draw() {
     status.replaceChildren(...state === 'loading' ? [skeleton('line', 'Loading people…')]
-      : state === 'failed' ? [readFailed('the people list', failure, () => void load(day))] : []);
+      : state === 'failed' ? [readFailed('the people list', failure, () => void load(day), 'the people list')] : []);
     status.hidden = !status.firstChild;
     for (const field of fields) field.draw();
   }

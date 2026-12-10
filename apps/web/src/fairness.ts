@@ -1,7 +1,7 @@
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,type Child,type Choice,CAPABILITY} from './dom.js';
+import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,type Child,type Choice,CAPABILITY,departmentToday} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
-import {dateRange,dateValue,dayOf,lastDayIncluded,showDay} from './date_picker.js';
+import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsText,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {ruleConditionFields,type Context} from './forms.js';
@@ -46,7 +46,7 @@ const SHARED_BY:Record<string,string>={available_days:'Shared by days each perso
   supervisable_sessions:'Shared by sessions each person can supervise',equal:'Shared equally'};
 const GROUP_WORDS=RULE_CATALOGUE_V2.find(e=>e.id==='fair_share')?.setting_option_labels?.comparison||{};
 const basisWords=(d:Row,zone:string)=>d.basis==='goal'?[SHARED_BY[d.share_by]||'',GROUP_WORDS[d.comparison]||'',
-    d.period_start&&d.period_end?`${formatDate(d.period_start,zone)} – ${formatDate(addDay(d.period_end,-1),zone)}`:''].filter(Boolean).join(' · ')
+    d.period_start&&d.period_end?`${formatDate(d.period_start,zone)} – ${formatDate(lastIncludedDate(d.period_end),zone)}`:''].filter(Boolean).join(' · ')
   :`Reference (not a goal) · ${d.basis==='reference_offered'?'pro rata to overtime offered':'pro rata to days available'}`;
 /** The figure each person's goal share is worked out from, as a table column (equal shares have none). */
 const BASIS_COLUMN:Record<string,[string,string,number]>={available_days:['Days available','available_days',0],offered:['Overtime offered (h)','overtime_offered_hours',1],
@@ -148,33 +148,39 @@ function boxChart(draw:(width:number)=>SVGSVGElement,drawn?:(chart:SVGSVGElement
 }
 /** A score's band in words: the key's entries and the one-rota sentence. */
 const SCORE_TONE:Record<string,string>={ok:'85 or more',neutral:'60 to 84',warn:'Below 60',err:'Not publishable'};
-/** One published rota: a chart of one dot says nothing (maintenance), so its score and band in words, the rota a link. */
+/** With one available score, show its band in words and link to the publication. */
 function oneScore(p:Row,open:(p:Row)=>void,zone:string):HTMLElement{
   return el('p',{class:'fx-one'},button(String(p.name),()=>open(p),'link-button'),` (from ${formatDate(p.starts_on,zone)}) scored `,el('strong',{},num(p.score)),
-    ` of 100: ${SCORE_TONE[scoreTone(p)].toLowerCase()}. The trend shows from the second published rota.`);
+    ` of 100: ${SCORE_TONE[scoreTone(p)].toLowerCase()}.`);
 }
-/** Score over publications (two or more): 0-100 axis with the 60 / 85 lines, one focusable point per publication (opens it). */
+/** Two or more scores on the publication timeline, with a gap for each publication without a score. */
 function scoreTrend(points:Row[],open:(p:Row)=>void,zone:string):HTMLElement{
   // The axis starts a little below the lowest score (at most 60, the publishable line), so small moves show.
-  const lo=Math.max(0,Math.min(60,Math.floor((Math.min(...points.map(p=>p.score))-5)/10)*10));
+  const lo=Math.max(0,Math.min(60,Math.floor((Math.min(...points.filter(p=>p.score!=null).map(p=>p.score))-5)/10)*10));
   const key=legend(),TONE=SCORE_TONE;
   const draw=(w:number)=>{
   const h=140,l=30,r=10,t=10,b=24,x=(i:number)=>points.length<2?(l+w-r)/2:l+i*(w-l-r)/(points.length-1),y=(v:number)=>t+(1-(v-lo)/(100-lo))*(h-t-b);
   const chart=svg('svg',{viewBox:`0 0 ${w} ${h}`,class:'fx-trend',role:'group','aria-label':'Schedule score by published rota'});
   for(const v of [...new Set([lo,60,85,100])].filter(v=>v>=lo))chart.append(svg('line',{x1:l,x2:w-r,y1:y(v),y2:y(v),class:v===lo?'fx-axis':'fx-gridline'}),svg('text',{x:l-6,y:y(v)+4,class:'fx-tick','text-anchor':'end'},document.createTextNode(String(v))));
-  if(points.length>1)chart.append(svg('polyline',{points:points.map((p,i)=>`${x(i)},${y(p.score)}`).join(' '),class:'fx-line'}));
+  const path=points.map((p,i)=>p.score==null?'':`${points[i-1]?.score==null?'M':'L'}${x(i)},${y(p.score)}`).filter(Boolean).join(' ');
+  chart.append(svg('path',{d:path,class:'fx-line'}));
   // As many date labels as fit (about one per 70 px), never crowded.
   const every=Math.max(1,Math.ceil(points.length/Math.max(2,Math.floor((w-l-r)/70))));
   points.forEach((p,i)=>{
+    if(i%every===0)chart.append(svg('text',{x:x(i),y:h-6,class:'fx-tick','text-anchor':'middle'},document.createTextNode(formatDate(p.starts_on,zone).replace(/ \d{4}$/,''))));
+    if(p.score==null)return;
     const text=`${p.name}: ${p.score} of 100${p.publishable?'':', not publishable'}`;
     // A 24 px target (WCAG 2.5.8) around the 10 px dot it draws.
     const hit=svg('circle',{cx:x(i),cy:y(p.score),r:12,class:'fx-hit',tabindex:0,role:'button','aria-label':text+'. Open this rota'},svg('title',{},document.createTextNode(text)));
     hit.addEventListener('click',()=>open(p));hit.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open(p);}});
     chart.append(hit,key.mark(svg('circle',{cx:x(i),cy:y(p.score),r:5,class:'fx-point '+scoreTone(p),'aria-hidden':'true'}),scoreTone(p),'lg-dot '+scoreTone(p),TONE[scoreTone(p)],Object.keys(TONE).indexOf(scoreTone(p))));
-    if(i%every===0)chart.append(svg('text',{x:x(i),y:h-6,class:'fx-tick','text-anchor':'middle'},document.createTextNode(formatDate(p.starts_on,zone).replace(/ \d{4}$/,''))));
   });
   return chart;};
-  return el('div',{class:'fx-chart'},boxChart(draw),key.root,asTable('Scores as a table',['Rota','Starts','Score','Publishable'],points.map(p=>[p.name,dateUnits([formatDate(p.starts_on,zone)]),num(p.score),p.publishable?'Yes':'No'])));
+  return el('div',{class:'fx-chart'},boxChart(draw),key.root,
+    asTable('Scores as a table',['Rota','Starts','Score','Publishable'],points.map(p=>[
+      p.score==null?button(String(p.name),()=>open(p),'link-button'):p.name,
+      dateUnits([formatDate(p.starts_on,zone)]),p.score==null?'No whole-rota score':num(p.score),
+      p.publishable==null?'Unavailable':p.publishable?'Yes':'No'])));
 }
 /** Month totals as bars (buttons): the number sits on each bar; choosing a month lists who it counts. */
 /** "Oct", or "Jan 26" for January: a month key (YYYY-MM) as an axis names it. */
@@ -248,13 +254,13 @@ export async function drill(params:Record<string,string|string[]|null|undefined>
   let r:Row;
   try{r=await request<Row>('/api/fairness/sessions?'+query(params));}
   catch(e){reportError(e,'Sessions unavailable. ');return;}
-  dockPanel({key:'fairness-drill',title,width:620,sub:`${r.metric_value!=null?`${countUnit(r.metric_value,r.unit)} · `:''}${formatDate(r.starts_on,zone)} – ${formatDate(addDay(r.ends_on,-1),zone)}`,build:({body,close})=>{
+  dockPanel({key:'fairness-drill',title,width:620,sub:`${r.metric_value!=null?`${countUnit(r.metric_value,r.unit)} · `:''}${formatDate(r.starts_on,zone)} – ${formatDate(lastIncludedDate(r.ends_on),zone)}`,build:({body,close})=>{
     if(!r.publications.length){body.append(empty('Nothing counted','No published rota in this period counts toward this number.',null,'chart'));return;}
     if(r.truncated)body.append(note('Showing the first 500 sessions. Narrow the period to see the rest.','warning'));
     const key=legend('Tags');  // the TL and OT drawn on the sessions, below them
     for(const p of r.publications as Row[]){
       const open=links.publication?button('Open rota',()=>{close();links.publication!(p.publication_id);},'secondary small'):'';
-      body.append(el('section',{class:'fx-drill'},el('div',{class:'fx-drill-head'},el('div',{},el('h3',{},p.name),el('small',{class:'muted'},`${formatDate(p.starts_on,zone)} – ${formatDate(addDay(p.ends_on,-1),zone)} · ${countUnit(p.value,r.unit)}`)),open?withIcon(open,'chevronRight'):''),
+      body.append(el('section',{class:'fx-drill'},el('div',{class:'fx-drill-head'},el('div',{},el('h3',{},p.name),el('small',{class:'muted'},`${formatDate(p.starts_on,zone)} – ${formatDate(lastIncludedDate(p.ends_on),zone)} · ${countUnit(p.value,r.unit)}`)),open?withIcon(open,'chevronRight'):''),
         // Dense rows: the day with its weekday, the time whole, the duty with clinic · place under it (I-10).
         p.sessions.length?(()=>{const counts=p.sessions.some((s:Row)=>Number(s.value)!==1);
           return table(['Day','Time','Duty',...(counts?['Counts']:[])],p.sessions.map((s:Row)=>[el('span',{class:'nowrap'},formatDay(s.day,zone)),el('span',{class:'mono nowrap'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`),
@@ -265,7 +271,6 @@ export async function drill(params:Record<string,string|string[]|null|undefined>
     body.append(key.root);
   }});
 }
-const addDay=(d:string,n:number)=>new Date(Date.parse(d.slice(0,10)+'T12:00:00Z')+n*86400000).toISOString().slice(0,10);
 
 /** The one "nothing published" of Insights (Fairness, Workload, Exports; I-02): the next step for those who plan. */
 export const nothingPublished=(action:Node|null=null)=>empty('Nothing published yet','Appears once a rota is published.',action,'chart');
@@ -276,7 +281,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   // `planner`: sees everyone (auditors and programme leads read only); `editor`: may open the rules to add a goal.
   const zone=ctx.me.organisation.timezone,planner=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
   const editor=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN);
-  const today=new Date().toLocaleDateString('en-CA',{timeZone:zone});
+  const today=departmentToday();
   const cat=(kind:string)=>(ctx.catalogues[kind]||[]) as Row[];
   const fields:ConditionField[]=ruleConditionFields(ctx).filter(f=>PERSON_FIELDS.has(f.key));
   const labelFor=(fieldKey:string,value:string)=>{const kind=RULE_FIELDS.find(f=>f.key===fieldKey)?.kind;const r=kind?cat(kind).find(x=>x.id===value):undefined;return r?labelOf(r):tagLabel(ctx,value)||(kind?labelOf(r):value);};
@@ -290,7 +295,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   const byAudience=(goal:Row,all:Row[])=>!!goal.audience_label&&new Set(all.filter(x=>goalName(x)===goalName(goal)).map(x=>x.audience_label)).size>1;
   const goalTitle=(goal:Row,all:Row[])=>byAudience(goal,all)?`${goal.audience_label} · ${measureLabel(goal.metric)}`:goalName(goal);
   const goalPeriod=(goal:Row)=>{const a=goal.starts_on||goal.period_start,b=goal.ends_on||goal.period_end;
-    return a&&b?`${formatDate(a)} – ${formatDate(new Date(Date.parse(b+'T12:00:00Z')-864e5).toISOString().slice(0,10))}`:'';};
+    return a&&b?`${formatDate(a)} – ${formatDate(lastIncludedDate(b))}`:'';};
   /** C3-F4: one name per goal, the same on its card and in Compare with: its title, then, only while goals of that name
    *  still read alike, the facts the API sends that tell them apart: period, how it is shared, how it compares (the
    *  contract's words), its strength and, last, a number in the rule's order ("(2)"), never "line N" (maintenance). */
@@ -525,6 +530,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   // ---- schedule score ----
   function scoreSection(g:Row,action:Node|null):Child[]{
     const s=g.schedule,trend=(g.score_trend||[]) as Row[];
+    const scored=trend.filter(p=>p.score!=null);
+    const open=(p:Row)=>links.publication?.(p.publication_id);
     const h=el('div',{class:'fx-head'},el('h2',{},'Schedule score'),g.workspace?el('small',{class:'muted truncate'},g.workspace.name):'');
     if(!g.workspace)return [h,emptyLine('No published rota in this period.',action)];
     if(!s&&!trend.length)return [h,empty('No score yet','No score was stored for this published rota.',null,'chart')];
@@ -535,8 +542,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     if(detail){detail.addEventListener('click',()=>popover(detail,panel=>panel.append(...scoreWhy(s,nameOf)),{label:'Why this score',placement:'below'}));}
     return [h,s?el('div',{class:'fx-score'},el('div',{class:'fx-score-num'},el('strong',{class:'fx-big'},num(s.score)),el('span',{class:'muted'},'/ 100'),
       badge(s.publishable?'Publishable':'Not publishable',s.publishable?'ok':'err'),s.fresh===false&&g.workspace?.status!=='published'?badge('Check again for a current score','warn'):'',detail),why[1]||''):'',
-      trend.length>1?scoreTrend(trend,p=>links.publication?.(p.publication_id),zone):trend.length?oneScore(trend[0],p=>links.publication?.(p.publication_id),zone)
-        :el('p',{class:'muted'},'The trend appears once rotas are published in this period.')];
+      ...(scored.length>1?[scoreTrend(trend,open,zone)]:trend.map(p=>p.score!=null?oneScore(p,open,zone):
+        el('p',{class:'fx-one'},button(String(p.name),()=>open(p),'link-button'),
+          ` (from ${formatDate(p.starts_on,zone)}) has no whole-rota score.`)))];
   }
 
   // ---- goals ----

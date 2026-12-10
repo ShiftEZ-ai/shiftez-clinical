@@ -4,8 +4,8 @@ import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
 import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
-import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm} from './date_picker.js';
-import {busy,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
+import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
+import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
@@ -1974,10 +1974,13 @@ type MountWaiter={node:Node;run:()=>void;abandon?:()=>void};
 let pageBuilding:HTMLElement|null=null;
 let mountWaiters:MountWaiter[]=[];
 let mountResetWired=false;
+// A page given up before it was shown never comes on the page: its waiters are abandoned and its observed boxes
+// (headings, toolbars, scrollers it drew off-page, before or after) leave the size observer at its next frame.
+const giveUp=(page:HTMLElement|null,waiters:MountWaiter[])=>{if(page&&!page.isConnected)dropOffPage(page);for(const w of waiters)w.abandon?.();};
 const abandonBuildingPage=()=>{
-  const waiters=mountWaiters;
+  const page=pageBuilding,waiters=mountWaiters;
   pageBuilding=null;mountWaiters=[];
-  for(const w of waiters)w.abandon?.();
+  giveUp(page,waiters);
 };
 const wireMountReset=()=>{if(mountResetWired)return;mountResetWired=true;onSessionReset(abandonBuildingPage);};
 export const buildingPage=(content:HTMLElement|null)=>{
@@ -1989,7 +1992,7 @@ export const buildingPage=(content:HTMLElement|null)=>{
     // The legend can paint off-page. Fit it on mount before the first resize callback.
     fitLegends(prev);
     for(const w of waiters){if(w.node.isConnected)w.run();else w.abandon?.();}
-  }else for(const w of waiters)w.abandon?.();
+  }else giveUp(prev,waiters);
 };
 /** Whether a late answer may still draw into `node`: it is on screen, or in the page being built. Never `isConnected`
  *  alone, which drops an answer that lands before the page is shown; a replaced page's detached nodes stay gone. */
@@ -3171,7 +3174,7 @@ export function spanLabel(start:string,end:string|undefined|null,zone:string):st
   const a=toLocal(start,zone),b=end?toLocal(end,zone):'';
   if(!b)return formatDate(start,zone)+' '+formatTime(start,zone);
   if(a.slice(11)==='00:00'&&b.slice(11)==='00:00'&&b>a){
-    return dayRange(a.slice(0,10),new Date(Date.parse(b.slice(0,10)+'T12:00:00Z')-864e5).toISOString().slice(0,10));
+    return dayRange(a.slice(0,10),lastIncludedDate(b));
   }
   return a.slice(0,10)===b.slice(0,10)?`${formatDate(start,zone)} ${formatTime(start,zone)}–${formatTime(end!,zone)}`
     :`${formatDate(start,zone)} ${formatTime(start,zone)} – ${formatDate(end!,zone)} ${formatTime(end!,zone)}`;
