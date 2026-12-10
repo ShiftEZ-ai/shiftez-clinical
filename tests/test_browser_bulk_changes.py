@@ -11,6 +11,7 @@ from apps.api.settings import Settings
 
 from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
 from .test_browser import whole_list
+from .test_browser_live_scopes import command
 
 pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
@@ -1301,7 +1302,7 @@ def test_saved_views_that_do_not_load_draw_today_with_retry_and_a_retry_redraws_
         expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
         expect(main.locator('button.dt-saved')).to_be_enabled()
         failing['on'] = False
-        notice.get_by_role('button', name='Retry', exact=True).click()
+        notice.get_by_role('button', name='Retry loading saved views', exact=True).click()
         expect(notice).to_have_count(0)
         menu = toolbar(main, 'Saved views')
         expect(menu.get_by_role('menuitemradio', name=re.compile('^' + name))).to_be_visible()
@@ -1341,7 +1342,7 @@ def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, li
             h.command('coordinator', 'table_view.delete', {}, view['id'], view['revision'])
         with holding(page) as held:
             held.hold(views)  # the last route added answers first: the Retry's read is held, then let through
-            notice.get_by_role('button', name='Retry', exact=True).focus()
+            notice.get_by_role('button', name='Retry loading saved views', exact=True).focus()
             page.keyboard.press('Enter')  # from the keyboard: focus must follow the notice
             wait_held(page, held[views])
             expect(notice).to_be_visible()
@@ -2211,9 +2212,17 @@ def test_a_server_selection_with_an_exclusion_survives_a_redraw_of_the_list(brow
         expect(bar(page)).to_contain_text('209')
         page.evaluate('document.activeElement.blur()')  # nobody typing: a live update is drawn at once
         if redraw == 'activity':
-            with page.expect_request(lambda r: '/api/bulk/rows' in r.url):
-                tag = h.configure('tags', {'name': 'elsewhere', 'labels': ['services']})
-                assert tag['record']
+            # Another person adds a tag through the live server, as a deployment gets it: its stream announces the
+            # change at once and the list is read again. A harness write is made outside the server, which only the
+            # stream's 20 s re-check or the minute's check would find (issue 3295).
+            other, elsewhere = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
+            try:
+                with page.expect_request(lambda r: '/api/bulk/rows' in r.url):
+                    command(elsewhere, 'catalogue.create', {'catalogue': 'tags', 'value': {'name': 'elsewhere', 'labels': ['services']},
+                                                            'reason': 'Synthetic configuration for independent acceptance'})
+            finally:
+                other.close()
+            assert any(t['name'] == 'elsewhere' for t in h.get('admin', '/api/catalogues')['tags'])
         elif redraw == 'layout':
             toolbar(main, 'View settings').get_by_role('radio', name='Cards', exact=True).click()
             toolbar(main, 'View settings').get_by_role('radio', name='Table', exact=True).click()
