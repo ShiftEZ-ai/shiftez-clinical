@@ -10,7 +10,7 @@ env:
 jobs:
   nightly-budget:
     name: Nightly capacity
-    if: github.event_name == 'schedule' && vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+    if: github.event_name == 'schedule' && !inputs.browser_sweep && vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     permissions:
@@ -48,7 +48,8 @@ jobs:
     needs: nightly-budget
     if: >-
       always() && !cancelled() && vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
-      && (github.event_name != 'schedule' || needs['nightly-budget'].result == 'success'
+      && (!inputs.browser_sweep || github.run_attempt == 1)
+      && (github.event_name != 'schedule' || inputs.browser_sweep || needs['nightly-budget'].result == 'success'
           && needs['nightly-budget'].outputs.admitted == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 7
@@ -593,6 +594,7 @@ jobs:
       && needs.checks.outputs.quota_scope == ''
       && needs.checks.outputs.pr_unit_only != 'true'
       && needs.checks.outputs.browser_count != '0'
+      && (!inputs.browser_sweep || github.run_attempt == 1)
     strategy:
       fail-fast: false
       # Limit Browser fan-out on pull requests. Full suites run the shards in two waves, as any width up to 51
@@ -604,6 +606,7 @@ jobs:
     uses: ./.github/workflows/ci-tests.yml
     with:
       suite: browser
+      browser_sweep: ${{ needs.checks.outputs.browser_sweep == 'true' }}
       shard: ${{ matrix.shard }}
       unit_count: ${{ needs.checks.outputs.unit_count }}
       browser_count: ${{ needs.checks.outputs.browser_count }}
@@ -658,6 +661,7 @@ jobs:
         PR_BASE: ${{ github.event.pull_request.base.sha }}
         PR_TARGET: ${{ github.event.pull_request.base.ref }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        SWEEP_CALL: ${{ inputs.browser_sweep || false }}
       run: |
         import json
         import os
@@ -686,14 +690,17 @@ jobs:
         elif pr_unit["result"] != "skipped":
             raise SystemExit("Single-unit producer ran outside its protected PR plan")
         sweep = checks.get("browser_sweep") == "true"
-        if sweep and (os.environ["GITHUB_EVENT_NAME"] != "push"
+        sweep_call = os.getenv("SWEEP_CALL", "false") == "true"
+        if sweep != sweep_call or sweep and (os.environ["GITHUB_EVENT_NAME"] not in {"push", "schedule"}
                       or os.environ["GITHUB_REF"] != "refs/heads/" + os.environ["DEFAULT_BRANCH"]
                       or pr_unit_only or scope or checks.get("unit_count") != "0"
                       or not checks.get("browser_count", "").isdecimal() or checks.get("browser_count") == "0"):
-            raise SystemExit("Main browser sweep plan differs from a default-branch push")
+            raise SystemExit("Main browser sweep plan differs from the default-branch sweep event")
         results = {job: row["result"] for job, row in needs.items()}
 
-        if os.environ["GITHUB_EVENT_NAME"] == "schedule":
+        if sweep_call and budget["result"] != "skipped":
+            raise SystemExit("Sweep admission must run in the calling workflow")
+        if os.environ["GITHUB_EVENT_NAME"] == "schedule" and not sweep_call:
             if budget["result"] != "success":
                 raise SystemExit(f"Nightly capacity check did not succeed ({budget['result']})")
             decision = budget.get("outputs", {})
@@ -1068,7 +1075,7 @@ jobs:
     needs: [checks, browser]
     if: >-
       always() && !cancelled() && needs.checks.result == 'success' &&
-      needs.browser.result == 'success' &&
+      needs.browser.result == 'success' && !inputs.browser_sweep &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     permissions:
       contents: read
@@ -1148,7 +1155,11 @@ jobs:
     - edited
   workflow_dispatch: {}
   # Workflow privacy lets only main-browser-sweep.yml call CI.
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      browser_sweep:
+        type: boolean
+        default: false
   schedule:
   - cron: '0 2 * * *'
   push:

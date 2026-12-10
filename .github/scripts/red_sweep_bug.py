@@ -1,4 +1,4 @@
-"""File or update the day's bug for a red main browser sweep; later failures that day become comments."""
+"""Record each failed sweep attempt on its UTC day's issue."""
 from datetime import datetime, timezone
 import json
 import os
@@ -7,29 +7,42 @@ import urllib.request
 
 CREATOR = "github-actions[bot]"
 LABEL = "kind:bug"
+PAGE_SIZE = 100
+MAX_PAGES = 10
 
 
-def title(today):
-    return f"Main browser sweep failed on {today}"
+def pages(api, path, **query):
+    for page in range(1, MAX_PAGES + 1):
+        params = urllib.parse.urlencode(dict(query, per_page=PAGE_SIZE, page=page))
+        rows = api("GET", f"{path}?{params}")
+        if not isinstance(rows, list):
+            raise ValueError("Invalid GitHub issue history page")
+        yield from rows
+        if len(rows) < PAGE_SIZE:
+            return
+    raise ValueError("GitHub issue history reached the red sweep read limit")
 
 
-def body(sha, run_url):
-    return (f"The main browser sweep or its spacing job failed on main at `{sha[:12]}`.\n\n"
-            f"- Run: {run_url}\n\n"
-            "Revert the cause first, then fix forward with a regression test (DELIVERY.md, Broken trunk). "
-            "Later failed sweeps on the same UTC day are added below as comments.\n")
-
-
-def file_bug(api, *, today, sha, run_url):
-    """Return ("created" | "commented", issue number)."""
-    wanted = title(today)
-    query = urllib.parse.urlencode({"state": "open", "creator": CREATOR, "per_page": 100})
-    for issue in api("GET", "issues?" + query):
-        if issue["title"] == wanted and "pull_request" not in issue:
-            api("POST", f"issues/{issue['number']}/comments",
-                {"body": f"Failed again at `{sha[:12]}`: {run_url}"})
-            return "commented", issue["number"]
-    created = api("POST", "issues", {"title": wanted, "body": body(sha, run_url), "labels": [LABEL]})
+def file_bug(api, *, today, sha, run_url, run_id, attempt):
+    daily = f"<!-- main-browser-sweep-day:{today} -->"
+    marker = f"<!-- main-browser-sweep-attempt:{run_id}:{attempt} -->"
+    run = f"{run_url}/attempts/{attempt}"
+    for issue in pages(api, "issues", state="all", creator=CREATOR, since=f"{today}T00:00:00Z"):
+        if "pull_request" in issue or daily not in (issue.get("body") or ""):
+            continue
+        number = issue["number"]
+        path = f"issues/{number}/comments"
+        if marker in issue["body"] or any(
+                comment["user"]["login"] == CREATOR and marker in (comment.get("body") or "")
+                for comment in pages(api, path)):
+            return "already recorded", number
+        api("POST", path, {"body": f"Failed again at `{sha[:12]}`. [Run attempt]({run})\n\n{marker}"})
+        return "commented", number
+    body = (f"The main browser sweep or its admission job failed on main at `{sha[:12]}`.\n\n"
+            f"[Run attempt]({run})\n\n"
+            "See the broken-trunk steps in DELIVERY.md. Investigate the selected tree and the preceding range.\n\n"
+            f"{daily}\n{marker}\n")
+    created = api("POST", "issues", {"title": f"Main browser sweep failed on {today}", "body": body, "labels": [LABEL]})
     return "created", created["number"]
 
 
@@ -44,8 +57,11 @@ def github_api(method, path, payload=None):
 
 
 def main():
-    action, number = file_bug(github_api, today=datetime.now(timezone.utc).date().isoformat(),
-                              sha=os.environ["GITHUB_SHA"], run_url=os.environ["RUN_URL"])
+    run_id, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
+    data = github_api("GET", f"actions/runs/{run_id}/attempts/{attempt}")
+    today = datetime.fromisoformat(data["run_started_at"]).astimezone(timezone.utc).date().isoformat()
+    action, number = file_bug(github_api, today=today, sha=os.environ["GITHUB_SHA"], run_url=os.environ["RUN_URL"],
+                              run_id=run_id, attempt=attempt)
     print(f"Red sweep bug {action}: issue {number}")
 
 

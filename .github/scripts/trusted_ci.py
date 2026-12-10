@@ -106,13 +106,13 @@ def default_branch_pr(data, kind):
 
 
 def main_browser_sweep(data, kind):
-    """A default-branch push from the main browser sweep workflow; any other caller keeps the full plan."""
-    if kind != "push":
+    """Only a default-branch event from the main browser sweep workflow gets the sweep plan."""
+    if kind not in {"push", "schedule"}:
         return False
     default = policy.default_branch(data)
     # A called workflow sees the caller's workflow ref.
     caller = f"{data['repository'].get('full_name')}/{MAIN_BROWSER_SWEEP_WORKFLOW}@refs/heads/{default}"
-    return os.environ["GITHUB_REF"] == "refs/heads/" + default and os.getenv("GITHUB_WORKFLOW_REF") == caller
+    return os.getenv("GITHUB_REF") == "refs/heads/" + default and os.getenv("GITHUB_WORKFLOW_REF") == caller
 
 
 def main_browser_sweep_shards(selected, seconds, count):
@@ -126,12 +126,13 @@ def select():
     data = policy.decode(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     kind = os.environ["GITHUB_EVENT_NAME"]
     trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
+    sweep = main_browser_sweep(data, kind)
     measurement = (data.get("inputs") or {}).get("root_measurement", False) in (True, "true")
     if measurement:
         if kind != "workflow_dispatch" or os.environ["GITHUB_REF"] != "refs/heads/" + policy.default_branch(data):
             raise ValueError("Root measurements dispatch only the protected dev workflow")
         candidate = pinned_root()["sha"]
-    elif kind == "schedule":
+    elif kind == "schedule" and not sweep:
         candidate = policy.commit(trusted_sha)
     elif kind == "pull_request" and os.getenv("TRUSTED_BOOTSTRAP") == "true":
         candidate = policy.commit(data["pull_request"]["head"]["sha"])
@@ -141,7 +142,7 @@ def select():
     output({"candidate_sha": candidate, "measurement": str(measurement).lower(),
             "trusted_sha": trusted_sha,
             "pr_unit_only": str(default_branch_pr(data, kind) and os.getenv("TRUSTED_BOOTSTRAP") != "true").lower(),
-            "browser_sweep": str(main_browser_sweep(data, kind)).lower(),
+            "browser_sweep": str(sweep).lower(),
             "unit_count": config["unit_shards"], "browser_count": config["browser_shards"]})
 
 
@@ -560,8 +561,9 @@ def plan(base, measurement, *, pr_unit_only=False):
     if ALLOWANCE_DATE_ENV in os.environ:
         result["allowance_date"] = utc_today().isoformat()
     selected_files = None
-    sweep = (not measurement and os.getenv("GITHUB_EVENT_NAME") == "push"
-             and main_browser_sweep(policy.event(), "push"))
+    kind = os.getenv("GITHUB_EVENT_NAME")
+    sweep = (not measurement and kind in {"push", "schedule"}
+             and main_browser_sweep(policy.event(), kind))
     if pr_unit_only:
         if event is None or not default_branch_pr(event, "pull_request") or replicas != [1]:
             raise ValueError("Unit-only planning requires a qualified default-branch pull request")

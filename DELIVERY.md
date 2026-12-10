@@ -96,7 +96,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Require `review-verdict` after its App cutover (§ Review).
 - **Tier 2, main fast guard.** Each push to `main` builds, typechecks and runs fast integration checks. A shared
   concurrency group cancels superseded guards. Target 2–4 min. Each push also queues the main browser sweep of the
-  whole browser suite: coalesced, at most hourly, every main commit covered. A red sweep files that day's bug.
+  whole browser suite. A sweep tests the selected tree and gives Delivery the range to investigate on red.
 - **Tier 3, full suite.** Run on `main` at least daily. This tier takes browser and end-to-end tests, compatibility
   matrices and full CodeQL out of PR admission, and runs the full unit, integration and property suites. High or
   critical code-scanning findings fail promotion. The exact main SHA that passes everything becomes the last
@@ -134,15 +134,15 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
-- Pushes to `main` run the fast guard in `main-guard.yml` and queue `main-browser-sweep.yml`. Its spacing job waits
-  until an hour after the previous sweep started, then calls `ci.yml`. A run that had to wait hands over to a newer
-  waiting push instead, at most once between sweeps. If earlier runs cannot be read, it sweeps at once. The sweep
-  plans every browser file in at most 36 Browser shards run 12 at a time, skips Unit and uses one replica with the
-  first-attempt verdict. A new push replaces a pending sweep and never cancels a running one. When the spacing job
-  or the sweep fails, its `red-sweep-bug` job opens one issue per UTC day with the commit and run link, and comments
-  on that issue for later failures that day. It is the only job in the sweep with a write scope (`issues`).
-  Re-running an old sweep run makes it the latest sweep, so the newest commit can wait for the following one.
-  Release-branch pushes, the nightly schedule and manual dispatches run both full suites. Scheduled and manually
+- Pushes to `main` run the fast guard in `main-guard.yml` and queue `main-browser-sweep.yml`. A scheduled trigger
+  also checks for a tree that has not started a sweep. Admission ends if an earlier attempt started a sweep less
+  than an hour ago, the tree already started one, the history cannot be verified or the shared nightly capacity
+  check denies admission. A later trigger can pick up the latest tree. Each admitted sweep runs all browser files
+  in at most 36 shards, skips Unit and uses one replica with the first-attempt verdict. A new push replaces a
+  pending run and lets the current one finish. A failed admission or sweep attempt files one issue per UTC day.
+  Later failed attempts are recorded once on that issue, including after it closes. The filing job alone can
+  write issues.
+  Release-branch pushes, the nightly schedule and manual dispatches run both full suites. Nightly and manually
   dispatched runs on `main` collect browser coverage for the candidate selected by Checks. Checks seals one UTC
   allowance date into the shard plan. Consumers accept only today or yesterday in UTC, including when a rerun
   retains the original Checks output.
@@ -481,7 +481,6 @@ rules and sessions before increasing slot limits or running larger rotas.
 | CI setup retries | The hosted browser dependency install still retries a mirror or installation failure so it can produce test evidence. PR 3186 cuts the install from 3 attempts to 2 of 600 s each. Across 2,156 runs from 1 to 8 Dec, online fallback installs took 549 s at p99.9, and all 5 stalls recovered on the second attempt. The 2-attempt bound stays unproven on a live runner until an online fallback install runs; the last one ran on 3 Dec. The root fix in issue 1458 is one verified, version-matched browser package input, which retires the per-shard online installs. Test verdicts use first attempts as described above. | 2026-12-15 |
 | CI job limits | Browser, Checks, `ci-gate` and image publishing keep longer limits than the timing sample supports while artifact transfer and browser setup are addressed and more image runs are measured (issues 856 and 1458). In the week to 8 Dec, the browser job p95 was 1,069 s. The browser limit can come down only after the online fallback install is retired, because one stall plus a slow shard needs about 41 min. The slowest impact-mode unit shard takes 17.2–17.6 min against the 20 min unit limit, and the 27 Nov timing sample predates impact coverage. Include release-branch and tag events in measurement. | 2026-12-15 |
 | CI budget increase enforcement | The Delivery Lead clears this deviation once the weekly budget check enforces the required PR label and the combined job limit across workflow runs. [Issue 3173](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3173). | 2026-12-11 |
-| Main browser sweep spacing job limit | The spacing job in `main-browser-sweep.yml` sleeps on one hosted runner for up to an hour before each sweep, so it keeps a 70 min limit instead of the default 10 min for unmeasured jobs. ponytail: it holds a runner while it waits; the upgrade path is an environment wait timer, which holds no runner. | 2026-12-15 |
 | Tier 1 feedback and merge-queue duration | Over the 24 hours to 08:00 UTC on 8 Dec, 218 completed PR runs into `main` took p50 17.6 min and p95 76.5 min from run creation to `ci-gate` completion, against the 2 min p95 target. Most runs that fanned out Unit shards ran at most four at once, below the configured limit of 12. `main` has no merge queue, so no merge-queue duration is measured. The inventory of jobs moved to Tier 3 still needs to be recorded. | 2026-12-11 |
 | Formatter and pre-commit coverage | Hosted static checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks and a staged-file pre-commit hook are pending. | 2026-12-23 |
 | Dependency update groups and PR review | The dependency graph submits the locked dependencies for alerts. Weekly grouped update configuration and a PR dependency-review workflow are absent. | 2026-12-23 |
@@ -581,8 +580,8 @@ rules and sessions before increasing slot limits or running larger rotas.
   run when GitHub reports its own PR's current head as `CONFLICTING`. That head cannot merge, and its `ci-gate`
   does not pass after the cancel. Unknown mergeability, or a head with open PRs into another base, keeps the run.
   The current CI workflow groups other events by run ID.
-  After cutover, only the Tier 2 guard and main browser sweep coalesce runs among main, tag and deploy workflows. Push privacy and
-  other per-event screening use a unique run group with cancellation off. Each workflow run fits the job pool,
+  The Tier 2 guard and main browser sweep coalesce pending runs. Push privacy and other per-event screening
+  use a unique run group with cancellation off. Each workflow run fits the job pool,
   `pool` in `.github/ci-settings.json`: matrix limits run test shards in waves, and `tests/test_ci_job_pool.py`
   fails any workflow that can run more jobs at once. The pool is this project's share under the CI standard, not
   GitHub's account limit, so it changes only with that share, never from observed peaks. Runs together may

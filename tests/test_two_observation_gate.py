@@ -594,7 +594,14 @@ class TwoObservationGateTests(unittest.TestCase):
                              {"browser": {"result": "failure"}}, {"static": {"result": "skipped"}}):
                 with self.subTest(override=override), self.assertRaisesRegex(ValueError, "Every selected producer"):
                     trusted_verdict.required_producers(json.dumps(needs | override), plan)
-        for override in ({"GITHUB_REF": "refs/heads/release/v0.1.1"}, {"GITHUB_EVENT_NAME": "schedule"},
+        scheduled = sweep | {"GITHUB_EVENT_NAME": "schedule", "GITHUB_SHA": "c" * 40}
+        with patch.dict(os.environ, scheduled):
+            self.assertTrue(trusted_ci.main_browser_sweep(data, "schedule"))
+            self.assertEqual(trusted_verdict.stale_options("schedule", "main", data, "b" * 40, "c" * 40, None), {})
+        with patch.dict(os.environ, scheduled | {"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep.yml", "ci.yml")}):
+            self.assertEqual(trusted_verdict.stale_options("schedule", "main", data, "b" * 40, "c" * 40, None),
+                             {"nightly": True})
+        for override in ({"GITHUB_REF": "refs/heads/release/v0.1.1"}, {"GITHUB_EVENT_NAME": "workflow_dispatch"},
                          {"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep.yml", "ci.yml")},
                          {"GITHUB_WORKFLOW_REF": caller.replace("refs/heads/main", "refs/heads/feature")}):
             with self.subTest(override=override), patch.dict(os.environ, sweep | override):

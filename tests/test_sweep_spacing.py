@@ -1,10 +1,13 @@
-"""Main browser sweeps start at most once per SPACING and sweep only the newest push."""
+"""Admission uses bounded workflow attempt history and holds no runner between sweeps."""
 from datetime import datetime, timedelta, timezone
 import importlib.util
 import io
 import json
 from pathlib import Path
-import urllib.error
+from urllib.error import URLError
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
 
 spec = importlib.util.spec_from_file_location(
     "sweep_spacing", Path(__file__).resolve().parents[1] / ".github/scripts/sweep_spacing.py")
@@ -12,117 +15,138 @@ sweep_spacing = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sweep_spacing)
 
 NOW = datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc)
-RUNS = "actions/workflows/main-browser-sweep.yml/runs?branch=main&event=push&per_page=50"
+RUNS = "actions/workflows/main-browser-sweep.yml/runs"
+SHA = "1" * 40
 
 
 def stamp(minutes_ago):
     return (NOW - timedelta(minutes=minutes_ago)).isoformat().replace("+00:00", "Z")
 
 
-def sweep_jobs(minutes_ago, conclusion="success"):
-    return [{"name": "Space main browser sweeps", "started_at": stamp(minutes_ago + 30), "conclusion": "success"},
-            {"name": "Main browser sweep / Checks", "started_at": stamp(minutes_ago), "conclusion": conclusion},
-            {"name": "Main browser sweep / Browser (1/36, run 1) / browser", "started_at": stamp(minutes_ago - 2),
-             "conclusion": conclusion}]
+def run(run_id, number, *, attempts=1, updated=0):
+    return {"id": run_id, "run_number": number, "run_attempt": attempts, "updated_at": stamp(updated)}
+
+
+def jobs(minutes_ago, conclusion="success"):
+    return [{"name": "Admit main browser sweep", "steps": [
+        {"name": "Start the sweep", "started_at": stamp(minutes_ago), "conclusion": conclusion},
+    ]}]
 
 
 class Api:
-    def __init__(self, runs, jobs, fail=()):
-        self.runs, self.jobs, self.fail, self.paths = runs, jobs, set(fail), []
+    def __init__(self, runs=(), attempts=None, *, same_tree=(), fail=(), created=0):
+        self.runs = list(runs)
+        self.attempts = attempts or {}
+        self.same_tree = list(same_tree)
+        self.fail = set(fail)
+        self.created = created
+        self.paths = []
 
-    def __call__(self, path):
+    def __call__(self, url):
+        path = urlsplit(url).path
         self.paths.append(path)
         if path in self.fail:
-            raise urllib.error.URLError("unavailable")
+            raise URLError("unavailable")
+        query = parse_qs(urlsplit(url).query)
         if path == RUNS:
-            return {"workflow_runs": self.runs}
-        return {"jobs": self.jobs[int(path.split("/")[2])]}
+            rows = self.same_tree if "head_sha" in query else self.runs
+            key = "workflow_runs"
+        elif path.endswith("/jobs"):
+            _, _, run_id, _, attempt, _ = path.split("/")
+            rows = self.attempts[(int(run_id), int(attempt))]
+            key = "jobs"
+        else:
+            return {"created_at": stamp(self.created)}
+        start = (int(query["page"][0]) - 1) * sweep_spacing.PAGE_SIZE
+        return {key: rows[start:start + sweep_spacing.PAGE_SIZE]}
 
 
-def decide(api, current=10):
-    waits = []
-    result = sweep_spacing.decide(api, current, now=lambda: NOW, sleep=waits.append)
-    return result, waits
+def decide(api, current=(10, 1), now=NOW, sha=SHA):
+    return sweep_spacing.decide(api, current, now=now, sha=sha)
 
 
 def test_waits_until_an_hour_after_the_previous_sweep_started():
-    runs = [{"id": 10, "run_number": 10, "status": "in_progress"}, {"id": 9, "run_number": 9, "status": "completed"}]
-    result, waits = decide(Api(runs, {9: sweep_jobs(20)}))
-    assert (result, waits) == (True, [40 * 60])
+    # The interval is enforced by the next push or timer, with no sleeping job.
+    api = Api([run(9, 9)], {(9, 1): jobs(20)})
+    assert not decide(api)
+    assert decide(api, now=NOW + timedelta(minutes=41))
 
 
 def test_runs_without_sweep_jobs_are_skipped_and_an_old_sweep_needs_no_wait():
-    runs = [{"id": 9, "run_number": 9, "status": "completed"}, {"id": 8, "run_number": 8, "status": "completed"},
-            {"id": 7, "run_number": 7, "status": "completed"}]
-    skipped = [{"name": "Space main browser sweeps", "started_at": stamp(5), "conclusion": "success"},
-               {"name": "Main browser sweep / Checks", "started_at": stamp(4), "conclusion": "skipped"}]
-    api = Api(runs, {9: [], 8: skipped, 7: sweep_jobs(90)})
-    assert decide(api) == (True, [])
-    assert api.paths[1:4] == ["actions/runs/9/jobs?per_page=100", "actions/runs/8/jobs?per_page=100",
-                              "actions/runs/7/jobs?per_page=100"]
+    api = Api([run(9, 9), run(8, 8), run(7, 7)], {(9, 1): [], (8, 1): jobs(4, "skipped"), (7, 1): jobs(90)})
+    assert decide(api)
+    assert api.paths[2:5] == [f"actions/runs/{run_id}/attempts/1/jobs" for run_id in (9, 8, 7)]
 
 
 def test_the_current_and_newer_runs_never_count_as_the_previous_sweep():
-    runs = [{"id": 11, "run_number": 11, "status": "completed"}, {"id": 10, "run_number": 10, "status": "in_progress"}]
-    api = Api(runs, {11: sweep_jobs(5), 10: sweep_jobs(1)})
-    assert decide(api) == (True, [])
-    assert not any("/jobs" in path for path in api.paths)
+    api = Api([run(10, 10), run(11, 11)], {(11, 1): []})
+    assert decide(api)
+    assert "actions/runs/10/attempts/1/jobs" not in api.paths
+    assert "actions/runs/11/attempts/1/jobs" in api.paths
 
 
 def test_a_newer_waiting_push_sweeps_instead():
-    for status in sorted(sweep_spacing.WAITING):
-        runs = [{"id": 11, "run_number": 11, "status": status}, {"id": 9, "run_number": 9, "status": "completed"}]
-        assert decide(Api(runs, {9: sweep_jobs(20)})) == (False, [40 * 60])
+    api = Api([run(9, 9)], {(9, 1): jobs(20)})
+    assert not decide(api, current=(10, 1))
+    assert decide(api, current=(11, 1), now=NOW + timedelta(minutes=41))
 
 
 def test_a_run_that_did_not_wait_sweeps_even_with_a_newer_push_waiting():
-    runs = [{"id": 11, "run_number": 11, "status": "pending"}, {"id": 9, "run_number": 9, "status": "completed"}]
-    assert decide(Api(runs, {9: sweep_jobs(70)})) == (True, [])
-    assert decide(Api(runs, {9: []})) == (True, [])
+    assert decide(Api([run(11, 11)], {(11, 1): []}))
+    assert not decide(Api(created=61))
 
 
 def test_a_continuous_push_stream_still_sweeps_about_hourly():
-    """A push every 5 min keeps a newer run pending; one hand-over at most still sweeps each hour."""
-    push, sweep_minutes, end = timedelta(minutes=5), timedelta(minutes=35), NOW + timedelta(hours=12)
-    clock, swept, finished, current = {"now": NOW}, {}, set(), 1
-
-    def pushed():
-        return int((clock["now"] - NOW) / push) + 1
-
-    def api(path):
-        if path == RUNS:
-            newest = pushed()
-            return {"workflow_runs": [
-                {"id": n, "run_number": n,
-                 "status": "pending" if n == newest and n > current else "in_progress" if n == current
-                 else "completed"} for n in range(newest, 0, -1)]}
-        run = int(path.split("/")[2])
-        started = swept[run].isoformat().replace("+00:00", "Z") if run in swept else None
-        return {"jobs": [{"name": "Main browser sweep / Checks", "started_at": started, "conclusion": "success"}]
-                if started else []}
-
-    def advance(seconds):
-        clock["now"] += timedelta(seconds=seconds)
-
-    while clock["now"] < end:
-        if sweep_spacing.decide(api, current, now=lambda: clock["now"], sleep=advance):
-            swept[current] = clock["now"]
-            clock["now"] += sweep_minutes
-        finished.add(current)
-        current = max(pushed(), current + 1)
-        clock["now"] = max(clock["now"], NOW + push * (current - 1))
-    starts = sorted(swept.values())
-    gaps = [later - earlier for earlier, later in zip(starts, starts[1:])]
-    assert len(starts) >= 11
-    assert all(sweep_spacing.SPACING <= gap <= 2 * sweep_spacing.SPACING for gap in gaps)
-    assert len(finished) > len(starts)
+    starts, attempts, history = [], {}, []
+    for minute in range(0, 12 * 60, 5):
+        now = NOW + timedelta(minutes=minute)
+        # The GitHub query has a three-hour creation window.
+        recent = [row for row in history if minute - (row["id"] - 1) * 5 <= 180]
+        current = minute // 5 + 1
+        api = Api(recent, attempts, created=-minute)
+        if decide(api, current=(current, 1), now=now):
+            starts.append(minute)
+            attempts[current, 1] = jobs(-minute)
+        else:
+            attempts[current, 1] = []
+        history.insert(0, run(current, current, updated=-minute))
+    assert starts == list(range(0, 12 * 60, 60))
 
 
 def test_unreadable_history_sweeps_now():
-    assert decide(Api([], {}, fail={RUNS})) == (True, [])
-    runs = [{"id": 9, "run_number": 9, "status": "completed"}]
-    assert decide(Api(runs, {}, fail={"actions/runs/9/jobs?per_page=100"})) == (True, [])
-    assert decide(Api([{"id": 9, "run_number": 9}], {9: sweep_jobs(10)})) == (True, [50 * 60])
+    # The original permissive case must now refuse admission.
+    with pytest.raises(URLError):
+        decide(Api(fail={RUNS}))
+    with pytest.raises(URLError):
+        decide(Api([run(9, 9)], fail={"actions/runs/9/attempts/1/jobs"}))
+
+
+def test_recent_sweep_after_a_full_page_of_skipped_runs_refuses_admission():
+    skipped = [run(run_id, run_id) for run_id in range(100, 100 + sweep_spacing.PAGE_SIZE)]
+    attempts = {(row["id"], 1): [] for row in skipped}
+    attempts[9, 1] = jobs(5)
+    assert not decide(Api(skipped + [run(9, 9)], attempts))
+
+
+def test_recent_rerun_of_a_lower_numbered_run_refuses_admission():
+    newer, rerun = run(9, 9), run(8, 8, attempts=2)
+    assert not decide(Api([newer, rerun], {(9, 1): jobs(70), (8, 2): jobs(5)}))
+
+
+def test_old_run_attempt_still_checks_newer_runs_and_its_own_prior_attempt():
+    assert not decide(Api([run(11, 11)], {(11, 1): jobs(5)}), current=(8, 2))
+    assert not decide(Api([run(8, 8, attempts=2)], {(8, 1): jobs(5)}), current=(8, 2))
+
+
+def test_history_bound_refuses_admission(monkeypatch):
+    monkeypatch.setattr(sweep_spacing, "MAX_PAGES", 1)
+    rows = [run(n, n, updated=61) for n in range(100, 100 + sweep_spacing.PAGE_SIZE)]
+    with pytest.raises(ValueError, match="history reached"):
+        decide(Api(rows))
+
+
+def test_a_tree_with_a_prior_sweep_does_not_get_a_duplicate():
+    assert not decide(Api(same_tree=[run(8, 8)], attempts={(8, 1): jobs(180)}))
 
 
 def test_main_reads_the_workflow_runs_with_the_run_token(monkeypatch, tmp_path):
@@ -130,15 +154,34 @@ def test_main_reads_the_workflow_runs_with_the_run_token(monkeypatch, tmp_path):
 
     def urlopen(request, timeout):
         requests.append((request, timeout))
-        return io.BytesIO(json.dumps({"workflow_runs": []}).encode())
+        reply = {"created_at": stamp(0)} if request.full_url.endswith("/runs/10") else {"workflow_runs": []}
+        return io.BytesIO(json.dumps(reply).encode())
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
 
     output = tmp_path / "output"
+    monkeypatch.setattr(sweep_spacing, "datetime", Clock)
     monkeypatch.setattr(sweep_spacing.urllib.request, "urlopen", urlopen)
     for name, value in {"GITHUB_API_URL": "https://api.example.test", "GITHUB_REPOSITORY": "example/repo",
-                        "GH_TOKEN": "token-value", "GITHUB_RUN_NUMBER": "10", "GITHUB_OUTPUT": str(output)}.items():
+                        "GH_TOKEN": "synthetic-token", "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1",
+                        "GITHUB_SHA": SHA, "GITHUB_OUTPUT": str(output)}.items():
         monkeypatch.setenv(name, value)
     sweep_spacing.main()
     assert output.read_text() == "sweep=true\n"
-    request, timeout = requests[0]
-    assert (request.full_url, timeout) == ("https://api.example.test/repos/example/repo/" + RUNS, 30)
-    assert request.get_header("Authorization") == "Bearer token-value"
+    assert len(requests) == 3
+    for request, timeout in requests:
+        assert request.full_url.startswith("https://api.example.test/repos/example/repo/actions/")
+        assert request.get_header("Authorization") == "Bearer synthetic-token"
+        assert 0 < timeout <= 15
+
+    output.unlink()
+    def unavailable(request, timeout):
+        raise URLError("unavailable")
+
+    monkeypatch.setattr(sweep_spacing.urllib.request, "urlopen", unavailable)
+    with pytest.raises(SystemExit, match="could not be verified"):
+        sweep_spacing.main()
+    assert not output.exists()

@@ -4,17 +4,17 @@ permissions:
   contents: read
 concurrency:
   group: main-browser-sweep
-  # One sweep runs to completion; the newest pending push replaces older pending ones.
   cancel-in-progress: false
 jobs:
   spacing:
-    name: Space main browser sweeps
-    if: vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+    name: Admit main browser sweep
+    if: >-
+      vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private && github.run_attempt == 1
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
-    # Longer than SPACING in sweep_spacing.py; DELIVERY.md Deviations records this limit.
-    timeout-minutes: 70
+    timeout-minutes: 5
     outputs:
-      sweep: ${{ steps.spacing.outputs.sweep }}
+      sweep: ${{ steps.start.outcome == 'success' }}
     steps:
     - name: Require GitHub-hosted execution
       env:
@@ -24,34 +24,52 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ github.sha }}
-        sparse-checkout: .github/scripts/sweep_spacing.py
+        sparse-checkout: |
+          .github/scripts/sweep_spacing.py
+          .github/scripts/nightly_budget.py
+          .github/scripts/job_pool.py
+          .github/scripts/ci_settings.py
+          .github/ci-settings.json
         sparse-checkout-cone-mode: false
         persist-credentials: false
         submodules: false
         lfs: false
-    - name: Wait an hour after the previous sweep and sweep only the newest push
+    - name: Check whether the sweep is due
       id: spacing
       env:
         GH_TOKEN: ${{ github.token }}
       run: python3 -I .github/scripts/sweep_spacing.py
+    - name: Check the shared CI job pool
+      id: budget
+      if: steps.spacing.outputs.sweep == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -I .github/scripts/nightly_budget.py
+    - name: Start the sweep
+      id: start
+      if: steps.budget.outputs.admitted == 'true'
+      run: 'true'
   sweep:
     name: Main browser sweep
     needs: spacing
-    if: needs.spacing.outputs.sweep == 'true'
-    # A called workflow can only lower these scopes, so they cover every scope ci.yml's jobs request.
+    if: github.run_attempt == 1 && needs.spacing.outputs.sweep == 'true'
+    # A called workflow can only lower these scopes.
     permissions:
       actions: read
       contents: read
       pull-requests: read
       issues: read
     uses: ./.github/workflows/ci.yml
+    with:
+      browser_sweep: true
   red-sweep-bug:
     name: File the red sweep bug
     needs: [spacing, sweep]
     if: ${{ !cancelled() && (needs.spacing.result == 'failure' || needs.sweep.result == 'failure') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       issues: write
     steps:
@@ -68,13 +86,15 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
-    - name: File or update today's red sweep bug
+    - name: File or update the UTC day's sweep bug
       env:
         GH_TOKEN: ${{ github.token }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: python3 -I .github/scripts/red_sweep_bug.py
 'on':
-  # Every push to main; each sweep covers all commits since the previous sweep.
+  # A scheduled check also picks up a push that arrived before the end of the hour.
   push:
     branches:
     - main
+  schedule:
+  - cron: '7,22,37,52 * * * *'

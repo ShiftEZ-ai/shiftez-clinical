@@ -390,8 +390,21 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
         full = trusted_ci.plan(base, False)
     assert "selection" not in full
     assert [len(full["suites"][suite]["shards"]) for suite in ("unit", "browser")] == [2, 40]
-    for kind in ("schedule", "workflow_dispatch", "pull_request", "merge_group"):
+    for kind in ("workflow_dispatch", "pull_request", "merge_group"):
         assert not trusted_ci.main_browser_sweep(event, kind)
+
+    output.unlink()
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    assert trusted_ci.plan(base, False)["selection"] == trusted_ci.MAIN_BROWSER_SWEEP
+    trusted_ci.select()
+    selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert (selected["browser_sweep"], selected["candidate_sha"]) == ("true", candidate)
+    output.unlink()
+    with monkeypatch.context() as context:
+        context.setenv("GITHUB_WORKFLOW_REF", caller.replace("main-browser-sweep", "ci"))
+        trusted_ci.select()
+    selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert (selected["browser_sweep"], selected["candidate_sha"]) == ("false", base)
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
     counts = {"unit": 34, "browser": 52}

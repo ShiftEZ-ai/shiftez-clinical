@@ -233,7 +233,8 @@ def stale_options(kind, branch, data, base, candidate, scope):
     if kind == "pull_request" and branch == default:
         return {"stale_lookup": partial(pr_stale_evidence, repository=data["repository"]["full_name"],
                                         branch=default, base=base, candidate=candidate, scope=scope)}
-    if kind == "schedule" and branch == default and candidate == os.getenv("GITHUB_SHA"):
+    if (kind == "schedule" and branch == default and candidate == os.getenv("GITHUB_SHA")
+            and not main_browser_sweep(data, kind)):
         return {"nightly": True}
     return {}
 

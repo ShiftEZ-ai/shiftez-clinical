@@ -1,81 +1,96 @@
-"""Start a main browser sweep no sooner than SPACING after the previous sweep started, on the newest push only.
-
-Writes sweep=true or sweep=false to GITHUB_OUTPUT. If the earlier runs cannot be read, it sweeps now.
-"""
+"""Read workflow attempt history before admitting an hourly browser sweep."""
 from datetime import datetime, timedelta, timezone
 import json
 import os
 import time
+import urllib.parse
 import urllib.request
 
-# ponytail: one sweep per hour keeps the 39-job sweep from adding to the PR runner queue, at the cost of up to
-# about 2 h from a push to its sweep verdict. Shorten it when runner pickup allows; the job timeout must exceed it.
-SPACING = timedelta(minutes=60)
+SPACING = timedelta(hours=1)
 WORKFLOW = "main-browser-sweep.yml"
-SWEEP_JOBS = "Main browser sweep / "
-WAITING = {"queued", "pending", "waiting", "requested"}
-READ_ERRORS = (OSError, ValueError, KeyError, TypeError)
+ADMISSION_JOB = "Admit main browser sweep"
+START_STEP = "Start the sweep"
+PAGE_SIZE = 50
+MAX_PAGES = 20
+HISTORY_SECONDS = 120
 
 
 def timestamp(value):
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("GitHub sweep timestamp has no time zone")
+    return parsed.astimezone(timezone.utc)
 
 
-def recent_runs(api):
-    return api(f"actions/workflows/{WORKFLOW}/runs?branch=main&event=push&per_page=50")["workflow_runs"]
+def pages(api, path, key, **query):
+    for page in range(1, MAX_PAGES + 1):
+        params = urllib.parse.urlencode(dict(query, per_page=PAGE_SIZE, page=page))
+        rows = api(f"{path}?{params}")[key]
+        if not isinstance(rows, list):
+            raise ValueError(f"Invalid GitHub {key} page")
+        yield from rows
+        if len(rows) < PAGE_SIZE:
+            return
+    raise ValueError(f"GitHub {key} history reached the sweep read limit")
 
 
-def last_sweep_start(api, runs, current):
-    """When the newest earlier run's sweep jobs started, or None if no earlier run swept."""
+def sweep_starts(api, runs, current, since):
     for run in runs:
-        if run["run_number"] >= current:
+        run_id = run["id"]
+        if since is not None and timestamp(run["updated_at"]) < since:
             continue
-        jobs = api(f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
-        starts = [timestamp(job["started_at"]) for job in jobs
-                  if job["name"].startswith(SWEEP_JOBS) and job.get("conclusion") != "skipped" and job.get("started_at")]
-        if starts:
-            return min(starts)
-    return None
+        attempt = run["run_attempt"]
+        if type(attempt) is not int or not 1 <= attempt <= MAX_PAGES:
+            raise ValueError("GitHub run attempt history reached the sweep read limit")
+        for number in range(attempt, 0, -1):
+            if (run_id, number) == current:
+                continue
+            path = f"actions/runs/{run_id}/attempts/{number}/jobs"
+            for job in pages(api, path, "jobs"):
+                if job["name"] == ADMISSION_JOB:
+                    for step in job["steps"]:
+                        if step["name"] == START_STEP and step["conclusion"] == "success":
+                            yield timestamp(step["started_at"])
+                    break
 
 
-def decide(api, current, *, now, sleep):
-    """Return True to sweep this run's commit, False to hand a full wait over to a newer waiting push.
-
-    Only a run that waited hands over, so a continuous push stream hands over at most once between sweeps.
-    """
-    try:
-        started = last_sweep_start(api, recent_runs(api), current)
-    except READ_ERRORS as error:
-        print(f"::warning::Previous sweep unreadable ({type(error).__name__}); sweeping now")
-        return True
-    wait = 0 if started is None else (started + SPACING - now()).total_seconds()
-    if wait > 0:
-        print(f"Previous sweep started {started.isoformat()}; waiting {round(wait)} s")
-        sleep(wait)
-    else:
-        return True
-    try:
-        newer = any(run["run_number"] > current and run["status"] in WAITING for run in recent_runs(api))
-    except READ_ERRORS as error:
-        print(f"::warning::Pending sweeps unreadable ({type(error).__name__}); sweeping now")
-        return True
-    if newer:
-        print("A newer push is waiting; it sweeps the newest commit instead")
-    return not newer
+def decide(api, current, *, now, sha):
+    """Refuse when any recent attempt started a sweep or this tree has already started one."""
+    run = api(f"actions/runs/{current[0]}")
+    if timestamp(run["created_at"]) < now - SPACING:
+        return False  # A newer push or scheduled run can pick up the branch instead.
+    path = f"actions/workflows/{WORKFLOW}/runs"
+    since = now - SPACING
+    # Admission only runs for recent events and its job is capped well below an hour. The third hour
+    # includes jobs that crossed the freshness boundary between this read and the start step.
+    window = f"{(now - 3 * SPACING).isoformat(timespec='seconds')}..{now.isoformat(timespec='seconds')}"
+    history = pages(api, path, "workflow_runs", created=window)
+    if any(start > since for start in sweep_starts(api, history, current, since)):
+        return False
+    same_tree = pages(api, path, "workflow_runs", head_sha=sha)
+    return next(sweep_starts(api, same_tree, current, None), None) is None
 
 
-def github_api(path):
+def github_api(path, *, deadline):
+    timeout = min(15, deadline - time.monotonic())
+    if timeout <= 0:
+        raise TimeoutError("GitHub sweep history read exceeded its time limit")
     url = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/{path}"
     request = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
                                                    "Accept": "application/vnd.github+json",
                                                    "X-GitHub-Api-Version": "2022-11-28"})
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)
 
 
 def main():
-    sweep = decide(github_api, int(os.environ["GITHUB_RUN_NUMBER"]),
-                   now=lambda: datetime.now(timezone.utc), sleep=time.sleep)
+    deadline = time.monotonic() + HISTORY_SECONDS
+    current = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
+    try:
+        sweep = decide(lambda path: github_api(path, deadline=deadline), current,
+                       now=datetime.now(timezone.utc), sha=os.environ["GITHUB_SHA"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"Sweep admission refused: GitHub history could not be verified ({type(error).__name__})") from None
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"sweep={str(sweep).lower()}\n")
 
