@@ -1763,8 +1763,9 @@ const SESSION_MOVED=(day:string)=>`This session moved to ${day}`,SESSION_REMOVED
  *  that finds it on another day or gone (F7: the fresh rota may arrive only with a live update), so a session moved or
  *  removed elsewhere is said there. */
 let shiftLink:{id:string;serial:number;rota:string;day:string;person:string}|null=null;
-function navigate(target:string){
-  if(!leaving(()=>navigate(target),pageName(target)))return;
+/** `step`: a new Back step even within the same page (the phone notice's "Open the published schedule": Back returns to it). */
+function navigate(target:string,step=false){
+  if(!leaving(()=>navigate(target,step),pageName(target)))return;
   const from=pageStep();setRoute(target);applyScheduleRoute();
   // D-075: a bare Schedule (New rota, Open rota: setWorkspace then navigate('schedule')) names the draft it shows at once,
   // not only when its draw ends (a reload meanwhile would open another rota). A phone nav tap without an explicit draft
@@ -1776,7 +1777,7 @@ function navigate(target:string){
   const to=routeHash(view,routeParts,routeQuery);
   // The page already open, chosen again: the person asks for it afresh, so its kept replies do not answer (never a dead click).
   if(location.hash===to)forgetReads(new Set((paths[view]||paths.home).live));
-  if(pageStep()!==from&&location.hash!==to)writeAddress(to,{push:true,state:{step:++shownStep}});else writeAddress(to);
+  if((step||pageStep()!==from)&&location.hash!==to)writeAddress(to,{push:true,state:{step:++shownStep}});else writeAddress(to);
   return openPage();
 }
 /** A page opened by navigation (a link, the sidebar, Back) shows what this tab last read for it at once and checks it
@@ -2385,10 +2386,14 @@ const failedPageName=()=>{
 /** The page's own name (its title; the Schedule's sub-pages by theirs): the phone notice says it. */
 const shownPageName=()=>view==='schedule'?routeParts[0]==='issues'?'Fix list':routeParts[0]==='benchmark'?scoreCheckTitle():'Schedule planning':paths[view]?.title||'this page';
 function desktopOnly(){
+  // Schedule planning (a draft, read-only or not) offers the published Schedule to whoever the route table lets read it on
+  // a phone: the phone menu's Schedule, no draft. Back returns here. Every other desktop page keeps two actions.
+  const published=view==='schedule'&&!schedSubPage()&&allowed('schedule')&&fitsPhone('schedule');
   return desktopNotice(shownPageName(),el('div',{class:'desktop-only-actions'},button('Back to Home',()=>navigate('home'),'primary'),
+      published?button('Open the published schedule',()=>{workspaceId='';jumpToDraft=false;void navigate('schedule',true);},'ghost desktop-only-quiet'):null,
       // H-12: Continue keeps what this visit already read (rota list, draft, the running Auto-schedule): a redraw, not a reload.
       // The person waits for this draw: the top bar and the shared skeleton show (never the notice, or nothing, meanwhile).
-      button('Continue anyway',()=>{continueOnPhone(view);foregroundRender=true;void redraw();},'ghost desktop-only-continue')));
+      button('Continue anyway',()=>{continueOnPhone(view);foregroundRender=true;void redraw();},'ghost desktop-only-quiet')));
 }
 /** A desktop page opened on a phone with "Continue anyway": one slim line says so until dismissed (this visit). */
 function phoneBanner(main:HTMLElement){
