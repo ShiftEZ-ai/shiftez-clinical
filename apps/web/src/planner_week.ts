@@ -159,8 +159,8 @@ type Panel={workspace:string;kind:'session'|'fill'|'person'|'help';shift?:string
   tab?:'session'|'why'|'rules';why?:WhyState;
   /** The fill search's first focus is handled: the panel took it, or a linked replacement keeps it on the grid. */
   searched?:boolean;
-  /** The revision this panel's own Assign saved: its result stays drawn while that revision is held, and the status slot
-   *  says the whole-rota check behind it until that check settles. */
+  /** The revision this panel's own Assign saved (its reply's): its result stays drawn until a newer revision is held, and
+   *  the status slot says the whole-rota check behind it until that check settles. */
   flashRev?:number};
 
 /** The groups a person belongs to in a range when people are grouped: their rank then (one), or each of their tags. */
@@ -1581,7 +1581,7 @@ function leadPicker(ctx:Context,data:WorkspaceData,shift:Row,hooks:WeekHooks,peo
     box.querySelectorAll('button').forEach(x=>(x as HTMLButtonElement).disabled=true);b.replaceChildren(savingMark('Saving'));
     // One lead for the whole duty: every row of the chosen person leads, and (most 1) nobody else does.
     const parts=(shift.participants as Row[]).map(p=>({...keep(p),team_lead:p.person_id===pid||(most!==1&&!!p.team_lead)})) as unknown as Row[];
-    try{const issues=await saveParticipants(w,shift,parts);
+    try{const {issues}=await saveParticipants(w,shift,parts);
       panel={workspace:w.id,kind:'fill',shift:shift.id,flash:`${who} leads this session.${rotaWords(issues)}`};await hooks.refresh();}
     catch(error){box.querySelectorAll('button').forEach(x=>(x as HTMLButtonElement).disabled=false);b.textContent='Make team lead';notify((error as Error).message,'error',undefined,error);}
   }
@@ -1595,9 +1595,8 @@ function leadPicker(ctx:Context,data:WorkspaceData,shift:Row,hooks:WeekHooks,peo
 export const joinsAsLead=(w:Row,shiftId:string,candidate:Row)=>!!candidate.can_lead&&((w.validation?.findings||[]) as Row[])
   .some(f=>f.code==='LEAD_GAP'&&f.shift_id===shiftId&&(f.detail?.required??0)>(f.detail?.available??0));
 /** Saves one checked fill-options candidate into a draft session (an ordinary undoable, fingerprint-bound edit) and
- *  returns the rota's mandatory issue count after it (null: the reply checked only the edit). Used by the fill panel
- *  and the auto-schedule review's "Use …". */
-export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,overrideReason=''):Promise<number|null>{
+ *  returns what the save says (Saved). Used by the fill panel and the auto-schedule review's "Use …". */
+export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,overrideReason=''):Promise<Saved>{
   // A supervised trainee goes in as the server trialled them (supervision.proposal: their named supervisor, times and
   // flags), saved only if the rota's inputs are still the ones it was checked against; with several qualified
   // supervisors one is chosen first (never guessed here).
@@ -1612,8 +1611,7 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
   return saveParticipants(w,shift,result.replace_assignment_id?shift.participants.map((p:Row)=>p.id===result.replace_assignment_id?added:keep(p)):[...shift.participants.map(keep),added],overrideReason,
     fingerprint).catch(e=>{back();throw e;});
 }
-/** Takes one person off a draft session (an ordinary undoable edit); returns the rota's mandatory issue count after it
- *  (null: the reply checked only the edit). */
+/** Takes one person off a draft session (an ordinary undoable edit); returns what the save says (Saved). */
 export function removeAssignment(w:Row,shift:Row,assignment:string){
   const back=onGrid(shift,[shift.participants.find((p:Row)=>p.id===assignment)?.person_id]);
   return saveParticipants(w,shift,shift.participants.filter((p:Row)=>p.id!==assignment).map(keep)).catch(e=>{back();throw e;});
@@ -1657,11 +1655,14 @@ export function workFacts(mine:Duty[],s:Row,dayOf:(s:Row)=>string,weekFrom:numbe
 const keep=(p:Row)=>({person_id:p.person_id,start:p.start,end:p.end,fixed:!!p.fixed,participation:p.participation||'staff',overtime:!!p.overtime,supervisor_person_id:p.supervisor_person_id||null,team_lead:!!p.team_lead,segments:p.segments||[]});
 /** Saves a session's people: one request. The edit re-checks the whole rota and its reply says what changed (the
  *  Schedule patches it in place); the draft's revision makes a stale edit refused, never merged. */
-async function saveParticipants(w:Row,shift:Row,participants:Row[],overrideReason='',fingerprint=''):Promise<number|null>{
+/** A session save's answer: the rota's mandatory issue count after it (null: the reply checked only the edit) and the
+ *  draft's revision the save made. */
+type Saved={issues:number|null;revision:number};
+async function saveParticipants(w:Row,shift:Row,participants:Row[],overrideReason='',fingerprint=''):Promise<Saved>{
   const payload={workspace_id:w.id,shift_id:shift.id,assignment_type_id:shift.assignment_type_id,location_id:shift.location_id,service_ids:shift.service_ids,start:shift.start,end:shift.end,attributes:shift.attributes||{},participants,...(overrideReason?{override_reason:overrideReason}:{})};
   const saved=await command<Row>('shift.update',payload,undefined,w.revision,fingerprint||undefined);
   // A provisional reply (scope command_changes) checked only this edit: it has no count for the whole rota.
-  return serverChecking(saved.validation)?null:saved.validation?.error_count??0;
+  return {issues:serverChecking(saved.validation)?null:saved.validation?.error_count??0,revision:Number(saved.workspace?.revision)};
 }
 /** What a save's reply says of the whole rota: nothing when it checked only the edit (the complete check follows). */
 const rotaWords=(issues:number|null)=>issues===null?'':' '+(issues?mustWords(issues)+' left in the rota.':'Rota check passed.');
@@ -1717,8 +1718,10 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
       if(was!==k&&k==='session'&&!body.childElementCount)redrawCurrent?.(undefined,true);else if(was!==k)info.highlight();}));
   aside.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();info.close();}});sidePanel(aside,{key:'schedule',dismiss:info.close});
   if((state.tab||'session')!=='session')return aside;
-  // An Assign's own result stays through the redraws its check brings (same revision); any other result shows once.
-  const saved=state.flashRev!==undefined,own=saved&&state.flashRev===Number(data.workspace.revision);
+  // An Assign's own result stays through the redraws its save and check bring: the draft held may still be the one before
+  // the save until its read lands (an older revision), and the check moves no revision. A newer revision (a later edit,
+  // here or by someone else) ends it; any other result shows once.
+  const saved=state.flashRev!==undefined,own=saved&&Number(data.workspace.revision)<=state.flashRev!;
   if(state.flash&&(own||!saved)){body.append(el('div',{class:'wk-flash',role:'status'},icon('check'),state.flash));if(!saved)state.flash=undefined;}
   // The fill panel's one status slot (its height kept when empty): Saving…, then the whole-rota check behind its edit.
   const slot=el('p',{class:'wk-save-slot',role:'status'},own&&(serverChecking(data.workspace.validation)||!!hooks.checking)&&!hooks.checkEnded?.()?'Saved · checking the rest of the rota…':'');
@@ -1861,13 +1864,13 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
     slot.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),'Saving…');
     try{
       // The reply's own scope says whether it checked the whole rota (null: only the edit; its complete check follows).
-      const issues=await assignCandidate(w,shift,candidate,result,overrideReason);
+      const {issues,revision}=await assignCandidate(w,shift,candidate,result,overrideReason);
       if(issues===null)hooks.edited?.();
       // The reply's delta has patched the held draft (app.ts patchDraft): the panel is drawn from it at once, live for the
       // next edit at the new revision, with the edit's own findings. The page's redraw and the whole-rota check follow and
-      // are never waited for here; Submit waits for that check (app.ts checkHold).
-      const now=hooks.live?.()||data;
-      panel={workspace:w.id,kind:'fill',shift:shift.id,...(state.issue&&!state.replace?{issue:state.issue}:{}),flashRev:Number(now.workspace.revision),
+      // are never waited for here; Submit waits for that check (app.ts checkHold). The result is keyed to the reply's
+      // revision: the draft held here can still be the one before the save (one the reply could not patch).
+      panel={workspace:w.id,kind:'fill',shift:shift.id,...(state.issue&&!state.replace?{issue:state.issue}:{}),flashRev:revision,
         flash:`${nameOf(candidate)} ${result.replace_assignment_id?'replaces '+fullNameOf(people.get(replacing?.person_id)):'added to the draft'}.${rotaWords(issues)}`};
       redrawCurrent?.(undefined,true);
       void hooks.refresh().catch(reportError);
