@@ -4,7 +4,7 @@ import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
 import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
-import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm} from './date_picker.js';
+import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
 import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
@@ -3174,7 +3174,7 @@ export function spanLabel(start:string,end:string|undefined|null,zone:string):st
   const a=toLocal(start,zone),b=end?toLocal(end,zone):'';
   if(!b)return formatDate(start,zone)+' '+formatTime(start,zone);
   if(a.slice(11)==='00:00'&&b.slice(11)==='00:00'&&b>a){
-    return dayRange(a.slice(0,10),new Date(Date.parse(b.slice(0,10)+'T12:00:00Z')-864e5).toISOString().slice(0,10));
+    return dayRange(a.slice(0,10),lastIncludedDate(b));
   }
   return a.slice(0,10)===b.slice(0,10)?`${formatDate(start,zone)} ${formatTime(start,zone)}–${formatTime(end!,zone)}`
     :`${formatDate(start,zone)} ${formatTime(start,zone)} – ${formatDate(end!,zone)} ${formatTime(end!,zone)}`;

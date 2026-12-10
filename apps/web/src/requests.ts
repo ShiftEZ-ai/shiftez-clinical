@@ -8,7 +8,7 @@ import {skeleton} from './loading.js';
 import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,field,area,select,multi,check,withIcon,iconButton,sectionHead,formDialog,confirmAction,
   dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,disabledWhy} from './dom.js';
 import {get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
-import {dateRange,dateList,dateValue,lastDayIncluded} from './date_picker.js';
+import {dateRange,dateList,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
 import {dockPanel,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {editRoles,type BulkAction} from './bulk.js';
@@ -117,7 +117,7 @@ export const factWords=(r:Row)=>(['overtime_offer','protected_time'].includes(r.
   :[factNumbers(r)]).filter(Boolean);
 /** A person fact's requested days: ends_on is exclusive, so the last day shown is the day before it. */
 function factWhenParts(r:Row):string[]{
-  const last=r.ends_on?addDays(r.ends_on,-1):'';
+  const last=r.ends_on?lastIncludedDate(r.ends_on):'';
   if(r.starts_on&&last)return [dayRange(r.starts_on,last)];
   return r.starts_on?['From '+formatDate(r.starts_on)]:last?['Until '+formatDate(last)]:[];
 }
@@ -621,15 +621,15 @@ function title(r:Row){
 /** Whole days read as dates ("20 – 21 Oct 2026 · all day"); anything else keeps its times. */
 function spanParts(start:string,end:string,zone:string):string[]{
   const a=toLocal(start,zone),b=toLocal(end,zone);
-  if(a.slice(11,16)==='00:00'&&b.slice(11,16)==='00:00'){const last=addDays(b.slice(0,10),-1);return [formatDate(a.slice(0,10),zone),...(last===a.slice(0,10)?[]:['– '+formatDate(last,zone)]),'· all day'];}
+  if(a.slice(11,16)==='00:00'&&b.slice(11,16)==='00:00'){const last=lastIncludedDate(b);return [formatDate(a.slice(0,10),zone),...(last===a.slice(0,10)?[]:['– '+formatDate(last,zone)]),'· all day'];}
   return a.slice(0,10)===b.slice(0,10)?[formatDate(start,zone),`· ${formatTime(start,zone)}–${formatTime(end,zone)}`]:[formatDate(start,zone),formatTime(start,zone),'– '+formatDate(end,zone),formatTime(end,zone)];
 }
 function whenParts(r:Row,zone:string):string[]{
   // Offered dates read as the dates themselves, not the period around them.
-  if(isOvertime(r)&&r.overtime){const o=r.overtime,d=o.dates?.length?[...o.dates as string[]].sort():[o.starts_on,addDays(o.ends_on,-1)];
+  if(isOvertime(r)&&r.overtime){const o=r.overtime,d=o.dates?.length?[...o.dates as string[]].sort():[o.starts_on,lastIncludedDate(o.ends_on)];
     return [formatDate(d[0]),...(d[d.length-1]!==d[0]?['– '+formatDate(d[d.length-1])]:[])];}
   if(r.source==='request'||r.source==='availability')return spanParts(r.start,r.end,zone);
-  if(r.source==='pattern')return ['From '+formatDate(r.starts_on),...(r.ends_on?['to '+formatDate(addDays(r.ends_on,-1))]:[])];
+  if(r.source==='pattern')return ['From '+formatDate(r.starts_on),...(r.ends_on?['to '+formatDate(lastIncludedDate(r.ends_on))]:[])];
   if(r.source==='wish')return wishWhenParts(r);
   if(r.source==='scheduling_fact')return factWhenParts(r);
   return r.offered_assignment?spanParts(r.offered_assignment.start,r.offered_assignment.end,zone):[];
@@ -638,8 +638,8 @@ const when=(r:Row,zone:string)=>whenParts(r,zone).join(' ');
 /** A request's first and last day (both included) in the department's calendar: what Dates · Start / End filter on. */
 const firstDay=(r:Row,zone:string)=>{const v=r.start||r.offered_assignment?.start;return v?toLocal(v,zone).slice(0,10):r.first_day||r.starts_on||'';};
 const lastDay=(r:Row,zone:string)=>{const v=r.end||r.offered_assignment?.end;
-  if(v){const t=toLocal(v,zone);return t.slice(11,16)==='00:00'?addDays(t.slice(0,10),-1):t.slice(0,10);}
-  if(r.source==='pattern'||r.source==='scheduling_fact')return r.ends_on?addDays(r.ends_on,-1):'';  // ends_on is exclusive; none: End is empty
+  if(v){const t=toLocal(v,zone);return t.slice(11,16)==='00:00'?lastIncludedDate(t):t.slice(0,10);}
+  if(r.source==='pattern'||r.source==='scheduling_fact')return r.ends_on?lastIncludedDate(r.ends_on):'';  // ends_on is exclusive; none: End is empty
   return r.last_day||firstDay(r,zone);};
 export const requestWhenNode=(r:Row,zone:string)=>dateUnits(whenParts(r,zone));
 export {title as requestTitle,when as requestWhen,firstDay as requestFirstDay,lastDay as requestLastDay,sortKey as requestSortKey};

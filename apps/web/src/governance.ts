@@ -4,7 +4,7 @@ import {byLabel,distinct} from './dom.js';  // the one name order and duplicate 
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
 import {closePicker} from './picker.js';
 import {working} from './loading.js';
-import {dateRange,dateValue,lastDayIncluded,setDateValue} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
 import {get,command,instant,sessionChanged} from './api.js';
 import {TERMS} from './terms.js';
 import type {Context} from './forms.js';
@@ -141,7 +141,7 @@ export async function routingPage(ctx:Context,target:HTMLElement,o:{phone?:boole
     }
     const stepRows=(mode:string,steps:ReviewStep[])=>steps.map((step,index)=>[mode+' '+(index+1),step.label,roleLabel(step.role||APPROVER_ROLE),
       String(step.approvals_required||1),`${step.deadline_hours||48} hours`,step.escalation_role?roleLabel(step.escalation_role):'None']);
-    const dates=dateUnits([formatDate(route.starts_on),'– '+(route.ends_on?formatDate(lastDay(route.ends_on)):'no end')]);
+    const dates=dateUnits([formatDate(route.starts_on),'– '+(route.ends_on?formatDate(lastIncludedDate(route.ends_on)):'no end')]);
     const rowsNow=[...stepRows('Routine',route.definition.steps),...stepRows('Urgent',route.definition.urgent_steps||[])];
     // A phone stacks each step as one row (what, then who and how long): six columns never fit 390px.
     const steps=o.phone?el('ul',{class:'ph-rows route-steps'},...rowsNow.map(([path,label,role,people,deadline,escalation])=>el('li',{class:'ph-row'},
@@ -545,7 +545,7 @@ async function selfApprovalSection(ctx:Context):Promise<HTMLElement>{
       {key:'actions',label:'May decide their own',text:p=>(p.actions as string[]).map(label).join(' '),cell:p=>{const unusable=(p.unusable_actions||[]) as string[],list=pillList((p.actions as string[]).map(a=>el('span',{class:'tag-chip'},label(a))),{label:['action','actions']});  // one line, +N (LIVE-56)
         // SW3-B-18 (maintenance): a granted action nobody it covers can do is kept as granted, and said: it is never used.
         if(!unusable.length)return list;const b=badge(`Never used: ${unusable.map(label).join(', ')}`,'warn');b.dataset.tip='Their roles cannot do this work themselves.';return el('span',{},list,' ',b);}},
-      {key:'dates',label:'Dates',sort:p=>String(p.starts_on),cell:p=>dateUnits([formatDate(p.starts_on),'– '+(p.ends_on?formatDate(lastDay(p.ends_on)):p.end_label||'No end date')])},
+      {key:'dates',label:'Dates',sort:p=>String(p.starts_on),cell:p=>dateUnits([formatDate(p.starts_on),'– '+(p.ends_on?formatDate(lastIncludedDate(p.ends_on)):p.end_label||'No end date')])},
       {key:'reason',label:'Reason',text:p=>String(p.reason),cell:p=>p.reason},
       // SW3-B-20: an ended permission says when, by whom and why it ended (its dates are the ones it was granted for).
       {key:'state',label:'Status',facet:p=>stage(p)[0],cell:p=>{const e=p.ended as {at?:string;by_name?:string|null;reason?:string}|null|undefined;
@@ -561,7 +561,6 @@ async function selfApprovalSection(ctx:Context):Promise<HTMLElement>{
   section.append(el('div',{class:'panel'},list.root));
   return section;
 }
-const lastDay=(end:string)=>{const d=new Date(end+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-1);return d.toISOString().slice(0,10);};
 /** The actions each person and each role can take as their own work (maintenance, from INDEPENDENT_ACTION_ROLES). */
 type Grantable={identities:Record<string,string[]>;roles:Record<string,string[]>};
 async function selfApprovalForm(ctx:Context,actions:Action[],days?:number,grantable?:Grantable){

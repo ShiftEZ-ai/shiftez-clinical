@@ -1679,6 +1679,10 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
  * going. Every page render clears it. A page may say what is unsaved itself (a rule's draft: "3 changes not yet
  * proposed. …"): that draft is kept, so the choice is Keep editing / Go to <page>. */
 let leaveCheck:(()=>boolean|string)|null=null;
+/** Sets the guard for the draw `mySerial` (the serial drawPage drew the page with) only while that draw is the newest or
+ * the one shown. A draw overtaken before it was shown, or replaced on screen, never takes the guard from the page shown;
+ * a page still shown after a newer redraw gave way (drawPage) goes on setting and clearing its own. */
+function setLeaveCheck(mySerial:number,check:(()=>boolean|string)|null){if(mySerial===renderSerial||mySerial===renderedSerial)leaveCheck=check;}
 // SW3-D-09: within Configuration the guard names the section you were going to ("Tags"), not the page you are on.
 const pageName=(target:string)=>{const [page,part]=target.replace(/^#/,'').split(/[?]/)[0].split('/');
   return page==='configuration'&&part?kindLabel(kindAt(part)):paths[page]?.title||'another page';};
@@ -2266,7 +2270,7 @@ async function drawPage(live=false,readsBefore?:number){
       const source=!routeParts.length&&!routeQuery.has('exception')&&ruleCatalogueOn()?find('policies',routeQuery.get('source')||''):undefined;
       const entry=source&&source.status!=='retired'?catalogueEntryOf(source.definition?.rule):undefined;
       if(entry){routeQuery.delete('source');return navigate(`rules/${encodeURIComponent(entry.id)}`);}
-      if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,openTag,navigate,setLeave:dirty=>{leaveCheck=dirty;},whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
+      if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
         staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},openLine:openRuleRow,inDraft:draftHealth,ahead:rulesRead,
         source:rulesSource,frame:()=>{if(t.isConnected){liftHeader(t);liftFooterStatus(t);closeOrphanPopover();}}});else await rulesPage(t);
       // Needs you › Rule exception links the record itself (home.py: ?source=<rule>&exception=<id>).
@@ -4544,7 +4548,7 @@ function exportView(){
       // Chosen dates: a custom range from the first day's week start, clipped to the dates (periodNow).
       if(o.from&&o.to){exportSpan=[o.from,o.to];planDay=o.from;setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(o.to)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5)+1;}
       // This rota: the rota's own days, not from its week start.
-      else if(o.range==='rota'&&rota){exportSpan=[String(rota.starts_on),addDays(String(rota.ends_on),-1)];planDay=String(rota.starts_on);setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(rota.ends_on)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5);}
+      else if(o.range==='rota'&&rota){exportSpan=[String(rota.starts_on),lastIncludedDate(String(rota.ends_on))];planDay=String(rota.starts_on);setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(rota.ends_on)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5);}
       else if(o.range!=='view'&&o.range!=='rota')setLayoutRange(layout,o.range);
       // Pages per week or month keep the view's layout, one draw per chunk; a month already pages by week (its week bands); a year is one sheet.
       // Chosen dates draw a Month or Year view's days as a custom range, so they page per chunk too.
@@ -5169,7 +5173,7 @@ function scoreCheckHooks(mySerial:number){
   const kinds:Record<string,string>={person:'people',duty_code:'assignment_types',clinic:'services',location:'locations',cell:'people',session:'assignment_types'};
   return {step,query:routeQuery,zone:zone(),canEdit:permits(CAPABILITY.COORDINATOR),canRead:permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR),canAddMissing:may('score_check.add_missing'),
     go:(to:ScoreStep,q:Record<string,string>)=>navigate(routeHash('schedule',['benchmark',to],q).slice(1)),leave:()=>navigate('schedule'),
-    setLeave:(dirty:(()=>boolean|string)|null)=>{if(mySerial===renderSerial)leaveCheck=dirty;},
+    setLeave:(dirty:(()=>boolean|string)|null)=>setLeaveCheck(mySerial,dirty),
     choices:(kind:string)=>choices(rows(kinds[kind]||'people'),(kinds[kind]||'people')==='people'),
     openIssues,openRules:(id:string)=>openRotaPanel(id),openScoring:()=>navigate('configuration/auto_schedule'),
     submit:(id:string)=>void rotaWhole(id).then(publishDialog).catch(reportError),
@@ -6414,7 +6418,7 @@ function scoreReviewTab():HTMLElement{
 }
 /** "Weights 35 / 25 / 40 / 10 / 5 · tiers 1 / 3 / 10 / 30" in the contract's order (SCORE_WEIGHT_LABELS, STRENGTH_LABELS). */
 const scoreSettingsWords=(d:Row)=>`${Object.keys(SCORE_WEIGHT_LABELS).map(k=>d.weights?.[k]??'–').join(' / ')} · tiers ${Object.keys(STRENGTH_LABELS).map(k=>d.strengths?.[k]??'–').join(' / ')}`;
-async function autoScheduleSettingsPage(target:HTMLElement){
+async function autoScheduleSettingsPage(target:HTMLElement,mySerial:number){
   // A coordinator's section is the Score review (their rule proposals); department settings are an admin's.
   if(!permits(CAPABILITY.ADMIN)){target.append(sectionHead(kindLabel('auto_schedule'),''),el('section',{class:'panel'},scoreReviewTab()));return;}
   const factory=(await get('/api/policies/capabilities')).generation_defaults as GenerationOptions,org=me!.organisation,dept=me!.department,orgBase=drawnBase(org),deptBase=drawnBase(dept),conflict=el('div',{});
@@ -6444,7 +6448,7 @@ async function autoScheduleSettingsPage(target:HTMLElement){
     catch(e){if(!stale.refused(e))throw e;}},'Save defaults');},'primary',{disabled:true,why:TERMS.nothingChanged});
   const animation=animationFields(animationSettings(dept),v=>{motion=v;save.disabled=false;});
   for(const type of ['input','change'])wishes.panel.addEventListener(type,()=>{kindsChanged=true;save.disabled=false;});
-  const options=generationOptionsFields({...factory,...dept.generation_defaults},v=>{value=v;save.disabled=false;},factory);leaveCheck=()=>!save.disabled;
+  const options=generationOptionsFields({...factory,...dept.generation_defaults},v=>{value=v;save.disabled=false;},factory);setLeaveCheck(mySerial,()=>!save.disabled);
   options.timing.querySelector('fieldset')!.append(step.wrap);
   step.input.addEventListener('input',()=>{controlsChanged=step.value()!==savedStep;save.disabled=false;});
   // The score's weights and tiers are versioned (score_settings_versions): History lists them with Restore (an older
@@ -6460,7 +6464,7 @@ async function autoScheduleSettingsPage(target:HTMLElement){
   target.append(sectionHead(kindLabel('auto_schedule'),''),conflict,el('section',{class:'panel'},tabbed),saveBar(save,discardSettings));
 }
 /** Names, short codes and tags: how people appear on dense views. Codes are automatic and editable per person. */
-function namesPage(target:HTMLElement){
+function namesPage(target:HTMLElement,mySerial:number){
   const isAdmin=permits(CAPABILITY.ADMIN),dept:Row=(me!.department as Row).display_settings||{};
   // The department the draft below was read from: Save defaults sends its revision (settings_base.ts).
   const base=drawnBase(me!.department),conflict=el('div',{});
@@ -6485,7 +6489,7 @@ function namesPage(target:HTMLElement){
     try{const result=await command('department.display',{...draft,...(designed?labelDraft:{}),reason},base.id,base.revision);notify('Department display defaults saved.');await settingsSaved(result);}
     catch(e){if(!stale?.refused(e))throw e;}},'Save defaults',undefined,true),'primary',{disabled:true,why:TERMS.nothingChanged}):undefined;
   function touch(){if(saveDefaults)saveDefaults.disabled=false;}
-  if(saveDefaults)leaveCheck=()=>!saveDefaults.disabled;
+  if(saveDefaults)setLeaveCheck(mySerial,()=>!saveDefaults.disabled);
   // The shared Person label editor (view_settings.ts labelBody), for the department's default.
   const labelBox=el('div',{class:'names-label'}),sample=people[0];
   const drawLabel=(focus='')=>{labelBox.replaceChildren();labelBody(labelBox,{value:()=>labelDraft.person_label,
@@ -6623,19 +6627,19 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
     pane.replaceChildren(sectionHead(kindLabel(shown),''),failed);}
   async function drawSection(){
   if(setup){await setupGuide(target);return;}
-  if(catalogueKind==='names'){namesPage(target);return;}
-  if(catalogueKind==='times_of_day'){timesOfDayPage(target,{department:me!.department,saved:result=>settingsSaved(result),discard:discardSettings,setLeave:dirty=>{leaveCheck=dirty;},
+  if(catalogueKind==='names'){namesPage(target,mySerial);return;}
+  if(catalogueKind==='times_of_day'){timesOfDayPage(target,{department:me!.department,saved:result=>settingsSaved(result),discard:discardSettings,setLeave:dirty=>setLeaveCheck(mySerial,dirty),
     reload:()=>{leaveCheck=null;return refresh();}});return;}
   if(catalogueKind==='board'){await rotationBoard(target,{ctx:ctx(),zone:zone(),mine:false});return;}
   if(catalogueKind==='tags'){tagsPage(target,ctx(),permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR));return;}
   if(catalogueKind==='department'){await departmentSettingsPage(target,mySerial);return;}
   if(catalogueKind==='branding'){target.append(await brandingPanel());return;}
-  if(catalogueKind==='auto_schedule'){await autoScheduleSettingsPage(target);return;}
+  if(catalogueKind==='auto_schedule'){await autoScheduleSettingsPage(target,mySerial);return;}
   if(catalogueKind==='scheduling_groups'){await schedulingGroupsPage(target,{me:me!,zone:zone(),today:departmentToday(),fields:ruleConditionFields(ctx()),words:c=>conditionWords({conditions:c})});return;}
   if(catalogueKind==='ai_provider'){await aiProviderPage(target,zone());return;}
-  if(catalogueKind==='notifications'){await notificationPolicyPage(target,me!.department.id,dirty=>{if(mySerial===renderSerial)leaveCheck=dirty;});return;}
-  if(catalogueKind==='integrations'){await integrationsPage(target,zone(),dirty=>{if(mySerial===renderSerial)leaveCheck=dirty;});return;}
-  if(catalogueKind==='sign_in'){await signInConfigPage(target,dirty=>{if(mySerial===renderSerial)leaveCheck=dirty;});return;}
+  if(catalogueKind==='notifications'){await notificationPolicyPage(target,me!.department.id,dirty=>setLeaveCheck(mySerial,dirty));return;}
+  if(catalogueKind==='integrations'){await integrationsPage(target,zone(),dirty=>setLeaveCheck(mySerial,dirty));return;}
+  if(catalogueKind==='sign_in'){await signInConfigPage(target,dirty=>setLeaveCheck(mySerial,dirty));return;}
   const items=rows(catalogueKind);
   // Programme leads read rotation types (department-wide) but only coordinators change them.
   const creates=catalogueKind!=='rotation_types'||catalogueEditable(catalogueKind);
@@ -7977,7 +7981,7 @@ function exceptionsTable(changed:()=>Promise<void>=refresh,personId?:string,link
         const link=el('button',{type:'button',class:'link-button'},labelOf(p));
         link.addEventListener('click',()=>{void openRuleSource(r.policy_id).catch(e=>reportError(e));});return link;}},
       ...(!personId?[{key:'person',label:'Person',text:(r:Row)=>name('people',r.person_id),facet:(r:Row)=>name('people',r.person_id),cell:(r:Row)=>personSource(r.person_id,personName(r.person_id,name('people',r.person_id)))}]:[]),
-      {key:'dates',label:'Dates',sort:r=>String(r.starts_on),cell:r=>dateUnits([formatDate(r.starts_on,zone()),'– '+formatDate(addDays(r.ends_on,-1),zone())])},
+      {key:'dates',label:'Dates',sort:r=>String(r.starts_on),cell:r=>dateUnits([formatDate(r.starts_on,zone()),'– '+formatDate(lastIncludedDate(r.ends_on),zone())])},
       {key:'status',label:'Status',facet:r=>excStage(r.status)[0],cell:r=>badge(...excStage(r.status))},
       {key:'reason',label:'Reason',text:r=>String(r.reason||''),cell:r=>el('span',{class:'swap-reason'},r.reason||'—')},
     ],
@@ -7987,7 +7991,7 @@ function exceptionsTable(changed:()=>Promise<void>=refresh,personId?:string,link
     // A linked record (Home › Rule exception) is marked and brought into view.
     decorate:(r,node)=>{if(r.id===linked){node.classList.add('dt-linked');node.setAttribute('aria-current','true');requestAnimationFrame(()=>node.scrollIntoView({block:'nearest'}));}},
     rowButtons:r=>r.can_approve===true?[button('Approve',()=>{const p=find('policies',r.policy_id),asks=p?.definition?.rule?ruleSentence(p.definition.rule,p.definition):'';
-      confirmAction('Approve bounded exception',[name('policies',r.policy_id),asks,name('people',r.person_id),`${formatDate(r.starts_on,zone())} – ${formatDate(addDays(r.ends_on,-1),zone())}`,r.reason?`“${r.reason}”`:''].filter(Boolean).join(' · '),
+      confirmAction('Approve bounded exception',[name('policies',r.policy_id),asks,name('people',r.person_id),`${formatDate(r.starts_on,zone())} – ${formatDate(lastIncludedDate(r.ends_on),zone())}`,r.reason?`“${r.reason}”`:''].filter(Boolean).join(' · '),
         async reason=>{await command('exception.approve',{reason},r.id,r.revision);await changed();},'Confirm',
         canLookupRules()?el('p',{},button('Which rule applies?',()=>whichRuleDialog(r.person_id),'',{class:'link-button'})):undefined);},'small',{'aria-label':'Approve exception'}),
       // Declining is the server's end of a request (exception.end: kept in the history as withdrawn, audited; Undo restores it).

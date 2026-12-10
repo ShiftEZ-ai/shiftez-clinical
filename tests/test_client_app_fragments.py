@@ -1022,3 +1022,24 @@ followCheck('r1',rota({owner:'other'}));
 roles=['auditor'];followCheck('r1',rota({}));
 console.log(JSON.stringify(calls));""")
     assert got == [['join', 'r1', 'r1'], ['settle', 'r1', 4]], got
+
+
+def test_only_the_newest_draw_or_the_page_shown_sets_the_unsaved_changes_guard(client_modules):
+    """setLeaveCheck: a page draw sets the leave guard only while it is the newest draw or the draw shown. After a newer
+    quiet redraw gave way (drawPage), the page still shown sets and clears its own guard (a rule's "← Rules" clears it);
+    a draw overtaken before it was shown, or replaced on screen, never takes the guard from the page shown."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    helper = cut(source, r'\n(function setLeaveCheck\(mySerial, check\) \{.*?leaveCheck = check;\s*\})')
+    got = node(r"""
+let leaveCheck=null,renderSerial=0,renderedSerial=0;const seen=[],now=()=>seen.push(leaveCheck);
+""" + helper + r"""
+renderSerial=renderedSerial=1;setLeaveCheck(1,'one');now();          // draw 1 shown, its guard set
+renderSerial=2;leaveCheck=null;                                     // draw 2 starts (a live redraw)
+setLeaveCheck(1,null);now();                                        // the page shown clears its guard meanwhile
+setLeaveCheck(2,'two');now();                                       // the newest draw builds its own
+leaveCheck='one';setLeaveCheck(1,'one again');now();                // draw 2 gave way: page 1 is still the one shown
+renderSerial=3;renderSerial=4;setLeaveCheck(3,'three');now();       // draw 3 overtaken by draw 4 before it was shown
+renderedSerial=4;setLeaveCheck(4,'four');now();                     // draw 4 shown
+setLeaveCheck(1,'stale');setLeaveCheck(3,'stale');now();            // page 1 replaced on screen; draw 3 never shown
+console.log(JSON.stringify(seen));""")
+    assert got == ['one', None, 'two', 'one again', 'one again', 'four', 'four']

@@ -3,7 +3,7 @@
  *  keep, gives one reason and closes the ticked ones with the existing session Close: one change, one Undo. A session
  *  a cover line still counts starts unticked; ticking it stays allowed, and the consequence is said before the confirm. */
 import {el,area,field,button,badge,icon,plural,readFailed,table,checkTarget,armed,disabledWhy,inlineCheck,formatDay,formatTime,labelOf} from './dom.js';
-import {dateRange,dateValue,lastDayIncluded,setDateValue,shiftDay} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
 import {dockPanel} from './side_panel.js';
 import {get,command} from './api.js';
 import {fullNameOf} from './person_label.js';
@@ -36,7 +36,7 @@ function lineWords(l:Line){
 
 /** `focusBack`: the menu button that opened the panel, as drawn now (a close and the page's redraw replace it). */
 export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement|null|undefined){
-  const zone=ctx.me.organisation.timezone,last=shiftDay(String(w.ends_on),-1);
+  const zone=ctx.me.organisation.timezone,last=lastIncludedDate(String(w.ends_on));
   const named=(kind:string,id:string)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id));
   const person=(id:string)=>fullNameOf(ctx.catalogues.people.find(p=>p.id===id));
   dockPanel({key:'close-away',title:CLOSE_AWAY_LABEL,width:820,onClose:()=>queueMicrotask(()=>focusBack()?.focus()),build:({body,close})=>{
@@ -116,7 +116,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
         const value=await get<{ends_on:string;sessions:Proposed[]}>(`/api/workspaces/${encodeURIComponent(String(w.id))}/closure-proposal?starts_on=${encodeURIComponent(a)}&ends_on=${encodeURIComponent(b)}`,{fresh:true});
         if(mine!==serial)return;
         if(whole&&value.ends_on<w.ends_on){
-          from.input.max=until.input.max=shiftDay(value.ends_on,-1);
+          from.input.max=until.input.max=lastIncludedDate(value.ends_on);
           setDateValue(until.input,value.ends_on);until.input.dispatchEvent(new Event('input'));
         }
         rows=value.sessions;for(const r of rows)if(r.selected&&!required(r))ticked.add(r.shift_id);draw();
