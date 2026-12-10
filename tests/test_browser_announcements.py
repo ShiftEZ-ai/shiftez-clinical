@@ -4,7 +4,9 @@ from playwright.sync_api import expect
 from tests.outbox_support import process_one_after_undo as process_one
 from .test_browser import condition, department_tab, browser, live_server, sign_in, navigate, open_config  # noqa: F401
 from .governance_support import identity
+from .test_announcement_receipts import counts, notes, notice
 from .test_browser_collection_toolbars import choose_view
+from .test_browser_home import PHONE
 
 pytestmark = pytest.mark.browser
 
@@ -132,6 +134,54 @@ def test_must_acknowledge_survives_edits_and_staff_acknowledge_on_home_and_in_th
         assert note['acknowledged_at']
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('phone_width', [320, 390])
+def test_staff_acknowledge_a_required_notice_from_the_inbox_on_a_phone(browser, live_server, h, phone_width):
+    row = notice(h, {'roles': ['staff']}, importance='must_acknowledge', notify=True, name='Theatre exits moved')
+    process_one(h.app.state.engine)
+    [note] = notes(h, row['id'])
+    assert note['acknowledgement_required'] and note['read_at'] is None and note['acknowledged_at'] is None
+    unread = h.get('staff', '/api/notifications')['unread_total']
+
+    def waiting():  # Home's server count of notices still waiting for this reader's acknowledgement
+        return next((i['count'] for i in h.get('staff', '/api/home')['attention'] if i['key'] == 'acknowledgements'), 0)
+
+    pending = waiting()
+    assert pending >= 1
+    # Straight onto the Inbox: Home would mark the notice read before the inbox shows it.
+    context, page = sign_in(browser, live_server, 'staff', {'width': phone_width, 'height': PHONE['height']},
+                            route='inbox', phone_notice=True)
+    try:
+        bell = page.locator('.topbar .bell')
+        expect(bell).to_have_attribute('aria-label', f'Inbox · {unread} unread')
+        ack = page.get_by_role('button', name='I acknowledge: ' + note['title'], exact=True)
+        expect(ack).to_be_visible()
+        box = ack.bounding_box()
+        assert box['x'] >= 0 and box['x'] + box['width'] <= phone_width, box
+        assert page.evaluate('() => document.documentElement.scrollWidth <= document.documentElement.clientWidth')
+        ack.click()
+        expect(ack).to_have_count(0)
+        expect(bell).to_have_attribute('aria-label', f'Inbox · {unread - 1} unread' if unread > 1 else 'Inbox')
+        [done] = notes(h, row['id'])
+        assert done['read_at'] and done['acknowledged_at']
+        assert counts(h, row['id'])['acknowledged'] == 1
+        assert waiting() == pending - 1
+        navigate(page, 'home')
+        card = page.locator('.home-notice-list li').filter(has_text=row['name'])
+        expect(card.get_by_text('Acknowledged', exact=True)).to_be_visible()
+        expect(page.locator('.home-needs .loading')).to_have_count(0)
+        expect(page.locator('.home-needs [data-need=acknowledge]')).to_have_count(pending - 1)
+    finally:
+        context.close()
+    # A second acknowledgement never adds one: the stale view is refused (common.expected), and the current revision
+    # leaves the first stamp as it was (notifications.command keeps acknowledged_at once set).
+    stale = h.command('staff', 'notification.acknowledge', {'reason': 'Second tap'}, note['id'], note['revision'], status=409)
+    assert stale['error']['code'] == 'STALE_REVISION'
+    h.command('staff', 'notification.acknowledge', {'reason': 'Second tap'}, done['id'], done['revision'])
+    [again] = notes(h, row['id'])
+    assert (again['acknowledged_at'], again['revision']) == (done['acknowledged_at'], done['revision'])
+    assert counts(h, row['id'])['acknowledged'] == 1
 
 
 def test_announcement_send_time_and_reminders_are_department_settings_with_undo(browser, live_server, h):

@@ -196,5 +196,8 @@ def test_sign_out_tears_down_background_job_checks_in_app():
     forget = re.search(r'function forgetSession\(\)\{(.*?)\n\}\n', src, re.S).group(1)
     for token in ('stopPanelPoll', 'checkDueTimer', 'checkSettleTimer', 'recheckTimer', 'burstTimer', 'streamTimer'):
         assert token in forget, f'{token} must be cleared in forgetSession()'
-    assert 'panelLoad.then(r=>{reloadScheduling=r;},e=>{if(!sessionChanged(e))reportError(e);})' in src
+    # The background panel load (and the open reload it may replay) ignores SESSION_CHANGED.
+    panel_load = re.search(r'void panelLoad\.then\(r=>\{reloadScheduling=r;(.*)\},e=>\{if\(!sessionChanged\(e\)\)reportError\(e\);\}\);\n', src)
+    assert panel_load, 'the background panel load must ignore SESSION_CHANGED'
+    assert 'void r(true)' not in panel_load.group(1) or 'catch(e=>{if(!sessionChanged(e))reportError(e);})' in panel_load.group(1)
     assert 'inboxPulse(pulse.unread,pulse.push_enabled===true).catch(e=>{if(!sessionChanged(e))reportError(e);})' in src

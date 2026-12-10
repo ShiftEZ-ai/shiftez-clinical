@@ -291,10 +291,13 @@ def test_view_settings_choices_redraw_without_reading_again_after_two_minutes(br
 @pytest.mark.parametrize("width,scheme", [(1440, "light"), (390, "dark")])
 def test_session_cells_name_their_people_when_the_view_shows_them(browser, live_server, h, width, scheme):
     """D80: People is a registry property, hidden by default. Where a cell is a session (a codes grid whose rows are not
-    people), it names the session's people by the view's Person label; it is offered there and not on Week's cards."""
+    people), it names the session's people by the view's Person label; it is offered there and not on Week's cards. A
+    phone's Week is an agenda, whose items name their people under the same property, so it is offered there too."""
     from .test_browser_qa_planner import checked_rota, settled
     checked_rota(h)
     names = [p["display_name"] for p in h.get("coordinator", "/api/catalogues")["people"]]
+    if width < 600:  # a phone's Person label is the short name by default (app.ts labelNow): "S. 01(test)"
+        names = [f"{n[0]}. {n.split(' ', 1)[1]}" if " " in n else n for n in names]
     for name, on in (("Fictional services plain", False), ("Fictional services with people", True)):
         h.command("coordinator", "table_view.create", {"table_key": "planner", "name": name, "definition": {"planner": {
             "mode": "timeline", "range": "week", "rows": "service", "group_by": "none",  # rows and group: different dimensions
@@ -304,14 +307,18 @@ def test_session_cells_name_their_people_when_the_view_shows_them(browser, live_
         navigate(page, "planner"); settled(page)
         bar = page.locator(".planner-toolbar")
         panel = view_settings(bar, "Properties")
-        expect(panel.locator('.vs-prop[data-part="people"]')).to_have_count(0)  # Week's cards always name their people
+        # Week's cards always name their people; a phone's agenda items draw People (ITEM_DRAWS.agenda), so it is offered.
+        expect(panel.locator('.vs-prop[data-part="people"]')).to_have_count(1 if width < 600 else 0)
         close_popover(page)
         meta = page.locator("#schedule-view .pg-chip[data-session] .pg-chip-meta")
+        # People can be a chip's first words, its bold head (schedule_item.ts itemHead), so it is reached by name.
+        people = page.locator('#schedule-view .pg-chip[data-session] [data-part="people"]')
         pick_view(page, "Fictional services plain"); settled(page)
         expect(page.locator("#schedule-view .pg-chip[data-session]").first).to_be_visible()
         expect(meta).to_have_count(0)
+        expect(people).to_have_count(0)
         pick_view(page, "Fictional services with people"); settled(page)
-        named = meta.filter(has_text=re.compile("|".join(re.escape(n) for n in names))).first
+        named = people.filter(has_text=re.compile("|".join(re.escape(n) for n in names))).first
         expect(named).to_be_visible()
         chip = named.locator(CHIP_OF)
         expect(chip).to_have_attribute("aria-label", re.compile(re.escape(named.inner_text())))

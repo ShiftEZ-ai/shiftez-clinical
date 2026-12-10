@@ -3,7 +3,7 @@
  *  change joins the publication's one hidden change list, checked for the changed sessions only, and is sent for approval
  *  alone (urgent) or with the others (routine). The contract is mapped once, in published_changes_api.ts. */
 import {issueList} from './issue_marker.js';
-import {el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive} from './dom.js';
+import {el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
 import {ApiError,onSessionReset,readOutcome,outcomeData,sessionChanged,type ReadOutcome} from './api.js';
 import {openPicker} from './picker.js';
 import {dockPanel,type Dock} from './side_panel.js';
@@ -57,7 +57,7 @@ const offline=(e?:unknown)=>!navigator.onLine||e instanceof ApiError&&e.status==
 export const sendLabel=(urgency:Urgency,unsent:number)=>urgency==='urgent'?'Send for urgent approval':unsent>1?`Send ${unsent} changes for approval`:'Send for approval';
 /** Urgent is the default for today and tomorrow when an urgent route exists (D5); a later day is routine.
  *  shortcut: "tomorrow" is the mockup's default (README B2 owner decision 1); make it a department setting if asked. */
-const urgentFirst=(s:Row,zone:string)=>toLocal(s.start,zone).slice(0,10)<=addDays(toLocal(new Date().toISOString(),zone).slice(0,10),1);
+const urgentFirst=(s:Row,zone:string)=>toLocal(s.start,zone).slice(0,10)<=addDays(departmentToday(),1);
 /** Whether a coordinator may change this published session now (not ended, not cancelled). */
 export const changeable=(s:Row)=>!s.cancelled&&Date.parse(s.end)>Date.now();
 

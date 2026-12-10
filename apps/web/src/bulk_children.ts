@@ -4,7 +4,7 @@ import {skeleton} from './loading.js';
 import {dataTable,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOfReady,openAsOf,tableServerConditions,type Column} from './table_view.js';
 import type {SearchOptions} from './search.js';
 import {registry,canRead,knownName,nounOf,resolveSelection,bulkRows,bulkContext,keepSelection,LAST_DAY,type SelectionValue} from './bulk.js';
-import {showDay,shiftDay} from './date_picker.js';
+import {showDay,lastIncludedDate} from './date_picker.js';
 import {isTyped,kindOf} from './conditions.js';
 import {TABLE_CONDITION_DEFINITIONS} from './generated.js';
 import {writeAddress} from './routes.js';
@@ -87,7 +87,7 @@ export async function relatedPage(target:HTMLElement,child:string){
       disabled:p.ids.length<2})),
     ...(p.ids.length>50?[{label:`and ${p.ids.length-50} more`,icon:'dots' as const,run:()=>undefined,disabled:true}]:[])],{placement:'below'}));
   const text=(key:string,v:unknown):string=>v===null||v===undefined||v===''?'':isStructured(key,v)?recordText(key,v,knownName):Array.isArray(v)?v.map(x=>text(key,x)).join(', '):typeof v==='boolean'?(v?'Yes':'No')
-    :/^\d{4}-\d{2}-\d{2}T/.test(String(v))?departmentDateTime(String(v)):/^\d{4}-\d{2}-\d{2}$/.test(String(v))?showDay(LAST_DAY.has(key)?shiftDay(String(v),-1):String(v)):/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(String(v))?bulkContext().labelOf('',String(v)):String(v);
+    :/^\d{4}-\d{2}-\d{2}T/.test(String(v))?departmentDateTime(String(v)):/^\d{4}-\d{2}-\d{2}$/.test(String(v))?showDay(LAST_DAY.has(key)?lastIncludedDate(String(v)):String(v)):/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(String(v))?bulkContext().labelOf('',String(v)):String(v);
   const list=(v:unknown,key:string)=>Array.isArray(v)?v.map(x=>text(key,x)).filter(Boolean):[text(key,v)].filter(Boolean);
   // Status is the server's, in the collection's own words (a workflow's Proposed / Active, or Current / Future / Ended at
   // the list's day), as its Status filter is: never derived here.

@@ -1,8 +1,8 @@
 import {el, note, badge, icon, dateUnits, formatDate,emptyLine} from './dom.js';
-import {addDays} from './planner_logic.js';
 import {prorated,prorationCalculation} from './findings.js';
 import type {QuotaProration} from './generated.js';
 import {dataTable} from './table_view.js';
+import {lastIncludedDate} from './date_picker.js';
 
 export interface QuotaRow {
   policy_id:string; policy_revision:number; policy_name:string; person_id:string; display_name:string;
@@ -34,7 +34,7 @@ export function quotaPanel(report:QuotaReport, fresh=true, id='quotas'):HTMLElem
       {key:'person',label:'Person',search:'related',text:r=>r.display_name,cell:r=>r.display_name},
       {key:'rule',label:'Rule / version',search:'related',text:r=>r.policy_name,cell:r=>`${r.policy_name} · v${r.policy_revision}`},
       // Stored end-exclusive; shown through the included final day.
-      {key:'block',label:'Period',sort:r=>r.starts_on,cell:r=>dateUnits([formatDate(r.starts_on,'UTC'),'– '+formatDate(addDays(r.ends_on,-1),'UTC')])},
+      {key:'block',label:'Period',sort:r=>r.starts_on,cell:r=>dateUnits([formatDate(r.starts_on,'UTC'),'– '+formatDate(lastIncludedDate(r.ends_on),'UTC')])},
       {key:'measure',label:'Measure',cell:r=>quotaUnits[r.metric]||r.metric},
       {key:'kind',label:'Kind',cell:r=>r.comparison},
       {key:'calc',label:'Target calculation',cell:calc},

@@ -1,8 +1,14 @@
 import {loadingClock} from './loading_clock.js';
 
-// Run before the deferred app module executes, even when an import fails to load. The build versions the bundle's
-// path (/assets/<version>/app.js, packages/web_assets.py), so the page's one module script is found by its type.
-document.querySelector('script[type="module"]')?.addEventListener('error', () => {
+// The page's recovery when the app cannot start. index.html requests this script before the app module and its
+// preloads (issue 3273): fetched after them, a burst of failed requests took this script down with the bundle and left
+// the start-up screen with no app, no error and no Retry. So it runs before the module script exists, and hears that
+// script's failure (an error event at the element, not bubbling) in the capture phase. The build versions the bundle's
+// path (/assets/<version>/app.js, packages/web_assets.py), so the page's one module script is known by its type.
+const moduleFailed = (event: Event) => {
+  const script = event.target;
+  if (!(script instanceof HTMLScriptElement) || script.type !== 'module') return;
+  document.removeEventListener('error', moduleFailed, true);
   const boot = document.querySelector('#main.boot');
   if (!boot) return;
   // The same words as the app's own start-up failure (app.ts bootFailure, N-12).
@@ -25,7 +31,8 @@ document.querySelector('script[type="module"]')?.addEventListener('error', () =>
   boot.querySelector('p, .loading')?.replaceWith(message);
   boot.append(reload);
   reload.focus();
-}, {once: true});
+};
+document.addEventListener('error', moduleFailed, true);
 
 // A module that never answers (a server restarting, F-L1) fires no error: the static start-up wait follows the same
 // timing and words as every skeleton (loading.ts RETRY_AFTER, READ_TIMEOUT, WAIT_WORDS; kept equal by
