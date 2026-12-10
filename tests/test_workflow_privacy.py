@@ -293,37 +293,40 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertIn("schedule", sweep["on"])
         self.assertEqual(sweep["permissions"], {"actions": "read", "contents": "read"})
         self.assertEqual(sweep["concurrency"], {"group": "main-browser-sweep", "cancel-in-progress": "false"})
-        self.assertEqual(set(sweep["jobs"]), {"spacing", "sweep", "red-sweep-bug"})
-        spacing = sweep["jobs"]["spacing"]
-        self.assertIn("github.run_attempt == 1", spacing["if"])
-        self.assertNotIn("permissions", spacing)
-        self.assertEqual(spacing["steps"][0], workflow_privacy.HOSTED_STEP)
-        self.assertEqual(spacing["name"], sweep_spacing.ADMISSION_JOB)
-        self.assertIn(".github/ci-settings.json", spacing["steps"][1]["with"]["sparse-checkout"].splitlines())
-        check_spacing, budget, admit = spacing["steps"][2:]
-        self.assertEqual(check_spacing["run"], "python3 -I .github/scripts/sweep_spacing.py")
-        self.assertEqual(budget["if"], "steps.spacing.outputs.sweep == 'true'")
-        self.assertEqual(budget["run"], "python3 -I .github/scripts/nightly_budget.py")
-        self.assertEqual(admit["if"], "steps.budget.outputs.admitted == 'true'")
-        self.assertEqual(admit["name"], sweep_spacing.START_STEP)
-        self.assertEqual(spacing["outputs"], {"sweep": "${{ steps.start.outcome == 'success' }}"})
-        # A called workflow can only lower the caller's scopes.
+        self.assertEqual(set(sweep["jobs"]), {"sweep", "red-sweep-bug"})
         workflows = self.REPO / ".github/workflows"
+        ci = yaml.load((workflows / "ci.yml").read_text(), Loader=yaml.BaseLoader)
+        runner = sweep["jobs"]["sweep"]
+        self.assertIn("github.run_attempt == 1", runner["if"])
+        self.assertNotIn("needs", runner)
+        self.assertEqual(runner["concurrency"], {"group": "ci-bulk-admission", "cancel-in-progress": "false"})
+        self.assertIn("github.event_name == 'schedule' && !inputs.browser_sweep && 'ci-bulk-admission'",
+                      ci["concurrency"]["group"])
+        admission = ci["jobs"]["nightly-budget"]
+        self.assertEqual(admission["steps"][0], workflow_privacy.HOSTED_STEP)
+        self.assertEqual(sweep_spacing.ADMISSION_JOB, runner["name"] + " / " + admission["name"])
+        spacing, budget, start = admission["steps"][2:]
+        self.assertEqual(spacing["run"], "python3 -I .trusted-controls/.github/scripts/sweep_spacing.py")
+        self.assertEqual(budget["if"], "${{ !inputs.browser_sweep || steps.spacing.outputs.sweep == 'true' }}")
+        self.assertEqual(budget["run"], "python3 -I .trusted-controls/.github/scripts/nightly_budget.py")
+        self.assertEqual(start["if"], "inputs.browser_sweep && steps.budget.outputs.admitted == 'true'")
+        self.assertEqual(start["name"], sweep_spacing.START_STEP)
+        self.assertEqual(ci["jobs"]["checks"]["needs"], "nightly-budget")
+        self.assertEqual(admission["outputs"]["admitted"],
+                         "${{ steps.spacing.outputs.sweep == 'false' && 'false' || steps.budget.outputs.admitted }}")
+        # A called workflow can only lower the caller's scopes.
         called = required_scopes(yaml.load((workflows / name).read_text(), Loader=yaml.BaseLoader)
                                  for name in ("ci.yml", "ci-tests.yml"))
         self.assertEqual(set(called.values()), {"read"})
-        self.assertEqual(sweep["jobs"]["sweep"], {
-            "name": "Main browser sweep", "uses": workflow_privacy.PIPELINE_WORKFLOW, "needs": "spacing",
-            "if": "github.run_attempt == 1 && needs.spacing.outputs.sweep == 'true'", "permissions": called,
-            "with": {"browser_sweep": "true"}})
+        self.assertEqual(runner["uses"], workflow_privacy.PIPELINE_WORKFLOW)
+        self.assertEqual(runner["permissions"], called)
+        self.assertEqual(runner["with"], {"browser_sweep": "true"})
         self.assertEqual(set(called), {"actions", "contents", "pull-requests", "issues"})
         self.assertEqual(job_pool.workflow_width(workflows / "main-browser-sweep.yml", "schedule"),
                          nightly_budget.NIGHTLY_JOBS)
         bug = sweep["jobs"]["red-sweep-bug"]
-        # A failed spacing job leaves commits unswept, so it files the bug as well.
-        self.assertEqual(bug["needs"], ["spacing", "sweep"])
-        self.assertEqual(bug["if"], "${{ !cancelled() && (needs.spacing.result == 'failure' "
-                                    "|| needs.sweep.result == 'failure') }}")
+        self.assertEqual(bug["needs"], "sweep")
+        self.assertEqual(bug["if"], "${{ !cancelled() && needs.sweep.result == 'failure' }}")
         # The only write scope in this workflow: the bug job files or comments on one issue.
         self.assertEqual(bug["permissions"], {"actions": "read", "contents": "read", "issues": "write"})
         self.assertEqual(bug["steps"][0], workflow_privacy.HOSTED_STEP)
@@ -344,6 +347,56 @@ class DefaultBranchTests(unittest.TestCase):
             self.assertEqual(ci["jobs"][job]["uses"], "./.github/workflows/ci-tests.yml")
             for sha in ("base_sha", "census_base_sha", "candidate_sha", "trusted_sha"):
                 self.assertEqual(ci["jobs"][job]["with"][sha], "${{ needs.checks.outputs." + sha + " }}")
+
+    def test_scheduled_sweep_keeps_event_controls_when_main_has_advanced(self):
+        import trusted_ci
+        import trusted_verdict
+
+        ci = yaml.load((self.REPO / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        pin = next(step for step in ci["jobs"]["checks"]["steps"] if step.get("name") == "Pin the sweep event in protected history")
+        self.assertEqual(pin["if"], "inputs.browser_sweep")
+        self.assertEqual(pin["working-directory"], ".trusted-controls")
+        verdict_pin = next(step for step in ci["jobs"]["ci-gate"]["steps"]
+                           if step.get("name") == "Bind the verdict controls to the exact commit used for planning")
+        repository = {"default_branch": "main", "full_name": "example/repo"}
+        data = {"repository": repository}
+        workflow = "example/repo/.github/workflows/main-browser-sweep.yml@refs/heads/main"
+        with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+            checkout = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", directory, *args], stderr=subprocess.PIPE)
+
+            git("init", "-q", "-b", "main")
+            for message in ("Sweep event", "Main advances"):
+                git("-c", "user.name=CI Fixture", "-c", "user.email=ci@example.test",
+                    "commit", "--allow-empty", "-qm", message)
+            event_commit = git("rev-parse", "HEAD^").decode().strip()
+            main_commit = git("rev-parse", "HEAD").decode().strip()
+            self.assertNotEqual(event_commit, main_commit)
+            payload = checkout / "event.json"
+            payload.write_text(json.dumps(data), encoding="utf-8")
+            context = {"GITHUB_SHA": event_commit, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "schedule",
+                       "GITHUB_EVENT_PATH": str(payload), "GITHUB_WORKFLOW_REF": workflow}
+            with patch.dict(os.environ, context):
+                subprocess.run(["bash", "-e", "-c", pin["run"]], cwd=checkout, check=True, capture_output=True)
+                self.assertEqual(git("rev-parse", "HEAD").decode().strip(), event_commit)
+                with patch.object(trusted_ci, "TRUSTED", checkout), \
+                     patch.object(trusted_ci.policy, "commit", side_effect=lambda sha: sha), \
+                     patch.object(trusted_ci, "settings", return_value={"unit_shards": 3, "browser_shards": 3}), \
+                     patch.object(trusted_ci, "output") as selected, patch.object(trusted_verdict, "git", side_effect=git):
+                    trusted_ci.select()
+                    self.assertEqual(selected.call_args.args[0]["candidate_sha"], event_commit)
+                    self.assertEqual(selected.call_args.args[0]["trusted_sha"], event_commit)
+                    git("switch", "main")
+                    with self.assertRaisesRegex(ValueError, "protected event commit"):
+                        trusted_ci.select()
+                    verdict_env = os.environ | {"TRUSTED_BOOTSTRAP": "false", "TRUSTED_SHA": event_commit}
+                    subprocess.run(["bash", "-e", "-c", verdict_pin["run"]], cwd=checkout, env=verdict_env,
+                                   check=True, capture_output=True)
+                    self.assertEqual(trusted_verdict.policy_context(data, "schedule", event_commit), ("main", event_commit))
+                    with self.assertRaisesRegex(ValueError, "protected event commit"):
+                        trusted_verdict.policy_context(data, "schedule", main_commit)
 
     def test_default_branch_image_keeps_the_dev_tag_names(self):
         doc = yaml.load((self.REPO / ".github/workflows/image.yml").read_text(), Loader=yaml.BaseLoader)

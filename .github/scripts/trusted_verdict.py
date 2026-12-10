@@ -47,8 +47,12 @@ def policy_context(data, kind, candidate):
         return data["pull_request"]["base"]["ref"], policy.pr_test_base(data, candidate)
     if kind == "merge_group":
         return data["merge_group"]["base_ref"].removeprefix("refs/heads/"), policy.commit(data["merge_group"]["base_sha"])
+    sweep = main_browser_sweep(data, kind)
+    if sweep:
+        if candidate != policy.commit(os.environ["GITHUB_SHA"]) or candidate != git("rev-parse", "HEAD").decode().strip():
+            raise ValueError("Sweep evidence must use the protected event commit for both candidate and controls")
     if kind == "schedule":
-        if candidate != git("rev-parse", "HEAD").decode().strip():
+        if not sweep and candidate != git("rev-parse", "HEAD").decode().strip():
             raise ValueError("Nightly evidence must use the pinned dev source")
         return policy.default_branch(data), candidate
     branch = os.environ["GITHUB_REF"].removeprefix("refs/heads/")

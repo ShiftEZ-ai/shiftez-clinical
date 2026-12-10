@@ -28,7 +28,7 @@ def run(run_id, number, *, attempts=1, updated=0):
 
 
 def jobs(minutes_ago, conclusion="success"):
-    return [{"name": "Admit main browser sweep", "steps": [
+    return [{"name": sweep_spacing.ADMISSION_JOB, "steps": [
         {"name": "Start the sweep", "started_at": stamp(minutes_ago), "conclusion": conclusion},
     ]}]
 
@@ -58,7 +58,7 @@ class Api:
         else:
             return {"created_at": stamp(self.created)}
         start = (int(query["page"][0]) - 1) * sweep_spacing.PAGE_SIZE
-        return {key: rows[start:start + sweep_spacing.PAGE_SIZE]}
+        return {key: rows[start:start + sweep_spacing.PAGE_SIZE], "total_count": len(rows)}
 
 
 def decide(api, current=(10, 1), now=NOW, sha=SHA):
@@ -140,9 +140,33 @@ def test_old_run_attempt_still_checks_newer_runs_and_its_own_prior_attempt():
 
 def test_history_bound_refuses_admission(monkeypatch):
     monkeypatch.setattr(sweep_spacing, "MAX_PAGES", 1)
-    rows = [run(n, n, updated=61) for n in range(100, 100 + sweep_spacing.PAGE_SIZE)]
+    rows = [run(n, n, updated=61) for n in range(100, 101 + sweep_spacing.PAGE_SIZE)]
     with pytest.raises(ValueError, match="history reached"):
         decide(Api(rows))
+
+
+def test_short_run_page_with_unread_results_refuses_admission():
+    api = Api()
+
+    def truncated(path):
+        if urlsplit(path).path == RUNS:
+            return {"workflow_runs": [], "total_count": 1}
+        return api(path)
+
+    with pytest.raises(ValueError, match="workflow_runs history is incomplete"):
+        decide(truncated)
+
+
+def test_short_job_page_with_unread_results_refuses_admission():
+    api = Api([run(9, 9)], {(9, 1): []})
+
+    def truncated(path):
+        if "/attempts/1/jobs" in path:
+            return {"jobs": [], "total_count": 1}
+        return api(path)
+
+    with pytest.raises(ValueError, match="jobs history is incomplete"):
+        decide(truncated)
 
 
 def test_a_tree_with_a_prior_sweep_does_not_get_a_duplicate():
@@ -154,7 +178,7 @@ def test_main_reads_the_workflow_runs_with_the_run_token(monkeypatch, tmp_path):
 
     def urlopen(request, timeout):
         requests.append((request, timeout))
-        reply = {"created_at": stamp(0)} if request.full_url.endswith("/runs/10") else {"workflow_runs": []}
+        reply = {"created_at": stamp(0)} if request.full_url.endswith("/runs/10") else {"workflow_runs": [], "total_count": 0}
         return io.BytesIO(json.dumps(reply).encode())
 
     class Clock(datetime):

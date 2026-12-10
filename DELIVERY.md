@@ -137,9 +137,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Pushes to `main` run the fast guard in `main-guard.yml` and queue `main-browser-sweep.yml`. A scheduled trigger
   also checks for a tree that has not started a sweep. Admission ends if an earlier attempt started a sweep less
   than an hour ago, the tree already started one, the history cannot be verified or the shared nightly capacity
-  check denies admission. A later trigger can pick up the latest tree. Each admitted sweep runs all browser files
-  in at most 36 shards, skips Unit and uses one replica with the first-attempt verdict. A new push replaces a
-  pending run and lets the current one finish. A failed admission or sweep attempt files one issue per UTC day.
+  check denies admission. The sweep and nightly share one concurrency group from admission through completion,
+  and the sweep has its own group for pending pushes. A later trigger can pick up the latest tree. Each admitted
+  sweep runs all browser files in at most 36 shards, skips Unit and uses one replica with the first-attempt
+  verdict. A new push replaces a pending run and lets the current one finish. A failed admission or sweep attempt files one issue per UTC day.
   Later failed attempts are recorded once on that issue, including after it closes. The filing job alone can
   write issues.
   Release-branch pushes, the nightly schedule and manual dispatches run both full suites. Nightly and manually

@@ -107,12 +107,13 @@ def default_branch_pr(data, kind):
 
 def main_browser_sweep(data, kind):
     """Only a default-branch event from the main browser sweep workflow gets the sweep plan."""
-    if kind not in {"push", "schedule"}:
+    # A called workflow sees the caller's workflow ref. A direct schedule does not need this route.
+    caller = os.getenv("GITHUB_WORKFLOW_REF", "")
+    if kind not in {"push", "schedule"} or f"/{MAIN_BROWSER_SWEEP_WORKFLOW}@" not in caller:
         return False
     default = policy.default_branch(data)
-    # A called workflow sees the caller's workflow ref.
-    caller = f"{data['repository'].get('full_name')}/{MAIN_BROWSER_SWEEP_WORKFLOW}@refs/heads/{default}"
-    return os.getenv("GITHUB_REF") == "refs/heads/" + default and os.getenv("GITHUB_WORKFLOW_REF") == caller
+    expected = f"{data['repository'].get('full_name')}/{MAIN_BROWSER_SWEEP_WORKFLOW}@refs/heads/{default}"
+    return os.getenv("GITHUB_REF") == "refs/heads/" + default and caller == expected
 
 
 def main_browser_sweep_shards(selected, seconds, count):
@@ -132,7 +133,11 @@ def select():
         if kind != "workflow_dispatch" or os.environ["GITHUB_REF"] != "refs/heads/" + policy.default_branch(data):
             raise ValueError("Root measurements dispatch only the protected dev workflow")
         candidate = pinned_root()["sha"]
-    elif kind == "schedule" and not sweep:
+    elif sweep:
+        candidate = policy.commit(os.environ["GITHUB_SHA"])
+        if trusted_sha != candidate:
+            raise ValueError("Sweep candidate and controls must use the protected event commit")
+    elif kind == "schedule":
         candidate = policy.commit(trusted_sha)
     elif kind == "pull_request" and os.getenv("TRUSTED_BOOTSTRAP") == "true":
         candidate = policy.commit(data["pull_request"]["head"]["sha"])

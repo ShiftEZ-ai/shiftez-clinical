@@ -8,7 +8,7 @@ import urllib.request
 
 SPACING = timedelta(hours=1)
 WORKFLOW = "main-browser-sweep.yml"
-ADMISSION_JOB = "Admit main browser sweep"
+ADMISSION_JOB = "Main browser sweep / Nightly capacity"
 START_STEP = "Start the sweep"
 PAGE_SIZE = 50
 MAX_PAGES = 20
@@ -23,13 +23,18 @@ def timestamp(value):
 
 
 def pages(api, path, key, **query):
+    read = 0
     for page in range(1, MAX_PAGES + 1):
         params = urllib.parse.urlencode(dict(query, per_page=PAGE_SIZE, page=page))
-        rows = api(f"{path}?{params}")[key]
-        if not isinstance(rows, list):
+        response = api(f"{path}?{params}")
+        rows, total = response[key], response["total_count"]
+        if not isinstance(rows, list) or type(total) is not int or len(rows) > PAGE_SIZE:
             raise ValueError(f"Invalid GitHub {key} page")
+        read += len(rows)
+        if total < read or (len(rows) < PAGE_SIZE and total != read):
+            raise ValueError(f"GitHub {key} history is incomplete")
         yield from rows
-        if len(rows) < PAGE_SIZE:
+        if total == read:
             return
     raise ValueError(f"GitHub {key} history reached the sweep read limit")
 
@@ -51,7 +56,6 @@ def sweep_starts(api, runs, current, since):
                     for step in job["steps"]:
                         if step["name"] == START_STEP and step["conclusion"] == "success":
                             yield timestamp(step["started_at"])
-                    break
 
 
 def decide(api, current, *, now, sha):

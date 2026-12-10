@@ -347,7 +347,9 @@ class ImporterV34Tests(unittest.TestCase):
             ('dispatch on default', 'workflow_dispatch', 'refs/heads/dev', True, {}, full),
             ('dispatch on release', 'workflow_dispatch', 'refs/heads/release/v1.2.3', True, {}, full),
             ('schedule on default', 'schedule', 'refs/heads/dev', True, {}, full | {'nightly-budget'}),
-            ('scheduled sweep', 'schedule', 'refs/heads/dev', True, {}, full - {'unit'}),
+            ('scheduled sweep', 'schedule', 'refs/heads/dev', True, {}, (full - {'unit'}) | {'nightly-budget'}),
+            ('push sweep', 'push', 'refs/heads/dev', True, {}, (full - {'unit'}) | {'nightly-budget'}),
+            ('deferred sweep', 'schedule', 'refs/heads/dev', False, {}, {'nightly-budget', 'ci-gate'}),
             ('declined nightly', 'schedule', 'refs/heads/dev', False, {}, {'nightly-budget', 'ci-gate'}),
             ('failed budget', 'schedule', 'refs/heads/dev', True,
              {'nightly-budget': 'failure'}, {'nightly-budget', 'ci-gate'}),
@@ -382,7 +384,7 @@ class ImporterV34Tests(unittest.TestCase):
                     unit_only = label in ('single unit pull request', 'full unit pull request')
                     values = {
                         "github.event_name == 'schedule'": event == 'schedule',
-                        'inputs.browser_sweep': label == 'scheduled sweep',
+                        'inputs.browser_sweep': label in {'scheduled sweep', 'push sweep', 'deferred sweep'},
                         'github.run_attempt == 1': True,
                         "github.event_name == 'workflow_dispatch'": event == 'workflow_dispatch',
                         "github.ref == 'refs/heads/main'": ref == 'refs/heads/main',
@@ -402,7 +404,7 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs.checks.outputs.unit_count != '1'": label != 'single unit pull request',
                         "needs.checks.outputs.browser_count == '0'": unit_only,
                         "needs.checks.outputs.browser_count != '0'": not unit_only and label != 'no affected browsers',
-                        "needs.checks.outputs.unit_count != '0'": label not in {'no affected units', 'scheduled sweep'},
+                        "needs.checks.outputs.unit_count != '0'": label not in {'no affected units', 'scheduled sweep', 'push sweep'},
                     }
                     for expression, value in values.items():
                         condition = condition.replace(expression, str(value))
@@ -422,7 +424,8 @@ class ImporterV34Tests(unittest.TestCase):
         pr_ref = "${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
         expected = {
             'ci.yml': {
-                'group': '${{ github.workflow }}-' + pr_ref,
+                'group': "${{ github.event_name == 'schedule' && !inputs.browser_sweep && 'ci-bulk-admission'\n"
+                         "    || format('{0}-{1}', github.workflow, github.event_name == 'pull_request' && github.ref || github.run_id) }}",
                 'cancel-in-progress': pr_only,
             },
             'ci-toolchain.yml': {
@@ -669,14 +672,15 @@ class ImporterV34Tests(unittest.TestCase):
         step = next(s for s in workflow['jobs']['ci-gate']['steps'] if s.get('id') == 'producers')
         plan = {'browser_sweep': 'true', 'pr_unit_only': 'false', 'unit_count': '0', 'browser_count': '36'}
         valid = {
-            'nightly-budget': {'result': 'skipped'},
+            'nightly-budget': {'result': 'success', 'outputs': {'admitted': 'true'}},
             'checks': {'result': 'success', 'outputs': plan},
             'static': {'result': 'success'},
             'unit': {'result': 'skipped'},
             'pr-unit': {'result': 'skipped'},
             'browser': {'result': 'success'},
         }
-        full = {'checks': {'result': 'success', 'outputs': plan | {'browser_sweep': 'false', 'unit_count': '34'}}}
+        full = {'checks': {'result': 'success', 'outputs': plan | {'browser_sweep': 'false', 'unit_count': '34'}},
+                'nightly-budget': {'result': 'skipped'}}
         sweep_error = 'Main browser sweep plan differs from the default-branch sweep event'
         cases = (
             ('push', 'refs/heads/main', {}, None),
@@ -685,8 +689,8 @@ class ImporterV34Tests(unittest.TestCase):
             ('push', 'refs/heads/release/v0.1.1', {}, sweep_error),
             ('pull_request', 'refs/pull/1/merge', {}, sweep_error),
             ('schedule', 'refs/heads/main', {}, None),
-            ('schedule', 'refs/heads/main', {'nightly-budget': {'result': 'success'}},
-             'Sweep admission must run in the calling workflow'),
+            ('schedule', 'refs/heads/main', {'nightly-budget': {'result': 'skipped'}},
+             'Main browser sweep did not have shared capacity admission'),
             ('workflow_dispatch', 'refs/heads/main', {}, sweep_error),
             ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'unit_count': '1'}}},
              sweep_error),
@@ -702,6 +706,11 @@ class ImporterV34Tests(unittest.TestCase):
             ('push', 'refs/heads/main', {'static': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
             ('push', 'refs/heads/main', {'pr-unit': {'result': 'success'}}, 'Single-unit producer ran outside'),
         )
+        declined = {job: {'result': 'skipped'} for job in valid}
+        declined['nightly-budget'] = {'result': 'success', 'outputs': {'admitted': 'false'}}
+        cases += (('schedule', 'refs/heads/main', declined, None),
+                  ('push', 'refs/heads/main', declined | {'browser': {'result': 'success'}},
+                   'A sweep producer ran without capacity admission'))
         for event, ref, override, error in cases:
             with self.subTest(event=event, ref=ref, override=override), \
                  tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as directory:
@@ -709,14 +718,17 @@ class ImporterV34Tests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, '-I', '-c', step['run']],
                     env={**os.environ, 'GITHUB_EVENT_NAME': event, 'GITHUB_REF': ref, 'PR_TARGET': '',
-                         'DEFAULT_BRANCH': 'main', 'SWEEP_CALL': 'false' if 'checks' in override
-                         and override['checks']['outputs']['browser_sweep'] == 'false' else 'true',
+                         'DEFAULT_BRANCH': 'main', 'SWEEP_CALL': 'false' if override.get('checks', {}).get(
+                             'outputs', {}).get('browser_sweep') == 'false' else 'true',
                          'NEEDS_JSON': json.dumps(valid | override),
                          'GITHUB_ENV': str(environment), 'GITHUB_OUTPUT': str(output)},
                     capture_output=True, text=True, timeout=10,
                 )
                 self.assertEqual(result.returncode == 0, error is None, result.stderr)
-                if error is None:
+                if override is declined:
+                    self.assertFalse(output.exists())
+                    self.assertIn('Browser sweep deferred by admission', result.stdout)
+                elif error is None:
                     self.assertEqual(output.read_text().splitlines(), ['run_verdict=true'])
                 else:
                     self.assertIn(error, result.stderr)
@@ -908,6 +920,14 @@ class ImporterV34Tests(unittest.TestCase):
                         self.assertNotIn('timeout-minutes', job)
                     elif name == 'main-browser-sweep.yml':
                         self.assertIn('timeout-minutes', job)
+                        self.assertIn(int(job['timeout-minutes']), range(1, 6))
+                    elif name == 'ci.yml' and job_id == 'nightly-budget':
+                        self.assertEqual(job['timeout-minutes'], "${{ inputs.browser_sweep && 5 || 1 }}")
+                    elif name == 'ci.yml' and job_id == 'static':
+                        limit, _ = job_limit(name, job_id)
+                        self.assertEqual(job['timeout-minutes'], "${{ inputs.browser_sweep && 5 || " + str(limit) + " }}")
+                    elif name == 'ci.yml' and job_id == 'browser-coverage':
+                        self.assertIn("!inputs.browser_sweep", job['if'])
                         self.assertIn(int(job['timeout-minutes']), range(1, 6))
                     elif name == 'ci-tests.yml':
                         unit_limit, unit_max = job_limit('ci.yml', 'unit')

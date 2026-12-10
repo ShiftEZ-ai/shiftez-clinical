@@ -57,8 +57,13 @@ def github_api(method, path, payload=None):
 
 
 def main():
-    run_id, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
-    data = github_api("GET", f"actions/runs/{run_id}/attempts/{attempt}")
+    run_id = int(os.environ["GITHUB_RUN_ID"])
+    # The calling workflow permits the sweep producer only on attempt 1. Rerunning only this
+    # reporter can increment GITHUB_RUN_ATTEMPT while keeping that producer's failure.
+    data = github_api("GET", f"actions/runs/{run_id}/attempts/1")
+    attempt = data["run_attempt"]
+    if attempt != 1:
+        raise ValueError("GitHub response did not identify the original sweep attempt")
     today = datetime.fromisoformat(data["run_started_at"]).astimezone(timezone.utc).date().isoformat()
     action, number = file_bug(github_api, today=today, sha=os.environ["GITHUB_SHA"], run_url=os.environ["RUN_URL"],
                               run_id=run_id, attempt=attempt)

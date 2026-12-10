@@ -370,7 +370,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     event_path = tmp_path / "event.json"
     event_path.write_text(json.dumps(event), encoding="utf-8")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
-    monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
+    monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: candidate)
     monkeypatch.setenv("GITHUB_SHA", candidate)
     for environment, expected in (({}, "true"), ({"GITHUB_REF": "refs/heads/release/v0.1.1"}, "false"),
                                   ({"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep", "ci")}, "false")):
@@ -402,6 +402,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     output.unlink()
     with monkeypatch.context() as context:
         context.setenv("GITHUB_WORKFLOW_REF", caller.replace("main-browser-sweep", "ci"))
+        context.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
         trusted_ci.select()
     selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
     assert (selected["browser_sweep"], selected["candidate_sha"]) == ("false", base)

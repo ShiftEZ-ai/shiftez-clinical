@@ -95,8 +95,8 @@ def test_main_calls_the_repository_api_with_the_run_token(monkeypatch, capsys):
 
     def urlopen(request, timeout):
         requests.append((request, timeout))
-        if request.full_url.endswith("/attempts/2"):
-            reply = {"run_started_at": f"{DAY}T23:59:00Z"}
+        if request.full_url.endswith("/attempts/1"):
+            reply = {"run_attempt": 1, "run_started_at": f"{DAY}T23:59:00Z"}
         else:
             reply = [] if request.get_method() == "GET" else {"number": 12}
         return io.BytesIO(json.dumps(reply).encode())
@@ -109,12 +109,32 @@ def test_main_calls_the_repository_api_with_the_run_token(monkeypatch, capsys):
     red_sweep_bug.main()
     assert capsys.readouterr().out == "Red sweep bug created: issue 12\n"
     (run, _), (listing, _), (created, timeout) = requests
-    assert run.full_url.endswith("/actions/runs/1/attempts/2")
+    assert run.full_url.endswith("/actions/runs/1/attempts/1")
     assert listing.full_url.startswith("https://api.example.test/repos/example/repo/issues?state=all")
     assert (created.get_method(), created.full_url, timeout) == (
         "POST", "https://api.example.test/repos/example/repo/issues", 30)
     assert created.get_header("Authorization") == "Bearer synthetic-token"
     assert json.loads(created.data)["title"] == f"Main browser sweep failed on {DAY}"
+
+
+def test_reporter_only_rerun_uses_the_original_failed_sweep_attempt(monkeypatch, capsys):
+    storage = FakeApi()
+
+    def api(method, path, payload=None):
+        if path.startswith("actions/runs/"):
+            assert path == "actions/runs/1/attempts/1"
+            return {"run_attempt": 1, "run_started_at": f"{DAY}T23:59:00Z"}
+        return storage(method, path, payload)
+
+    monkeypatch.setattr(red_sweep_bug, "github_api", api)
+    for name, value in {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUN_URL": RUN,
+                        "GITHUB_SHA": SHA}.items():
+        monkeypatch.setenv(name, value)
+    red_sweep_bug.main()
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    red_sweep_bug.main()
+    assert capsys.readouterr().out.splitlines() == ["Red sweep bug created: issue 41", "Red sweep bug already recorded: issue 41"]
+    assert [path for method, path, _ in storage.calls if method == "POST"] == ["issues"]
 
 
 def test_an_api_refusal_fails_the_job(monkeypatch):
