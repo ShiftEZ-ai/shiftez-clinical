@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, reconnect, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, reconnect, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -43,8 +43,9 @@ def test_people_row_menu_lists_the_panel_sections_and_permitted_actions(browser,
 
 def test_an_open_row_menu_stays_on_its_row_when_a_refresh_redraws_the_list(browser, live_server, h):
     """D-057: a background refresh already reading the list when a row's ⋯ menu opens used to close the menu as it
-    swapped the page in (its button was replaced). The menu stays open on the row's new button, the focus on the same
-    item, and the item chosen acts on that row."""
+    swapped the page in (its button was replaced). A quiet refresh never redraws under an open menu (app.ts
+    refreshOnce): it reads, owes the redraw and draws once the menu closes. So the menu stays open on the row's own
+    button, the focus on the same item, the item chosen acts on that row, and the refreshed list lands after it closes."""
     context, page = sign_in(browser, live_server, "coordinator")
     try:
         navigate(page, "people")
@@ -76,14 +77,22 @@ def test_an_open_row_menu_stays_on_its_row_when_a_refresh_redraws_the_list(brows
         for route in held:  # continue first: removing the last interceptor resumes held routes (Playwright 1.63+, test_browser.Held)
             route.continue_()
         page.unroute(directory)
-        wait_until(page, lambda: page.evaluate("!window.fixtureOldMore.isConnected"), "the list was never redrawn")
+        # The refresh has landed: its list read answered in full, and refreshOnce has decided (it says Connected again,
+        # after reconnect's offline, in the same step as it redraws or owes the redraw).
+        for route in held:
+            response = route.request.response()
+            assert response is not None and response.status < 400 and response.finished() is None, route.request.url
+        expect(page.locator("#connection")).to_have_attribute("aria-label", "Connected")
+        assert page.evaluate("window.fixtureOldMore.isConnected"), "the list was redrawn under the open menu"
         expect(menu).to_be_visible()
-        expect(more).to_have_attribute("aria-expanded", "true")  # the row's new button
+        expect(more).to_have_attribute("aria-expanded", "true")
         expect(item).to_be_focused()
         page.keyboard.press("Enter")
         panel = page.locator(".dock-panel.person-panel")
         expect(panel.get_by_role("tab", name=target, exact=True)).to_have_attribute("aria-selected", "true")
         expect(panel).to_contain_text(person)
         expect(menu).to_have_count(0)
+        # The owed redraw lands once the menu has closed: the changed people reach the list.
+        expect(page.locator("#main")).to_contain_text("Zz Refresh person (test)", timeout=30000)
     finally:
         context.close()

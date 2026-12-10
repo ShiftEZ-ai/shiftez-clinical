@@ -5,9 +5,9 @@
 import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
 import {readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
-import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {LINE_ENDING_DAYS,TERMS} from './terms.js';
-import {openPicker} from './picker.js';
+import {openPicker,withoutPickerMarks} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,effectWords,effectReady,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
 import {setRuleDraftCheck,ruleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
@@ -365,11 +365,10 @@ export function conditionWords(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})
 /** When a line holds, in words: its own days (unless every day) and what its settings limit it to; else its days. */
 export const whenWords=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})=>{const d=daysText(l),c=conditionWords(e,l,rule),all=daysText({} as RuleLine);
   return [d!==all?d:'',c].filter(Boolean).join(' · ')||d;};
-const dayBefore=(iso:string)=>new Date(Date.parse(iso+'T12:00:00Z')-86400000).toISOString().slice(0,10);
 const addDays=(iso:string,n:number)=>new Date(Date.parse(iso+'T12:00:00Z')+n*86400000).toISOString().slice(0,10);
 /** When a line holds: "Always", "1 Sep → 30 Nov" (the end shown is the last day included), "From 1 Sep", "Until 30 Nov". */
 function validParts(l:Pick<RuleLine,'starts_on'|'ends_on'>):string[]{
-  const a=l.starts_on&&formatDate(l.starts_on),b=l.ends_on&&formatDate(dayBefore(l.ends_on));
+  const a=l.starts_on&&formatDate(l.starts_on),b=l.ends_on&&formatDate(lastIncludedDate(l.ends_on));
   return a&&b?[a,`→ ${b}`]:a?[`From ${a}`]:b?[`Until ${b}`]:['Always'];
 }
 export const validText=(l:Pick<RuleLine,'starts_on'|'ends_on'>):string=>validParts(l).join(' ');
@@ -1251,11 +1250,11 @@ function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,ot
 /** "Effect"'s help: only the drafts the line's dates overlap are checked (D6). */
 const effectHelp=(l:RuleLine)=>{const text=`Only drafts whose dates overlap ${lineDates(l)||'this line'} are checked. Other drafts are not affected.`;
   return helpButton(text,text);};
-/** The markup a repaint compares: a reach link's open state and the list it opened (picker.ts mounts it beside the
- *  link, with its arrow from dom.ts tether) are not content. */
+/** The markup a repaint compares: a reach link's open state (picker.ts's marks) and the list it opened (picker.ts mounts
+ *  it beside the link, with its arrow from dom.ts tether) are not content. */
 const paintedAs=(nodes:Iterable<Node>)=>[...nodes].filter(n=>!(n instanceof Element&&n.matches('.picker,.pop-arrow'))).map(n=>{
   if(!(n instanceof Element))return n.textContent;const c=n.cloneNode(true) as Element;
-  for(const b of [c,...c.querySelectorAll('.rc-reach-link')])if(b.matches('.rc-reach-link')){b.setAttribute('aria-expanded','false');b.classList.remove('is-open');}
+  for(const b of [c,...c.querySelectorAll('.rc-reach-link')])if(b.matches('.rc-reach-link'))withoutPickerMarks(b);
   return c.outerHTML;}).join('\u0000');
 /** Repaints `box` only when its content changes: a check that changes nothing keeps the reach list a reader just
  *  opened (it lives inside `box`), where replacing the nodes would close it under their click. */
@@ -1643,7 +1642,7 @@ export function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
   return Array.isArray(x)&&x.some(v=>v&&typeof v==='object')?x.map((t,i)=>`${i+1}. ${tree(t)}`).join(' '):
     f==='share_adjustment'&&x&&typeof x==='object'?shareWords(x as {mode?:string;value?:number}):
     f==='proration_weekdays'?(Array.isArray(x)&&x.length?weekdayNames(x.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):
-    typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(f==='ends_on'?dayBefore(x):x):x&&typeof x==='object'&&!Array.isArray(x)?tree(x):Array.isArray(x)?idWords(ctx,f,x):x===null||x===undefined?'None':x===''?'—':typeof x==='boolean'?(x?'Yes':'No'):choiceWords(f,String(x));
+    typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(f==='ends_on'?lastIncludedDate(x):x):x&&typeof x==='object'&&!Array.isArray(x)?tree(x):Array.isArray(x)?idWords(ctx,f,x):x===null||x===undefined?'None':x===''?'—':typeof x==='boolean'?(x?'Yes':'No'):choiceWords(f,String(x));
 }
 /** A rule's settings change, one row per setting: what it was and what it becomes (RU-22: never just "Settings changed"). */
 export function settingsChange(ctx:Context,names:Namer,before:Settings,after:Settings):HTMLElement|null{
@@ -1739,7 +1738,7 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         return withHelp(el('div',{class:'rc-share-dial'},amount.wrap,mode.wrap));}
       // A date (a quota's counting dates, its blocks' anchor): the shared date field; an end shows its last day.
       if(p.format==='date'||p.anyOf?.some((x:Row)=>x.format==='date')){
-        if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??(value?formatDate(f==='ends_on'?dayBefore(String(value)):String(value)):'Not set')),help?el('small',{class:'hint'},help):'')];
+        if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??(value?formatDate(f==='ends_on'?lastIncludedDate(String(value)):String(value)):'Not set')),help?el('small',{class:'hint'},help):'')];
         const d=field(label,'date',value?String(value):'');if(f==='ends_on')lastDayIncluded(d.input);
         read.push(()=>[kind,f,dateValue(d.input)||cleared]);return withHelp(d.wrap);}
       if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||f==='weekend_start'||isWeekdayList||list&&(type==='array'||type==='string')))return [];
@@ -2271,7 +2270,7 @@ export const measureText=(l:Pick<RuleLine,'measure'|'numbers'>)=>l.measure&&!('a
 /** "per calendar week", "in any 7 days", "per 14-day block", "from 1 Sep to 30 Sep" (the end shown is the last day). */
 export const periodText=(l:Pick<RuleLine,'period'|'numbers'>)=>{const p=l.period;if(!p||'apply' in (l.numbers||{}))return '';
   return p.kind==='rolling'?`in any ${p.days} days`:p.kind==='fixed'?`per ${p.days}-day block`
-    :p.kind==='block'?(p.starts_on&&p.ends_on?`from ${formatDate(p.starts_on)} to ${formatDate(dayBefore(p.ends_on))}`:'per block'):`per ${words(p.kind).toLowerCase()}`;};
+    :p.kind==='block'?(p.starts_on&&p.ends_on?`from ${formatDate(p.starts_on)} to ${formatDate(lastIncludedDate(p.ends_on))}`:'per block'):`per ${words(p.kind).toLowerCase()}`;};
 /** A line's mode in words, from the entry's modes: Workload counts or keeps people off (its Applies); Rest between duties
  *  is elapsed rest (its minimum), or a next-day combination or a preferred spacing (a duty-order setting). shortcut:
  *  reads the slot from the settings present, as slot_for_number does; send it from the server if modes grow. */
@@ -2310,7 +2309,7 @@ const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month',
 /** "Counting ends 30 Sep 2026, before the line stops applying (no end)": the server's counting_ends facts in words
  *  (rule_lines.counting_attention), for Needs attention, a line's Counts and a person's targets. Ends are exclusive. */
 export const countingEndText=(f:{counting_end:string;validity_end?:string|null})=>
-  `Counting ends ${formatDate(dayBefore(f.counting_end))}, before the line stops applying (${f.validity_end?formatDate(dayBefore(f.validity_end)):'no end'})`;
+  `Counting ends ${formatDate(lastIncludedDate(f.counting_end))}, before the line stops applying (${f.validity_end?formatDate(lastIncludedDate(f.validity_end)):'no end'})`;
 /** Counts: what a Workload line counts and over which period (the server's measures and periods), in the shared
  *  dropdown. Hidden while the line keeps people off duty (No duties). The counting dates are the period's own, apart
  *  from the line's Valid dates. `counting` asks the server's rule check for this line's counting-end warning
@@ -2446,6 +2445,12 @@ function bulkActions(e:Entry,ids:string[],draft:Draft,changed:()=>void,redraw:()
 export type Chosen={e:Entry;draft:Draft;ids:Set<string>}[];
 /** The selection bar's button with this label (an action's popover is tied to it). */
 export const barButton=(label:string)=>document.querySelector<HTMLElement>(`.selection-bar:not([hidden]) button[aria-label="${CSS.escape(label)}"]`)||document.body;
+/** D-057 for a popover opened from a selection-bar button (dom.ts popover `keep`): its bar drawn again for the same
+ *  selection (the rule page's line check answering just after the press) hands the open popover to the same action's
+ *  new button. A changed or cleared selection, or another page's bar, finds none: it closes rather than act on lines no
+ *  longer chosen or report to a page no longer shown. */
+const sameBarButton=(anchor:HTMLElement)=>{const bar=anchor.closest<HTMLElement>('.selection-bar'),key=bar?.dataset.selectionKey,label=anchor.getAttribute('aria-label');
+  return ()=>bar&&key&&label&&bar.isConnected&&!bar.hidden&&bar.dataset.selectionKey===key?bar.querySelector<HTMLElement>(`button[aria-label="${CSS.escape(label)}"]`):null;};
 const chosenWords=(groups:Chosen)=>{const n=groups.reduce((a,g)=>a+g.ids.size,0);
   return groups.length===1?`Line${n===1?'':'s'} ${groups[0].draft.lines.flatMap((l,i)=>groups[0].ids.has(l.id)?[i+1]:[]).join(', ')}`:`${plural(n,'line')} in ${plural(groups.length,'rule')}`;};
 /** Lines changed in every chosen rule, checked by the server first (the same line twice, a number a rule refuses):
@@ -2501,7 +2506,7 @@ export function numbersPopover(anchor:HTMLElement,groups:Chosen,done:()=>void){
     panel.append(el('div',{class:'dt-pop-label'},`Numbers · ${plural(groups.reduce((a,g)=>a+g.ids.size,0),'line')}`),el('p',{class:'muted'},'Blank keeps each line’s own · Inherit takes it from the broader line'),
       el('div',{class:'rc-lp-grid'},...inputs.map(x=>x.f.wrap)),levels,said,el('div',{class:'actions'},button('Cancel',close,'ghost small'),apply));
     inputs[0]?.f.input.focus();
-  },{label:'Numbers',placement:'above-start'});
+  },{label:'Numbers',placement:'above-start',keep:sameBarButton(anchor)});
 }
 /** Valid dates… for the selected lines (checked first), or Duplicate…: copies of them, with these dates when given (a
  *  copy is a line to change next: the check marks it until it differs). */
@@ -2606,9 +2611,9 @@ function otherDepartmentRules(rows:Row[],effect:(rule:Row)=>string,levels:(rule:
           {key:'effect',label:'Effect',text:effect,cell:effectCell},
           {key:'level',label:'Level',text:p=>levels(p).map(levelWords).join(', '),
             cell:p=>el('span',{},...levels(p).map(level=>levelBadge(level,p.severity_reason)))},
-          {key:'dates',label:'Valid dates',text:p=>`${p.starts_on||''} ${p.ends_on?dayBefore(p.ends_on):''}`,
-            cell:p=>dateUnits(p.starts_on?[formatDate(p.starts_on),'– '+(p.ends_on?formatDate(dayBefore(p.ends_on)):'Ongoing')]:
-              [p.ends_on?'Until '+formatDate(dayBefore(p.ends_on)):'Ongoing'])}]}).root)}),
+          {key:'dates',label:'Valid dates',text:p=>`${p.starts_on||''} ${p.ends_on?lastIncludedDate(p.ends_on):''}`,
+            cell:p=>dateUnits(p.starts_on?[formatDate(p.starts_on),'– '+(p.ends_on?formatDate(lastIncludedDate(p.ends_on)):'Ongoing')]:
+              [p.ends_on?'Until '+formatDate(lastIncludedDate(p.ends_on)):'Ongoing'])}]}).root)}),
     'secondary'),'layers');
 }
 export function capturedRulesContext(ctx:Context,data:Catalogue){

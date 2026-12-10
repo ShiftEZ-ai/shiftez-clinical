@@ -2,7 +2,7 @@ import {skeleton,working} from './loading.js';
 import {fullNameOf} from './person_label.js';
 import {ruleReview} from './rule_review.js';
 import {draftImpact} from './draft_impact.js';
-import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY} from './dom.js';
+import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
 import {alive,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
@@ -18,6 +18,7 @@ import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {missingSetup,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
+import {peoplePickerScope} from './people_picker.js';
 import {mayDecide} from './independence.js';
 import type {LeadContextInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete} from './contacts.js';
@@ -27,7 +28,7 @@ import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js
 import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {goalBuilder,goalPreview,STRENGTHS} from './balance_goal.js';
-import {dateController,dateRange,dateList,dateValue,dayOf,fieldRules,lastDayIncluded,setDateValue,shiftDay,showDay} from './date_picker.js';
+import {dateController,dateRange,dateList,dateValue,dayOf,fieldRules,lastDayIncluded,setDateValue,shiftDay,showDay,lastIncludedDate} from './date_picker.js';
 import {addDays,needsClinic} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
 import {liveClashCheck} from './double_booking.js';
@@ -127,14 +128,14 @@ export function leadBlock(ctx:Context,typeId:string,personId:string,day:string){
   const kind=(f:string)=>RULE_FIELDS.find(x=>x.key===f)?.kind;
   return 'Cannot lead · who may lead: '+conditionsText(tree,(f,v)=>kind(f)?labelOf(lookup(ctx,kind(f)!,v)||{name:v}):v);
 }
-/** People as picker choices, the one place their order is set: A to Z by name, each with today's rank as its group and
+/** People as picker choices, the one place their order is set: A to Z by name, each with its rank on the requested day as its group and
  *  that rank's place in the department's rank order (the `categories` catalogue as served, Configuration › Ranks: the
  *  order the People collection groups by), No rank last. The one picker draws a single choice flat with the rank on
  *  the row and a multiple choice in rank sections in that order, so a whole rank can be picked at once (picker.ts).
  *  A person with two current ranks takes the first in that order. */
-export function peopleChoices(ctx:Context,people:ChoiceRow[]=all(ctx,'people')){
-  const day=today(ctx),ranks=all(ctx,'categories'),place=new Map(ranks.map((r,i)=>[r.id,i])),rank=new Map<string,number>();
-  for(const m of all(ctx,'memberships')){const at=place.get(m.category_id);if(activeOn(m,day)&&at!==undefined&&at<(rank.get(m.person_id)??ranks.length))rank.set(m.person_id,at);}
+export function peopleChoices(ctx:Context,people:ChoiceRow[]=all(ctx,'people'),day=departmentToday()){
+  const ranks=all(ctx,'categories'),place=new Map(ranks.map((r,i)=>[r.id,i])),rank=new Map<string,number>();
+  for(const m of all(ctx,'memberships')){const at=place.get(m.category_id);if(!m.withdrawn&&activeOn(m,day)&&at!==undefined&&at<(rank.get(m.person_id)??ranks.length))rank.set(m.person_id,at);}
   // Searchable by code, staff number, rota names and tags too.
   const person=new Map(people.map(p=>[p.id,p]));
   return options(people).map(o=>{const p=person.get(o.value),at=rank.get(o.value)??ranks.length;return {...o,group:at<ranks.length?labelOf(ranks[at]):'No rank',groupOrder:at,hint:String(p?.short_code||''),
@@ -151,7 +152,6 @@ export function programmePeople(memberships:Row[],known:Row[]){
 function lookup(ctx:Context,kind:'people',id:string):PersonRow|undefined;
 function lookup(ctx:Context,kind:string,id:string):Row|undefined;
 function lookup(ctx:Context,kind:string,id:string):Row|undefined{return all(ctx,kind).find(r=>r.id===id);}
-const today=(ctx:Context)=>toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
 const optionalNumber=(input:HTMLInputElement)=>input.value===''?null:Number(input.value);
 /** The one short code field (duty types, services, locations): label, length and pattern from the contract; typing is upper-cased. */
 function codeField(kind:'assignment_types'|'services'|'locations',row?:Row){
@@ -287,7 +287,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     // Announcements read in plain words: a title, a message, the first and last day shown.
     const name=field(kind==='people'?'Display name':notice?'Title':'Name','text',row?.name||row?.display_name||'',{required:true,maxlength:160});
     const description=area(notice?'Message':'Description',row?.description||'');
-    const start=field(notice?'First day shown':'Effective from','date',preset?.starts_on||row?.starts_on||today(ctx),{required:true});
+    const start=field(notice?'First day shown':'Effective from','date',preset?.starts_on||row?.starts_on||departmentToday(),{required:true});
     const end=field(notice?'Last day shown (optional)':kind==='mentorships'?'Last day (included, optional)':'Effective until (included)','date',preset?.ends_on||row?.ends_on||'');lastDayIncluded(end.input);
     const dates=dateRange('Dates',start,end);
     const active=check(notice?'Show this announcement':'Active for future use',preset?.active??(row?.configured_active??row?.active)!==false,notice?'Switch off to hide it from everyone while keeping it in history.':'Inactive records stay in history but cannot be chosen for new work.');
@@ -797,9 +797,9 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
     const dates=(a:string,b:string)=>spanLabel(a+'T00:00:00Z',b+'T00:00:00Z','UTC');
     // People think in last days; the rota stores the day after (end exclusive).
     const shift=addDays;
-    const defaults=defaultNewRotaDates(previous,today(ctx),ctx.me.organisation.week_start??6,{base,preset});
+    const defaults=defaultNewRotaDates(previous,departmentToday(),ctx.me.organisation.week_start??6,{base,preset});
     const start=field('First day','date',defaults.starts_on,{required:true});
-    const end=field('Last day','date',shift(defaults.ends_on,-1),{required:true});
+    const end=field('Last day','date',lastIncludedDate(defaults.ends_on),{required:true});
     if(base){start.input.disabled=true;end.input.disabled=true;}
     // Last day can be First day but not before it: the shared date range (dateRange) says so on Last day.
     const urgency=select('Review',[{value:'routine',label:'Routine review'},{value:'urgent',label:'Urgent (uses the urgent review route)'}],'routine');
@@ -879,7 +879,7 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
     };
     // Days in no rota: next to these dates, or anywhere ahead in the department. One line each, with the dates to use.
     const gapNotes=()=>{
-      const a=dateValue(start.input),b=shift(dateValue(end.input),1),now=today(ctx);
+      const a=dateValue(start.input),b=shift(dateValue(end.input),1),now=departmentToday();
       const covered=(x:string,y:string)=>previous.some(r=>r.starts_on<y&&r.ends_on>x);
       const before=previous.filter(r=>r.ends_on<=a).sort((x,y)=>y.ends_on.localeCompare(x.ends_on))[0];
       const after=previous.filter(r=>r.starts_on>=b).sort((x,y)=>x.starts_on.localeCompare(y.starts_on))[0];
@@ -889,7 +889,7 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
         ...list.coverage_gaps.filter(g=>g.ends_on>now&&!(g.starts_on<b&&g.ends_on>a))];
       const notes=nearestGaps(gaps.filter((g,i)=>gaps.findIndex(x=>x.starts_on===g.starts_on&&x.ends_on===g.ends_on)===i),a,b).map(g=>{
         const n=note(`${dates(g.starts_on,g.ends_on)} ${Date.parse(g.ends_on)-Date.parse(g.starts_on)>864e5?'are':'is'} in no rota. `,'warning');
-        n.append(button('Use these dates',()=>{setDateValue(start.input,g.starts_on);setDateValue(end.input,shift(g.ends_on,-1));suggest(g.suggested_name);
+        n.append(button('Use these dates',()=>{setDateValue(start.input,g.starts_on);setDateValue(end.input,lastIncludedDate(g.ends_on));suggest(g.suggested_name);
           for(const f of [start,end])f.input.dispatchEvent(new Event('change'));},'link-button'));
         return n;});
       // The nearest stay in view; the rest fold into one quiet line, never a wall of warnings.
@@ -1000,6 +1000,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const initialTimes=base?{start:moved(base.start),end:moved(base.end)}:defaultSessionTiming(day,typeTiming())||{start:`${day}T08:00`,end:`${day}T12:00`};
     const start=field('Session start','datetime-local',initialTimes.start,{required:true,step:60});
     const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60});
+    // Each finished people list, a retry included, checks the draft again (participants-changed).
+    const people=peoplePickerScope(ws.id,on=>peopleChoices(ctx,undefined,on),shift?.id,
+      ()=>{if(form.isConnected)form.dispatchEvent(new Event('participants-changed'));});
     let customTiming=Boolean(base),lastStart=dateValue(start.input),shiftingEnd=false;
     // The end must come after the start: said on the field itself, as the browser shows any field error.
     fieldRules.set(end.input,()=>{const a=dateValue(start.input),b=dateValue(end.input);return a&&b&&b<=a?'The session must end after it starts.':'';});
@@ -1088,12 +1091,14 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     function addParticipant(prior?:Row){
       // The row's own attendance as the server holds it; kept while this row is the same person (keptAttendance).
       const own=prior&&shift?{person:String(prior.person_id),times:{start:String(prior.start),end:String(prior.end),segments:((prior.segments||[]) as Row[]).map(x=>({start:String(x.start),end:String(x.end)}))},was:{start:String(shift.start),end:String(shift.end)}}:null;
-      const person=select('Participant',peopleChoices(ctx),prior?.person_id||'');
+      const saved=(id:string|undefined)=>prior?.id&&id?{value:id,label:fullNameOf(lookup(ctx,'people',id))}:undefined;
+      const person=people.picker('Participant',{value:prior?.person_id||'',saved:saved(prior?.person_id)});
       const participation=select('Participation role',[{value:'staff',label:'Staff member'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor · verified capability required'}],prior?.participation||'staff');
       const overtime=check('Overtime',prior?prior.overtime||false:Boolean(lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)),fixed=check('Keep assigned',prior?.fixed||false);
       // Two ideas named side by side (SR-15): Keep assigned holds this person; Lock (on the session) holds all of it.
       fixed.wrap.dataset.tip='Auto-schedule keeps this person here. Lock the session to keep everyone.';
-      const supervisor=select('Named supervisor',peopleChoices(ctx),prior?.supervisor_person_id||'',false);
+      const supervisor=people.picker('Named supervisor',{value:prior?.supervisor_person_id||'',
+        saved:saved(prior?.supervisor_person_id),required:false});
       const leadInput=el('input',{type:'radio',name:leadGroup,checked:Boolean(prior?.team_lead)}) as HTMLInputElement,leadWhy=el('span',{class:'hint'});
       const lead={wrap:el('label',{class:'checkbox'},leadInput,el('span',{class:'check-text'},el('span',{},'Team lead'),leadWhy)),input:leadInput};
       const syncLead=()=>{const pid=person.input.value,st=leadNow,local=()=>leadBlock(ctx,typ.input.value,pid,dateValue(start.input).slice(0,10));
@@ -1104,10 +1109,10 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       person.input.addEventListener('change',syncLeads);leadInput.addEventListener('change',syncLeads);leadSyncs.push(syncLead);leadInputs.push(leadInput);syncLeads();
       // The inline switches name their person for screen readers; a named supervisor matters for trainees (or one already set).
       const syncRow=()=>{const who=person.input.value?person.input.selectedOptions[0]?.textContent||'':'this participant';overtime.input.setAttribute('aria-label',`Overtime — ${who}`);fixed.input.setAttribute('aria-label',`Keep assigned — ${who}`);supervisor.wrap.hidden=participation.input.value!=='trainee'&&!supervisor.input.value;};
-      person.input.addEventListener('change',syncRow);participation.input.addEventListener('change',syncRow);syncRow();
+      person.input.addEventListener('change',syncRow);participation.input.addEventListener('change',syncRow);supervisor.input.addEventListener('change',syncRow);syncRow();
       const flags=el('div',{class:'check-grid span-2'},overtime.wrap,fixed.wrap);
       const node=el('div',{class:'nested-card'},el('div',{class:'form-grid'},person.wrap,participation.wrap,lead.wrap,supervisor.wrap,flags));
-      const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);node.remove();syncLeads();form.dispatchEvent(new Event('participants-changed'));};
+      const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);person.dispose();supervisor.dispose();node.remove();syncLeads();form.dispatchEvent(new Event('participants-changed'));};
       const row={node,person:()=>person.input.value,remove,read:async()=>({person_id:person.input.value,participation:participation.input.value,
         supervisor_person_id:supervisor.input.value||null,team_lead:lead.input.checked,overtime:overtime.input.checked,fixed:fixed.input.checked,
         // The times and segments only: `cut` is the form's own warning, never sent (the server refuses extra fields).
@@ -1138,13 +1143,23 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const syncWhole=()=>{const a=dateValue(start.input),b=dateValue(end.input);wholeDuty.textContent=a&&b?`Whole session for everyone · ${at(a)} – ${a.slice(0,10)===b.slice(0,10)?formatTime(b+':00Z','UTC'):at(b)}`:'';};
     start.input.addEventListener('change',syncWhole);end.input.addEventListener('change',syncWhole);syncWhole();
     form.append(el('section',{class:'form-section'},el('h3',{},'People and planned presence'),wholeDuty,el('div',{class:'form-grid'},
-      noLeadWrap,manyHint,participantBody,button('Add participant',()=>addParticipant(),'secondary'))));
+      noLeadWrap,manyHint,people.status,participantBody,button('Add participant',()=>addParticipant(),'secondary'))));
     // D-139: a new session is added to the rota as this page knows it now (knownRevision), not as it was when the form
     // opened: the person's own Undo or a check meanwhile must not refuse it "Another session changed this record".
     // An edit keeps the revision it was opened at, so a newer change to that session is never overwritten.
-    const previewReady=()=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b&&b>a&&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0));};
-    const save=draftImpact(form,ctx,async()=>({kind:shift?'shift.update':'shift.create',expected_revision:shift?ws.revision:knownRevision(ws.id)??ws.revision,
-      payload:{workspace_id:ws.id,assignment_type_id:typ.input.value,location_id:location.input.value,service_ids:services.values(),start:await instant(dateValue(start.input)),end:await instant(dateValue(end.input)),attributes:attrs(),participants:await Promise.all(rows.map(r=>r.read())),...(shift?{shift_id:shift.id}:{})}}),true,undefined,people=>{
+    const sessionDay=()=>{const on=dateValue(start.input).slice(0,10);return on>=ws.starts_on&&on<ws.ends_on?on:undefined;};
+    const loadPeople=()=>void people.load(sessionDay());
+    start.input.addEventListener('change',loadPeople);
+    loadPeople();
+    const previewReady=()=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b&&b>a
+      &&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0)
+      &&(!rows.length||(people.ready(sessionDay())&&rows.every(row=>row.person()))));};
+    const save=draftImpact(form,ctx,async()=>{
+      if(rows.length)people.requireReady(sessionDay());
+      if(rows.some(row=>!row.person()))throw new Error('Choose a person for each participant.');
+      return {kind:shift?'shift.update':'shift.create',expected_revision:shift?ws.revision:knownRevision(ws.id)??ws.revision,
+        payload:{workspace_id:ws.id,assignment_type_id:typ.input.value,location_id:location.input.value,service_ids:services.values(),start:await instant(dateValue(start.input)),end:await instant(dateValue(end.input)),attributes:attrs(),participants:await Promise.all(rows.map(r=>r.read())),...(shift?{shift_id:shift.id}:{})}};
+    },true,undefined,people=>{
         // Save without the people the server named; the first is then one step from the fill panel's reasoned assign.
         for(const r of rows.filter(r=>people.includes(r.person())))r.remove();
         assignNext=people[0];form.requestSubmit();},previewReady);
@@ -1173,7 +1188,7 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
     const who=select('Person',peopleChoices(ctx),person?.id||'');
     if(!person&&!all(ctx,'people').length){const missingWho=missingSetup(ctx,'people');if(missingWho)who.wrap.append(missingWho);}
     const category=select(kind==='membership'?TERMS.rank:'Skill',options(all(ctx,list)));
-    const start=field('From','date',today(ctx),{required:true}),end=field('Last day (optional)','date','');lastDayIncluded(end.input);
+    const start=field('From','date',departmentToday(),{required:true}),end=field('Last day (optional)','date','');lastDayIncluded(end.input);
     const service=select('Only at clinic',options(all(ctx,'services')),'',false),evidence=area('Evidence you checked','');
     // Onboarding usually covers several clinics: eligibility takes many clinics, one record each, same dates.
     const services=kind==='eligibility'?multi('Clinics',options(all(ctx,'services')),[],'Choose one or more clinics'):null;
@@ -1191,7 +1206,7 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
         if(missingRanks){rankHint.hidden=false;rankHint.append(missingRanks);return;}
         const pid=person?.id||who.input.value;
         if(!pid){rankHint.hidden=true;return;}
-        const target=person||lookup(ctx,'people',pid),day=today(ctx);
+        const target=person||lookup(ctx,'people',pid),day=departmentToday();
         const ranked=Boolean((target?.current_category_ids||[]).length||all(ctx,'memberships').some(m=>m.person_id===pid&&activeOn(m,day)));
         if(ranked){rankHint.hidden=true;return;}
         const line=el('p',{class:'hint missing-setup',role:'status'},'This person has no current rank (department membership) yet — they also need a rank before they can be scheduled. ');
@@ -1222,7 +1237,7 @@ export function programmeEligibilityForm(ctx:Context){
   formDialog('Authorise programme eligibility','Choose the dated roster and services. Only a credentialer can save clinical permissions.',form=>{
     const programme=select('Programme',options(all(ctx,'programmes')));
     const services=multi('Eligible services',options(all(ctx,'services')),[]);
-    const start=field('Valid from','date',today(ctx),{required:true});
+    const start=field('Valid from','date',departmentToday(),{required:true});
     const end=field('Valid until (included)','date','',{required:true});lastDayIncluded(end.input);
     const reason=area('Verification evidence or source','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     const roster=el('div',{class:'span-2'});
@@ -1299,7 +1314,7 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
     const person=select('Person',canChoose?peopleChoices(ctx):options(people),prefill.person_id||ctx.me.person_id||'');
     // Coordinators record the same leave, day off or commitment for several people in one go.
     const many=canChoose&&!requestOnly?multi('People',peopleChoices(ctx),prefill.person_ids||(prefill.person_id?[prefill.person_id]:[]),'Choose one or more people'):null;
-    const day=prefill.day||today(ctx);
+    const day=prefill.day||departmentToday();
     const zone=ctx.me.organisation.timezone,initialStart=edit?toLocal(edit.start,zone):`${day}T08:00`,initialEnd=edit?toLocal(edit.end,zone):`${day}T16:00`;
     const start=field(requestOnly?'Request from':'Unavailable from','datetime-local',initialStart,{required:true}),end=field(requestOnly?'Request until':'Unavailable until','datetime-local',initialEnd,{required:true});
     const kinds=REQUEST_FORM_KINDS.filter(k=>!prefill.kinds||prefill.kinds.includes(k.value));
@@ -1325,7 +1340,7 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
     const allDay=check('All day',editAllDay);
     // All day swaps the two times for one range of days (the shared date picker), carrying the days across.
     const first=field('First day','date',initialStart.slice(0,10),{required:true});
-    const last=field('Last day','date',editAllDay?addDays(initialEnd.slice(0,10),-1):initialEnd.slice(0,10),{required:true}),days=dateRange('Dates',first,last);
+    const last=field('Last day','date',editAllDay?lastIncludedDate(initialEnd):initialEnd.slice(0,10),{required:true}),days=dateRange('Dates',first,last);
     const sync=()=>{const on=allDay.input.checked;days.hidden=!on;start.wrap.hidden=end.wrap.hidden=on;
       for(const f of [first,last])f.input.disabled=!on;for(const f of [start,end])f.input.disabled=on;};
     const put=(f:{input:HTMLInputElement},v:string)=>{if(!v||dateValue(f.input)===v)return;setDateValue(f.input,v);f.input.dispatchEvent(new Event('change',{bubbles:true}));};
@@ -1781,7 +1796,7 @@ export function calendarProtectionPanel(ctx:Context,entry:Row){
         if(!protections.length&&!legacy)body.append(emptyLine('No protection recorded.'));
         const rows=protections.map(f=>{
           const l=f.data.line as RuleLine,summary=`${(l.weekdays||[]).length===7?'Every day':weekdayNames(l.weekdays||[])} · ${l.start_time}–${l.end_time}`;
-          const dates=dateUnits([formatDate(l.starts_on||entry.starts_on),'– '+formatDate(addDays(l.ends_on||entry.ends_on,-1))]);
+          const dates=dateUnits([formatDate(l.starts_on||entry.starts_on),'– '+formatDate(lastIncludedDate(l.ends_on||entry.ends_on))]);
           const linked=!!f.migration_proposal_id,own=f.proposed_by===ctx.me.identity_id,actions=[];
           if(f.status==='active'&&can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)&&!pending.some(p=>p.replaces_id===f.id))actions.push(button('Change…',()=>protectionFactForm({...ctx,refresh:changed},entry,f),'secondary small'));
           if(!linked&&f.status==='proposed'){
@@ -1812,8 +1827,8 @@ function protectionFactForm(ctx:Context,entry:Row,existing?:Row){
       where=conditionBuilder(fields.filter(f=>SESSION_FIELDS.includes(f.key)),base.where,{allOf:true,startEmpty:true,context:'rule'});
     const days=multi('Protected days',weekdayOptions(),(base.weekdays||[0,1,2,3,4,5,6]).map(String)),start=field('From · local time','text',base.start_time,{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]'}),
       end=field('Until · local time','text',base.end_time,{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00'});
-    const first=field('First protected day','date',base.starts_on||entry.starts_on,{required:true,min:entry.starts_on,max:addDays(entry.ends_on,-1)}),
-      last=field('Last protected day (included)','date',base.ends_on||entry.ends_on,{required:true,min:entry.starts_on,max:addDays(entry.ends_on,-1)});lastDayIncluded(last.input);
+    const first=field('First protected day','date',base.starts_on||entry.starts_on,{required:true,min:entry.starts_on,max:lastIncludedDate(entry.ends_on)}),
+      last=field('Last protected day (included)','date',base.ends_on||entry.ends_on,{required:true,min:entry.starts_on,max:lastIncludedDate(entry.ends_on)});lastDayIncluded(last.input);
     const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     form.append(note('Keeps the matching programme members off duty. Another authorised person reviews and activates this proposal.'),
       part('Who','',who.root),part('Where','',where.root),days.wrap,start.wrap,end.wrap,dateRange('Protected dates',first,last),reason.wrap);
@@ -1909,7 +1924,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
   // A new rule starts with the earliest rota still being planned that has already begun (so the rota being planned is
   // covered from its first day), else today. A rota-scoped rule passes its own dates. The query asks only for rotas
   // running across today (ends after it, starts before it), so newer rotas cannot push the one being planned off the page.
-  const day=today(ctx);
+  const day=departmentToday();
   const [catalogue,planning]=await Promise.all([request<{rule_kinds:string[];always_mandatory_kinds:string[]}>('/api/policies/capabilities'),
     scope.starts_on?null:get(`/api/workspaces?limit=100&current_only=true&start=${day}&end=${day}`).catch(()=>null)]);
   const from=(planning?.workspaces||[] as Row[]).filter((w:Row)=>['draft','submitted','approved'].includes(w.status)&&w.starts_on<day&&w.ends_on>day)
@@ -2195,7 +2210,7 @@ export function exceptionForm(ctx:Context,prefill:{person_id?:string;policy_id?:
     const policy=select('Exception-permitting rule',options(all(ctx,'policies').filter(r=>r.status==='active'&&allowsException(r))),prefill.policy_id||'');
     const person=select('Person',peopleChoices(ctx),prefill.person_id||'');
     const next=prefill.day?new Date(new Date(prefill.day+'T00:00:00Z').getTime()+86400000).toISOString().slice(0,10):'';
-    const start=field('Exception starts','date',prefill.day||today(ctx),{required:true}),end=field('Exception ends (included)','date',next,{required:true});lastDayIncluded(end.input);const reason=area('Exception reason','');reason.input.required=true;reason.input.minLength=3;
+    const start=field('Exception starts','date',prefill.day||departmentToday(),{required:true}),end=field('Exception ends (included)','date',next,{required:true});lastDayIncluded(end.input);const reason=area('Exception reason','');reason.input.required=true;reason.input.minLength=3;
     form.append(policy.wrap,person.wrap,dateRange('Dates',start,end),reason.wrap);
     return async()=>{await command('exception.create',{policy_id:policy.input.value,person_id:person.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input),reason:reason.input.value});notify('Exception proposed. It has not relaxed the rule yet.');await ctx.refresh();};
   },'Request exception');
@@ -2204,7 +2219,7 @@ export function exceptionForm(ctx:Context,prefill:{person_id?:string;policy_id?:
 /** The same request for many issues at once (Schedule › Resolve issues): each rule, person and day as the single form
  *  would fill them in, one reason, one command (all or none). Safety rules never get exceptions. */
 function exceptionsForm(ctx:Context,items:{policy_id:string;person_id:string;day:string}[],done?:()=>void){
-  const next=(day:string,n=1)=>new Date(new Date(day+'T00:00:00Z').getTime()+n*86400000).toISOString().slice(0,10),prev=(day:string)=>next(day,-1);
+  const next=(day:string,n=1)=>new Date(new Date(day+'T00:00:00Z').getTime()+n*86400000).toISOString().slice(0,10);
   const rule=(id:string)=>lookup(ctx,'policies',id);
   // Rules that keep people safe never have exceptions (the server refuses them: issues.safety_rule).
   const safety=(id:string)=>safetyRule(rule(id)?.definition?.rule);
@@ -2215,7 +2230,7 @@ function exceptionsForm(ctx:Context,items:{policy_id:string;person_id:string;day
   if(!unique.length){notify('These issues are under rules that keep people safe (rest, restrictions, supervision, cover): they cannot have exceptions.','warning');return;}
   formDialog(`Request ${unique.length===1?'an exception':unique.length+' exceptions'}`,'Each is approved separately and relaxes its rule for that person only on those days.',form=>{
     const reason=area('Exception reason','');reason.input.required=true;reason.input.minLength=3;
-    form.append(table(['Rule','Person','Days'],unique.map(i=>[labelOf(rule(i.policy_id)),fullNameOf(lookup(ctx,'people',i.person_id)),dateUnits([formatDate(i.starts_on,'UTC'),...(i.ends_on===next(i.starts_on)?[]:['– '+formatDate(prev(i.ends_on),'UTC')])])])),
+    form.append(table(['Rule','Person','Days'],unique.map(i=>[labelOf(rule(i.policy_id)),fullNameOf(lookup(ctx,'people',i.person_id)),dateUnits([formatDate(i.starts_on,'UTC'),...(i.ends_on===next(i.starts_on)?[]:['– '+formatDate(lastIncludedDate(i.ends_on),'UTC')])])])),
       skipped?el('p',{class:'muted span-2'},`${skipped} left out: rules that keep people safe (rest, restrictions, supervision, cover) cannot have exceptions.`):'',reason.wrap);
     return async()=>{await command('exception.create_many',{items:unique,reason:reason.input.value});done?.();notify(`${unique.length===1?'Exception':unique.length+' exceptions'} proposed. They do not relax the rules until approved.`);};
   },'Request exceptions');

@@ -1,4 +1,4 @@
-import {el,badge,icon,button,toLocal,type IconName,emptyLine,unavailableNote} from './dom.js';import {openFiltered} from './table_view.js';
+import {el,badge,icon,button,type IconName,emptyLine,unavailableNote,departmentToday} from './dom.js';import {openFiltered} from './table_view.js';
 import {closeDock} from './side_panel.js';
 import {TERMS} from './terms.js';
 import {purposeOf} from './config_kinds.js';
@@ -37,7 +37,7 @@ export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,
     {id:'rules',kind:'policies',title:'Rules',why:'Rest periods, maximum hours and fair share that every rota must respect.',icon:'rules',count:n('policies'),unit:'rules',go:()=>open.page('rules'),goLabel:'Add rules'},
     {id:'rota',title:'Create your first rota',why:'Plan a period, then let auto-schedule fill it using your rules.',icon:'sparkle',count:workspaces??0,unit:'rotas',optional:workspaces===null,go:()=>open.page('planner'),goLabel:'Open the schedule'},
     // SW3-D-10: counted as Configuration's nav and list count them (series grouped), never a second number.
-    {id:'series',title:'Recurring sessions',icon:'history',count:seriesGroups(ctx,toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10)).length,unit:'recurring sessions',optional:true,...cat('recurring_series'),goLabel:'Add recurring sessions'},
+    {id:'series',title:'Recurring sessions',icon:'history',count:seriesGroups(ctx,departmentToday()).length,unit:'recurring sessions',optional:true,...cat('recurring_series'),goLabel:'Add recurring sessions'},
     {id:'content',title:TERMS.announcements,icon:'inbox',count:n('department_content'),unit:'published',optional:true,...cat('department_content'),goLabel:TERMS.addAnnouncement},
   ];
 }
@@ -89,7 +89,7 @@ export type HealthUnavailable={what:string;error:unknown;retry?:()=>void;hasLast
 export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]|ReadOutcome<RankCodeClash[]>|null=[]):HealthItem[]{
   const clashList=Array.isArray(clashes)?clashes:outcomeData(clashes)||[];
   const all=(kind:string)=>(ctx.catalogues[kind]||[]) as {[k:string]:any}[];
-  const day=toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10),current=(r:{[k:string]:any})=>r.starts_on<=day&&(!r.ends_on||r.ends_on>day)&&!r.revoked;
+  const day=departmentToday(),current=(r:{[k:string]:any})=>r.starts_on<=day&&(!r.ends_on||r.ends_on>day)&&!r.revoked;
   const people=all('people').filter(p=>p.active!==false);
   const eligible=new Set(all('eligibilities').filter(current).map(r=>r.person_id));
   const names=(rows:{[k:string]:any}[])=>rows.slice(0,3).map(r=>r.display_name||r.name).join(', ')+(rows.length>3?' '+moreWords(rows.length-3):'');

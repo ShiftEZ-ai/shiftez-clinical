@@ -133,3 +133,35 @@ def test_a_healthy_run_reads_the_worker_summary_far_less_often_than_the_job(brow
         assert worker.reads - before_summary <= 2, (stream.reads - before_jobs, worker.reads - before_summary)
     finally:
         context.close()
+
+
+def test_skewed_browser_clock_keeps_healthy_run_active_and_strip_status_clears_on_recovery(browser, cp_server, h):
+    """A browser clock well ahead of the server does not falsely stall a live run, and strip status text clears on recovery."""
+    context, page, stream, worker, w = running(browser, cp_server, h)
+    try:
+        # Browser wall clock already 10 min ahead of the server on initial load (without disturbing timers).
+        page.clock.set_system_time(clock_now() + timedelta(minutes=10))
+        stream.extra = {'attempts': 1, 'started_at': ago(5), 'heartbeat_at': ago(1)}
+        open_rota(page, w['id'])
+        panel = page.locator('#auto-panel')
+        progress = panel.locator('.auto-progress')
+        strip = page.locator('.app-footer .asl-strip')
+        expect(progress).to_have_attribute('data-liveness', 'active')
+        expect(strip.get_by_role('status')).to_have_text('Step 2 of 5: Preparing')
+
+        # Shift the browser wall clock another 20 min ahead mid-run while the job keeps reporting a fresh server heartbeat.
+        page.clock.set_system_time(clock_now() + timedelta(minutes=30))
+        stream.extra = {'attempts': 1, 'started_at': ago(10), 'heartbeat_at': ago(1)}
+        stream.wait_reads(page, 2)
+        expect(progress).to_have_attribute('data-liveness', 'active')
+        expect(panel.locator('.auto-liveness-badge')).to_have_count(0)
+        expect(strip).not_to_have_class(re.compile(r'\bis-stalled\b'))
+        expect(strip.get_by_role('status')).to_have_text('Step 2 of 5: Preparing')
+
+        # A genuine stall surfaces in strip status, and recovery on the same step clears it back cleanly.
+        stream.extra = {'attempts': 1, 'started_at': ago(900), 'heartbeat_at': ago(600)}
+        expect(strip.get_by_role('status')).to_have_text('Step 2 of 5: Preparing. Worker not responding', timeout=30_000)
+        stream.extra = {'attempts': 1, 'started_at': ago(900), 'heartbeat_at': clock_now().isoformat()}
+        expect(strip.get_by_role('status')).to_have_text('Step 2 of 5: Preparing', timeout=30_000)
+    finally:
+        context.close()

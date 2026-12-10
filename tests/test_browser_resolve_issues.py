@@ -718,3 +718,43 @@ def test_session_level_rows_name_their_session(browser, live_server, h):
         expect(rows.first.locator('td[data-col=reason]')).not_to_contain_text('Breaks an')
     finally:
         context.close()
+
+
+def test_all_checks_and_its_undo_say_a_queued_check_is_pending_until_it_runs(browser, live_server, h):
+    """Issue 3276: with a live worker an assignment-only Undo answers before its complete check, which waits in the queue
+    (DESIGN.md: eligible assignment saves can finish before some limits are checked). Until it runs, the counts are the
+    reply's own: the line says "Checking…" and the Undo message never says "checked again"; once the worker runs it, the
+    counts are the checked rota's."""
+    from sqlalchemy import select
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from apps.worker.main import process_one
+    from .test_be18_command_latency import worker_up
+    w, _ = conflicted(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
+        main = issues_page(page)
+        counts = main.locator('.issues-counts')
+        expect(counts).to_have_text(re.compile(r'^\d+ open · 0 resolved$'))
+        total = int(re.match(r'(\d+) open', counts.inner_text()).group(1))
+        worker_up(h)  # a recent heartbeat: the server queues complete checks for the worker
+        main.get_by_role('checkbox', name='Select all On leave or away', exact=True).check()
+        page.get_by_role('toolbar', name='Bulk actions').get_by_role('button', name='Unassign').click()
+        expect(counts).not_to_contain_text(' · 0 resolved')
+
+        page.get_by_role('button', name='Undo last batch', exact=True).click()
+        undone = page.locator('.toast').filter(has_text='Undone')
+        expect(undone).to_contain_text('Checking the rota…')
+        expect(undone).not_to_contain_text('checked again')
+        expect(counts).to_contain_text(' · Checking…')
+        with transaction(h.app.state.engine) as db:
+            assert db.scalar(select(m.Job.id).where(m.Job.kind == 'validation', m.Job.status == 'queued')), \
+                'the complete check waits for the worker'
+
+        for _ in range(5):  # the worker runs what the edits queued
+            if not process_one(h.app.state.engine):
+                break
+        expect(counts).to_have_text(re.compile(rf'^{total} open · 0 resolved$'), timeout=15000)
+    finally:
+        context.close()

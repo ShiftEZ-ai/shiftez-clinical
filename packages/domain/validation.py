@@ -41,7 +41,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 59: preserve captured capacity while applying live validity to both location chains.
 # 60: combine baseline safety with error-level findings for mandatory session supervision spread.
 # 61: also bind complete quota catalogues, overlaid bounds, and distinct scoped cover lines.
-ENGINE_VERSION = "manual-core-61"
+# 62: check drafts against their captured booked places and services until Refresh.
+ENGINE_VERSION = "manual-core-62"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

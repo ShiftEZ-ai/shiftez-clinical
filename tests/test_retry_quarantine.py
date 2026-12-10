@@ -14,6 +14,16 @@ import pytest
 from ci.quarantine_registry import utc_today
 from scripts.system_command import LEGACY_PREFIX
 from tests.quarantine import entries
+import tests.quarantine as quarantine_plugin
+
+
+def nested_plugin(root):
+    """Install the plugin tests/conftest.py registers under its own module name; return its -p value."""
+    package = root / "tests"
+    package.mkdir(exist_ok=True)
+    (package / "__init__.py").write_text("")
+    shutil.copyfile(quarantine_plugin.__file__, package / "quarantine.py")
+    return quarantine_plugin.__name__
 
 
 @pytest.fixture
@@ -323,10 +333,9 @@ def test_retry_cannot_clear_a_cpu_failure_in_a_mixed_shard(wrapper, monkeypatch,
 
 @pytest.mark.parametrize("include_cpu,workers", [(False, 0), (True, 2)])
 def test_real_pytest_reruns_only_classified_failed_non_budget_nodes(tmp_path, wrapper, include_cpu, workers):
-    shutil.copyfile(Path(__file__).with_name("quarantine.py"), tmp_path / "quarantine.py")
-    (tmp_path / "quarantine.json").write_text("[]")
+    plugin = nested_plugin(tmp_path)
+    (tmp_path / "tests/quarantine.json").write_text("[]")
     (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = cpu_budget\n")
-    (tmp_path / "tests").mkdir()
     (tmp_path / "tests/test_sample.py").write_text('''from pathlib import Path
 import pytest
 def record(name):
@@ -346,7 +355,7 @@ def test_cpu():
     env.update(GITHUB_JOB="unit", GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/1/merge",
                TMP=str(tmp_path), TEMP=str(tmp_path), PYTHONPATH=str(Path(__file__).parents[1]))
     script = wrapper.__file__
-    result = subprocess.run([sys.executable, str(script), "run", "-c", "pytest.ini", "-p", "quarantine", "tests/test_sample.py",
+    result = subprocess.run([sys.executable, str(script), "run", "-c", "pytest.ini", "-p", plugin, "tests/test_sample.py",
         "-n", str(workers), "-m", "" if include_cpu else "not cpu_budget", "--basetemp=" + str(tmp_path / "nested"), "--junitxml=junit-unit.xml"],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 1, result.stdout + result.stderr
@@ -401,8 +410,7 @@ def test_real_quarantine_plugin_registered_failure_is_xfail_without_retry(wrappe
     registry = root / "tests/quarantine.json"
     reviewed = [row for row in json.loads(registry.read_text()) if row["nodeid"].endswith("::test_flaky")]
     registry.write_text(json.dumps(reviewed))
-    shutil.copyfile(Path(__file__).with_name("quarantine.py"), root / "tests/quarantine.py")
-    (root / "tests/__init__.py").write_text("")
+    plugin = nested_plugin(root)
     (root / "pytest.ini").write_text("[pytest]\n")
     (root / "tests/test_sample.py").write_text('''from pathlib import Path
 def test_flaky():
@@ -415,7 +423,7 @@ def test_flaky():
     env.update(GITHUB_JOB="unit", GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/1/merge",
                TMP=str(root), TEMP=str(root), PYTHONPATH=str(Path(__file__).parents[1]),
                PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
-    result = subprocess.run([sys.executable, str(script), "run", "-c", "pytest.ini", "-p", "tests.quarantine",
+    result = subprocess.run([sys.executable, str(script), "run", "-c", "pytest.ini", "-p", plugin,
                              "-q", "tests/test_sample.py", "--junitxml=junit-unit.xml", "--basetemp=nested"],
                             cwd=root, env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr

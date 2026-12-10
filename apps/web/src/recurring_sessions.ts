@@ -6,7 +6,7 @@ import {dataTable,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing} from './table_menu.js';
 import {catalogueForm,peopleChoices,staffNeeded,activeOn,type Context} from './forms.js';
 import {nameText,personName,fullNameOf} from './person_label.js';
-import {dateRange,dateValue,lastDayIncluded,showDay} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import type {BulkAction} from './bulk.js';
 import type {Row} from './types.js';
 import {menu} from './dom.js';  // the shared menu (UX › controls S2b)
@@ -24,9 +24,8 @@ export type SeriesGroup={id:string;series:Row[];clinic:string;clinicType:string;
   times:string;start:string;starts_on:string;ends_on:string|null;active:boolean;state:string;
   /** The series running on each weekday (two series on a day: two sessions). */days:Map<number,Row[]>;people:string[];description:string};
 
-const lastIncluded=(exclusive:string)=>new Date(Date.parse(exclusive+'T12:00:00Z')-864e5).toISOString().slice(0,10);
 /** "1 Sep 2026 – 31 Aug 2027", "From 1 Sep 2026". */
-export const periodText=(starts:string,ends:string|null)=>ends?`${formatDate(starts)} – ${formatDate(lastIncluded(ends))}`:`From ${formatDate(starts)}`;
+export const periodText=(starts:string,ends:string|null)=>ends?`${formatDate(starts)} – ${formatDate(lastIncludedDate(ends))}`:`From ${formatDate(starts)}`;
 const timesOf=(s:Row)=>[...new Set(((s.definition?.days||[]) as Row[]).map(d=>`${d.start_time}–${d.end_time}`))].join(', ');
 
 /** The series grouped into series types, sorted by clinic, then start time and duty type. */
@@ -187,7 +186,7 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
     {key:'people',label:'Usual assignees',search:'related',class:'sr-people',text:g=>[...g.people.map(id=>fullNameOf(person(id))),...switchesOf(g.series).map(x=>x.long)].join(' '),facet:g=>g.people.length?g.people.map(id=>fullNameOf(person(id))):['Assign in the draft'],
       cell:g=>g.people.length?el('div',{class:'sr-people-cell'},pillList(g.people.map(id=>()=>chip(id)),{label:['usual assignee','usual assignees'],shown:2}),...switchChips(g.series)):el('span',{class:'muted'},'Assign in the draft'),edit:peopleEdit},
     {key:'dates',label:'Dates',text:g=>periodText(g.starts_on,g.ends_on),sort:g=>g.starts_on,
-      cell:g=>el('span',{class:'ct-name'},el('span',{},formatDate(g.starts_on)),el('small',{},g.ends_on?`until ${formatDate(lastIncluded(g.ends_on))}`:'no end date')),edit:datesEdit},
+      cell:g=>el('span',{class:'ct-name'},el('span',{},formatDate(g.starts_on)),el('small',{},g.ends_on?`until ${formatDate(lastIncludedDate(g.ends_on))}`:'no end date')),edit:datesEdit},
     {key:'status',label:'Status',text:g=>g.state,facet:g=>g.state,ordered:['Active','Upcoming','Ended','Inactive'],
       cell:g=>el('span',{class:'ct-status '+(g.state==='Active'?'on':'off')},g.state),edit:activeEdit},
   ];
@@ -199,7 +198,7 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
       for(const [w,list] of g.days){const cell=slot.cells.get(w)||[];cell.push(...list.map(s=>({g,s})));slot.cells.set(w,cell);}}
     const head=el('tr',{},el('th',{scope:'col',class:'sw-slot-col'},'Time slot'),...dayOrder.map(w=>el('th',{scope:'col',class:WEEKEND_DAYS.includes(w)?'weekend':'',abbr:WEEKDAYS[w]},DAY[w])));
     const entry=(g:SeriesGroup,s:Row,list:{g:SeriesGroup;s:Row}[])=>{
-      const ids=(s.definition?.default_person_ids||[]) as string[],tag=g.state==='Active'?'':g.state==='Upcoming'?`From ${formatDate(g.starts_on)}`:g.state==='Ended'?`Ended ${formatDate(lastIncluded(g.ends_on!))}`:'Off';
+      const ids=(s.definition?.default_person_ids||[]) as string[],tag=g.state==='Active'?'':g.state==='Upcoming'?`From ${formatDate(g.starts_on)}`:g.state==='Ended'?`Ended ${formatDate(lastIncludedDate(g.ends_on!))}`:'Off';
       const b=el('button',{type:'button',class:'sw-entry'+(g.state==='Active'?'':' sw-'+g.state.toLowerCase().replace(' ','-'))+(ids.length?'':' sw-open'),
         'aria-label':`${g.clinic}, ${g.typeName} ${g.times}: ${ids.length?ids.map(id=>fullNameOf(person(id))).join(', '):'assign in the draft'}${switchesOf([s]).map(x=>', '+x.long.toLowerCase()).join('')}${tag?', '+tag:''}${list.length>1?`, one of ${list.length} sessions`:''}. Edit`},
         ...(ids.length?ids.map(chip):[el('span',{class:'sw-assign'},'Assign in the draft')]),...switchChips([s],true),tag?el('span',{class:'sw-tag'},tag):null);

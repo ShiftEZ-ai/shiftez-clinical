@@ -19,7 +19,7 @@
  * Every native <select> in the app opens through `enhanceSelects()` below, so the <select> stays the single
  * holder of the value (forms, tests and screen readers keep working) while people get the searchable list.
  */
-import {alive, distinct, el, icon, openerOf, phoneQuery, placeNear, returnFocus, type Choice} from './dom.js';
+import {alive, distinct, el, icon, openerOf, opens, phoneQuery, placeNear, returnFocus, type Choice} from './dom.js';
 
 export type PickerConfig = {
   label: string;
@@ -45,6 +45,8 @@ export type PickerConfig = {
   lookup?: (query: string) => Promise<Choice[] | {choices: Choice[]; more?: boolean}>;
   /** Only the lookup's matches are listed (choices are only what it found): typing waits for it, never a local guess. */
   lookupOnly?: boolean;
+  /** List remote matches after local matches for an explicit search. */
+  lookupMore?: boolean;
   /** Below the list: the exact value (a date field with its calendar). */
   extra?: HTMLElement;
   /** A line under everything ("Last / Next N always include today"). */
@@ -76,6 +78,15 @@ let current: {
   adopt: (anchor: HTMLElement | null, next?: PickerAdoption) => void;
 } | null = null;
 let pendingAdopt: {key: string; anchor: HTMLElement; next?: PickerAdoption} | null = null;
+/** A field that opens the picker says it opens a dialog (APG combobox: aria-haspopup is the popup's role), as the date
+ *  picker's openers do; a field that already names its popup (a menu button the picker opens from) keeps it. */
+const opensPicker = (field: HTMLElement) => { if (!field.hasAttribute('aria-haspopup')) opens(field, 'dialog'); };
+/** Takes the picker's marks off a copy of a field (open state, the dialog it opens and controls), so markup compared
+ *  across a repaint (rule_catalogue.ts keepSame) reads the same whether or not the picker opened from it. */
+export function withoutPickerMarks(field: Element) {
+  field.setAttribute('aria-expanded', 'false'); field.removeAttribute('aria-controls'); field.classList.remove('is-open');
+  if (field.getAttribute('aria-haspopup') === 'dialog') field.removeAttribute('aria-haspopup');
+}
 let awaited: {key: string} | null = null;
 let sequence = 0;
 
@@ -236,7 +247,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   const actions = el('div', {class: 'picker-actions'});
   // A phone (the one phone breakpoint) gets a bottom sheet with a head naming the field and a Close.
   const sheet = phoneQuery.matches, head = sheet ? sheetHead(cfg.label, () => close(true)) : null;
-  const panel = el('div', {class: 'picker' + (sheet ? ' sheet' : ''), role: 'dialog', 'aria-label': cfg.label, ...(head ? {'aria-labelledby': head.firstElementChild!.id} : {})},  // the heading names a sheet; the label still finds it (app.ts Drafts)
+  const panel = el('div', {id, class: 'picker' + (sheet ? ' sheet' : ''), role: 'dialog', 'aria-label': cfg.label, ...(head ? {'aria-labelledby': head.firstElementChild!.id} : {})},  // the heading names a sheet; the label still finds it (app.ts Drafts)
     // Keyboard order: the search, then the actions, then the list.
     ...(head ? [head] : []), search, ...(long && groupNames.length > 1 ? [chips] : []), ...(cfg.multiple ? [actions] : []), list,
     ...(cfg.extra ? [cfg.extra] : []), ...(cfg.footer ? [el('p', {class: 'picker-foot hint'}, cfg.footer)] : []), ...(!cfg.multiple && cfg.onClear ? [actions] : []), status);
@@ -309,12 +320,13 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   function draw(reset = true) {
     const q = search.value.trim(), words = fold(q).split(/\s+/).filter(Boolean), whole = fold(q);
     const keep = active;
-    if (words.length && looked?.query === q) shown = looked.items;
+    if (words.length && looked?.query === q && !cfg.lookupMore) shown = looked.items;
     else if (words.length && cfg.lookupOnly) shown = [];
     else if (words.length) {
       shown = items.map(it => [it, rank(it, words, whole)] as const).filter(([, r]) => r >= 0).sort((a, b) => a[1] - b[1] || a[0].index - b[0].index).map(([it]) => it);
     } else shown = [...items.filter(lead), ...items.filter(it => !lead(it) && firstChosen.has(it.c.value)), ...items.filter(it => !lead(it) && recent.has(it.c.value)),
       ...items.filter(it => !lead(it) && !firstChosen.has(it.c.value) && !recent.has(it.c.value))];
+    if (words.length && cfg.lookupMore && looked?.query === q) shown.push(...looked.items);
     if (onlyGroups.size) shown = shown.filter(it => onlyGroups.has(it.c.group || ''));
     chips.replaceChildren(...groupNames.map(name => {
       const on = onlyGroups.has(name), n = items.filter(it => it.c.group === name).length;
@@ -368,10 +380,11 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
       add.addEventListener('click', () => { cfg.onCreate?.(typedText); items = itemsOf(); search.value = ''; draw(); });
       rows.push(add); list.append(add);
     }
-    if (looked?.query === q && rows[0]) rows[0].classList.add('best');
+    if (looked?.query === q && !cfg.lookupMore && rows[0]) rows[0].classList.add('best');
     // A lookup on its way or failed says so, never "Nothing matches" before the answer.
     const waiting = !!cfg.lookup && !!q && looked?.query !== q;
-    if (!shown.length && !typedText) list.append(el('p', {class: 'picker-empty'}, waiting && lookFailed === q ? 'Could not search. Type again to retry.' : waiting && cfg.lookupOnly ? 'Searching…' : q ? `Nothing matches “${q}”` : cfg.emptyText || 'Nothing to choose yet'));
+    if (!shown.length && !typedText) list.append(el('p', {class: 'picker-empty'}, waiting && lookFailed === q ? 'Could not search. Type again to retry.' : waiting && (cfg.lookupOnly || cfg.lookupMore) ? 'Searching…' : q ? `Nothing matches “${q}”` : cfg.emptyText || 'Nothing to choose yet'));
+    else if (waiting && lookFailed === q && cfg.lookupMore) list.append(el('p', {class: 'picker-more'}, 'Could not search other departments. Type again to retry.'));
     if (looked?.query === q && looked.more) list.append(el('p', {class: 'picker-more'}, 'More matches · type to narrow'));
     if (shown.length > LIMIT) list.append(el('p', {class: 'picker-more'}, `Showing ${LIMIT} of ${shown.length} · type to narrow`));
     if (cfg.multiple) {
@@ -446,7 +459,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     window.removeEventListener('keydown', onEscape, true); document.removeEventListener('pointerdown', onDown, true);
     window.removeEventListener('scroll', reposition, true);
     dialog?.removeEventListener('cancel', keepDialog);
-    anchor.setAttribute('aria-expanded', 'false'); anchor.classList.remove('is-open'); placer?.dispose();
+    anchor.setAttribute('aria-expanded', 'false'); anchor.removeAttribute('aria-controls'); anchor.classList.remove('is-open'); placer?.dispose();
     try { (panel as HTMLElement & {hidePopover?: () => void}).hidePopover?.(); } catch { /* already hidden */ }
     panel.remove();
     if (refocus) {
@@ -481,7 +494,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     const activeEl = document.activeElement as HTMLElement | null;
     const hadFocus = panel.contains(activeEl);
     const caret = activeEl === search ? [search.selectionStart, search.selectionEnd] as const : null;
-    anchor.setAttribute('aria-expanded', 'false'); anchor.classList.remove('is-open');
+    anchor.setAttribute('aria-expanded', 'false'); anchor.removeAttribute('aria-controls'); anchor.classList.remove('is-open');
     state.anchor = anchor = next;
     trigger = openerOf(next);
     if (panel.parentElement !== targetHost || !panel.isConnected) {
@@ -507,7 +520,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
         adopting = false;
       }
     }
-    next.setAttribute('aria-expanded', 'true'); place();
+    opensPicker(next); next.setAttribute('aria-expanded', 'true'); next.setAttribute('aria-controls', id); place();
   }};
   // Tab moves through the search, the action buttons and out; leaving the panel closes it (no focus trap).
   const onLeave = (e: FocusEvent) => { if (adopting) return; const to = e.relatedTarget as Node | null; if (to && !panel.contains(to) && to !== anchor) close(false); };
@@ -549,7 +562,8 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     }
     return true;
   }); draw();
-  anchor.setAttribute('aria-expanded', 'true');
+  // While open the field names the dialog it controls; the panel leaves the page on close, so the reference does too.
+  opensPicker(anchor); anchor.setAttribute('aria-expanded', 'true'); anchor.setAttribute('aria-controls', id);
   window.addEventListener('keydown', onEscape, true); document.addEventListener('pointerdown', onDown, true);
   window.addEventListener('scroll', reposition, true);
   dialog?.addEventListener('cancel', keepDialog);
@@ -563,7 +577,7 @@ function choicesOf(select: HTMLSelectElement): Choice[] {
   const out: Choice[] = [];
   for (const node of select.children) {
     // A flat option carries its group and that group's place itself (dom.ts select: a person's rank).
-    const add = (o: HTMLOptionElement, group?: string, off = false) => { if (!o.hidden) out.push({value: o.value, label: o.textContent || o.value, group: group ?? o.dataset.group,
+    const add = (o: HTMLOptionElement, group?: string, off = false) => { if (!o.hidden && o.dataset.searchOnly === undefined) out.push({value: o.value, label: o.textContent || o.value, group: group ?? o.dataset.group,
       ...(o.dataset.groupOrder === undefined ? {} : {groupOrder: Number(o.dataset.groupOrder)}), hint: o.dataset.hint, divider: o.dataset.divider !== undefined, disabled: o.disabled || off}); };
     if (node instanceof HTMLOptionElement) add(node);
     else if (node instanceof HTMLOptGroupElement) for (const o of node.children) add(o as HTMLOptionElement, node.label, node.disabled);
@@ -574,17 +588,40 @@ function choicesOf(select: HTMLSelectElement): Choice[] {
 const labelOf = (select: HTMLSelectElement) =>
   (select.id && document.querySelector(`label[for="${CSS.escape(select.id)}"]`)?.textContent?.trim()) || select.getAttribute('aria-label') || select.name || 'Choose';
 
+const selectLookups = new WeakMap<HTMLSelectElement, () => PickerConfig['lookup']>();
+
+export function selectSearch(select: HTMLSelectElement, lookup: () => PickerConfig['lookup']) {
+  selectLookups.set(select, lookup);
+  return () => { if (current?.anchor === select) current.close(); };
+}
+
 function openFor(select: HTMLSelectElement, query = '') {
   if (select.disabled || select.multiple) return;
   const host = select.parentElement || document.body;
-  openPicker(select, host, {label: labelOf(select), choices: choicesOf(select), multiple: false, selected: new Set([select.value]), query,
+  const choices = choicesOf(select), lookup = selectLookups.get(select)?.();
+  openPicker(select, host, {label: labelOf(select), choices, multiple: false, selected: new Set([select.value]), query,
     ...(select.dataset.pickerKey ? {key: select.dataset.pickerKey} : {}),
-    onPick: value => { if (select.value === value) return; select.value = value; select.dispatchEvent(new Event('input', {bubbles: true})); select.dispatchEvent(new Event('change', {bubbles: true})); }});
+    lookup, lookupMore: Boolean(lookup), onPick: value => {
+      if (select.value === value) return;
+      if (selectLookups.has(select)) {
+        for (const option of Array.from(select.options)) if (option.dataset.searchOnly !== undefined) option.remove();
+        const choice = choices.find(c => c.value === value);
+        if (choice && !Array.from(select.options).some(option => option.value === value)) {
+          const option = new Option(choice.label, value);
+          option.dataset.searchOnly = '';
+          select.add(option);
+        }
+      }
+      select.value = value;
+      select.dispatchEvent(new Event('input', {bubbles: true}));
+      select.dispatchEvent(new Event('change', {bubbles: true}));
+    }});
 }
 
-// On a phone a short list is best in the system's own picker unless the field opts into the shared picker; everything else opens the searchable list.
+// On a phone a short list is best in the system's own picker unless the field opts into the shared picker or searches
+// beyond its own options; everything else opens the searchable list.
 const nativeHere = (select: HTMLSelectElement) => select.dataset.native !== undefined
-  || (select.dataset.picker === undefined && matchMedia('(pointer: coarse)').matches && phoneQuery.matches && select.options.length <= LONG_LIST);
+  || (select.dataset.picker === undefined && !selectLookups.has(select) && matchMedia('(pointer: coarse)').matches && phoneQuery.matches && select.options.length <= LONG_LIST);
 
 // A select too narrow for its choice ends in "…" (CSS); pointing at it or focusing it shows the whole choice as a
 // tooltip. The choice itself is already what a screen reader reads. Only a tooltip set here is ever removed.
@@ -609,6 +646,13 @@ let installed = false;
 export function enhanceSelects() {
   if (installed) return; installed = true;
   for (const type of ['pointerover', 'focusin', 'change']) document.addEventListener(type, tipIfClipped, true);
+  // A select that opens the picker says so when it is reached, before it is used; one left to the system's list does not.
+  document.addEventListener('focusin', e => {
+    const s = e.target;
+    if (!(s instanceof HTMLSelectElement) || s.multiple) return;
+    if (!nativeHere(s)) opensPicker(s);
+    else if (s.getAttribute('aria-haspopup') === 'dialog') s.removeAttribute('aria-haspopup');
+  }, true);
   let touchTap: {x: number; y: number; moved: boolean} | null = null;
   document.addEventListener('touchstart', e => {
     const t = e.touches.length === 1 ? e.touches[0] : null;
