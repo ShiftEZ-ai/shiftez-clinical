@@ -81,6 +81,12 @@ let pendingAdopt: {key: string; anchor: HTMLElement; next?: PickerAdoption} | nu
 /** A field that opens the picker says it opens a dialog (APG combobox: aria-haspopup is the popup's role), as the date
  *  picker's openers do; a field that already names its popup (a menu button the picker opens from) keeps it. */
 const opensPicker = (field: HTMLElement) => { if (!field.hasAttribute('aria-haspopup')) opens(field, 'dialog'); };
+/** Takes the picker's marks off a copy of a field (open state, the dialog it opens and controls), so markup compared
+ *  across a repaint (rule_catalogue.ts keepSame) reads the same whether or not the picker opened from it. */
+export function withoutPickerMarks(field: Element) {
+  field.setAttribute('aria-expanded', 'false'); field.removeAttribute('aria-controls'); field.classList.remove('is-open');
+  if (field.getAttribute('aria-haspopup') === 'dialog') field.removeAttribute('aria-haspopup');
+}
 let awaited: {key: string} | null = null;
 let sequence = 0;
 

@@ -7,7 +7,7 @@ import {readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} fro
 import {fullNameOf} from './person_label.js';
 import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
 import {LINE_ENDING_DAYS,TERMS} from './terms.js';
-import {openPicker} from './picker.js';
+import {openPicker,withoutPickerMarks} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,effectWords,effectReady,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
 import {setRuleDraftCheck,ruleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
@@ -1251,12 +1251,11 @@ function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,ot
 /** "Effect"'s help: only the drafts the line's dates overlap are checked (D6). */
 const effectHelp=(l:RuleLine)=>{const text=`Only drafts whose dates overlap ${lineDates(l)||'this line'} are checked. Other drafts are not affected.`;
   return helpButton(text,text);};
-/** The markup a repaint compares: a reach link's open state (including the dialog picker.ts says it opens and controls)
- *  and the list it opened (mounted beside the link, with its arrow from dom.ts tether) are not content. */
+/** The markup a repaint compares: a reach link's open state (picker.ts's marks) and the list it opened (picker.ts mounts
+ *  it beside the link, with its arrow from dom.ts tether) are not content. */
 const paintedAs=(nodes:Iterable<Node>)=>[...nodes].filter(n=>!(n instanceof Element&&n.matches('.picker,.pop-arrow'))).map(n=>{
   if(!(n instanceof Element))return n.textContent;const c=n.cloneNode(true) as Element;
-  for(const b of [c,...c.querySelectorAll('.rc-reach-link')])if(b.matches('.rc-reach-link')){
-    b.setAttribute('aria-expanded','false');b.removeAttribute('aria-haspopup');b.removeAttribute('aria-controls');b.classList.remove('is-open');}
+  for(const b of [c,...c.querySelectorAll('.rc-reach-link')])if(b.matches('.rc-reach-link'))withoutPickerMarks(b);
   return c.outerHTML;}).join('\u0000');
 /** Repaints `box` only when its content changes: a check that changes nothing keeps the reach list a reader just
  *  opened (it lives inside `box`), where replacing the nodes would close it under their click. */
