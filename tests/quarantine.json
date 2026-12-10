@@ -330,16 +330,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_v08_journey.py::test_v08_journey_across_roles",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-15",
-    "issue": 822,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_command_write_scale.py::test_department_command_write_headroom[case-ecphipfephjeginnifcejpdipbhonckgidpjcjimgcgbjllnfjacaghcapmaejgf]",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
