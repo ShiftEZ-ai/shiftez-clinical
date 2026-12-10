@@ -1705,7 +1705,7 @@ let unknownLink=false;
 let routeNotice='';
 function setRoute(target:string){
   routeShift='';shiftLink=null;routeShifts=[];routeTime='';shortFocusScrolled=false;  // a new address: no earlier link's session carries over
-  const r=parseRoute(target,{today:toLocal(new Date().toISOString(),zone()).slice(0,10),planner:permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR),publication:publicationId}),known=r.page in paths;
+  const r=parseRoute(target,{today:departmentToday(),planner:permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR),publication:publicationId}),known=r.page in paths;
   if(!known&&r.page)unknownLink=true;
   view=known?r.page:'home';routeParts=known?r.parts:[];routeQuery=known?r.query:new URLSearchParams();
 }
@@ -3163,7 +3163,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   undoInPlace(done=>done.every(d=>d.kind==='workspace.undo'||d.kind==='workspace.redo')&&!!plannerMemo&&redraw().then(()=>true));
   // A phone shows published duties; the planner opens on a desktop except for supported review steps.
   const plannerRole=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
-  const planner=plannerRole&&(!phoneLite()||phoneDraftOpen()),zoneNow=zone(),today=toLocal(new Date().toISOString(),zoneNow).slice(0,10),ws=me!.organisation.week_start;
+  const planner=plannerRole&&(!phoneLite()||phoneDraftOpen()),zoneNow=zone(),today=departmentToday(),ws=me!.organisation.week_start;
   const bareSchedule=!routeParts.length&&!routeQuery.size;
   // A view change, period move or search reuses what this visit already read (rota list, saved views, the draft, published
   // windows): no request. Any save, refresh or live update reads again (a conditional GET answers 304 when unchanged).
@@ -6020,7 +6020,7 @@ let readOnlySession:(s:Row)=>void=()=>{};
  *  markFields' cue says it is optional: no placeholder says it again. */
 const routineNote=()=>{const r=area('Change reason','',2);r.input.maxLength=500;return r;};
 function copySelected(data:WorkspaceData){
-  const ids=[...selected],first=data.shifts.filter(s=>selected.has(s.id)).map(s=>toLocal(s.start,zone()).slice(0,10)).sort()[0]||toLocal(new Date().toISOString(),zone()).slice(0,10);
+  const ids=[...selected],first=data.shifts.filter(s=>selected.has(s.id)).map(s=>toLocal(s.start,zone()).slice(0,10)).sort()[0]||departmentToday();
   const shift=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);};
   const days=(a:string,b:string)=>Math.round((Date.parse(b+'T12:00:00Z')-Date.parse(a+'T12:00:00Z'))/864e5);
   // S-12: the first target day (the shared date picker) with presets, not a day-offset number. OD-17: an undoable draft
@@ -6546,7 +6546,7 @@ const sectionOf=kindAt;
 const withCount=(b:HTMLButtonElement,n:number)=>{b.append(el('span',{class:'nav-count-muted','aria-hidden':'true'},String(n)));return b;};
 /** What is in use, in the list's own unit (recurring sessions: its rows), as the setup guide counts: archived, inactive
  *  and people who left are not counted. */
-const navCount=(kind:string)=>kind==='recurring_series'?seriesGroups(ctx(),toLocal(new Date().toISOString(),zone()).slice(0,10)).length:rows(kind).filter(r=>r.active!==false).length;
+const navCount=(kind:string)=>kind==='recurring_series'?seriesGroups(ctx(),departmentToday()).length:rows(kind).filter(r=>r.active!==false).length;
 /** After a record is switched on or off in place, only the section counts change. */
 const recount=async()=>{document.querySelectorAll<HTMLElement>('.config-nav [data-section]').forEach(b=>{const n=b.querySelector('.nav-count-muted');if(n&&b.dataset.section!=='setup')n.textContent=String(navCount(b.dataset.section!));});syncSetupProgress();};
 async function renderCatalogue(target:HTMLElement,kinds:string[]){
@@ -6607,7 +6607,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[]){
   if(catalogueKind==='department'){await departmentSettingsPage(target);return;}
   if(catalogueKind==='branding'){target.append(await brandingPanel());return;}
   if(catalogueKind==='auto_schedule'){await autoScheduleSettingsPage(target);return;}
-  if(catalogueKind==='scheduling_groups'){await schedulingGroupsPage(target,{me:me!,zone:zone(),today:toLocal(new Date().toISOString(),zone()).slice(0,10),fields:ruleConditionFields(ctx()),words:c=>conditionWords({conditions:c})});return;}
+  if(catalogueKind==='scheduling_groups'){await schedulingGroupsPage(target,{me:me!,zone:zone(),today:departmentToday(),fields:ruleConditionFields(ctx()),words:c=>conditionWords({conditions:c})});return;}
   if(catalogueKind==='ai_provider'){await aiProviderPage(target,zone());return;}
   if(catalogueKind==='notifications'){const mine=renderSerial;await notificationPolicyPage(target,me!.department.id,dirty=>{if(mine===renderSerial)leaveCheck=dirty;});return;}
   if(catalogueKind==='integrations'){const mine=renderSerial;await integrationsPage(target,zone(),dirty=>{if(mine===renderSerial)leaveCheck=dirty;});return;}
@@ -6668,7 +6668,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[]){
     return {more:false,versions:[...h.versions].sort((a:Row,b:Row)=>b.object_revision-a.object_revision).map((r:Row)=>({version:r.object_revision,saved:formatDate(r.created_at,zone()),
       actor_id:r.actor_id,reason:r.reason,value:r.snapshot.name||r.snapshot.display_name||titleFor(row)}))};},titleFor(row));
   // Past its end date reads as ended, not active.
-  const today=toLocal(new Date().toISOString(),zone()).slice(0,10),statusOf=(r:Row)=>r.active===false?(kind==='leave_types'?'Archived':'Inactive'):activeOn(r,today)?'Active':r.starts_on>today?'Upcoming':'Ended';
+  const today=departmentToday(),statusOf=(r:Row)=>r.active===false?(kind==='leave_types'?'Archived':'Inactive'):activeOn(r,today)?'Active':r.starts_on>today?'Upcoming':'Ended';
   // Recurring sessions: one row per series type and the clinic week grid (recurring_sessions.ts).
   if(kind==='date_sets')await loadUpcoming(items);
   if(kind==='recurring_series'){recurringSessions(target,{ctx:ctx(),editable:catalogueEditable(kind),today,refresh,bulk:ids=>catalogueBulkActions(kind,ids),history:showHistory});return;}
@@ -6722,7 +6722,7 @@ const leadTemplates=(kind:string)=>kind==='rotation_templates'&&!permits(CAPABIL
  *  they lead (they own it, or hold a current membership in it), and never their own membership. */
 function programmeMembershipWritable(r:Row){
   if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))return true;
-  const today=toLocal(new Date().toISOString(),zone()).slice(0,10);
+  const today=departmentToday();
   return !!me?.person_id&&r.person_id!==me.person_id&&(find('programmes',r.programme_id)?.owner_identity_id===me.identity_id
     ||rows('programme_memberships').some(m=>m.person_id===me!.person_id&&m.programme_id===r.programme_id&&m.starts_on<=today&&m.ends_on>today));
 }
@@ -6858,11 +6858,11 @@ async function peoplePage(target:HTMLElement){
     }));
   };
   let info=infoFor(peopleDay);
-  const activeDay=()=>peopleDay||toLocal(new Date().toISOString(),zone()).slice(0,10);
+  const activeDay=()=>peopleDay||departmentToday();
   let awayPeople:Set<string>|null=null,awayDay='',awayLoading=false;
   const supFor=(day:string)=>{
     if(!full)return (_p:Row)=>false;
-    const on=day||toLocal(new Date().toISOString(),zone()).slice(0,10);
+    const on=day||departmentToday();
     const activeTypes=rows('assignment_types').filter(t=>activeOn(t,on));
     const supCaps=new Set(activeTypes.map(t=>t.definition?.supervision?.capability_id).filter(Boolean).map(String));
     const trees:Conditions[]=[];
@@ -7050,7 +7050,7 @@ async function peoplePage(target:HTMLElement){
 }
 /** Which rules apply to one person on a day (Rules › Which rule applies?, and the person's side panel). */
 function whichRuleLookup(personId='',pickPerson=true):HTMLElement{
-  const who=select('Person',peopleChoices(ctx()),personId),day=field('Day','date',toLocal(new Date().toISOString(),zone()).slice(0,10),{required:true});
+  const who=select('Person',peopleChoices(ctx()),personId),day=field('Day','date',departmentToday(),{required:true});
   const out=el('div',{'aria-live':'polite'});
   let request=0;
   const run=async()=>{
@@ -7091,7 +7091,7 @@ function newPerson(){
   catalogueForm(ctx(),'people',undefined,undefined,{note:'',run:()=>{const made=rows('people').find(p=>!before.has(p.id));if(made)personDetails(made);}});
 }
 function personDetails(person:Row,position?:PanelPosition,tab='overview'){
-  const today=toLocal(new Date().toISOString(),zone()).slice(0,10);
+  const today=departmentToday();
   const stateOf=(r:Row)=>r.revoked?'Revoked':r.ends_on&&r.ends_on<=today?'Ended':r.starts_on>today?'Upcoming':'Current';
   const tone:Record<string,Tone|''>={Upcoming:'info',Ended:'',Revoked:'neutral'};
   const order=['Current','Upcoming','Ended','Revoked'];
@@ -7409,7 +7409,7 @@ const draftMap=(id:string)=>{let m=draftMaps.get(id);if(!m){m=get<RuleMap>(`/api
  *  Null: no draft, or a role that does not read rotas. */
 let draftChoice:Promise<{drafts:Row[];chosen:string}|null>|null=null;
 const currentDrafts=()=>draftChoice||=(permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?get<{workspaces:Row[]}>('/api/workspaces?limit=50&offset=0').then(r=>{
-  const today=toLocal(new Date().toISOString(),zone()).slice(0,10);
+  const today=departmentToday();
   const drafts=r.workspaces.filter(w=>w.status==='draft'&&!w.archived_at).sort((a,b)=>String(b.starts_on).localeCompare(String(a.starts_on)));
   if(!drafts.length)return null;
   // F-R9 & RU-02: a non-amendment draft covering today first (open Schedule draft first among those); else the draft
@@ -8064,7 +8064,7 @@ async function rulesPage(target:HTMLElement){
   }).catch(e=>{if(!sessionChanged(e))throw e;});};
   loadRulesViews();
   const needWords=()=>`${attention.length} ${attention.length===1?'needs':'need'} attention`;
-  const rulesToday=toLocal(new Date().toISOString(),zone()).slice(0,10),rulesRecentCutoff=addDays(rulesToday,-30);
+  const rulesToday=departmentToday(),rulesRecentCutoff=addDays(rulesToday,-30);
   const ruleMatchesPreset=(p:Row,presetName:string):boolean=>{
     if(p.status!=='active')return false;
     const sev=p.effective_severity??p.definition.severity;
@@ -10346,7 +10346,7 @@ const ackAll=()=>command('notification.ack_all',{reason:'Read'});  // one reques
 /** A required announcement is done only when acknowledged, not when opened. */
 const acknowledge=(n:Row)=>command('notification.acknowledge',{reason:'Acknowledged by recipient'},n.id,n.revision);
 // SW3-C-09: by the department's day, as the Inbox groups it (never "Yesterday" for two days ago, or "20 h ago" yesterday).
-function ago(value:string){const m=Math.round((Date.now()-Date.parse(value))/60000),z=zone(),day=toLocal(value,z).slice(0,10),today=toLocal(new Date().toISOString(),z).slice(0,10);
+function ago(value:string){const m=Math.round((Date.now()-Date.parse(value))/60000),z=zone(),day=toLocal(value,z).slice(0,10),today=departmentToday();
   if(day===today)return m<1?'Just now':m<60?`${m} min ago`:`${Math.round(m/60)} h ago`;return day===addDays(today,-1)?'Yesterday':formatDate(value,z);}
 /** Open what a notification is about (and mark it read). */
 async function openNote(n:Row){
@@ -10469,7 +10469,7 @@ async function inboxPage(target:HTMLElement){
   // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
   target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(button('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
     unread?(phoneQuery.matches?iconButton:(label:string,_:IconName,run:()=>void)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
-  const today=toLocal(new Date().toISOString(),zone()).slice(0,10),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10);
+  const today=departmentToday(),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10);
   const day=(n:Row)=>{const d=toLocal(n.created_at,zone()).slice(0,10);return d===today?'Today':d===yesterday?'Yesterday':formatDate(d,zone());};
   // maintenance/maintenance: the list says how many of the server's total it shows, and reads the next page on request.
   const shown=el('span',{}),more=el('p',{class:'muted inbox-more'},shown,' ',button('Show more',()=>void loadMore(),'ghost small'));
@@ -10547,7 +10547,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   const roleChoices=(roles:readonly RoleName[]):Choice[]=>[...roles].sort((a,b)=>ROLE_ORDER.indexOf(a)-ROLE_ORDER.indexOf(b))
     .map(r=>{const why=grantRefusal(r,me!.roles);return {value:r,label:roleLabel(r),...(why?{disabled:true,hint:why}:{})};});
   // One row per person: how they sign in, which roles they hold now (chips, revocable in place) and whether sign-in is enabled.
-  const today=toLocal(new Date().toISOString(),zone()).slice(0,10);
+  const today=departmentToday();
   // The one Give a role form, for one person (their row action) or several (select them, then Give a role).
   const roleForm=(form:HTMLFormElement,roles:Choice[])=>{
     const role=select('Role',roles),start=field('From','date',today,{required:true}),end=field('Until (included, optional)','date'),reason=area('Reason');

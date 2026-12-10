@@ -1,5 +1,5 @@
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,type Child,type Choice,CAPABILITY} from './dom.js';
+import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,type Child,type Choice,CAPABILITY,departmentToday} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
@@ -288,7 +288,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   // `planner`: sees everyone (auditors and programme leads read only); `editor`: may open the rules to add a goal.
   const zone=ctx.me.organisation.timezone,planner=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
   const editor=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN);
-  const today=new Date().toLocaleDateString('en-CA',{timeZone:zone});
+  const today=departmentToday();
   const cat=(kind:string)=>(ctx.catalogues[kind]||[]) as Row[];
   const fields:ConditionField[]=ruleConditionFields(ctx).filter(f=>PERSON_FIELDS.has(f.key));
   const labelFor=(fieldKey:string,value:string)=>{const kind=RULE_FIELDS.find(f=>f.key===fieldKey)?.kind;const r=kind?cat(kind).find(x=>x.id===value):undefined;return r?labelOf(r):tagLabel(ctx,value)||(kind?labelOf(r):value);};

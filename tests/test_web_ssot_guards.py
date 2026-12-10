@@ -636,3 +636,26 @@ def test_one_collator_orders_every_list_and_choices_by_name():
 def test_rule_panel_has_no_unused_tab_index_map():
     app = (SRC / 'app.ts').read_text(encoding='utf-8')
     assert 'rulePanelIds' not in app
+
+
+# The clock read as a date: in some zone (toLocal of now), in UTC (now's ISO string) or through Intl (en-CA is yyyy-mm-dd).
+_NOW = r'new Date\(\s*(?:now|Date\.now\(\))?\s*\)'
+TODAY_COPY = re.compile(rf'toLocal\(\s*{_NOW}\.toISOString\(\)\s*,[^()]*(?:\([^()]*\))?[^()]*\)\.slice\(0,\s*(?:4|7|10)\)'
+                        rf"|{_NOW}\.toISOString\(\)\.slice\(0,\s*(?:4|7|10)\)|{_NOW}\.toLocaleDateString\('en-CA'")
+
+
+def test_the_department_today_has_one_definition():
+    """Issue 3330: the department's today is dom.ts departmentToday() (the clock in the organisation's zone). A copy
+    that drifts, say to UTC or the browser's own date, counts a membership or a duty on the wrong day for hours around
+    midnight, and no other test sees it. Other instants (yesterday, an end minus 1 ms) are not today and stay free."""
+    for sample in ("toLocal(new Date().toISOString(),zone()).slice(0,10)", "toLocal(new Date(now).toISOString(),z).slice(0,4)",
+                   "new Date().toISOString().slice(0,10)", "new Date().toLocaleDateString('en-CA',{timeZone:zone})"):
+        assert TODAY_COPY.search(sample), sample
+    for sample in ("toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10)",
+                   "toLocal(new Date(Date.parse(r.end)-1).toISOString(),zone).slice(0,10)",
+                   "toLocal(new Date().toISOString().slice(0,16)+'Z',zone()).slice(11,16)"):
+        assert not TODAY_COPY.search(sample), sample
+    copies = [f'{path.name}:{line_of(text, m.start())}' for path, text in sources() for m in TODAY_COPY.finditer(text)]
+    assert not copies, f"read the department's today with dom.ts departmentToday(), never a copy of it: {copies}"
+    lines = {line_of(DOM_TS, m.start()) for m in TODAY_COPY.finditer(DOM_TS)}
+    assert lines == {line_of(DOM_TS, DOM_TS.index('export const departmentToday='))}, 'dom.ts works it out once'
