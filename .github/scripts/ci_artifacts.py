@@ -30,8 +30,9 @@ LIST_MAX_BYTES = 8_000_000
 MAX_PAGES = 20
 ATTEMPTS = 3
 RETRY_STATUS = {408, 429, 500, 502, 503, 504}
-REPORT = re.compile(r"ci-test-([1-9][0-9]*)-[a-z]+-[1-9][0-9]*-[1-9][0-9]*")
+REPORT = re.compile(r"ci-test-([1-9][0-9]*)-([a-z]+)-([1-9][0-9]*)-([1-9][0-9]*)")
 INPUT = re.compile(r"ci-(?:browser|web|plan)-[1-9][0-9]*")
+BROWSER_BUNDLE_FIELDS = {"run_id", "artifact_attempt", "artifact_id", "artifact_digest", "candidate_sha", "plan_sha256"}
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 ID = re.compile(r"[1-9][0-9]*")
 HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -42,6 +43,10 @@ LINK_REL = re.compile(r';\s*rel\s*=\s*(?:"([^"]+)"|([^\s;,]+))', re.IGNORECASE)
 
 class GitHubRequestError(OSError):
     """A request failure safe to report without response text or signed URLs."""
+
+
+class BrowserBundleError(ValueError):
+    """A browser evidence failure with a fixed, public-safe diagnostic."""
 
 
 def repository_ok(repo):
@@ -252,7 +257,72 @@ def list_rows(page, field, decode=json.loads):
     return rows
 
 
-def download(repo, run, destinations, reports, report_attempt, scratch, unpack, *, report_suite=None):
+def read_browser_bundle(raw, *, run, attempt, plan_attempt, candidate, seal):
+    bundle = json.loads(raw)
+    if (not isinstance(bundle, dict) or bundle.keys() != BROWSER_BUNDLE_FIELDS
+            or not all(isinstance(value, str) for value in bundle.values())
+            or not all(ID.fullmatch(value) for value in (bundle["artifact_id"], bundle["artifact_attempt"], plan_attempt))
+            or not int(plan_attempt) <= int(bundle["artifact_attempt"]) <= int(attempt)
+            or bundle["run_id"] != run or bundle["candidate_sha"] != candidate or bundle["plan_sha256"] != seal
+            or not re.fullmatch(r"[0-9a-f]{40}", candidate)
+            or not all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (seal, bundle["artifact_digest"]))):
+        raise BrowserBundleError("Browser bundle identity differs from the selected run, attempt or plan")
+    return bundle
+
+
+def browser_bundle_name(bundle):
+    return "ci-browser-" + bundle["artifact_attempt"]
+
+
+def require_browser_bundle_artifact(rows, bundle):
+    matches = [row for row in rows if row["name"] == browser_bundle_name(bundle)]
+    if len(matches) != 1:
+        raise BrowserBundleError("Missing or duplicate browser bundle artifact")
+    row, = matches
+    if (type(row.get("id")) is not int or str(row["id"]) != bundle["artifact_id"]
+            or row.get("digest") != "sha256:" + bundle["artifact_digest"] or row.get("expired") is not False
+            or type(row.get("size_in_bytes")) is not int or row["size_in_bytes"] < 1):
+        raise BrowserBundleError("Browser bundle artifact is expired or differs from its uploaded identity")
+
+
+def require_browser_bundle_reports(reports, rows, bundle):
+    artifacts = {}
+    for folder in reports.iterdir():
+        attempt, suite, shard, replica = REPORT.fullmatch(folder.name).groups()
+        if suite == "browser":
+            artifacts.setdefault((shard, replica), []).append((int(attempt), folder))
+    if not artifacts:
+        raise BrowserBundleError("Browser bundle has no shard evidence")
+    verified = {bundle["artifact_id"]: bundle}
+    for attempts in artifacts.values():
+        latest = max(attempts)
+        for attempt, folder in attempts:
+            receipts = list(folder.rglob("shard-receipt.json"))
+            if (attempt, folder) != latest and not receipts:
+                continue  # A previous runner may have failed before testing.
+            if len(receipts) != 1:
+                raise BrowserBundleError("Missing or duplicate Browser shard receipt")
+            shard_receipt, = receipts
+            if (attempt, folder) != latest and json.loads(shard_receipt.read_bytes())["plan_sha256"] != bundle["plan_sha256"]:
+                continue  # The protected verdict also discards earlier evidence for a different plan.
+            identity = shard_receipt.with_name("browser-bundle.json")
+            if not identity.is_file():
+                raise BrowserBundleError("Browser shard receipt lacks its bundle identity")
+            observed = read_browser_bundle(
+                identity.read_bytes(), run=bundle["run_id"], attempt=str(attempt), plan_attempt="1",
+                candidate=bundle["candidate_sha"], seal=bundle["plan_sha256"],
+            )
+            if (attempt, folder) == latest and observed != bundle:
+                raise BrowserBundleError("Browser shard used a different producing attempt or bundle")
+            artifact_id = observed["artifact_id"]
+            if artifact_id not in verified:
+                require_browser_bundle_artifact(rows, observed)
+                verified[artifact_id] = observed
+            if verified[artifact_id] != observed:
+                raise BrowserBundleError("Browser shards disagree on the bundle artifact identity")
+
+
+def download(repo, run, destinations, reports, report_attempt, scratch, unpack, *, report_suite=None, browser_bundle=None):
     if not isinstance(run, str) or not ID.fullmatch(run):
         raise ValueError("Invalid GitHub run ID")
     api = GitHubAPI(repo)
@@ -262,6 +332,8 @@ def download(repo, run, destinations, reports, report_attempt, scratch, unpack, 
         rows = [row for page in listing for row in list_rows(page, "artifacts")]
     except GitHubRequestError as error:
         raise SystemExit(f"GitHub run artifact listing {error}") from None
+    if browser_bundle is not None:
+        require_browser_bundle_artifact(rows, browser_bundle)
 
     prefix = f"ci-test-{report_attempt}-" if report_attempt else "ci-test-"
     if report_suite is not None:
@@ -323,6 +395,8 @@ def download(repo, run, destinations, reports, report_attempt, scratch, unpack, 
             raise SystemExit("Empty run artifact or unsafe extraction destination")
         # Container jobs mount RUNNER_TEMP and the workspace separately, so a plain rename fails with EXDEV.
         shutil.move(scratch / str(row["id"]), target)
+    if reports is not None and browser_bundle is not None:
+        require_browser_bundle_reports(reports, rows, browser_bundle)
     return [row["name"] for row in artifacts]
 
 
@@ -332,11 +406,13 @@ def main():
     parser.add_argument("--artifact", action="append", nargs=2, default=[])
     parser.add_argument("--reports", type=Path)
     parser.add_argument("--report-suite", choices=("browser", "unit"))
+    parser.add_argument("--browser-bundle", type=Path)
+    parser.add_argument("--verify-browser-bundle", action="store_true")
     args = parser.parse_args()
-    if bool(args.artifact) == bool(args.reports):
+    if bool(args.artifact or args.browser_bundle) == bool(args.reports):
         parser.error("Specify named inputs or a shard report directory")
-    if args.report_suite is not None and args.reports is None:
-        parser.error("--report-suite requires --reports")
+    if (args.report_suite is not None or args.verify_browser_bundle) and args.reports is None:
+        parser.error("Report validation requires --reports")
     destinations = {name: Path(path) for name, path in args.artifact}
     if len(destinations) != len(args.artifact) or any(not INPUT.fullmatch(name) for name in destinations):
         parser.error("Invalid or duplicate named artifact")
@@ -349,10 +425,23 @@ def main():
     from cut_root_measurements import unpack
 
     report_attempt = None if (trusted / "latest_reports.py").is_file() else attempt
+    bundle = None
     try:
+        if args.browser_bundle or args.verify_browser_bundle:
+            bundle = read_browser_bundle(
+                os.environ["BROWSER_BUNDLE"], run=run, attempt=attempt, plan_attempt=os.environ["ARTIFACT_ATTEMPT"],
+                candidate=os.environ["CANDIDATE_SHA"], seal=os.environ["PLAN_SHA256"],
+            )
+        if args.browser_bundle:
+            name = browser_bundle_name(bundle)
+            if name in destinations:
+                parser.error("Duplicate browser bundle artifact")
+            destinations[name] = args.browser_bundle
         with TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
             names = download(repo, run, destinations, args.reports, report_attempt, Path(folder), unpack,
-                             report_suite=args.report_suite)
+                             report_suite=args.report_suite, browser_bundle=bundle)
+    except BrowserBundleError as error:
+        raise SystemExit(str(error)) from None
     except (BadZipFile, ZipDataError, KeyError, OSError, TypeError, ValueError) as error:
         code = errno.errorcode.get(error.errno) if isinstance(error, OSError) and error.errno else None
         detail = f"{type(error).__name__}, {code}" if code else type(error).__name__
@@ -360,6 +449,9 @@ def main():
     if args.reports:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print("names=" + ",".join(names), file=output)
+    if args.browser_bundle:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("browser_bundle=" + json.dumps(bundle, separators=(",", ":")), file=output)
     print(f"Verified {len(names)} run artifact(s)")
 
 

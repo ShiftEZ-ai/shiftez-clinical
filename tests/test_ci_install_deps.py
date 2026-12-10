@@ -283,6 +283,20 @@ def test_checks_prepares_one_image_bound_apt_bundle():
     assert 'ci-browser.tar" public-ci-playwright public-ci-apt' in archive["run"]
 
 
+def test_browser_bundle_cold_setup_requires_only_locked_python_before_chromium():
+    steps = list(checks_steps("browser-bundle").values())
+    for step in steps:
+        script = step.get("run", "")
+        assert "npm ci" not in script and "runtime --tool node" not in script
+    runtime, = [step for step in steps if step["name"] == "Install the committed browser Python runtime"]
+    dependencies, = [step for step in steps if step["name"] == "Install hash-locked browser Python dependencies"]
+    chromium, = [step for step in steps if step["name"] == "Prepare the locked Chromium bundle"]
+    packages, = [step for step in steps if step["name"] == "Prepare the browser system packages"]
+    assert steps.index(runtime) < steps.index(dependencies) < steps.index(chromium) < steps.index(packages)
+    assert runtime["run"].endswith(" runtime --tool python")
+    assert "--require-hashes --only-binary=:all: -r requirements/test.lock" in dependencies["run"]
+
+
 def run_script(tmp_path, stand_ins, script, *, expected=0, shell=("bash", "-e", "-o", "pipefail")):
     path = tmp_path / "step.sh"
     path.write_text(stand_ins + "\n" + script, encoding="utf-8", newline="\n")
