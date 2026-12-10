@@ -30,16 +30,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_a11y.py::test_toolbar_fitting_observers_are_released_when_pages_change",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-17",
-    "issue": 749,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_audit_home_loading.py::test_home_retains_calendar_answer_before_mount[case-elnelmfojeihlhbkgdhlaibnghoamkbljmdonjbmanpcpopffpndibhgbchpbklp]",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
