@@ -6,7 +6,7 @@ import {get,command,newest,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
 import type {CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
 import {skeleton,observeSize} from './loading.js';
-import {dateRange,dateValue} from './date_picker.js';
+import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {dataTable} from './table_view.js';
 import {catalogueForm,type Context} from './forms.js';
@@ -28,7 +28,7 @@ export type ProfileParts={
   /** The audit feed rows, shared with System › Audit. */feed:(events:Row[])=>Node};
 const permits=(ctx:Context,...keys:string[])=>ctx.permits(...keys);
 const self=(ctx:Context,p:Row)=>ctx.permits(CAPABILITY.STAFF)&&!!ctx.me.person_id&&ctx.me.person_id===p.id;
-const dates=(r:Partial<Row>)=>dateUnits([r.starts_on?formatDate(r.starts_on):'From creation',r.ends_on?'– '+formatDate(addDays(r.ends_on,-1)):'– no end']);
+const dates=(r:Partial<Row>)=>dateUnits([r.starts_on?formatDate(r.starts_on):'From creation',r.ends_on?'– '+formatDate(lastIncludedDate(r.ends_on)):'– no end']);
 
 /** One titled block of the hub: heading, an optional action on the right, then its content. */
 export const profileSection=(title:string,action:Child,...content:Child[])=>
@@ -160,7 +160,7 @@ const aimOf=(g:{name:string;aim:string;metric:string})=>{const aim=g.aim==='targ
   return g.name.toLowerCase().includes(aim.toLowerCase())?measure(g.metric):`${aim} · ${measure(g.metric)}`;};
 const measure=(m:string)=>MEASURES.find(c=>c.value===m)?.label||(m==='pair_exposure'?'Sessions together':m.replaceAll('_',' '));
 /** The days a period covers, from its start to the day before its (exclusive) end; dates or instants. */
-const span=(ctx:Context,a:string,b:string)=>{const day=(x:string)=>x.length>10?dayOf(ctx,x):x;return `${formatDate(day(a))} – ${formatDate(addDays(day(b),-1))}`;};
+const span=(ctx:Context,a:string,b:string)=>{const day=(x:string)=>x.length>10?dayOf(ctx,x):x;return `${formatDate(day(a))} – ${formatDate(lastIncludedDate(day(b)))}`;};
 
 /** "2 duties", "1 duty", "3 h": a goal's unit, singular for one. */
 const amount=(n:number,unit:string)=>`${num(n)} ${n===1?unit.replace(/ies$/,'y').replace(/s$/,''):unit}`;
@@ -296,7 +296,7 @@ function personLeave(ctx:Context,p:Row):HTMLElement{
   return loadingSection('Leave',async t=>{
     const a=await absent(get<PersonAvailability>(personPath(p,'availability',{start,end})),{availability:[],patterns:[],availability_partial:false} as unknown as PersonAvailability),zone=zoneOf(ctx);
     const when=(r:Row)=>{const s=dayOf(ctx,r.start),e=dayOf(ctx,r.end),whole=formatTime(r.start,zone)==='00:00'&&formatTime(r.end,zone)==='00:00';
-      return dateUnits(whole?[formatDate(r.start,zone),s===addDays(e,-1)?'':'– '+formatDate(addDays(e,-1))]:[`${formatDate(r.start,zone)} ${formatTime(r.start,zone)}`,`– ${s===e?'':formatDate(r.end,zone)+' '}${formatTime(r.end,zone)}`]);};
+      return dateUnits(whole?[formatDate(r.start,zone),s===lastIncludedDate(e)?'':'– '+formatDate(lastIncludedDate(e))]:[`${formatDate(r.start,zone)} ${formatTime(r.start,zone)}`,`– ${s===e?'':formatDate(r.end,zone)+' '}${formatTime(r.end,zone)}`]);};
     const leave=(a.availability as Row[]).filter(r=>!r.retracted);
     const weekly=(a.patterns as Row[]).filter(r=>['active','proposed'].includes(String(r.status)));
     t.append(profileSection('Leave and time away',el('small',{class:'muted'},`${formatDate(start)} – ${formatDate(end)}`),leave.length?el('ul',{class:'ph-rows'},...leave.map(r=>profileRow(String(r.label),r.note||'',when(r),

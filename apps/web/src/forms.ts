@@ -28,7 +28,7 @@ import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js
 import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {goalBuilder,goalPreview,STRENGTHS} from './balance_goal.js';
-import {dateController,dateRange,dateList,dateValue,dayOf,fieldRules,lastDayIncluded,setDateValue,shiftDay,showDay} from './date_picker.js';
+import {dateController,dateRange,dateList,dateValue,dayOf,fieldRules,lastDayIncluded,setDateValue,shiftDay,showDay,lastIncludedDate} from './date_picker.js';
 import {addDays,needsClinic} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
 import {liveClashCheck} from './double_booking.js';
@@ -800,7 +800,7 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
     const shift=addDays;
     const defaults=defaultNewRotaDates(previous,today(ctx),ctx.me.organisation.week_start??6,{base,preset});
     const start=field('First day','date',defaults.starts_on,{required:true});
-    const end=field('Last day','date',shift(defaults.ends_on,-1),{required:true});
+    const end=field('Last day','date',lastIncludedDate(defaults.ends_on),{required:true});
     if(base){start.input.disabled=true;end.input.disabled=true;}
     // Last day can be First day but not before it: the shared date range (dateRange) says so on Last day.
     const urgency=select('Review',[{value:'routine',label:'Routine review'},{value:'urgent',label:'Urgent (uses the urgent review route)'}],'routine');
@@ -890,7 +890,7 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
         ...list.coverage_gaps.filter(g=>g.ends_on>now&&!(g.starts_on<b&&g.ends_on>a))];
       const notes=nearestGaps(gaps.filter((g,i)=>gaps.findIndex(x=>x.starts_on===g.starts_on&&x.ends_on===g.ends_on)===i),a,b).map(g=>{
         const n=note(`${dates(g.starts_on,g.ends_on)} ${Date.parse(g.ends_on)-Date.parse(g.starts_on)>864e5?'are':'is'} in no rota. `,'warning');
-        n.append(button('Use these dates',()=>{setDateValue(start.input,g.starts_on);setDateValue(end.input,shift(g.ends_on,-1));suggest(g.suggested_name);
+        n.append(button('Use these dates',()=>{setDateValue(start.input,g.starts_on);setDateValue(end.input,lastIncludedDate(g.ends_on));suggest(g.suggested_name);
           for(const f of [start,end])f.input.dispatchEvent(new Event('change'));},'link-button'));
         return n;});
       // The nearest stay in view; the rest fold into one quiet line, never a wall of warnings.
@@ -1341,7 +1341,7 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
     const allDay=check('All day',editAllDay);
     // All day swaps the two times for one range of days (the shared date picker), carrying the days across.
     const first=field('First day','date',initialStart.slice(0,10),{required:true});
-    const last=field('Last day','date',editAllDay?addDays(initialEnd.slice(0,10),-1):initialEnd.slice(0,10),{required:true}),days=dateRange('Dates',first,last);
+    const last=field('Last day','date',editAllDay?lastIncludedDate(initialEnd):initialEnd.slice(0,10),{required:true}),days=dateRange('Dates',first,last);
     const sync=()=>{const on=allDay.input.checked;days.hidden=!on;start.wrap.hidden=end.wrap.hidden=on;
       for(const f of [first,last])f.input.disabled=!on;for(const f of [start,end])f.input.disabled=on;};
     const put=(f:{input:HTMLInputElement},v:string)=>{if(!v||dateValue(f.input)===v)return;setDateValue(f.input,v);f.input.dispatchEvent(new Event('change',{bubbles:true}));};
@@ -1797,7 +1797,7 @@ export function calendarProtectionPanel(ctx:Context,entry:Row){
         if(!protections.length&&!legacy)body.append(emptyLine('No protection recorded.'));
         const rows=protections.map(f=>{
           const l=f.data.line as RuleLine,summary=`${(l.weekdays||[]).length===7?'Every day':weekdayNames(l.weekdays||[])} · ${l.start_time}–${l.end_time}`;
-          const dates=dateUnits([formatDate(l.starts_on||entry.starts_on),'– '+formatDate(addDays(l.ends_on||entry.ends_on,-1))]);
+          const dates=dateUnits([formatDate(l.starts_on||entry.starts_on),'– '+formatDate(lastIncludedDate(l.ends_on||entry.ends_on))]);
           const linked=!!f.migration_proposal_id,own=f.proposed_by===ctx.me.identity_id,actions=[];
           if(f.status==='active'&&can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)&&!pending.some(p=>p.replaces_id===f.id))actions.push(button('Change…',()=>protectionFactForm({...ctx,refresh:changed},entry,f),'secondary small'));
           if(!linked&&f.status==='proposed'){
@@ -1828,8 +1828,8 @@ function protectionFactForm(ctx:Context,entry:Row,existing?:Row){
       where=conditionBuilder(fields.filter(f=>SESSION_FIELDS.includes(f.key)),base.where,{allOf:true,startEmpty:true,context:'rule'});
     const days=multi('Protected days',weekdayOptions(),(base.weekdays||[0,1,2,3,4,5,6]).map(String)),start=field('From · local time','text',base.start_time,{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]'}),
       end=field('Until · local time','text',base.end_time,{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00'});
-    const first=field('First protected day','date',base.starts_on||entry.starts_on,{required:true,min:entry.starts_on,max:addDays(entry.ends_on,-1)}),
-      last=field('Last protected day (included)','date',base.ends_on||entry.ends_on,{required:true,min:entry.starts_on,max:addDays(entry.ends_on,-1)});lastDayIncluded(last.input);
+    const first=field('First protected day','date',base.starts_on||entry.starts_on,{required:true,min:entry.starts_on,max:lastIncludedDate(entry.ends_on)}),
+      last=field('Last protected day (included)','date',base.ends_on||entry.ends_on,{required:true,min:entry.starts_on,max:lastIncludedDate(entry.ends_on)});lastDayIncluded(last.input);
     const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     form.append(note('Keeps the matching programme members off duty. Another authorised person reviews and activates this proposal.'),
       part('Who','',who.root),part('Where','',where.root),days.wrap,start.wrap,end.wrap,dateRange('Protected dates',first,last),reason.wrap);
@@ -2220,7 +2220,7 @@ export function exceptionForm(ctx:Context,prefill:{person_id?:string;policy_id?:
 /** The same request for many issues at once (Schedule › Resolve issues): each rule, person and day as the single form
  *  would fill them in, one reason, one command (all or none). Safety rules never get exceptions. */
 function exceptionsForm(ctx:Context,items:{policy_id:string;person_id:string;day:string}[],done?:()=>void){
-  const next=(day:string,n=1)=>new Date(new Date(day+'T00:00:00Z').getTime()+n*86400000).toISOString().slice(0,10),prev=(day:string)=>next(day,-1);
+  const next=(day:string,n=1)=>new Date(new Date(day+'T00:00:00Z').getTime()+n*86400000).toISOString().slice(0,10);
   const rule=(id:string)=>lookup(ctx,'policies',id);
   // Rules that keep people safe never have exceptions (the server refuses them: issues.safety_rule).
   const safety=(id:string)=>safetyRule(rule(id)?.definition?.rule);
@@ -2231,7 +2231,7 @@ function exceptionsForm(ctx:Context,items:{policy_id:string;person_id:string;day
   if(!unique.length){notify('These issues are under rules that keep people safe (rest, restrictions, supervision, cover): they cannot have exceptions.','warning');return;}
   formDialog(`Request ${unique.length===1?'an exception':unique.length+' exceptions'}`,'Each is approved separately and relaxes its rule for that person only on those days.',form=>{
     const reason=area('Exception reason','');reason.input.required=true;reason.input.minLength=3;
-    form.append(table(['Rule','Person','Days'],unique.map(i=>[labelOf(rule(i.policy_id)),fullNameOf(lookup(ctx,'people',i.person_id)),dateUnits([formatDate(i.starts_on,'UTC'),...(i.ends_on===next(i.starts_on)?[]:['– '+formatDate(prev(i.ends_on),'UTC')])])])),
+    form.append(table(['Rule','Person','Days'],unique.map(i=>[labelOf(rule(i.policy_id)),fullNameOf(lookup(ctx,'people',i.person_id)),dateUnits([formatDate(i.starts_on,'UTC'),...(i.ends_on===next(i.starts_on)?[]:['– '+formatDate(lastIncludedDate(i.ends_on),'UTC')])])])),
       skipped?el('p',{class:'muted span-2'},`${skipped} left out: rules that keep people safe (rest, restrictions, supervision, cover) cannot have exceptions.`):'',reason.wrap);
     return async()=>{await command('exception.create_many',{items:unique,reason:reason.input.value});done?.();notify(`${unique.length===1?'Exception':unique.length+' exceptions'} proposed. They do not relax the rules until approved.`);};
   },'Request exceptions');

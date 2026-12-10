@@ -7,7 +7,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {mustWords} from './fix_list.js';
 import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popover,menuItem,field,footerStatus,tabs,showDialog,table,
   formatDay,announce,departmentToday,type Child,type Choice,PAGE_WHY} from './dom.js';
-import {dateValue} from './date_picker.js';
+import {dateValue,lastIncludedDate} from './date_picker.js';
 import {ApiError} from './api.js';
 import {columnSizing} from './table_menu.js';
 import {openPicker} from './picker.js';
@@ -41,7 +41,7 @@ const firstOfNext=(iso:string)=>new Date(Date.UTC(+iso.slice(0,4),+iso.slice(5,7
 export function periodLabel(start:string|null,end:string|null){
   if(!start||!end)return 'Dates unknown';
   start=start.slice(0,10);end=end.slice(0,10);
-  const last=new Date(Date.parse(end+'T12:00:00Z')-86400000).toISOString().slice(0,10);
+  const last=lastIncludedDate(end);
   if(start.endsWith('-01')&&end===firstOfNext(start))return monthLabel(start);
   return start===last?day(start,{day:'numeric',month:'short',year:'numeric'}):`${day(start,{day:'numeric',month:'short'})} – ${day(last,{day:'numeric',month:'short',year:'numeric'})}`;
 }
