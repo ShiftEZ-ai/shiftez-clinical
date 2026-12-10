@@ -490,9 +490,11 @@ def history(db, data, policies):
     L = m.FairnessLedger
     if audience:
         publication_ids = current_publications(db, [department], as_query=True).with_only_columns(P.id).order_by(None)
+        # Keep publication membership a Boolean filter so PostgreSQL can hash the IDs
+        # once for the streamed ledger scan.
         query = select(L.metric_key, L.person_id, L.bucket, func.sum(L.value)).where(
             L.department_id == department, L.metric_key.in_(ledger_keys), L.bucket >= start, L.bucket < end,
-            L.person_id.in_(audience), L.publication_id.in_(publication_ids)
+            L.person_id.in_(audience), L.publication_id.in_(publication_ids).is_(True),
         ).group_by(L.metric_key, L.person_id, L.bucket).execution_options(yield_per=1000)
         for key, pid, day, value in db.execute(query):
             for request, intervals, keys in audience[pid]:
