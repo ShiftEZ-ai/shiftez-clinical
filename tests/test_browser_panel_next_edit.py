@@ -316,3 +316,41 @@ def test_an_older_check_failed_by_the_next_edit_never_draws_stopped_before_the_n
         expect(page.locator('.app-footer')).not_to_contain_text('Check stopped')
     finally:
         context.close()
+
+
+def test_a_replace_result_stays_through_the_whole_read_and_the_check_after_it(browser, live_server, h):  # noqa: F811
+    """A Replace's own result ("<new> replaces <old>") stays in the panel through the redraws its save and its rota check
+    bring, also when the reply cannot patch the page's copy (as for an amendment draft): the page then reads the rota
+    whole at the revision the save made, and the check stores its result at that revision."""
+    w = h.workspace('Replace result rota', '2026-10-04', '2026-10-11')
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    worker_up(h)  # the save's check is queued and runs only at process_one
+    context, page = sign_in(browser, live_server, 'coordinator')
+    page.route(re.compile(r'.*/api/planner/fill-options\?async_options=true$'),
+               lambda route: route.continue_(url=route.request.url.split('?')[0]))
+    scopes = []
+    page.route(re.compile(r'.*/api/commands$'), refuse_delta(scopes))
+    whole_read = re.compile(r'.*/api/workspaces/' + re.escape(w['id']) + r'\?view=schedule$')
+    try:
+        open_rota(page, w['id'])
+        page.locator('#schedule-view .pchip[data-rk]').first.click()
+        panel = page.locator('.wk-panel')
+        panel.get_by_role('button', name='Replace', exact=True).click()
+        with page.expect_response(lambda r: bool(whole_read.search(r.url)), timeout=20000):
+            name, _ = assign_first(page, panel)
+        assert scopes == ['command_changes'], scopes
+        result = panel.get_by_role('status').filter(has_text=name + ' replaces ')
+        expect(result).to_be_visible(timeout=20000)
+        # The worker runs the check; once its end is on the page (the footer and the panel's slot stop saying it), the
+        # result is still there.
+        for _ in range(5):
+            if not checks_open(h, w):
+                break
+            process_one(h.app.state.engine)
+        assert not checks_open(h, w)
+        expect(page.locator('.app-footer').locator('[data-check-line]').filter(has_text=re.compile('Waiting to check|Checking the rota'))).to_have_count(0, timeout=20000)
+        expect(panel.locator('.wk-save-slot')).to_have_text('', timeout=20000)
+        expect(result).to_be_visible()
+    finally:
+        context.close()
