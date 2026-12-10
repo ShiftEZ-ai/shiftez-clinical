@@ -137,3 +137,62 @@ def test_page_panel_mounts_after_building_and_abandoned_build_never_disturbs_dir
         expect(page.locator('#mounted-page-panel')).to_be_visible()
     finally:
         context.close()
+
+
+def test_a_redraw_begun_before_a_docked_panel_opened_never_closes_it(browser, live_server, h):
+    """Issue 3296: on a private draft with Auto-schedule open, a redraw already under way when Merge into rota… is clicked
+    mounts its Auto-schedule panel after the merge panel opened. The person's later choice holds the slot: the merge
+    panel stays with its preview and the redraw's Auto-schedule panel gives way. Auto-schedule opened after that (the
+    person's own step) still replaces the clean merge panel. The redraw is a page build held until after the click."""
+    from .test_browser import open_scheduling
+    from .test_browser_p2_groups import real_rota, fork, put, run_jobs
+    rota, _, _ = real_rota(h)
+    draft = fork(h, rota)
+    draft = put(h, draft, h.detail(draft)['shifts'][0], h.seed['people'][:2])
+    run_jobs(h)  # the checks the edits queued, so the merge is the job the panel waits for
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        open_rota(page, draft['id'])
+        bar = page.locator('.planner-bar')
+        expect(bar.locator('.rota-status')).to_have_text('Private draft')
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        open_scheduling(page)
+
+        # A redraw begins while Auto-schedule is open: it builds its Auto-schedule panel; its page is not shown yet.
+        page.evaluate("""async () => {
+          const { el, buildingPage, whenPageMounts } = await window.importBundle('dom.js');
+          const { sidePanel } = await window.importBundle('side_panel.js');
+          const content = el('div', { id: 'redraw-under-way' });
+          buildingPage(content);
+          const aside = el('aside', { id: 'redrawn-auto-panel', 'aria-label': 'Auto-schedule' }, el('h2', {}, 'Auto-schedule'));
+          content.append(sidePanel(aside, { key: 'auto-schedule', width: 420, dismiss: () => { aside.hidden = true; } }));
+          window.redrawUnderWay = content;
+          window.redrawLanded = 'waiting';
+          whenPageMounts(aside, () => { window.redrawLanded = 'mounted'; }, () => { window.redrawLanded = 'abandoned'; });
+        }""")
+
+        # The person opens Merge into rota…: the docked panel replaces Auto-schedule.
+        bar.get_by_role('button', name='Merge into rota…').click()
+        panel = page.locator('.dock-panel.merge-panel')
+        expect(panel).to_contain_text('Waiting to start')
+        expect(page.locator('#auto-panel')).to_be_hidden()
+
+        # The redraw lands after the click.
+        landed = page.evaluate("""async () => {
+          const { buildingPage } = await window.importBundle('dom.js');
+          document.querySelector('#main').append(window.redrawUnderWay);
+          buildingPage(null);
+          return window.redrawLanded;
+        }""")
+        assert landed == 'mounted', 'the held redraw mounted its page (not abandoned by another draw)'
+        run_jobs(h)
+        expect(panel.get_by_role('button', name=re.compile(r'^Merge \d'))).to_be_visible()
+        expect(page.locator('#redrawn-auto-panel')).to_be_hidden()
+        expect(page.locator('#auto-panel')).to_be_hidden()
+        expect(visible_panels(page)).to_have_count(1)
+
+        # Auto-schedule opened now is the person's own later step: it replaces the clean merge panel.
+        open_scheduling(page)
+        expect(page.locator('.dock-panel.merge-panel')).to_have_count(0)
+    finally:
+        context.close()

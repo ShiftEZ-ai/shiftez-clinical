@@ -1,7 +1,7 @@
 /** How a person is named (SSOT, D75): every screen names people through `personLabel` — the Schedule with its view's
  *  label, every other screen with the effective default (`personName`) — and every name's words come from `nameWords`
  *  (dom.ts) under the department's title and particle rules. The full name is always in the accessible name. */
-import {bidi,button,el,labelOf,nameWords,uniqueCodes,autoCode} from './dom.js';
+import {bidi,button,el,labelOf,nameWords,uniqueCodes,autoCode,departmentToday} from './dom.js';
 import {LABEL_PARTS,LABEL_PART_DEFINITIONS,LABEL_SEPARATORS,type PersonLabel} from './generated.js';
 import type {Row} from './types.js';
 
@@ -25,7 +25,7 @@ export function shortCode(person:Row|undefined):string{
 let levelCache:{rows:Row[];levels:Map<string,string>}|null=null;
 function levelNow(id:string){
   const list=source.rows('memberships');
-  if(levelCache?.rows!==list){const today=new Date().toISOString().slice(0,10),ranks=new Map(source.rows('categories').map(c=>[c.id,labelOf(c)]));
+  if(levelCache?.rows!==list){const today=departmentToday(),ranks=new Map(source.rows('categories').map(c=>[c.id,labelOf(c)]));
     levelCache={rows:list,levels:new Map(list.filter(m=>(!m.starts_on||m.starts_on<=today)&&(!m.ends_on||m.ends_on>today)).map(m=>[m.person_id,ranks.get(m.category_id)||'']))};}
   return levelCache.levels.get(id)||'';
 }

@@ -1689,6 +1689,53 @@ def test_draft_configuration_rows_keep_their_values_until_refresh(h, key, group)
     assert h.snapshot(refreshed)[key][ident][field] == changed[field]
 
 
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+def test_draft_keeps_booked_places_and_services_until_refresh(h):
+    from apps.api.snapshots import publication_snapshot
+    from .test_resources_calendars import update
+
+    catalogues = h.get("admin", "/api/catalogues")
+    place = next(row for row in catalogues["locations"] if row["id"] == h.seed["locations"][0])
+    service = next(row for row in catalogues["services"] if row["id"] == h.seed["services"][0])
+    draft = h.shift(h.workspace("Captured booked catalogue"))["workspace"]
+    captured = h.snapshot(draft)
+    later_type = h.configure("location_types", {"name": "Later place type", "starts_on": "2026-01-01"})["record"]
+    changed = {
+        "locations": update(h, "locations", place, name="Renamed place", short_code="RNP",
+                            location_type_id=later_type["id"]),
+        "services": update(h, "services", service, name="Renamed clinic", short_code="RNC", colour="coral",
+                           mode="virtual"),
+    }
+    added = h.configure("locations", {"name": "Added place", "starts_on": "2026-01-01",
+                                      "location_type_id": place["location_type_id"], "capacity": 2})["record"]
+    start, end = "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00"
+    draft = h.command("coordinator", "shift.create", {
+        "workspace_id": draft["id"], "assignment_type_id": h.seed["type"], "location_id": added["id"],
+        "service_ids": [service["id"]], "start": start, "end": end,
+        "participants": [{"person_id": h.seed["people"][0], "start": start, "end": end}],
+    }, revision=draft["revision"])["workspace"]
+
+    checked = h.snapshot(draft)
+    for key, row in changed.items():
+        assert checked[key][row["id"]] == captured[key][row["id"]]
+    assert checked["locations"][added["id"]]["name"] == added["name"]
+    with transaction(h.app.state.engine) as db:
+        evidence = publication_snapshot(db, db.get(m.Workspace, draft["id"]))
+    for key, row in changed.items():
+        assert evidence[key][row["id"]] == checked[key][row["id"]]
+
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    [group] = preview["changes"]
+    fields = {item["id"]: {field["field"]: field for field in item["fields"]} for item in group["catalogue_changes"]}
+    for key, row in changed.items():
+        name = fields[row["id"]]["name"]
+        assert name["baseline"] == name["draft"] == captured[key][row["id"]]["name"]
+        assert name["department"] == row["name"]
+    refreshed = h.snapshot(h.refresh_draft_baseline(draft))
+    for key, row in changed.items():
+        assert refreshed[key][row["id"]]["name"] == row["name"]
+
+
 @pytest.mark.parametrize("field,group", [
     ("weekend_days", "calendars"), ("operating_calendar_id", "calendars"), ("wish_settings", "score"),
 ])

@@ -2088,6 +2088,55 @@ def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server
         context.close()
 
 
+ONE_ROW = '''([bar, words]) => {
+  const b = bar.getBoundingClientRect(), w = words.getBoundingClientRect(), range = document.createRange();
+  range.selectNodeContents(words);
+  return {beside: w.left >= b.right && b.top < w.bottom && w.top < b.bottom,
+          lines: new Set([...range.getClientRects()].filter(r => r.width > 0).map(r => Math.round(r.top))).size};
+}'''
+
+
+PAINT = "n => { const s = getComputedStyle(n); return [s.backgroundColor, s.color, s.outlineStyle].join(' | '); }"
+
+
+@pytest.mark.parametrize('width,theme', [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')])
+def test_wish_calendar_shows_open_state_and_points_keep_one_row(browser, live_server, h, width, theme):
+    """Issue 3156: the Wish calendar tool opens a panel, so while it is open it carries the shared open mark (accent ring
+    and tint) with aria-expanded, and neither once closed; the points bar and its words share one row, the words on one
+    line, on a phone too, in the toolbar and in the open calendar."""
+    context, page = _sign_in_themed(browser, live_server, 'staff', {'width': width, 'height': 900}, theme)
+    try:
+        navigate(page, 'requests')
+        points = page.locator('#main').get_by_role('group', name='Wish points', exact=True)
+        calendar = points.get_by_role('button', name='Wish calendar', exact=True)
+        expect(points.get_by_role('meter')).to_be_visible()
+        expect(calendar).to_have_attribute('aria-expanded', 'false')
+        expect(calendar).not_to_have_class(re.compile(r'\bis-open\b'))
+        closed = calendar.evaluate(PAINT)
+        shape = page.evaluate(ONE_ROW, [points.get_by_role('meter').element_handle(), points.locator('.request-wish-words').element_handle()])
+        assert shape == {'beside': True, 'lines': 1}, shape
+        no_horizontal_scroll(page)
+        calendar.click()
+        panel = page.get_by_role('region', name='Wishes', exact=True)
+        expect(panel.locator('.wish-meter')).to_be_visible()
+        expect(calendar).to_have_attribute('aria-expanded', 'true')
+        expect(calendar).to_have_class(re.compile(r'\bis-open\b'))
+        page.mouse.move(1, 1)  # the tint is the open mark, not hover
+        page.wait_for_function(f'([n, closed]) => ({PAINT})(n) !== closed', arg=[calendar.element_handle(), closed])
+        meter = panel.locator('.wish-meter')
+        shape = page.evaluate(ONE_ROW, [meter.get_by_role('meter').element_handle(), meter.locator(':scope > span').element_handle()])
+        assert shape == {'beside': True, 'lines': 1}, shape
+        no_horizontal_scroll(page)
+        calendar.click()
+        expect(page.locator('#request-wish-calendar')).to_be_hidden()
+        expect(calendar).to_have_attribute('aria-expanded', 'false')
+        expect(calendar).not_to_have_class(re.compile(r'\bis-open\b'))
+        page.mouse.move(1, 1)
+        page.wait_for_function(f'([n, closed]) => ({PAINT})(n) === closed', arg=[calendar.element_handle(), closed])  # after its fade
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role', ['coordinator', 'approver'])
 def test_requests_view_selector_stays_legible_on_phone(browser, live_server, h, role):
     """Issue 2967: at 390 px phone width on Requests, the active view selector keeps its full title legible instead of

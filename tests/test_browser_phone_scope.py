@@ -224,6 +224,43 @@ def test_coordinator_planner_editing_keeps_the_desktop_notice_on_a_phone(browser
         context.close()
 
 
+OPEN_PUBLISHED = 'Open the published schedule'
+
+
+@pytest.mark.parametrize('theme', ['light', 'dark'])
+def test_schedule_planning_notice_opens_the_published_schedule_on_a_phone(browser, live_server, h, theme):
+    """A planner on a draft's address on a phone gets a quiet third action, Open the published schedule, between Back to
+    Home and Continue anyway, when the Schedule's `phone` test lets them read it there: it opens the phone menu's Schedule
+    with no draft, and Back returns to the notice. Other desktop-only pages keep two actions."""
+    published(h)
+    draft = h.workspace('Phone planning draft', day(10), day(17))
+    address = f"schedule/week?edit={draft['id']}"
+    context, page = phone(browser, live_server, 'coordinator', theme)
+    try:
+        page.evaluate('a => location.hash = a', address)
+        box = notice(page, 'Schedule planning')
+        expect(box.get_by_role('button')).to_have_text(['Back to Home', OPEN_PUBLISHED, 'Continue anyway'])
+        # The three actions fit 390 wide: each inside the screen, no sideways scroll.
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        for b in box.get_by_role('button').all():
+            r = b.bounding_box()
+            assert r['x'] >= 0 and r['x'] + r['width'] <= PHONE['width'], r
+        shot(page, f'notice-published-schedule-{theme}')
+        box.get_by_role('button', name=OPEN_PUBLISHED, exact=True).click()
+        expect_loaded(page, 'schedule')
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        expect(page.locator('#main .planner-toolbar')).to_be_visible()
+        assert draft['id'] not in page.evaluate('location.hash')  # the published schedule: no draft named
+        page.go_back()
+        expect(notice(page, 'Schedule planning').get_by_role('button', name=OPEN_PUBLISHED, exact=True)).to_be_visible()
+        assert draft['id'] in page.evaluate('location.hash')
+        # The Fix list's All checks keeps its two actions.
+        page.evaluate('a => location.hash = a', DESKTOP_ONLY[0][0])
+        expect(notice(page, 'Fix list').get_by_role('button')).to_have_text(['Back to Home', 'Continue anyway'])
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('view', ['home', 'requests'])
 def test_phone_home_primary_is_an_icon_in_the_title_row_before_the_bell(browser, live_server, h, view):
     """H-24: on a phone, a page's icon-only action (New request; also Inbox's Mark all as read, by the same rule) sits in the top bar row (not

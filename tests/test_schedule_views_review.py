@@ -142,7 +142,7 @@ def test_table_schedule_listing_reports_truncation(h):
 
 
 def test_hidden_card_property_defaults_are_exported_from_the_contract():
-    hidden = ('code', 'duty', 'service', 'hours', 'places', 'tags')
+    hidden = ('code', 'duty', 'service', 'hours', 'places', 'tags', 'people', 'leave')
     assert s.VIEW_PROPERTIES_HIDDEN_BY_DEFAULT == hidden
     for key in s.VIEW_PROPERTIES:
         assert s.ViewProperty(key=key).on is (key not in hidden)
