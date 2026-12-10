@@ -291,13 +291,13 @@ answer();await pending;console.log(JSON.stringify({loads,replayed}));""")
 LOAD_IO = r"""
 const w={id:'w',content_revision:1},schedSubPage=()=>'';let planDay='2026-10-04',schedView='week',plannerMemo={id:'w'},latestRender=Promise.resolve();
 const WHOLE_LOADING='Loading the whole rota…',wholeSeen=new Set(),panel={
-  setAttribute(key){if(key==='aria-busy')this.busy=true;},removeAttribute(key){if(key==='aria-busy')this.busy=false;},busy:false},announced=[],errors=[],toasts=[];
+  setAttribute(key){if(key==='aria-busy')this.busy=true;},removeAttribute(key){if(key==='aria-busy')this.busy=false;},busy:false},announced=[],errors=[],toasts=[],retries=[];
 let renderSerial=1,workspaceId='w',view='schedule',reads=0,redraws=0,replays=0,released=0,busied=0,opened=null,chip=null;
 const mySerial=renderSerial;
 const document={activeElement:null,querySelector:s=>s==='#schedule-view'?panel:chip},CSS={escape:s=>s},
   say=s=>announced.push(s),busy=()=>{busied++;return ()=>{released++;};},
   openCardTarget=()=>opened,showHoverOn=()=>{shown++;},reportError=e=>errors.push(e.message),
-  notify=(words,tone)=>toasts.push([words,tone]),sessionChanged=()=>false,couldntLoad=what=>'Couldn’t load '+what+'.';
+  notify=(words,tone,action)=>{toasts.push([words,tone]);if(action)retries.push(action);},sessionChanged=()=>false,couldntLoad=what=>'Couldn’t load '+what+'.';
 let shown=0,focused=0;
 async function redraw(){redraws++;renderSerial++;document.activeElement=null;}
 """
@@ -353,6 +353,21 @@ console.log(JSON.stringify({ok,reads,redraws,ran,same:first===second&&second===a
     assert got == {'ok': [not fails] * 3, 'reads': 1, 'redraws': int(not fails), 'ran': [] if fails else ['second'],
                    'same': True, 'toasts': [['Couldn’t load the whole rota.', 'error']] if fails else []}
 
+
+
+@pytest.mark.parametrize('overtaken', [False, True])
+def test_a_failed_whole_reads_retry_acts_only_while_its_page_is_the_newest_draw(client_modules, overtaken):
+    """The failed read's Retry belongs to the page that failed: pressed after a newer draw replaced that page, it draws
+    the page again and neither reads nor runs the waiting choice for the old one."""
+    got = node(load_code(client_modules) + f"const overtaken={json.dumps(overtaken)};" + r"""
+let cached=false;const held=()=>cached?{workspace:w}:null,ran=[];
+async function wholeRota(){reads++;if(reads===1)throw new Error('read failure');cached=true;}
+const ok=await loadWhole(null,()=>ran.push('choice'));
+if(overtaken)renderSerial++;  // a newer draw (a live update) replaced the page the toast was raised on
+await retries[0].run();
+console.log(JSON.stringify({ok,retries:retries.length,reads,redraws,ran}));""")
+    assert got == {'ok': False, 'retries': 1, 'reads': 1 if overtaken else 2, 'redraws': 1,
+                   'ran': [] if overtaken else ['choice']}
 
 @pytest.mark.parametrize(('mode', 'available', 'expected'), [
     ('focus', True, {'shown': 1, 'focused': 1, 'sameFocus': True}),
