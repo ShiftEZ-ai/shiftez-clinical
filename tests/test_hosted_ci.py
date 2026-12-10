@@ -199,7 +199,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
     changed = {path, doc}
     browser = trusted_ci.PR_BROWSER_SMOKE
     required = (trusted_ci.PR_SMOKE - {browser}) | {"tests/test_organisation_isolation.py", unit}
-    files = sorted(required | {browser, "tests/test_unrelated.py"})
+    files = sorted(required | {browser, trusted_ci.SHARD_INVENTORY_GUARD, "tests/test_unrelated.py"})
     event = {"repository": {"default_branch": "main"},
              "pull_request": {"base": {"ref": "main"}, "labels": labels}}
     unit_inventory = set(files) - {browser}
@@ -714,7 +714,8 @@ def test_pr_unit_stale_base_selects_from_its_verified_tree_and_logs_each_full_ca
 
     base, candidate, trusted = "a" * 40, "b" * 40, "c" * 40
     owner, unrelated = "tests/test_owner.py", "tests/test_unrelated.py"
-    files = trusted_ci.PR_SMOKE | {owner, unrelated, "tests/test_organisation_isolation.py"}
+    guard = trusted_ci.SHARD_INVENTORY_GUARD
+    files = trusted_ci.PR_SMOKE | {owner, unrelated, guard, "tests/test_organisation_isolation.py"}
     changed = {"apps/api/services/example.py"}
     ancestor = True
 
@@ -745,7 +746,7 @@ def test_pr_unit_stale_base_selects_from_its_verified_tree_and_logs_each_full_ca
         return selected, capsys.readouterr().out
 
     selected, out = select(changed)
-    assert owner in selected and unrelated not in selected
+    assert owner in selected and {guard, unrelated}.isdisjoint(selected)
     assert f"reading test ownership from PR base {base}; main differs first at A tests/test_new_on_main.py" in out
     assert "FULL" not in out
 
@@ -758,7 +759,7 @@ def test_pr_unit_stale_base_selects_from_its_verified_tree_and_logs_each_full_ca
 
     selected, out = select(changed | {"package-lock.json", "apps/web/src/generated.ts", "tests/conftest.py"},
                            labels=[{"name": "full-ci"}])
-    assert unrelated in selected
+    assert {guard, unrelated} <= selected
     assert [line for line in out.splitlines() if "FULL (" in line] == [
         "PR unit selection: FULL (full-ci label)",
         "PR unit selection: FULL (lockfile: package-lock.json)",
