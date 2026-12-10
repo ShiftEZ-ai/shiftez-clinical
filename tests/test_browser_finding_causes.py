@@ -221,13 +221,16 @@ def test_approved_leave_duty_fix_names_cover_and_remove_actions(browser, live_se
     try:
         row = fix_row(page, w['id'])
         expect(row).to_contain_text('Duties during approved leave')
-        # The row's fix is done in place (Assign, 0c4eddd44); the cause's own Find cover / replace joins its other fixes
-        # behind Show evidence (fix_list.ts fixRow `aside`), so it is offered once, there.
+        # The server offers Find cover first for a duty during approved leave (its action, fix_list_facts.ordered_fixes),
+        # so it is the row's one action; Replace… and Remove from the duty are its other fixes behind Show evidence.
+        expect(row.get_by_role('button', name='Find cover / replace', exact=True)).to_be_visible()
         detail = other_fixes(row)
-        expect(detail.get_by_role('button', name='Find cover / replace', exact=True)).to_be_visible()
-        expect(row.get_by_role('button', name='Find cover / replace', exact=True)).to_have_count(1)
         expect(detail.get_by_role('button', name='Replace…', exact=True)).to_be_visible()
         expect(detail.get_by_role('button', name='Remove from the duty', exact=True)).to_be_visible()
+        # Each is offered once: the cover action is never repeated among the other fixes.
+        expect(row.get_by_role('button', name='Find cover / replace', exact=True)).to_have_count(1)
+        expect(detail.get_by_role('button', name='Find cover / replace', exact=True)).to_have_count(0)
+        expect(row.get_by_role('button', name='Remove from the duty', exact=True)).to_have_count(1)
     finally:
         context.close()
 

@@ -892,6 +892,39 @@ def test_insights_asks_once_per_distribution_url_across_rebuilds_without_console
         context.close()
 
 
+def test_schedule_score_shows_an_amended_publication_without_plotting_a_score(browser, live_server, h):
+    from .test_fairness_dashboard import publish_amendment
+
+    a, b, _ = published_month(h)
+    original = h.get('coordinator', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')['score_trend']
+    amended = publish_amendment(h, original[-1]['publication_id'])
+    name = h.get('coordinator', '/api/publications/' + amended)['snapshot']['workspace']['name']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'insights/fairness')
+        october(page)
+        score = section(page, 'score')
+        expect(score.get_by_role('button', name='October week 1', exact=True)).to_be_visible()
+        expect(score.locator('.fx-one').filter(has=page.get_by_role('button', name=name, exact=True))).to_contain_text(
+            'has no whole-rota score')
+        expect(score.locator('.fx-trend')).to_have_count(0)
+
+        third = h.workspace('October week 3', '2026-10-18', '2026-10-25')
+        h.publish(session(h, third, 18, [a, b]))
+        page.reload()
+        october(page)
+        score = section(page, 'score')
+        expect(score.locator('.fx-trend .fx-point')).to_have_count(2)
+        expect(score.locator('.fx-trend .fx-line')).to_have_attribute('d', re.compile(r'^M[^L]+M[^L]+$'))
+        expect(score.locator('.fx-one')).to_have_count(0)
+        score.get_by_text('Scores as a table', exact=True).click()
+        row = score.get_by_role('table').get_by_role('row').filter(has_text=name)
+        expect(row).to_contain_text('No whole-rota score')
+        expect(row.get_by_role('button', name=name, exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_a_goal_scored_on_one_publication_draws_no_trend_chart(browser, live_server, h):
     """A chart starts at two points (DESIGN.md, #2378): a goal scored on one publication draws no lone dot."""
     published_month(h)
