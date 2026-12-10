@@ -113,10 +113,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   unresolved ownership select the full Unit inventory. The label applies when a new PR run starts.
   Two inputs are exceptions. Every plan reads the shard weights (`ci/hosted-durations.json`) from `main`, and no
   CI step installs the pip-audit tool lock (`requirements/audit-tool.lock`). A change to either selects the unit
-  tests that name the file or a CI helper module; the tool lock also selects the tests of the build identity
-  digest that hashes it.
+  tests that name the file or a CI helper module; the tool lock also follows transitive imports from application
+  code that reads the lock glob. Unresolved ownership of those readers selects the full Unit inventory.
   Checks prints one `PR unit selection: FULL (...)` line per cause, and the plan records each cause's rule and
-  triggering paths in `full_unit_causes`. When `main` moved past the PR base in ways that
+  changed paths in `full_unit_causes`, including when required tests and multiple inputs fill the inventory.
+  When `main` moved past the PR base in ways that
   can change ownership, the trusted selector reads ownership from the verified base tree instead. A TypeScript
   source with no direct test owner selects the unit tests that read a compiled bundle importing it.
   A verified removal-only change to `tests/quarantine.json` selects the Unit files containing the removed nodes
