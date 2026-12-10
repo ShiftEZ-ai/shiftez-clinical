@@ -130,16 +130,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_fix_list_qa3.py::test_phone_home_reaches_the_drafts_fix_list_without_a_current_check",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-14",
-    "issue": 806,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_frontend_simplification.py::test_reloaded_run_setup_rechecks_current_bounds_and_keeps_jobs_server_authoritative",
     "reason": "unstable: Red in only some observations of runs 44114266718 and 44131154009; see ci/bootstrap-union-evidence.json.",
     "owner": "maintainers",
@@ -346,26 +336,6 @@
     "added": "2026-11-19",
     "expires": "2026-12-15",
     "issue": 822,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_view_settings.py::test_session_cells_name_their_people_when_the_view_shows_them[case-ciepcdmlhfmbohaigngdfndddigllkgoliaeblelplecnjfhedceoghjadbkpngn]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-16",
-    "issue": 808,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_view_settings.py::test_session_cells_name_their_people_when_the_view_shows_them[case-enbloijbadnkcecgmakmdfggjijbpdjihkjpfgegjcedhpjomaiianlgpcijmonh]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-14",
-    "issue": 731,
     "milestone": "v0.2.0",
     "blocker": false
   },
@@ -616,16 +586,6 @@
     "added": "2026-11-19",
     "expires": "2026-12-17",
     "issue": 734,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_schedule_views_review.py::test_hidden_card_property_defaults_are_exported_from_the_contract",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-14",
-    "issue": 731,
     "milestone": "v0.2.0",
     "blocker": false
   },
