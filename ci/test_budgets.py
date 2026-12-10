@@ -17,12 +17,17 @@ BUDGET_PATH = ".github/test-budgets.json"
 LAYER_PROPERTY = "test_budget_layer"
 ALLOWANCE_DAYS = 30
 INCREASE_LABEL = "ci-budget-increase"
-INITIAL_LAYER_LIMITS = (
-    ("browser", 60, 120),
-    ("database", 5, 60),
-    ("component", 2, 15),
-    ("unit", 0.5, 10),
-)
+LAYER_FIELDS = ("name", "cap_seconds", "timeout_seconds", "markers", "fixtures", "paths")
+SELECTOR_FIELDS = ("markers", "fixtures", "paths")
+PROTECTED_LAYERS = [
+    dict(zip(LAYER_FIELDS, row)) for row in (
+        ("browser", 60, 120, ["browser"], [], []),
+        ("database", 5, 60, ["postgres", "database"],
+         ["database_template", "migration_url", "db_actor", "sqlite_statement_timeout"], []),
+        ("component", 2, 15, [], ["client_modules"], ["tests/test_api_*.py", "tests/test_client_*.py"]),
+        ("unit", 0.5, 10, [], [], []),
+    )
+]
 
 
 class SlowCase(NamedTuple):
@@ -33,13 +38,20 @@ class SlowCase(NamedTuple):
     expires: str
 
 
+def valid_selectors(values):
+    return (isinstance(values, list) and all(isinstance(value, str) and value.strip() for value in values)
+            and len(set(values)) == len(values))
+
+
 def parse(raw, today):
     data = json.loads(raw)
     if set(data) != {"schema", "layers", "seeded_on", "slow"} or data["schema"] != 1:
         raise ValueError("Expected test-budget schema 1")
     layers = data["layers"]
-    if (not layers or any(
-            set(row) != {"name", "cap_seconds", "timeout_seconds", "markers", "fixtures", "paths"}
+    if (not isinstance(layers, list) or not layers or any(
+            not isinstance(row, dict) or set(row) != set(LAYER_FIELDS)
+            or not isinstance(row["name"], str) or not row["name"].strip()
+            or not all(valid_selectors(row[key]) for key in SELECTOR_FIELDS)
             or not all(type(row[key]) in (int, float) and math.isfinite(row[key])
                        for key in ("cap_seconds", "timeout_seconds"))
             or not (0 < row["cap_seconds"] < row["timeout_seconds"]) for row in layers)
@@ -76,6 +88,13 @@ def load(raw, today):
     return data["layers"], active
 
 
+def collection_layers(raw, today):
+    data, _ = parse(raw, today)
+    if data["layers"] != PROTECTED_LAYERS:
+        raise ValueError("Test budget layers differ from protected limits or selectors")
+    return PROTECTED_LAYERS
+
+
 def allow_budget_change(before_raw, after_raw, today, *, allow_additions=False):
     if after_raw is None:
         return False
@@ -88,9 +107,8 @@ def allow_budget_change(before_raw, after_raw, today, *, allow_additions=False):
                 and case.cap == min(layer["timeout_seconds"], initial_cap(layer, case.maximum)))
 
     if before_raw is None:
-        limits = tuple((row["name"], row["cap_seconds"], row["timeout_seconds"]) for row in after["layers"])
         expiry = (date.fromisoformat(after["seeded_on"]) + timedelta(days=ALLOWANCE_DAYS)).isoformat()
-        return limits == INITIAL_LAYER_LIMITS and bool(current) and expiry > today.isoformat() and all(
+        return after["layers"] == PROTECTED_LAYERS and bool(current) and expiry > today.isoformat() and all(
             case.expires == expiry and cap_matches(case) for case in current.values())
     before, previous = parse(before_raw, today)
     if {key: value for key, value in before.items() if key != "slow"} != {
@@ -181,7 +199,7 @@ def compare_timings(rows, raw, today):
     ]
 
 
-def junit_timings(path, node_id, hashes=None):
+def junit_cases(path, hashes=None):
     expected = None
     if hashes is not None:
         sidecar = path.with_suffix(".collection.layers.json")
@@ -191,14 +209,24 @@ def junit_timings(path, node_id, hashes=None):
         if hashlib.sha256(source).hexdigest() != hashes[sidecar.name]:
             raise ValueError("Changed trusted timing layers")
         expected = json.loads(source)
-    return timing_rows(ET.parse(path).iter("testcase"), node_id, expected)
+    return ET.parse(path).iter("testcase"), expected
+
+
+def junit_timings(path, node_id, hashes=None):
+    cases, expected = junit_cases(path, hashes)
+    return timing_rows(cases, node_id, expected)
+
+
+def receipt_reports(receipts, *, trusted_collection):
+    for receipt in sorted(receipts):
+        for report in json.loads(receipt.read_bytes())["reports"]:
+            yield receipt.parent / report["file"], report["sha256"] if trusted_collection else None
 
 
 def receipt_timings(receipts, node_id, *, trusted_collection):
     return (
-        row for receipt in sorted(receipts) for report in json.loads(receipt.read_bytes())["reports"]
-        for row in junit_timings(receipt.parent / report["file"], node_id,
-                                report["sha256"] if trusted_collection else None)
+        row for path, hashes in receipt_reports(receipts, trusted_collection=trusted_collection)
+        for row in junit_timings(path, node_id, hashes)
     )
 
 
@@ -206,7 +234,7 @@ def report_timings(receipts, raw, today, node_id, *, trusted_collection=False, q
     if qualify_seed and not trusted_collection:
         raise ValueError("The initial test budget requires trusted collection evidence")
     if qualify_seed and not allow_budget_change(None, raw, today):
-        raise ValueError("Initial test budget must use the protected layer limits and measured seed caps")
+        raise ValueError("Initial test budget must use the protected layer limits and selectors and measured seed caps")
     rows = list(receipt_timings(receipts, node_id, trusted_collection=trusted_collection))
     if qualify_seed:
         _, slow = parse(raw, today)

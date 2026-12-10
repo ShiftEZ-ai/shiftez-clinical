@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci"))
 from quarantine_registry import canonical_node, utc_today
-from test_budgets import BUDGET_PATH, layer_for, load
+from test_budgets import BUDGET_PATH, collection_layers, layer_for
 
 
 def pytest_collection_finish(session):
@@ -16,7 +16,7 @@ def pytest_collection_finish(session):
         census.write_text(json.dumps(sorted(item.nodeid for item in session.items)) + "\n", encoding="utf-8")
         budget = session.config.rootpath / BUDGET_PATH
         if budget.is_file():
-            layers, _ = load(budget.read_bytes(), utc_today())
+            layers = collection_layers(budget.read_bytes(), utc_today())
             selected = {}
             for item in session.items:
                 if not item.nodeid.startswith("tests/"):

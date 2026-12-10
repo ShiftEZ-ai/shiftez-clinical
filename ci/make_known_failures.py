@@ -288,7 +288,7 @@ def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed
             evidence.recovered.update(retries)
     if latest.keys() != expected:
         raise ValueError("Missing shard: every planned producer must report")
-    if len({tuple(sorted(run)) for run in runs.values()}) != 1:
+    if not budget_active and len({tuple(sorted(run)) for run in runs.values()}) != 1:
         raise ValueError("Full runs collected different node sets")
 
     if not historical_capture:
@@ -352,6 +352,11 @@ def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed
             (output / "later-test-failures.json").write_text(encoded([
                 {"node": node, "observations": ["passed", outcome]} for node, outcome in sorted(first_pass_failures.items())
             ]), encoding="utf-8")
+        if budget_active:
+            if first_outcomes.keys() != expected:
+                raise ValueError("Missing first-attempt shard evidence. Push or update the branch to start a new first attempt.")
+            if len({frozenset(run) for run in first_runs.values()}) != 1:
+                raise ValueError("First-attempt replicas collected different node sets")
         return list(first_runs.values())
     return [runs[replica] for replica in plan["replicas"]]
 

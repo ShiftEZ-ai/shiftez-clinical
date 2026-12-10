@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -161,14 +162,25 @@ def exception_problems(pr, additions, required):
     return []
 
 
-def approval_date(repository, number):
-    # The application of the budget label provides a stable date across edits and reruns.
+def approval_line(records):
+    ordered = sorted(records.values(), key=lambda row: row["what"])
+    digest = hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return "Budget approval: " + digest
+
+
+def approval_date(repository, number, head, records):
+    # Applying the label after the actor's review starts Checks with both pieces of evidence.
     owner, repo = repository.split("/")
     query = """
     query($owner:String!, $repo:String!, $number:Int!){
       repository(owner:$owner,name:$repo){pullRequest(number:$number){
+        author{login}
+        headRefOid
         timelineItems(last:100,itemTypes:[LABELED_EVENT]){
-          nodes{... on LabeledEvent{createdAt label{name}}}
+          nodes{... on LabeledEvent{createdAt actor{login} label{name}}}
+        }
+        reviews(last:100,states:[APPROVED]){
+          nodes{author{login} body commit{oid} submittedAt}
         }
       }}
     }
@@ -178,11 +190,20 @@ def approval_date(repository, number):
                                          capture_output=True, text=True, timeout=20).stdout)
     if response.get("errors"):
         raise ValueError("The budget label approval timeline is unavailable")
-    events = response["data"]["repository"]["pullRequest"]["timelineItems"]["nodes"]
-    approvals = [instant(event["createdAt"]).date() for event in events if event["label"]["name"] == INCREASE_LABEL]
-    if not approvals:
-        raise ValueError("The budget label approval date is unavailable")
-    return max(approvals)
+    pr = response["data"]["repository"]["pullRequest"]
+    if pr["headRefOid"] != head:
+        raise ValueError("This PR head has changed. Check the new head.")
+    events = [row for row in pr["timelineItems"]["nodes"] if row["label"]["name"] == INCREASE_LABEL]
+    label = max(events, key=lambda row: instant(row["createdAt"]), default=None)
+    line = approval_line(records)
+    if label is not None and label["actor"] and label["actor"] != pr["author"]:
+        labeled_at = instant(label["createdAt"])
+        for review in pr["reviews"]["nodes"]:
+            if (review["author"] == label["actor"] and review["commit"] == {"oid": head}
+                    and review["body"].strip() == line and instant(review["submittedAt"]) <= labeled_at):
+                return labeled_at.date()
+    raise ValueError(f"A budget increase needs an approval on the current head with {line}, "
+                     f"then the same reviewer must apply {INCREASE_LABEL}")
 
 
 def changed_budget_scopes(base, head, old, new, today):
@@ -194,7 +215,7 @@ def changed_budget_scopes(base, head, old, new, today):
         if before is None:
             # The protected verdict qualifies this seed against all first-attempt receipts.
             if not allow_budget_change(None, after, today):
-                raise ValueError("Initial test budget must use the protected layer limits and measured seed caps")
+                raise ValueError("Initial test budget must use the protected layer limits and selectors and measured seed caps")
             return additions, required
         current, slow = parse(after, today)
         previous, prior_slow = parse(before, today)
@@ -244,7 +265,7 @@ def check_increase(base, head, event_path, today):
             raise ValueError("This PR head has changed. Check the new head.")
         problems = exception_problems(pr, additions, required)
         if not problems:
-            approved = approval_date(repository, number)
+            approved = approval_date(repository, number, pr["head"], additions)
             approvals.update(dict.fromkeys(additions, approved))
     reuse = bool(REUSE_WORKFLOW.search(git_file(head, WORKFLOW) or b""))
     problems += active_records(rows, approvals, today, reuse)

@@ -22,7 +22,8 @@ NODE = "tests/test_example.py::test_measured"
 def sample_registry(*entries, today=TODAY):
     layers = [
         ("browser", 60, 120, ["browser"], [], []),
-        ("database", 5, 60, ["postgres", "database"], ["database_template", "migration_url"], []),
+        ("database", 5, 60, ["postgres", "database"],
+         ["database_template", "migration_url", "db_actor", "sqlite_statement_timeout"], []),
         ("component", 2, 15, [], ["client_modules"], ["tests/test_api_*.py", "tests/test_client_*.py"]),
         ("unit", 0.5, 10, [], [], []),
     ]

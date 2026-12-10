@@ -1,6 +1,7 @@
 """The budget-increase gate, using synthetic Git and Actions inputs."""
 
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -138,7 +139,7 @@ def budget_repo(tmp_path, monkeypatch):
             return [pr]
 
         monkeypatch.setattr(ci_budget, "gh", live)
-        monkeypatch.setattr(ci_budget, "approval_date", lambda repo, number: approved)
+        monkeypatch.setattr(ci_budget, "approval_date", lambda *_args: approved)
         return ci_budget.check_increase("HEAD~1", "HEAD", event, today)
 
     return change
@@ -175,6 +176,71 @@ def test_initial_seed_cannot_set_its_own_layer_limits(budget_repo, field, value)
     seed["layers"][-1][field] = value
     with pytest.raises(ValueError, match="protected layer limits"):
         budget_repo(ci_budget.TEST_BUDGETS, seed, pull_request())
+
+
+def test_initial_seed_cannot_reclassify_unit_tests_as_browser_tests(budget_repo):
+    node = "tests/test_sample.py::test_case"
+    expiry = (TODAY + timedelta(days=30)).isoformat()
+    seed = json.loads(sample_registry([node, "unit", 2, 2, 3, expiry], today=TODAY))
+    seed["layers"][0]["paths"] = ["tests/*"]
+    with pytest.raises(ValueError, match="protected layer limits and selectors"):
+        budget_repo(ci_budget.TEST_BUDGETS, seed, pull_request())
+
+
+def test_layer_selectors_must_be_lists_of_distinct_nonempty_strings():
+    for invalid in ("browser", [1], [""], ["browser", "browser"]):
+        seed = json.loads(sample_registry(today=TODAY))
+        seed["layers"][0]["markers"] = invalid
+        with pytest.raises(ValueError, match="Expected distinct test layers"):
+            ci_budget.parse(json.dumps(seed), TODAY)
+
+
+def test_budget_increase_requires_a_fresh_review_of_the_head_and_record(tmp_path, monkeypatch):
+    scope = ci_budget.SETTINGS + ":pool"
+    original = exception(what=scope, measured_burst=58)
+    changed = dict(original, measured_burst=100)
+    maintainer = {"login": "reviewer"}
+    initial_head, changed_head = "a" * 40, "b" * 40
+    label = {"actor": maintainer, "createdAt": (START + timedelta(minutes=2)).isoformat(),
+             "label": {"name": ci_budget.INCREASE_LABEL}}
+    timeline = {"author": {"login": "author"}, "timelineItems": {"nodes": [label]}, "reviews": {"nodes": []}}
+    pr_response = {"data": {"repository": {"pullRequest": timeline}}}
+    event = tmp_path / "event.json"
+
+    def review(head, row, minute=1):
+        digest = hashlib.sha256(json.dumps([row], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return {"author": maintainer, "commit": {"oid": head}, "body": "Budget approval: " + digest,
+                "submittedAt": (START + timedelta(minutes=minute)).isoformat()}
+
+    def graph(command, **kwargs):
+        assert command == ["gh", "api", "graphql", "--input", "-"]
+        assert json.loads(kwargs["input"])["variables"]["number"] == 7
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(pr_response))
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setattr(ci_budget.subprocess, "run", graph)
+    monkeypatch.setattr(ci_budget, "git_file", lambda _rev, path: b"present" if path == ci_budget.SETTINGS else None)
+
+    def gate(head, row):
+        timeline["headRefOid"] = head
+        event.write_text(json.dumps({"number": 7, "pull_request": {"head": {"sha": head}}}), encoding="utf-8")
+        monkeypatch.setattr(ci_budget, "gh", lambda *_args: [reviewed(row) | {"head": head}])
+        monkeypatch.setattr(ci_budget, "settings_at", lambda rev: settings() if rev == "base" else
+                            settings(pool=row["measured_burst"], budget_increases=[row]))
+        return ci_budget.check_increase("base", "head", event, TODAY)
+
+    timeline["reviews"]["nodes"].append(review(initial_head, original))
+    assert gate(initial_head, original) == 0
+    with pytest.raises(ValueError, match="approval on the current head"):
+        gate(changed_head, changed)
+    timeline["reviews"]["nodes"].append(review(changed_head, original))
+    with pytest.raises(ValueError, match="approval on the current head"):
+        gate(changed_head, changed)
+    timeline["reviews"]["nodes"].append(review(changed_head, changed, minute=3))
+    with pytest.raises(ValueError, match="approval on the current head"):
+        gate(changed_head, changed)
+    timeline["timelineItems"]["nodes"].append(dict(label, createdAt=(START + timedelta(minutes=4)).isoformat()))
+    assert gate(changed_head, changed) == 0
 
 
 def test_new_test_cap_requires_the_reviewed_amount_reason_and_expiry(monkeypatch):

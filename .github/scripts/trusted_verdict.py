@@ -443,6 +443,38 @@ def main():
                                          output, listed=failure_nodes | quarantine.keys(),
                                          evidence=evidence, quarantine_nodes=quarantine_registry.keys(),
                                          budget_active=budget_active)
+            budget_problem = None
+            if budget_raw is None and base_budget is not None:
+                budget_problem = "Required test budget is missing"
+            elif budget_raw is not None:
+                receipts = list(evidence.first_receipts.values())
+                try:
+                    if len(receipts) != len(planned_shards(plan)):
+                        raise ValueError("First-attempt test budget receipts are missing")
+                    today = utc_today()
+                    # Record named worker crashes before strict timing or functional qualification can refuse them.
+                    if (not partial and kind in {"push", "schedule", "workflow_dispatch"} and branch == default
+                            and os.environ["GITHUB_RUN_ATTEMPT"] == "1"):
+                        weekly = weekly_budget_evidence(plan, reports, receipts, budget_raw, today,
+                                                        canary_evidence.node, int(os.environ["GITHUB_RUN_ID"]),
+                                                        True)
+                        output.mkdir(parents=True, exist_ok=True)
+                        (output / "weekly-test-timings.json").write_text(json.dumps(weekly), encoding="utf-8")
+                    summary, over = check_test_budgets(receipts, budget_raw, today, canary_evidence.node,
+                                                       count=10 if kind == "push" and branch == default else 0,
+                                                       trusted_collection=True, qualify_seed=qualify_seed)
+                except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as error:
+                    budget_problem = f"Invalid test-budget evidence: {error}"
+                else:
+                    if qualify_seed:
+                        maker.write_summary_lines([
+                            f"Initial test budget matched protected collection across all {len(receipts)} first-attempt shards."
+                        ])
+                    if summary:
+                        maker.write_summary_lines([summary])
+                    if over:
+                        maker.write_summary_lines([f"Tests over their p95 cap: {len(over)}", *over[:10]])
+                        budget_problem = "Test duration budget exceeded"
             if pr_unit_only:
                 verify_bucket_reports(plan, reports, evidence.first_receipts)
             if any(nightly_nodes.intersection(run) for run in runs):
@@ -501,35 +533,6 @@ def main():
                 missing_skips = sorted(node for node in allowed_skips if node.split("::", 1)[0] not in selected_files)
                 verdict["not_observed"] = sorted(verdict["not_observed"] + missing_skips)
                 print("Listed nodes outside the PR selection (not observed): " + str(len(verdict["not_observed"])))
-            budget_problem = None
-            if budget_raw is None and base_budget is not None:
-                budget_problem = "Required test budget is missing"
-            elif budget_raw is not None:
-                receipts = list(evidence.first_receipts.values())
-                try:
-                    if len(receipts) != len(planned_shards(plan)):
-                        raise ValueError("First-attempt test budget receipts are missing")
-                    summary, over = check_test_budgets(receipts, budget_raw, utc_today(), canary_evidence.node,
-                                                       count=10 if kind == "push" and branch == default else 0,
-                                                       trusted_collection=True, qualify_seed=qualify_seed)
-                    if (not partial and kind in {"push", "schedule", "workflow_dispatch"} and branch == default
-                            and os.environ["GITHUB_RUN_ATTEMPT"] == "1"):
-                        weekly = weekly_budget_evidence(plan, reports, receipts, budget_raw, utc_today(),
-                                                        canary_evidence.node, int(os.environ["GITHUB_RUN_ID"]),
-                                                        True)
-                        (output / "weekly-test-timings.json").write_text(json.dumps(weekly), encoding="utf-8")
-                except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as error:
-                    budget_problem = f"Invalid test-budget evidence: {error}"
-                else:
-                    if qualify_seed:
-                        maker.write_summary_lines([
-                            f"Initial test budget matched protected collection across all {len(receipts)} first-attempt shards."
-                        ])
-                    if summary:
-                        maker.write_summary_lines([summary])
-                    if over:
-                        maker.write_summary_lines([f"Tests over their p95 cap: {len(over)}", *over[:10]])
-                        budget_problem = "Test duration budget exceeded"
             if verdict.get("passed") is True and budget_problem:
                 verdict.update(passed=False, reason=budget_problem)
             if partial or budget_problem:

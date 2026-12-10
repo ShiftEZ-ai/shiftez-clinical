@@ -1436,6 +1436,12 @@ def test_budget_receipt_preserves_collection_before_execution(tmp_path, monkeypa
     active = trusted_ci.invocation_receipt([node], "unit", report, [], "0", None)
     assert json.loads(layers.read_bytes()) == {node: "unit"}
     assert active["sha256"][layers.name] == hashlib.sha256(layers.read_bytes()).hexdigest()
+    forged = json.loads(sample_registry())
+    forged["layers"][0]["paths"] = ["tests/*"]
+    registry.write_text(json.dumps(forged), encoding="utf-8")
+    with pytest.raises(ValueError, match="protected limits or selectors"):
+        trusted_ci.invocation_receipt([node], "unit", report, [], "0", None)
+    registry.write_bytes(sample_registry())
     mark.kwargs["func_only"] = True
     with pytest.raises(ValueError, match="Missing or invalid whole-test timeout"):
         trusted_ci.invocation_receipt([node], "unit", report, [], "0", None)
