@@ -4,6 +4,7 @@ from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,17 @@ from quarantine_registry import utc_today
 
 NODE = "tests/test_product.py::test_a"
 STALE_SHA = "a" * 40
+
+
+def is_early_daily_off_peak_cron(cron):
+    """Require one fixed daily run before 06:00 UTC, away from quarter hours."""
+    fields = cron.split()
+    if len(fields) != 5 or fields[2:] != ["*", "*", "*"]:
+        return False
+    if not all(re.fullmatch(r"[0-9]{1,2}", field) for field in fields[:2]):
+        return False
+    minute, hour = map(int, fields[:2])
+    return minute < 60 and minute % 15 != 0 and hour < 6
 
 
 class TwoObservationGateTests(unittest.TestCase):
@@ -631,7 +643,14 @@ class TwoObservationGateTests(unittest.TestCase):
         import yaml
 
         config = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(config["on"]["schedule"], [{"cron": "17 2 * * *"}])
+        (schedule,) = config["on"]["schedule"]
+        self.assertEqual(set(schedule), {"cron"}, "Nightly CI uses the default UTC time zone")
+        self.assertTrue(is_early_daily_off_peak_cron(schedule["cron"]), schedule)
+        for cron in ("0 2 * * *", "15 2 * * *", "30 2 * * *", "45 2 * * *",
+                     "11 2 * * 1", "11 2 1 * *", "11 2 * 1 *", "11 * * * *", "11 6 * * *",
+                     "*/11 2 * * *", "11 2,3 * * *", "11 1-3 * * *", "60 2 * * *", "11 2 * *", ""):
+            with self.subTest(cron=cron):
+                self.assertFalse(is_early_daily_off_peak_cron(cron))
         planned_sha = "${{ needs.checks.outputs.trusted_sha }}"
         self.assertIn(planned_sha, [step.get("with", {}).get("ref") for step in config["jobs"]["static"]["steps"]])
         verdict_steps = config["jobs"]["ci-gate"]["steps"]
