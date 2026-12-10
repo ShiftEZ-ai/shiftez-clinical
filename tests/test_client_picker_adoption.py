@@ -46,6 +46,11 @@ class FakeNode {
     }
     return false;
   }
+  getRootNode() {
+    let cur = this;
+    while (cur.parentNode) cur = cur.parentNode;
+    return cur;
+  }
   remove() {
     if (!this.parentNode) return;
     const wasFocused = document.activeElement && this.contains(document.activeElement);

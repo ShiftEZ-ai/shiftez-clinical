@@ -5,7 +5,7 @@ import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
 import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm} from './date_picker.js';
-import {busy,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
+import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
@@ -1974,10 +1974,13 @@ type MountWaiter={node:Node;run:()=>void;abandon?:()=>void};
 let pageBuilding:HTMLElement|null=null;
 let mountWaiters:MountWaiter[]=[];
 let mountResetWired=false;
+// A page given up before it was shown never comes on the page: its waiters are abandoned and its observed boxes
+// (headings, toolbars, scrollers it drew off-page, before or after) leave the size observer at its next frame.
+const giveUp=(page:HTMLElement|null,waiters:MountWaiter[])=>{if(page&&!page.isConnected)dropOffPage(page);for(const w of waiters)w.abandon?.();};
 const abandonBuildingPage=()=>{
-  const waiters=mountWaiters;
+  const page=pageBuilding,waiters=mountWaiters;
   pageBuilding=null;mountWaiters=[];
-  for(const w of waiters)w.abandon?.();
+  giveUp(page,waiters);
 };
 const wireMountReset=()=>{if(mountResetWired)return;mountResetWired=true;onSessionReset(abandonBuildingPage);};
 export const buildingPage=(content:HTMLElement|null)=>{
@@ -1989,7 +1992,7 @@ export const buildingPage=(content:HTMLElement|null)=>{
     // The legend can paint off-page. Fit it on mount before the first resize callback.
     fitLegends(prev);
     for(const w of waiters){if(w.node.isConnected)w.run();else w.abandon?.();}
-  }else for(const w of waiters)w.abandon?.();
+  }else giveUp(prev,waiters);
 };
 /** Whether a late answer may still draw into `node`: it is on screen, or in the page being built. Never `isConnected`
  *  alone, which drops an answer that lands before the page is shown; a replaced page's detached nodes stay gone. */

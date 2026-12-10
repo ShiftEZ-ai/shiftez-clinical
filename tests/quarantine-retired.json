@@ -301,5 +301,6 @@
   "tests/test_browser_uiux_controls.py::test_planner_view_settings_belong_to_the_renderer_and_keep_hidden_choices[case-encibpahokhpnfnfecahjogkljbelhbedldcfhinchbloopjooadmjcbdnjenhlf]",
   "tests/test_browser_v08_journey.py::test_v08_journey_across_roles",
   "tests/test_browser_home.py::test_drafts_with_gaps_name_their_open_places",
-  "tests/test_browser_finding_causes.py::test_approved_leave_duty_fix_names_cover_and_remove_actions"
+  "tests/test_browser_finding_causes.py::test_approved_leave_duty_fix_names_cover_and_remove_actions",
+  "tests/test_browser_a11y.py::test_toolbar_fitting_observers_are_released_when_pages_change"
 ]
