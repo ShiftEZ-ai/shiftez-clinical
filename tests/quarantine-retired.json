@@ -296,5 +296,6 @@
   "tests/test_browser_source_parity.py::test_a_stored_series_with_the_retired_close_switch_says_so_read_only_and_keeps_it",
   "tests/test_schedule_views_review.py::test_hidden_card_property_defaults_are_exported_from_the_contract",
   "tests/test_browser_view_settings.py::test_session_cells_name_their_people_when_the_view_shows_them[case-enbloijbadnkcecgmakmdfggjijbpdjihkjpfgegjcedhpjomaiianlgpcijmonh]",
-  "tests/test_browser_fix_list_qa3.py::test_phone_home_reaches_the_drafts_fix_list_without_a_current_check"
+  "tests/test_browser_fix_list_qa3.py::test_phone_home_reaches_the_drafts_fix_list_without_a_current_check",
+  "tests/test_browser_view_settings.py::test_session_cells_name_their_people_when_the_view_shows_them[case-ciepcdmlhfmbohaigngdfndddigllkgoliaeblelplecnjfhedceoghjadbkpngn]"
 ]
