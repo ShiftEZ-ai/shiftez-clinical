@@ -196,7 +196,10 @@ def test_ui_end_self_approval_permission_reloads_ended_and_refuses_own_rule_acti
         admin.get_by_role('menuitem', name='End permission', exact=True).click()
         form = admin.get_by_role('dialog')
         form.get_by_label('Reason', exact=True).fill('Independent reviewer returned; exception ended')
-        save_dialog(form, 'End permission')
+        # The owner's open page hears the access change and reads its account again (app.ts refreshOnce, ME_SCOPES).
+        with owner.expect_response(lambda r: r.url.split('?')[0].endswith('/api/me') and r.request.method == 'GET') as reread:
+            save_dialog(form, 'End permission')
+        assert reread.value.json()['self_approval'] == []
         ended = next(p for p in h.get('admin', '/api/self-approval')['permissions'] if p['id'] == permission['id'])
         assert ended['revoked'] and ended['state'] == 'ended' and ended['revision'] == permission['revision'] + 1
         reload_view(admin,'access/routes')
@@ -205,19 +208,18 @@ def test_ui_end_self_approval_permission_reloads_ended_and_refuses_own_rule_acti
         assert h.get('both', '/api/me')['self_approval'] == []
 
         # The owner's pre-existing session still has clinical review role, but
-        # its ended exception cannot authorise a decision on its own proposal.
+        # its ended exception cannot authorise a decision on its own proposal:
+        # the review offers no decision (rule_review.ts: canApprove is
+        # mayDecide), and a direct activation is refused.
         navigate(owner, 'rules')
         owner.get_by_role('button', name='Review', exact=True).click()
-        review = owner.get_by_role('dialog')
-        review.get_by_label('Reason', exact=True).fill('Attempt own activation after exception ended')
-        with owner.expect_response(command_response('policy.activate')) as pending:
-            review.get_by_role('button', name='Activate', exact=True).click()
-        response = pending.value
-        assert response.status == 403
-        error = response.json()['error']
-        assert error['code'] == 'SELF_APPROVAL'
-        expect(owner.get_by_role('alert').filter(has_text=error['message'])).to_be_visible()
+        review = owner.get_by_role('dialog', name=re.compile(r'^Review '))
         expect(review).to_be_visible()
+        expect(review.get_by_role('button', name=re.compile(r'^Activate'))).to_have_count(0)
+        expect(review.get_by_label('Reason', exact=True)).to_have_count(0)
+        error = h.command('both', 'policy.activate', {'reason': 'Attempt own activation after exception ended'},
+                          proposal['id'], proposal['revision'], status=403)['error']
+        assert error['code'] == 'SELF_APPROVAL'
         saved = next(p for p in h.get('coordinator', '/api/catalogues')['policies'] if p['id'] == proposal['id'])
         assert saved['status'] == 'proposed' and saved['revision'] == proposal['revision']
         assert h.get('coordinator', '/api/publications')['publications'] == []
