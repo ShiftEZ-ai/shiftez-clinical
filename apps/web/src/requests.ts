@@ -854,8 +854,8 @@ function wishControls(ctx:Context,w:WishPoints){
   const own=w.used!==undefined;
   const box=el('div',{id:'request-wish-calendar',class:'request-wish-calendar'});
   let summary=own?wishSummary(w):null;
-  // Open, the calendar's own meter (for the month it shows) is the one shown.
-  const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;calendar.setAttribute('aria-expanded',String(calendarOpen));if(!calendarOpen){box.replaceChildren();return;}
+  // Open, the calendar's own meter (for the month it shows) is the one shown, and the tool keeps the shared open mark (.is-open).
+  const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;calendar.setAttribute('aria-expanded',String(calendarOpen));calendar.classList.toggle('is-open',calendarOpen);if(!calendarOpen){box.replaceChildren();return;}
     box.replaceChildren(skeleton('lines'));
     wishesPanel(ctx,ctx.refresh).then(n=>box.replaceChildren(n),e=>box.replaceChildren(readFailed('the wish calendar',e,show)));};
   // Visible label on desktop; collapses to an icon tool at narrow widths via the shared toolbar rules.
