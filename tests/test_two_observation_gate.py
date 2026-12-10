@@ -631,7 +631,7 @@ class TwoObservationGateTests(unittest.TestCase):
         import yaml
 
         config = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(config["on"]["schedule"], [{"cron": "0 2 * * *"}])
+        self.assertEqual(config["on"]["schedule"], [{"cron": "17 2 * * *"}])
         planned_sha = "${{ needs.checks.outputs.trusted_sha }}"
         self.assertIn(planned_sha, [step.get("with", {}).get("ref") for step in config["jobs"]["static"]["steps"]])
         verdict_steps = config["jobs"]["ci-gate"]["steps"]
