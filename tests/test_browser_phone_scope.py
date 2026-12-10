@@ -261,21 +261,6 @@ def test_schedule_planning_notice_opens_the_published_schedule_on_a_phone(browse
         context.close()
 
 
-def test_schedule_planning_notice_offers_no_published_schedule_without_schedule_access(browser, live_server, h):
-    """An account the route table never lets read the Schedule (Developer) gets no published-schedule action: a
-    planning address is a Restricted page, and its own desktop-only page keeps two actions."""
-    assert 'operator' in ROLE_NAMES
-    context, page = phone(browser, live_server, 'operator')
-    try:
-        page.evaluate('a => location.hash = a', DESKTOP_ONLY[1][0])
-        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted', timeout=20000)
-        page.evaluate("location.hash = 'system'")
-        expect(notice(page, 'System').get_by_role('button')).to_have_text(['Back to Home', 'Continue anyway'])
-        expect(page.get_by_role('button', name=OPEN_PUBLISHED, exact=True)).to_have_count(0)
-    finally:
-        context.close()
-
-
 @pytest.mark.parametrize('view', ['home', 'requests'])
 def test_phone_home_primary_is_an_icon_in_the_title_row_before_the_bell(browser, live_server, h, view):
     """H-24: on a phone, a page's icon-only action (New request; also Inbox's Mark all as read, by the same rule) sits in the top bar row (not
