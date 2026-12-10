@@ -1552,31 +1552,54 @@ def test_shared_legacy_sandbox_preview_is_read_only_and_only_creator_can_write_b
                                   .where(m.WorkspaceBaseline.workspace_id == workspace.id))
             previews = db.scalar(select(func.count()).select_from(m.CommandReceipt)
                                  .where(m.CommandReceipt.command_kind == "workspace.baseline.refresh.preview"))
-            return baselines, workspace.revision, workspace.last_edited_by, workspace.validation, previews
+            # The command handler separately records expected authorization refusals.
+            events = db.execute(select(m.AuditEvent.id, m.AuditEvent.action, m.AuditEvent.actor_id,
+                                       m.AuditEvent.reason, m.AuditEvent.detail)
+                                .where(m.AuditEvent.target_id == workspace.id, m.AuditEvent.action != "command.refused")
+                                .order_by(m.AuditEvent.created_at, m.AuditEvent.id)).all()
+            return (baselines, workspace.revision, workspace.last_edited_by, workspace.validation, previews), events
 
-    before = persisted()
+    before, before_audit = persisted()
     path = f"/api/workspaces/{draft['id']}"
     assert h.get("other_coordinator", path)["workspace"]["id"] == draft["id"]
     preview = h.get("other_coordinator", f"{path}/baseline/refresh-preview")
     assert preview["baseline"] is None and preview["unknown_sources"]
     assert h.command("other_coordinator", "workspace.baseline.refresh.preview", {}, draft["id"]) == preview
+    assert persisted() == (before, before_audit)
     denied = h.command("other_coordinator", "workspace.baseline.capture", {"reason": "Synthetic capture"},
                        draft["id"], draft["revision"], status=403)
     assert denied["error"]["code"] == "DRAFT_OWNER_ONLY"
+    assert persisted() == (before, before_audit)
     denied = apply_preview(h, draft, preview, status=403, role="other_coordinator")
     assert denied["error"]["code"] == "DRAFT_OWNER_ONLY"
-    assert persisted() == before
+    assert persisted() == (before, before_audit)
 
-    captured = h.command("coordinator", "workspace.baseline.capture", {"reason": "Synthetic creator capture"},
+    capture_reason = "Synthetic creator capture"
+    captured = h.command("coordinator", "workspace.baseline.capture", {"reason": capture_reason},
                          draft["id"], draft["revision"])
-    assert persisted() == (1, *before[1:])
+    captured_state, captured_audit = persisted()
+    assert captured_state == (1, *before[1:])
+    *previous, event = captured_audit
+    assert previous == before_audit
+    assert (event.action, event.actor_id, event.reason) == ("workspace.baseline.capture", actor.identity_id, capture_reason)
     preview = h.get("other_coordinator", f"{path}/baseline/refresh-preview")
     assert preview["baseline"]["id"] == captured["baseline"]["id"]
+    assert persisted() == (captured_state, captured_audit)
     denied = apply_preview(h, draft, preview, status=403, role="other_coordinator")
     assert denied["error"]["code"] == "DRAFT_OWNER_ONLY"
-    assert persisted() == (1, *before[1:])
-    refreshed = apply_preview(h, draft, preview)
-    assert persisted() == (2, refreshed["revision"], before[2], None, before[4])
+    assert persisted() == (captured_state, captured_audit)
+
+    refresh_reason = "Synthetic creator refresh"
+    refreshed = apply_preview(h, draft, preview, reason=refresh_reason)
+    refreshed_state, refreshed_audit = persisted()
+    assert refreshed_state == (2, refreshed["revision"], before[2], None, before[4])
+    *previous, event = refreshed_audit
+    assert previous == captured_audit
+    assert (event.action, event.actor_id, event.reason) == ("workspace.baseline.refresh.apply", actor.identity_id, refresh_reason)
+    assert event.detail["baseline_refresh"] == {
+        "comparison_hash": preview["comparison_hash"], "snapshot_hash": refreshed["snapshot_hash"],
+        "conflicts": preview["conflicts"], "decisions": {},
+    }
 
 
 def test_baseline_scope_and_refresh_contracts_fail_closed_and_permissions_are_explicit(h):
