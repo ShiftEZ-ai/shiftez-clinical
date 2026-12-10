@@ -998,3 +998,28 @@ console.log(JSON.stringify({seenActivity,first,beforeMinute,atMinute,quiet,after
     assert (got['first'], got['beforeMinute']) == (0, 0), got  # no fallback read while the stream is live
     assert got['atMinute'] == 1, got                           # the minute's check, counted from the start-up read
     assert (got['quiet'], got['after']) == (2, 3), got          # stream quiet: every 10 s
+
+
+def test_a_pending_check_on_the_fix_list_or_all_checks_is_joined_until_it_lands(client_modules):
+    """Issue 3334: the Fix list and All checks hand the rota they show to one rule. A coordinator's own draft whose
+    complete check is still pending on the server joins that check as the footer's does (autoCheck: it waits on the job,
+    which the stream's job notice wakes, then draws the page again from the checked rota); a current check settles any
+    held; a published, archived or read-only rota joins nothing. The rule is the compiled app's own."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    follow = cut(source, r'\n(function followCheck\(id, data\) \{.*?\n\})\n')
+    got = node(r"""
+const CAPABILITY={COORDINATOR:'coordinator'};let roles=['coordinator'],workspaceId='',calls=[];
+const me={identity_id:'i'},permits=k=>roles.includes(k),editableDraft=w=>w.owner!=='other';
+const serverChecking=v=>v?.scope==='command_changes';
+const autoCheck=data=>calls.push(['join',data.workspace.id,workspaceId]);
+const clearSettledCheck=(id,revision)=>calls.push(['settle',id,revision]);
+""" + follow + r"""
+const pending={scope:'command_changes'},rota=(o)=>({workspace:{id:'r1',status:'draft',revision:4,validation:pending,...o}});
+followCheck('r1',rota({}));
+followCheck('r1',rota({validation:{fingerprint:'f'},validation_current:true}));
+followCheck('r1',rota({status:'published'}));
+followCheck('r1',rota({archived_at:'2026-10-01'}));
+followCheck('r1',rota({owner:'other'}));
+roles=['auditor'];followCheck('r1',rota({}));
+console.log(JSON.stringify(calls));""")
+    assert got == [['join', 'r1', 'r1'], ['settle', 'r1', 4]], got
