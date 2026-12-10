@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tarfile
+from types import SimpleNamespace
 import urllib.error
 import xml.etree.ElementTree as ET
 from fnmatch import fnmatchcase
@@ -1388,6 +1389,97 @@ def test_collection_receipts_keep_selected_and_deselected_nodes(tmp_path, worker
     assert done.returncode == 0, done.stdout + done.stderr
     assert json.loads(report.with_suffix(".selection.json").read_text()) == ["test_sample.py::test_selected"]
     assert json.loads(report.with_suffix(".deselected.json").read_text()) == ["test_sample.py::test_omitted"]
+
+
+def test_budget_receipt_preserves_collection_before_execution(tmp_path, monkeypatch):
+    from tests.test_runner_budgets import TODAY, sample_registry
+
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import sentinel_plugin
+    import trusted_ci
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.delenv("CI_RECORD_TEST_IMPACT", raising=False)
+    monkeypatch.setattr(sentinel_plugin, "utc_today", lambda: TODAY)
+    monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"canaries": False, "node_census": True})
+    (tmp_path / "pyproject.toml").touch()
+    report = tmp_path / "junit.xml"
+    source = tmp_path / "tests/test_sample.py"
+    node = "tests/test_sample.py::test_selected"
+    layers = report.with_suffix(".collection.layers.json")
+    mark = SimpleNamespace(args=(10,), kwargs={"method": "thread", "func_only": False})
+    item = SimpleNamespace(nodeid=node, path=source, fixturenames=[], iter_markers=lambda: (),
+                           get_closest_marker=lambda _name: mark)
+    session = SimpleNamespace(config=SimpleNamespace(rootpath=tmp_path), items=[item])
+
+    def call(command, *, env):
+        target = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
+        if "--collect-only" in command:
+            with monkeypatch.context() as patch:
+                patch.setenv("TRUSTED_COLLECTION_OUTPUT", env["TRUSTED_COLLECTION_OUTPUT"])
+                sentinel_plugin.pytest_collection_finish(session)
+            target.write_text("<testsuite/>", encoding="utf-8")
+        else:
+            target.write_text('<testsuite><testcase classname="tests.test_sample" name="test_selected"/></testsuite>',
+                              encoding="utf-8")
+            report.with_suffix(".deselected.json").write_text("[]", encoding="utf-8")
+            layers.write_text("{}", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(trusted_ci.subprocess, "call", call)
+    old = trusted_ci.invocation_receipt([node], "unit", report, [], "0", None)
+    assert set(old["sha256"]) == {"junit.xml", "junit.selection.json", "junit.deselected.json"}
+    registry = tmp_path / trusted_ci.BUDGET_PATH
+    registry.parent.mkdir()
+    registry.write_bytes(sample_registry())
+    active = trusted_ci.invocation_receipt([node], "unit", report, [], "0", None)
+    assert json.loads(layers.read_bytes()) == {node: "unit"}
+    assert active["sha256"][layers.name] == hashlib.sha256(layers.read_bytes()).hexdigest()
+    mark.kwargs["func_only"] = True
+    with pytest.raises(ValueError, match="Missing or invalid whole-test timeout"):
+        trusted_ci.invocation_receipt([node], "unit", report, [], "0", None)
+
+
+def test_affected_unit_pilot_enforces_the_candidate_budget(tmp_path, monkeypatch):
+    from ci.test_budgets import LAYER_PROPERTY
+    from tests.test_runner_budgets import TODAY, sample_registry
+
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import affected_unit_pilot as pilot
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    for name in ("CENSUS_BASE_DIR", "CENSUS_BASE_SHA", "SHARD_INDEX", "REPLICA"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setattr(pilot.policy, "git", lambda *_args: b"")
+    monkeypatch.setattr(pilot.trusted_ci, "utc_today", lambda: TODAY)
+    monkeypatch.setattr(pilot.trusted_ci.hardening, "load", lambda: {"canaries": True, "node_census": True})
+    raw = sample_registry()
+    nodes = [f"{pilot.TEST}::test_case_{index}" for index in range(4)]
+    source = pilot.TEST[:-3].replace("/", ".")
+
+    def invocation(_targets, _suite, report, *_args):
+        tree = ET.Element("testsuite")
+        for node in nodes:
+            case = ET.SubElement(tree, "testcase", classname=source, name=node.partition("::")[2], time="0.6")
+            ET.SubElement(ET.SubElement(case, "properties"), "property", name=LAYER_PROPERTY, value="unit")
+        ET.ElementTree(tree).write(report)
+        (report.parent / "base-census.json").write_text(json.dumps({"nodes": nodes}), encoding="utf-8")
+        report.with_suffix(".selection.json").write_text(json.dumps(nodes), encoding="utf-8")
+        report.with_suffix(".collection.layers.json").write_text(
+            json.dumps(dict.fromkeys(nodes, "unit")), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(pilot.trusted_ci, "invocation", invocation)
+    for committed, problem in (({}, None), ({"base": raw}, "Required test budget is missing"),
+                               ({"HEAD": raw}, "Affected unit test duration budget exceeded")):
+        monkeypatch.setattr(pilot.policy, "read_file", lambda rev, _path: committed.get(rev))
+        if problem is None:
+            pilot.run_unit("base")
+        else:
+            with pytest.raises(ValueError, match=problem):
+                pilot.run_unit("base")
 
 
 def test_crashed_worker_reports_the_running_test(tmp_path):

@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import trusted_ci
+from test_budgets import BUDGET_PATH, compare_timings, timing_rows
 
 
 TEST = "tests/test_quota_windows.py"
@@ -75,6 +76,9 @@ def run_unit(base):
     hardening = trusted_ci.hardening.load()
     if not all(hardening[key] for key in ("canaries", "node_census")):
         raise ValueError("The affected unit pilot needs the trusted census and canaries")
+    budget = policy.read_file("HEAD", BUDGET_PATH)
+    if budget is None and policy.read_file(base, BUDGET_PATH) is not None:
+        raise ValueError("Required test budget is missing")
     with tempfile.TemporaryDirectory(prefix="unit-base-", dir=os.environ["RUNNER_TEMP"]) as root:
         base_dir = Path(root) / "source"
         policy.git("worktree", "add", "--detach", str(base_dir), base)
@@ -86,7 +90,14 @@ def run_unit(base):
             status = trusted_ci.invocation([TEST], "unit", report, [], "0", [TEST])
             selected = policy.decode(report.with_suffix(".selection.json").read_bytes())
             census = policy.decode((reports / "base-census.json").read_bytes())
-            verify_unit_report(status, selected, census["nodes"], list(ET.parse(report).iter("testcase")))
+            cases = list(ET.parse(report).iter("testcase"))
+            verify_unit_report(status, selected, census["nodes"], cases)
+            if budget is not None:
+                layers = policy.decode(report.with_suffix(".collection.layers.json").read_bytes())
+                _, over = compare_timings(timing_rows(cases, trusted_ci.canaries.node, layers), budget,
+                                          trusted_ci.utc_today())
+                if over:
+                    raise ValueError("Affected unit test duration budget exceeded: " + ", ".join(over))
             print(f"Affected unit pilot passed: {len(selected)} nodes")
         finally:
             policy.git("worktree", "remove", "--force", str(base_dir))

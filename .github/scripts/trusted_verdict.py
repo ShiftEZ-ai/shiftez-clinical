@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 TRUSTED = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(TRUSTED / "ci")]
@@ -24,8 +25,12 @@ from trusted_ci import (BUCKET_COLLECTION_SUFFIX, MAIN_BROWSER_SWEEP, PR_UNIT_ON
                         pr_unit_shards, quarantine_policy, quarantine_revision,
                         require_plan_allowance_date, settings, unit_scope, verify_nightly_selection)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
-from latest_reports import artifact_shard, earlier_reports, validate_selected_reports
+from latest_reports import artifact_shard, earlier_reports, planned_shards, validate_selected_reports
 import stale_evidence
+from test_budgets import BUDGET_PATH, check_reports as check_test_budgets
+from ci_budget_evidence import evidence as weekly_budget_evidence
+
+TEST_BUDGET_ROLLOUT = 1
 
 RENAME_CONTEXT_PATHS = (
     ".github/scripts/hosted_ci.py", ".github/scripts/sentinel_plugin.py", ".github/scripts/trusted_ci.py",
@@ -339,6 +344,12 @@ def main():
         raise ValueError("Nightly selection requires the base and candidate node census")
     partial = "selection" in plan
     trusted_sha = policy.commit(git("rev-parse", "HEAD").decode().strip())
+    budget_raw = policy.read_file(candidate, BUDGET_PATH)
+    base_budget = policy.read_file(base, BUDGET_PATH)
+    budget_active = budget_raw is not None
+    qualify_seed = kind in {"pull_request", "merge_group"} and budget_active and base_budget is None
+    if qualify_seed and (partial or nightly_nodes or not (flags["canaries"] or flags["node_census"])):
+        raise ValueError("The initial test budget requires full protected first-attempt collection")
     pr_unit_only = plan.get("selection") == PR_UNIT_ONLY
     sweep = main_browser_sweep(data, kind)
     if sweep != (plan.get("selection") == MAIN_BROWSER_SWEEP):
@@ -357,6 +368,8 @@ def main():
                                       pr_unit_only=pr_unit_only, trusted_sha=trusted_sha,
                                       pr_labels=data["pull_request"]["labels"] if pr_unit_only else (), sweep=sweep)
     if policy.bootstrap(data, kind, base):
+        if budget_active or base_budget is not None:
+            raise ValueError("Test budgets require the protected verdict")
         if partial:
             raise ValueError("Bootstrap requires the full plan")
         validate_selected_reports(plan, reports)
@@ -428,7 +441,8 @@ def main():
             evidence = maker.ReportEvidence()
             runs = maker.collect_reports(plan, reports, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
                                          output, listed=failure_nodes | quarantine.keys(),
-                                         evidence=evidence, quarantine_nodes=quarantine_registry.keys())
+                                         evidence=evidence, quarantine_nodes=quarantine_registry.keys(),
+                                         budget_active=budget_active)
             if pr_unit_only:
                 verify_bucket_reports(plan, reports, evidence.first_receipts)
             if any(nightly_nodes.intersection(run) for run in runs):
@@ -459,8 +473,12 @@ def main():
             error_nodes |= maker.mixed_listed_nodes(policy.decode(current), runs)
             outside = {row["node"] for row in maker.outside_observations(policy.decode(current), runs)}
             error_nodes |= product_errors & outside
-            recovered = evidence.recovered
-            if recovered and (release or allowed_skips & recovered.keys()):
+            recovered = evidence.recovered.keys()
+            if budget_active:
+                recovered = recovered - evidence.reruns.keys()
+                recovered.update(node for node in evidence.reruns
+                                 if any(run.get(node) in {"failed", "error"} for run in runs))
+            if recovered and (release or allowed_skips & recovered):
                 raise ValueError("Release/known-skip execution contains a failure or error")
             compared, skipped = known_skips.comparison_runs(
                 runs, allowed_skips, release=release, allowed_errors=error_nodes, quarantined=quarantine)
@@ -476,13 +494,46 @@ def main():
                         "--cleanup-issue", str(config["cleanup_issue"] or 0)]
             maker.main(runs=compared, evidence=evidence, product_errors=product_errors,
                        quarantine=quarantine, release=release, quarantine_registry=quarantine_registry,
+                       budget_active=budget_active,
                        **stale_options(kind, branch, data, base, candidate, scope))
             verdict = policy.decode((output / "verdict.json").read_bytes())
             if partial:
                 missing_skips = sorted(node for node in allowed_skips if node.split("::", 1)[0] not in selected_files)
                 verdict["not_observed"] = sorted(verdict["not_observed"] + missing_skips)
-                (output / "verdict.json").write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
                 print("Listed nodes outside the PR selection (not observed): " + str(len(verdict["not_observed"])))
+            budget_problem = None
+            if budget_raw is None and base_budget is not None:
+                budget_problem = "Required test budget is missing"
+            elif budget_raw is not None:
+                receipts = list(evidence.first_receipts.values())
+                try:
+                    if len(receipts) != len(planned_shards(plan)):
+                        raise ValueError("First-attempt test budget receipts are missing")
+                    summary, over = check_test_budgets(receipts, budget_raw, utc_today(), canary_evidence.node,
+                                                       count=10 if kind == "push" and branch == default else 0,
+                                                       trusted_collection=True, qualify_seed=qualify_seed)
+                    if (not partial and kind in {"push", "schedule", "workflow_dispatch"} and branch == default
+                            and os.environ["GITHUB_RUN_ATTEMPT"] == "1"):
+                        weekly = weekly_budget_evidence(plan, reports, receipts, budget_raw, utc_today(),
+                                                        canary_evidence.node, int(os.environ["GITHUB_RUN_ID"]),
+                                                        True)
+                        (output / "weekly-test-timings.json").write_text(json.dumps(weekly), encoding="utf-8")
+                except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as error:
+                    budget_problem = f"Invalid test-budget evidence: {error}"
+                else:
+                    if qualify_seed:
+                        maker.write_summary_lines([
+                            f"Initial test budget matched protected collection across all {len(receipts)} first-attempt shards."
+                        ])
+                    if summary:
+                        maker.write_summary_lines([summary])
+                    if over:
+                        maker.write_summary_lines([f"Tests over their p95 cap: {len(over)}", *over[:10]])
+                        budget_problem = "Test duration budget exceeded"
+            if verdict.get("passed") is True and budget_problem:
+                verdict.update(passed=False, reason=budget_problem)
+            if partial or budget_problem:
+                (output / "verdict.json").write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
             if verdict.get("passed") is not True:
                 raise ValueError("Trusted known-failure comparison refused the evidence")
             # Shards record test impact only for full plans.

@@ -21,6 +21,7 @@ from canary_evidence import (collection_error, failed_nodes, node as report_node
                              quarantine_xfail, recovered_nodes, report_cases)
 from latest_reports import artifact_shard, earlier_reports, planned_shards, producing_attempt
 from quarantine_registry import SAFE_NODE, canonical_node, expired_entries, utc_today
+from test_budgets import BUDGET_PATH
 
 KNOWN = "ci/known-failures.json"
 CLASSES = ("baseline", "cleanup", "unstable", "baseline-error")
@@ -207,8 +208,10 @@ class ReportEvidence:
 
 
 def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed=None, historical_capture=False,
-                    evidence=None, quarantine_nodes=None):
+                    evidence=None, quarantine_nodes=None, budget_active=False):
     first_attempt = not historical_capture and first_attempt_gate(plan)
+    budget_active = budget_active and not historical_capture
+    first_results = first_attempt or budget_active
     if evidence is None:
         evidence = ReportEvidence()
     expected = planned_shards(plan)
@@ -265,7 +268,7 @@ def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed
                     retries[canonical] = outcome
         return identity, int(attempt), outcomes, retries
 
-    latest, first_outcomes = {}, {}
+    latest, first_outcomes, later_failures = {}, {}, {}
     runs = {replica: {} for replica in plan["replicas"]}
     for path in sorted(directory.rglob("shard-receipt.json")):
         identity, attempt, outcomes, retries = read_shard(path, directory)
@@ -276,10 +279,13 @@ def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed
         if run.keys() & outcomes.keys():
             raise ValueError("A node executed more than once in a full run")
         run.update(outcomes)
-        if first_attempt:
+        if first_results and (attempt == 1 or not budget_active):
             evidence.first_receipts[identity] = path
             first_outcomes[identity] = outcomes
-        evidence.recovered.update(retries)
+        elif budget_active:
+            later_failures[identity] = {node: state for node, state in outcomes.items() if state in {"failed", "error"}}
+        if not budget_active or attempt == 1:
+            evidence.recovered.update(retries)
     if latest.keys() != expected:
         raise ValueError("Missing shard: every planned producer must report")
     if len({tuple(sorted(run)) for run in runs.values()}) != 1:
@@ -300,10 +306,13 @@ def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed
                 if observed is None:
                     continue
                 _, _, outcomes, retries = observed
-                if first_attempt and attempt == 1:
+                if first_results and attempt == 1:
                     evidence.first_receipts[identity] = path
                     first_outcomes[identity] = outcomes
                     evidence.recovered.update(retries)
+                elif budget_active:
+                    later_failures.setdefault(identity, {}).update(
+                        {node: state for node, state in outcomes.items() if state in {"failed", "error"}})
                 if (identity, attempt) in seen:
                     raise ValueError("Duplicate shard artifact attempt: " + folder.name)
                 seen.add((identity, attempt))
@@ -323,22 +332,27 @@ def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed
             {"node": node, "class": "unstable", "observations": [outcome, "passed"]}
             for node, outcome in sorted(evidence.recovered.items())
         ]), encoding="utf-8")
-    if first_attempt:
-        first_run = {}
-        for outcomes in first_outcomes.values():
+    if first_results:
+        first_runs = {replica: {} for replica in plan["replicas"]}
+        first_pass_failures = {}
+        for identity, outcomes in first_outcomes.items():
+            first_run = first_runs[identity[2]]
             if first_run.keys() & outcomes.keys():
                 raise ValueError("A node executed more than once in a full run")
             first_run.update(outcomes)
-        if output is not None and int(run_attempt) > 1:
-            later_failures = [
-                {"node": node, "observations": ["passed", outcome]}
-                for node, outcome in sorted(runs[1].items())
-                if outcome in {"failed", "error"} and first_run.get(node) == "passed"
-            ]
-            if later_failures:
-                output.mkdir(parents=True, exist_ok=True)
-                (output / "later-test-failures.json").write_text(encoded(later_failures), encoding="utf-8")
-        return [first_run]
+            first_pass_failures.update({node: state for node, state in later_failures.get(identity, {}).items()
+                                        if outcomes.get(node) == "passed"})
+        if not budget_active and output is not None and int(run_attempt) > 1:
+            first_pass_failures = {
+                node: outcome for node, outcome in runs[1].items()
+                if outcome in {"failed", "error"} and first_runs[1].get(node) == "passed"
+            }
+        if output is not None and first_pass_failures:
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "later-test-failures.json").write_text(encoded([
+                {"node": node, "observations": ["passed", outcome]} for node, outcome in sorted(first_pass_failures.items())
+            ]), encoding="utf-8")
+        return list(first_runs.values())
     return [runs[replica] for replica in plan["replicas"]]
 
 
@@ -753,7 +767,7 @@ def verify_privacy(data, matcher_path, table_path, staff_path):
 
 
 def main(*, runs=None, evidence=None, product_errors=None, stale_lookup=None, nightly=False,
-         quarantine=None, release=False, quarantine_registry=None):
+         quarantine=None, release=False, quarantine_registry=None, budget_active=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--reports", type=Path)
@@ -802,8 +816,9 @@ def main(*, runs=None, evidence=None, product_errors=None, stale_lookup=None, ni
     if evidence is None:
         evidence = ReportEvidence()
     if runs is None:
+        budget_active = Path(BUDGET_PATH).is_file() and not args.capture_root
         runs = collect_reports(plan, args.reports, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
-                               args.output, evidence=evidence)
+                               args.output, evidence=evidence, budget_active=budget_active)
     add_only = (os.getenv("GITHUB_EVENT_NAME") in {"pull_request", "merge_group"}
                 and git("diff", "--name-status", "--no-renames", ctx["base_sha"], "HEAD") == "A\t" + KNOWN)
     tree = git("rev-parse", ctx["base_sha"] + "^{tree}") if add_only else plan["tree"]
@@ -828,7 +843,8 @@ def main(*, runs=None, evidence=None, product_errors=None, stale_lookup=None, ni
                     args.reports, listed=listed, single_replica=first_attempt, quarantined=() if release else quarantined,
                     receipts=evidence.first_receipts.values() or None)
             recovered = evidence.recovered
-            groups = classified_results(runs, baseline, exceptions, () if first_attempt else recovered)
+            qualification_recoveries = recovered.keys() - evidence.reruns.keys() if budget_active else recovered
+            groups = classified_results(runs, baseline, exceptions, () if first_attempt else qualification_recoveries)
             counts = {kind: len(nodes) for kind, nodes in groups.items()}
             (args.output / "cleanup-failures.json").write_text(json.dumps(sorted(groups["cleanup"]), indent=2) + "\n", encoding="utf-8")
             comparison = {"baseline_sha256": baseline_sha, "env_exceptions_sha256": exception_sha, "counts": counts}
@@ -850,7 +866,7 @@ def main(*, runs=None, evidence=None, product_errors=None, stale_lookup=None, ni
             report_outside(comparison_list, runs, args.output, exceptions, recovered,
                            reruns=evidence.reruns, unobserved=evidence.unobserved,
                            quarantined=() if release else quarantined)
-            if first_attempt and any(row["attempt"] == 1 for row in evidence.unobserved):
+            if (first_attempt or budget_active) and any(row["attempt"] == 1 for row in evidence.unobserved):
                 raise ValueError("Missing first-attempt shard evidence. Push or update the branch to start a new first attempt.")
             candidate = (candidate_list(runs, baseline, tree, args.unstable_issue, args.unstable_expires_on,
                                         args.unstable_limit, cleanup_cap=root_evidence["counts"]["cleanup"],
@@ -866,7 +882,7 @@ def main(*, runs=None, evidence=None, product_errors=None, stale_lookup=None, ni
             evaluate(ctx["current"], ctx["base"], runs, bootstrap_candidate=candidate,
                      bootstrap_add_only=add_only, limit=args.unstable_limit, exceptions=exceptions,
                      group=first_attempt, merge_group=os.getenv("GITHUB_EVENT_NAME") == "merge_group",
-                     recovered=recovered,
+                     recovered=qualification_recoveries,
                      product_errors=product_errors, selected_files=selected_files,
                      stale_output=stale_report_dir(args.output), expected_replicas=len(ctx["replicas"]),
                      stale_sha=plan["sha"], observe_stale=observe_stale, quarantine=quarantine, release=release,

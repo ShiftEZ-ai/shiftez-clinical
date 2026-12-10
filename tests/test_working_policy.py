@@ -1,6 +1,7 @@
 """Synthetic policy regressions, reusable as tests/test_working_policy.py in PR #1."""
 import contextlib
 import copy
+from datetime import timedelta
 from fnmatch import fnmatchcase
 import hashlib
 import io
@@ -34,6 +35,30 @@ import xml.etree.ElementTree as ET
 LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 
 import pytest
+
+
+def test_test_budget_additions_need_a_labelled_pr_and_a_live_expiry():
+    from tests.test_runner_budgets import TODAY, sample_registry
+
+    before = sample_registry()
+    expiry = TODAY + timedelta(days=2)
+    after = sample_registry(["tests/test_example.py::test_one", "unit", 2, 2, 3, expiry.isoformat()])
+    labelled = {"pull_request": {"labels": [{"name": policy.BUDGET_INCREASE_LABEL}]}}
+    assert not policy.test_budget_change(before, after, TODAY, {}, "pull_request")
+    assert not policy.test_budget_change(before, after, TODAY, labelled, "push")
+    assert policy.test_budget_change(before, after, TODAY, labelled, "pull_request")
+    assert not policy.test_budget_change(before, after, expiry, labelled, "pull_request")
+
+
+def test_runner_module_body_change_triggers_full_test_selection():
+    from trusted_ci import pr_test_controls
+
+    path = "tests/budgets.py"
+    before = b"def assign(timeout):\n    return max(timeout, 1)\n"
+    after = b"def assign(timeout):\n    return min(timeout, 1)\n"
+    with patch.object(policy, "git", return_value=(path + "\0").encode()), patch.object(
+            policy, "read_file", side_effect=lambda revision, _: before if revision == "base" else after):
+        assert pr_test_controls({path}, "base", "candidate").startswith(path + " (")
 
 
 @pytest.mark.parametrize("title", [

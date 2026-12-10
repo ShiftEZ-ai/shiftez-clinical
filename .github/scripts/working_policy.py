@@ -16,7 +16,8 @@ import sys
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / "ci")]
 import node_census
 import hardening
-from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, SAFE_NODE, decode_retired
+from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, SAFE_NODE, decode_retired, utc_today
+from test_budgets import BUDGET_PATH, INCREASE_LABEL as BUDGET_INCREASE_LABEL, allow_budget_change
 
 from agent_names import AGENT_FILES, AGENT_DIRECTORIES, AGENT_PREFIXES, private_ignore_content
 from agent_names import private_agent_path as agent_name_path
@@ -282,6 +283,12 @@ def removal_only(before_raw, after_raw, entry_keys=("fails", "unstable")):
                 return False
         removed += len(old) - len(new)
     return removed > 0
+
+
+def test_budget_change(before_raw, after_raw, today, event, kind):
+    labels = event.get("pull_request", {}).get("labels", [])
+    allow_additions = kind == "pull_request" and any(label["name"] == BUDGET_INCREASE_LABEL for label in labels)
+    return allow_budget_change(before_raw, after_raw, today, allow_additions=allow_additions)
 
 
 def review_required(changed_paths):
@@ -580,6 +587,8 @@ def control_inventory(source):
                         raise ValueError("Trusted workflow helper is missing or ambiguous")
                 helpers.update(matches)
     direct = set(helpers)
+    # tests/conftest.py loads this plugin by name, outside Python's import statements.
+    helpers.update({"tests/budgets.py"} & tracked)
     pending = [(p, True) for p in helpers] + [(p, False) for p in {"conftest.py", "tests/conftest.py", "tests/quarantine.py"} & tracked]
     seen, products = set(), set()
     while pending:
@@ -1046,6 +1055,9 @@ def guard():
                     standalone = workflow == f"{repository}/.github/workflows/working-policy.yml"
                     quarantine_change(old, new, read_file(base, KNOWN), read_file(candidate, KNOWN),
                                       retired=retired, repository=repository, check_history=not standalone)
+                if path == BUDGET_PATH and not test_budget_change(old, new, utc_today(), data, kind):
+                    raise ValueError(path + " needs an approved seed, or only removals or lower caps. New entries need "
+                                     + BUDGET_INCREASE_LABEL + " and an expiry within 30 days.")
                 if not initial and path in SHRINK_ONLY and not removal_only(old, new, SHRINK_ONLY[path]):
                     raise ValueError(path + " may only remove existing entries")
                 level, reason = tier(path, old, new, inventory)

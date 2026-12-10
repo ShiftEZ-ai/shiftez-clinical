@@ -24,6 +24,7 @@ import canary_evidence as canaries
 import hardening
 import impact_coverage
 import make_known_failures as maker
+from test_budgets import BUDGET_PATH
 from quarantine_registry import (ALLOWANCE_DATE_ENV, QUARANTINE, QUARANTINE_RETIRED, SAFE_NODE,
                                  canonical_node, decode_registry, utc_today)
 
@@ -664,6 +665,7 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
                node_bucket=None):
     """Keep raw deliberate FAIL/ERROR; normalization removes only verified random sentinels."""
     flags=hardening.load()
+    budget_active = Path(BUDGET_PATH).is_file()
     config_file = Path.cwd() / "pyproject.toml"
     if config_file.is_symlink() or not config_file.is_file():
         raise ValueError("Candidate pytest configuration is missing or linked")
@@ -686,6 +688,7 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
             error.write_text("raise RuntimeError('trusted collection sentinel')\n", encoding="utf-8")
         raw = report.with_suffix(".raw.xml")
         census = report.with_suffix(".collection.json")
+        layers_receipt = census.with_suffix(".layers.json")
         deselected = report.with_suffix(".deselected.json")
         collection_raw = report.with_suffix(".collection.xml")
         def pytest_command(project, selected, options):
@@ -721,7 +724,10 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
                     "files":base_targets,"nodes":base_nodes}
             (report.parent/"base-census.json").write_text(json.dumps(ledger,indent=2)+"\n",encoding="utf-8")
         collected=[]
-        if flags['canaries'] or flags['node_census'] or node_bucket:
+        needs_collection = flags['canaries'] or flags['node_census'] or node_bucket or budget_active
+        if needs_collection:
+            if budget_active:
+                layers_receipt.unlink(missing_ok=True)
             collection_code = subprocess.call([*command, "-n", "0", "--collect-only", "--junitxml=" + str(collection_raw)], env=env)
             collection_cases = list(ET.parse(collection_raw).getroot().iter("testcase"))
             if not collection_ok(collection_code,collection_cases):
@@ -741,6 +747,9 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
                 command.extend(["-p", "trusted_ci", *("--deselect=" + node for node in sorted(excluded))])
             collected = [node for node in collected if node not in excluded]
         # The parent retains the collection snapshot; the test process cannot change this in-memory copy.
+        if budget_active and (layers_receipt.is_symlink() or not layers_receipt.is_file()):
+            raise ValueError("Collection did not record trusted timing layers")
+        collected_layers = layers_receipt.read_bytes() if budget_active else None
         env.pop("TRUSTED_COLLECTION_OUTPUT")
         env["PW_TRACE_MODE"] = "off"
         capture = os.getenv("CI_RECORD_TEST_IMPACT") == "true" and not partial
@@ -759,7 +768,7 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
         parsed = ET.parse(raw)
         cases=list(parsed.getroot().iter('testcase'))
         selected = canaries.verify_cases(cases, manifest, collected, allow_empty=partial) if flags['canaries'] else [canaries.node(c) for c in cases]
-        if not flags['canaries'] and (flags['node_census'] or node_bucket) and sorted(selected)!=sorted(collected):
+        if not flags['canaries'] and needs_collection and sorted(selected)!=sorted(collected):
             raise ValueError('Reported nodes differ from trusted collection')
         for parent in parsed.getroot().iter():
             for child in list(parent):
@@ -787,6 +796,9 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
             except (CoverageException, OSError, ValueError) as error:
                 print("::warning::Test impact data unavailable (" + type(error).__name__ + ")")
         census.write_text(json.dumps(collected) + "\n", encoding="utf-8")
+        if collected_layers is not None:
+            layers_receipt.unlink(missing_ok=True)
+            layers_receipt.write_bytes(collected_layers)
         report.with_suffix(".selection.json").write_text(json.dumps(selected) + "\n", encoding="utf-8")
         filtered_deselected = [n for n in json.loads(deselected.read_text()) if not any(t in n for t in manifest.values())]
         deselected.write_text(json.dumps(filtered_deselected) + "\n", encoding="utf-8")
@@ -804,9 +816,13 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
 
 def invocation_receipt(targets, suite, report, extra, workers, base_targets, *, partial=False, nightly_nodes=(),
                        node_bucket=None):
+    budget_active = Path(BUDGET_PATH).is_file()
     code = invocation(targets, suite, report, extra, workers, base_targets, partial=partial,
                       nightly_nodes=nightly_nodes, node_bucket=node_bucket)
     files = (report, report.with_suffix(".selection.json"), report.with_suffix(".deselected.json"))
+    layers = report.with_suffix(".collection.layers.json")
+    if budget_active:
+        files += (layers,)
     if node_bucket:
         files += (report.with_suffix(BUCKET_COLLECTION_SUFFIX),)
     impact = report.with_suffix(".impact.json")
