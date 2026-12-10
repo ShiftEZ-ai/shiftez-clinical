@@ -6833,14 +6833,15 @@ async function peoplePage(target:HTMLElement){
   const byPerson=(kind:string)=>{const m=new Map<string,Row[]>();for(const r of rows(kind)){const l=m.get(r.person_id);if(l)l.push(r);else m.set(r.person_id,[r]);}return m;};
   const eligibleOf=byPerson('eligibilities'),grantsOf=byPerson('grants'),ranksOf=byPerson('memberships'),programmesOf=byPerson('programme_memberships');
   const infoFor=(day:string)=>{
-    const on=day||toLocal(new Date().toISOString(),zone()).slice(0,10),current=(r:Row)=>!r.withdrawn&&activeOn(r,on);
+    const on=day||departmentToday(),current=(r:Row)=>!r.withdrawn&&activeOn(r,on);
     return new Map(people.map(p=>{
       // Current rank and programmes are the server's (packages/domain/people.py: the department's local day, the same
       // dated facts as rules), so Home's "without a rank" count and this column agree.
       // Another day: the dated memberships themselves, on that day.
       const ranks:string[]=day?(ranksOf.get(p.id)||[]).filter(current).map(r=>String(r.category_id)):p.current_category_ids||[];
       // Department membership on that day (today included): the dated memberships every list role holds, never a
-      // field added to the role-safe people projection.
+      // field added to the role-safe people projection. Today is departmentToday(), the server's day for the same
+      // instant (tests/test_client_department_today.py).
       const member=(ranksOf.get(p.id)||[]).some(current);
       const programmes:string[]=day?(programmesOf.get(p.id)||[]).filter(current).map(r=>String(r.programme_id)):p.current_programme_ids||[];
       const services=[...new Set((eligibleOf.get(p.id)||[]).filter(current).map(r=>String(r.service_id)))];
