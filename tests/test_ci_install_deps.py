@@ -261,7 +261,10 @@ def test_checks_prepares_one_image_bound_apt_bundle():
     bundle = document["jobs"]["browser-bundle"]
     assert "needs.checks.outputs.quota_scope == '' && needs.checks.outputs.browser_count != '0'" in bundle["if"]
     assert "if" not in download and "if" not in archive and "if" not in steps["Prepare the locked Chromium bundle"]
-    assert bundle["steps"][1]["id"] == "package-deadline"
+    deadline = bundle["steps"][1]
+    assert deadline["id"] == "package-deadline" and deadline["working-directory"] == "."
+    checkout = next(step for step in bundle["steps"] if step.get("with", {}).get("path") == "candidate")
+    assert bundle["steps"].index(deadline) < bundle["steps"].index(checkout)
     assert download["env"]["PACKAGE_DEADLINE"] == "${{ steps.package-deadline.outputs.epoch }}"
     assert bundle["steps"].index(download) < bundle["steps"].index(archive)
     upload = next(step for step in bundle["steps"]
@@ -601,6 +604,14 @@ def test_checks_uses_the_next_single_mirror_after_a_stalled_update(tmp_path):
 
 
 def test_browser_package_deadline_preserves_upload_for_shard_fallback(tmp_path):
+    workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)
+    steps = workflow["jobs"]["browser-bundle"]["steps"]
+    deadline = next(step for step in steps if step.get("id") == "package-deadline")
+    directory = deadline.get("working-directory", workflow["defaults"]["run"]["working-directory"])
+    assert not (tmp_path / "candidate").exists()
+    run_script(tmp_path / directory, 'unset EPOCHSECONDS\nEPOCHSECONDS=1000\nGITHUB_OUTPUT="$PWD/output"',
+               deadline["run"])
+    assert (tmp_path / "output").read_text() == "epoch=1240\n"
     output, debs = run_checks_download(tmp_path, "Missing system dependencies (1):\n  browser-fonts\n", 1,
                                       stall_updates=True, package_seconds=13)
     assert (tmp_path / "apt-attempts").read_text().splitlines() == ["update 9", "update 2"]

@@ -4,20 +4,11 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
-import sys
 from time import monotonic
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import job_pool
-
-# This project's share of the jobs that run at once across every project (CI standard r54, section 4.1), read
-# from .github/ci-settings.json. It is not GitHub's account limit
-# (https://docs.github.com/en/actions/reference/limits): this repository alone has run more jobs at once.
-# This repository's running jobs, this census included, count against it.
-JOB_LIMIT = job_pool.pool()
-# The scheduled CI run's peak jobs at once: Static, the Unit and Browser waves at their max-parallel and the
-# pull request Unit job (job_pool.workflow_width for ci.yml on schedule; tests/test_policy_v34.py keeps them equal).
-NIGHTLY_JOBS = 40
+JOB_LIMIT = 180
+# Static checks plus one Unit and one Browser job per shard in ci/bootstrap-settings.json.
+NIGHTLY_JOBS = 87
 CENSUS_SECONDS = 40
 CONCURRENT_READS = 8
 

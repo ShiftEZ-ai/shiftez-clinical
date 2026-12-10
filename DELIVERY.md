@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard r53. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r52. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -44,9 +44,6 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Every PR has one owner until merge or closure. The lane acts on a red run within 1 h and finishes or closes its
   open PRs before opening new ones. Close an open PR whose issue is Done. A cancelled or skipped required check
   does not qualify the head.
-- Each PR carries exactly one `lane:<name>` label. The publisher applies the label before marking a PR ready.
-  The PR lane job reads the current label and open PR count from GitHub before test fan-out and enforces the cap in
-  `.github/ci-settings.json` from the protected default branch. Adding or removing a label starts a fresh PR run.
 - For the board check, run `python scripts/pr_hygiene.py <owner/repo>` under the repository App helper locally or with
   `GITHUB_TOKEN` in CI. It lists open PRs with a red result on the current head for over 1 h and no later push.
 - Issues and pull requests are used normally and are public. Outside issues are answered by role, never with private
@@ -121,10 +118,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `tests/quarantine-retired.json` may only append matching nodes. Invalid or unreadable changes to either list
   select the full Unit inventory.
   Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
-  committed durations, up to the protected shard cap. On default-branch unit-only PRs, a selection that needs
-  more shards than the Unit `max-parallel` (`unit_wave` in `.github/ci-settings.json`) fills whole waves. It adds
-  a wave, or keeps each file in its full-inventory shard, while any shard, node buckets included, would be longer
-  than the longest full-inventory shard. Other affected selections keep plain duration sharding.
+  committed durations, up to the protected shard cap.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
   the agent context budget, generated contracts, the migration head and the protected pipeline tests. For the default
   branch, Static checks [the tracked UTF-8 byte counts](ci/agent-context-budget.json). Every PR needs
@@ -140,9 +134,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   only today or yesterday in UTC, including when a rerun retains the original Checks output.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports from the current run. If the nightly capacity check denies the run or cannot read capacity, the gate fails.
-  The nightly capacity job records the reason and census duration in its summary. `ci-gate` also reports each
-  suite's runner pickup, from each job's creation to its start, against the 30 s cap; the report never changes
-  the verdict.
+  The nightly capacity job records the reason and census duration in its summary.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
   after evidence upload is reported as a warning, and the hosted runner discards the VM.
@@ -150,14 +142,13 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
   records first-attempt timings by job producer and event, using each run's slowest leg of each matrix.
-- File a bug for a red scheduled run that day and link the run. Nightly admission applies the capacity check first:
-  the scheduled run starts only when its widest moment fits in the job pool beside this repository's running jobs.
+- File a bug for a red scheduled run that day and link the run. Nightly admission applies the capacity check first.
 - Every check, build, image publish and release job runs on GitHub-hosted runners, never on a machine of ours. A
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Checks prepares the trusted plan and build inputs before static checks and the selected suites fan out.
-  When the plan selects browser shards, the browser-input producer runs alongside Static and Unit. It publishes
-  the Chromium archive and image-bound package inputs for its own attempt. The package deadline reserves time
-  for publication and keeps the shard's package fallback available. Browser fan-out waits for the bundle, and
+  For a plan with browser shards, the browser-input job runs alongside Static and Unit. It publishes Chromium
+  and image-bound packages for its producing attempt. Its package deadline leaves time to publish Chromium
+  and the image marker even when shards need their package fallback. Browser fan-out waits for the bundle, and
   `ci-gate` validates the bundle result against the plan.
   Suite shards follow measured times. Caches hold dependencies keyed by lock hash.
   Run archive downloads allow one second per 2 MB of the listed size, rounded up and bounded to 60–120 seconds.
@@ -475,7 +466,7 @@ rules and sessions before increasing slot limits or running larger rotas.
 | Existing test allowances | CI still consumes reviewed quarantine, known-failure and skip ledgers to compare against the existing baseline while defects are repaired. Working Policy still has an admission path for evidenced unstable rows. The project requires root fixes and retirement of rows. | 2026-12-09 |
 | Zero failed or skipped tests before a v0.1.1 tag | The approved v0.1.1 exception retains visible failures and reviewed skips while their causes are repaired. No hard-limit test may be quarantined, skipped or known failing. Keep the count of quarantined tests still failing at or below the v0.1.1-rc.12 count of 258, each with an open issue, owner and due date. Before the first production deploy, clear safety, tenancy, privacy and data-safety quarantine and halve the rest. | Ends at the first production deploy, review 2026-12-09 |
 | CI setup retries | The hosted browser dependency install still retries a mirror or installation failure so it can produce test evidence. PR 3186 cuts the install from 3 attempts to 2 of 600 s each. Across 2,156 runs from 1 to 8 Dec, online fallback installs took 549 s at p99.9, and all 5 stalls recovered on the second attempt. The 2-attempt bound stays unproven on a live runner until an online fallback install runs; the last one ran on 3 Dec. The root fix in issue 1458 is one verified, version-matched browser package input, which retires the per-shard online installs. Test verdicts use first attempts as described above. | 2026-12-15 |
-| CI job limits | Browser shards, `ci-gate` and image publishing keep longer limits than the timing sample supports while artifact transfer and browser setup are addressed and more image runs are measured (issues 856 and 1458). In the week to 8 Dec, the browser job p95 was 1,069 s. The browser limit can come down only after the online fallback install is retired, because one stall plus a slow shard needs about 41 min. The slowest impact-mode unit shard takes 17.2–17.6 min against the 20 min unit limit, and the 27 Nov timing sample predates impact coverage. Include release-branch and tag events in measurement. | 2026-12-15 |
+| CI job limits | The Delivery Lead lowers browser shard and gate limits after retiring online package fallback and measuring artifact transfer, cold and warm setup through the first Browser test, and total gate time. The Delivery Lead remeasures impact-mode Unit and image publication on applicable branch and tag events before changing those limits. [Issue 856](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/856), [issue 1458](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1458) and [issue 3173](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3173). | 2026-12-15 |
 | Tier 1 feedback and merge-queue duration | Over the 24 hours to 08:00 UTC on 8 Dec, 218 completed PR runs into `main` took p50 17.6 min and p95 76.5 min from run creation to `ci-gate` completion, against the 2 min p95 target. Most runs that fanned out Unit shards ran at most four at once, below the configured limit of 12. `main` has no merge queue, so no merge-queue duration is measured. The inventory of jobs moved to Tier 3 still needs to be recorded. | 2026-12-11 |
 | Formatter and pre-commit coverage | Hosted static checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks and a staged-file pre-commit hook are pending. | 2026-12-23 |
 | Dependency update groups and PR review | The dependency graph submits the locked dependencies for alerts. Weekly grouped update configuration and a PR dependency-review workflow are absent. | 2026-12-23 |
@@ -576,13 +567,6 @@ rules and sessions before increasing slot limits or running larger rotas.
   does not pass after the cancel. Unknown mergeability, or a head with open PRs into another base, keeps the run.
   The current CI workflow groups other events by run ID.
   After cutover, only the Tier 2 guard coalesces runs among main, tag and deploy workflows. Push privacy and
-  other per-event screening use a unique run group with cancellation off. Each workflow run fits the job pool,
-  `pool` in `.github/ci-settings.json`: matrix limits run test shards in waves, and `tests/test_ci_job_pool.py`
-  fails any workflow that can run more jobs at once. The pool is this project's share under the CI standard, not
-  GitHub's account limit, so it changes only with that share, never from observed peaks. Runs together may
-  exceed the pool only while an unexpired `budget_increases` entry there records the measured burst and ends
-  within 30 days, and its PR carries the `ci-budget-increase` label with reason, cost and expiry lines.
-  `tests/test_ci_job_pool.py` checks each entry's shape and dates and fails once one expires. The label and the
-  total across runs stay policy, not checks, until the weekly budget check enforces them (issue 3173).
-  GitHub queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at least
-  once per release. Track the job-pickup p95 against 30 s during the transition.
+  other per-event screening use a unique run group with cancellation off. Matrix limits cap test jobs within a
+  run, and GitHub queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and
+  at least once per release. Track the job-pickup p95 against 30 s during the transition.
