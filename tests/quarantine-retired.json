@@ -293,5 +293,6 @@
   "tests/test_browser_people_merged.py::test_a_credentialer_on_a_phone_gets_the_directory_never_the_collection",
   "tests/test_browser_people_row_menu.py::test_an_open_row_menu_stays_on_its_row_when_a_refresh_redraws_the_list",
   "tests/test_browser_planner_phone.py::test_phone_fill_routes_resolve_and_help_share_the_agenda_panel",
-  "tests/test_browser_source_parity.py::test_a_stored_series_with_the_retired_close_switch_says_so_read_only_and_keeps_it"
+  "tests/test_browser_source_parity.py::test_a_stored_series_with_the_retired_close_switch_says_so_read_only_and_keeps_it",
+  "tests/test_browser_uiux_controls.py::test_planner_view_settings_belong_to_the_renderer_and_keep_hidden_choices[case-encibpahokhpnfnfecahjogkljbelhbedldcfhinchbloopjooadmjcbdnjenhlf]"
 ]

@@ -340,16 +340,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_uiux_controls.py::test_planner_view_settings_belong_to_the_renderer_and_keep_hidden_choices[case-encibpahokhpnfnfecahjogkljbelhbedldcfhinchbloopjooadmjcbdnjenhlf]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-14",
-    "issue": 956,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_v08_journey.py::test_v08_journey_across_roles",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
