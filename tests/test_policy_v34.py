@@ -21,6 +21,7 @@ if not (HELPERS/'hosted_ci.py').is_file():sys.path.insert(0,str(HELPERS.parents[
 import cut_root_measurements as importer
 import affected_unit_pilot as pilot
 import working_policy as policy
+import job_pool
 import nightly_budget
 import merge_group_liveness as liveness
 
@@ -185,14 +186,30 @@ class ImporterV34Tests(unittest.TestCase):
             self.assertFalse(policy.removal_only(json.dumps(old).encode(),json.dumps(changed).encode()))
 
     def test_nightly_requires_19_free_jobs(self):
-        for running, admitted in ((0, True), (93, True), (94, False), (180, False)):
+        last_fit = nightly_budget.JOB_LIMIT - nightly_budget.NIGHTLY_JOBS
+        self.assertGreaterEqual(last_fit, 0)
+        for running, admitted in ((0, True), (last_fit, True), (last_fit + 1, False),
+                                  (nightly_budget.JOB_LIMIT, False)):
             with self.subTest(running=running):
                 self.assertEqual(nightly_budget.can_start(running), admitted)
 
+    def test_nightly_limit_is_the_project_job_pool(self):
+        settings = json.loads((Path(__file__).resolve().parents[1] / '.github/ci-settings.json').read_text(encoding='utf-8'))
+        self.assertEqual(nightly_budget.JOB_LIMIT, settings['pool'])
+        self.assertEqual(nightly_budget.JOB_LIMIT, job_pool.pool())
+        self.assertLessEqual(nightly_budget.NIGHTLY_JOBS, nightly_budget.JOB_LIMIT)
+
     def test_nightly_reserve_matches_the_single_wave_tier3_fan_out(self):
+        # The reserve is the scheduled run's peak jobs at once, not its job count: Static, each suite's shards up
+        # to its max-parallel, and the pull request Unit job that the width check counts beside them.
         settings = json.loads((Path(__file__).resolve().parents[1] / 'ci/bootstrap-settings.json').read_text(encoding='utf-8'))
-        self.assertEqual(nightly_budget.JOB_LIMIT, 180)
-        self.assertEqual(nightly_budget.NIGHTLY_JOBS, 1 + settings['unit_shards'] + settings['browser_shards'])
+        ci = job_pool.WORKFLOWS / 'ci.yml'
+        jobs = job_pool.load(ci)['jobs']
+        waves = sum(min(settings[suite + '_shards'],
+                        job_pool.parallel_limit(jobs[suite]['strategy']['max-parallel'], 'schedule'))
+                    for suite in ('unit', 'browser'))
+        self.assertEqual(nightly_budget.NIGHTLY_JOBS, 1 + waves + 1)
+        self.assertEqual(nightly_budget.NIGHTLY_JOBS, job_pool.workflow_width(ci, 'schedule'))
 
     def test_nightly_reads_running_jobs_concurrently_against_one_deadline(self):
         parallel = Barrier(2, timeout=5)
@@ -240,7 +257,9 @@ class ImporterV34Tests(unittest.TestCase):
 
     def test_nightly_admission_records_a_reason_for_capacity_and_read_failures(self):
         for options, reason in (
-            ({"return_value": 94}, "Nightly skipped: 94 running jobs, 87 free slots required."),
+            ({"return_value": nightly_budget.JOB_LIMIT - nightly_budget.NIGHTLY_JOBS + 1},
+             f"Nightly skipped: {nightly_budget.JOB_LIMIT - nightly_budget.NIGHTLY_JOBS + 1} running jobs, "
+             f"{nightly_budget.NIGHTLY_JOBS} free slots required."),
             ({"side_effect": OSError}, "Nightly capacity check failed: could not read the current job budget."),
         ):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory(dir=self.folder) as directory:
@@ -750,10 +769,8 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertIn('["head"] == os.environ["CANDIDATE_SHA"]', match['run'])
                 runner_jobs.remove('browser-coverage')
                 limits = {
-                    'unit': "${{ github.event_name == 'pull_request' && 12 || 36 }}",
-                    # The coalesced main browser sweep runs 12 at a time so it does not crowd PR shards.
-                    'browser': "${{ github.event_name == 'pull_request' && 3 || "
-                               "needs.checks.outputs.browser_sweep == 'true' && 12 || 56 }}",
+                    'unit': '12',
+                    'browser': "${{ github.event_name == 'pull_request' && 3 || 26 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard]['strategy'].get('max-parallel'), limit)
@@ -860,10 +877,8 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertEqual(jobs['unit']['with']['pr_unit_only'],
                                  "${{ needs.checks.outputs.pr_unit_only == 'true' }}")
                 limits = {
-                    'unit': "${{ github.event_name == 'pull_request' && 12 || 36 }}",
-                    # The coalesced main browser sweep runs 12 at a time so it does not crowd PR shards.
-                    'browser': "${{ github.event_name == 'pull_request' && 3 || "
-                               "needs.checks.outputs.browser_sweep == 'true' && 12 || 56 }}",
+                    'unit': '12',
+                    'browser': "${{ github.event_name == 'pull_request' && 3 || 26 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')
