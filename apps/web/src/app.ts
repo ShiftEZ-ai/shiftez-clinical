@@ -5542,6 +5542,15 @@ function fixBar(data:WorkspaceData,openAuto?:(button:HTMLButtonElement)=>void){
   fitRow(bar,['tight','tighter','tightest'],()=>phoneQuery.matches||bar.scrollWidth>bar.clientWidth+1);
   return bar;
 }
+/** The Fix list and All checks of a draft this coordinator may edit: a complete check still pending on the server (an
+ *  edit's, queued for the worker) is joined as the footer's is (autoCheck), so the page is drawn again from the checked
+ *  rota once it lands, the stream's job notice waking the wait (api.ts awaitJob); a current check settles any held. */
+function followCheck(id:string,data:WorkspaceData){
+  const w=data.workspace;
+  if(w.status!=='draft'||w.archived_at||!permits(CAPABILITY.COORDINATOR)||!editableDraft(w,me!.identity_id))return;
+  if(serverChecking(w.validation)){workspaceId=id;autoCheck(data);}
+  else if(w.validation_current===true)clearSettledCheck(id,Number(w.revision));
+}
 /** Schedule › Fix list (fix_list.ts): its causes act through fixAction; All checks is the per-check table. The rota's
  *  bar on top and its health in the footer (the Fix list's own counts), as on its schedule (A1). */
 async function fixPage(target:HTMLElement,id:string,mySerial:number){
@@ -5552,10 +5561,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
   let closureReadError:unknown;
   const [,data]=await Promise.all([ensureCatalogues(),wholeRota(id,true,false).catch(e=>{closureReadError=e;return scheduleCache.drafts.get(id)||null;})]);
   if(mySerial!==renderSerial)return;
-  if(data?.workspace.status==='draft'&&!data.workspace.archived_at&&permits(CAPABILITY.COORDINATOR)&&editableDraft(data.workspace,me!.identity_id)){
-    if(serverChecking(data.workspace.validation)){workspaceId=id;autoCheck(data);}
-    else if(data.workspace.validation_current===true)clearSettledCheck(id,Number(data.workspace.revision));
-  }
+  if(data)followCheck(id,data);
   const day=String(data?.workspace.starts_on||departmentToday());
   // A saved view is a scheduling group (R2): people by rank, programme or tag, as the person is on the rota's first day.
   const facts=(kind:string,key:string)=>{const by=new Map<string,string[]>();for(const m of rows(kind))if(activeOn(m,day))by.set(m.person_id,[...(by.get(m.person_id)||[]),String(m[key])]);return by;};
@@ -5676,7 +5682,7 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
 const issueHooks=(serial:number):IssuesHooks=>({name,find,rows,zone,source:referencePolicy,loadSources:async ids=>{if(ids.some(id=>!find('policies',id)?.definition))await loadRetired();},openRule:(id,person)=>{void openRuleSource(id,person).catch(e=>reportError(e));},editable:w=>w.status==='draft'&&!w.archived_at&&permits(CAPABILITY.COORDINATOR),
   // Leaves the Issues page for this issue's draft on the session's day, marking the session once drawn (?shift=).
   showOnSchedule:(id,s)=>{workspaceId=id;draftNone=false;toCalendar(s);navigate(routeHash('schedule',[schedView,planDay],{edit:id,shift:String(s.id)}).slice(1));},
-  fill:(id,s,issue)=>openFill(id,s,issue),
+  fill:(id,s,issue)=>openFill(id,s,issue),pendingCheck:data=>followCheck(String(data.workspace.id),data),
   back:id=>{workspaceId=id;draftNone=false;navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));},fixList:openIssues,
   exceptions:(items,done)=>exceptionForm(referenceContext(),{items},done),causes:data=>loadCauses(data),context:referenceContext,
   // All checks' cause groups: the same cause cards, fixes and People for this duty (causeGroupIssue), only for this check

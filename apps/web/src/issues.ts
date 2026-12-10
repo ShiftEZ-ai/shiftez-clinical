@@ -38,6 +38,9 @@ export interface IssuesHooks{
   proposal?:(data:WorkspaceData)=>Promise<HTMLElement|null>;
   /** The app context, for a person row's ⋯ (Relax for <name>…, Open line N: rule_catalogue.ts personFixMenu). */
   context?:()=>Context;
+  /** This rota's complete check is still pending on the server (read so, or a batch's or Undo's reply said so): the app
+   *  waits for it as the Fix list does and draws this page again from the checked rota once it lands. */
+  pendingCheck?:(data:WorkspaceData)=>void;
 }
 export {issueKey};
 
@@ -65,6 +68,9 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   const data=await rotaWhole(workspaceId,path=>get<WorkspaceData>(path,{fresh:true}));
   let w=data.workspace;const zone=h.zone(),canEdit=h.editable(w);
   let fresh=!!w.validation&&w.validation.fingerprint===data.current_fingerprint;
+  // "Checking…" ends when the pending check lands, not at the next fallback read (issue 3334).
+  const joinPending=()=>{if(serverChecking(w.validation))h.pendingCheck?.({...data,workspace:w});};
+  joinPending();
   const checkNotice=note(w.validation?'The rota inputs changed. Check the rota again before resolving its issues.':'Check the rota to list its issues.','warning');
   checkNotice.classList.add('actions');
   checkNotice.hidden=fresh;
@@ -280,6 +286,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     for(const s of result.shifts as Row[])shifts.set(s.id,scheduleSession(s));
     for(const id of result.removed_shift_ids as string[])shifts.delete(id);
     for(const r of rows)if(r.shift)r.shift=shifts.get(r.shift.id)||r.shift;
+    joinPending();
   }
   // Undo patches the table from its reply too: issues that came back are open again (an undone Accept as well), issues
   // the undone batch brought in (e.g. a companion issue on a session it changed) leave the table, the others stay
