@@ -27,6 +27,7 @@ import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {lastIncludedDate} from './date_picker.js';
 
 /** What Home needs from the app shell (state that lives in app.ts). */
 export interface HomeHooks {
@@ -351,7 +352,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'exceptions':{const id=new URLSearchParams(String(i.link_target||'').split('?')[1]||'').get('exception'),e=id?(ctx.catalogues.exceptions||[]).find(r=>r.id===id):undefined;
         const label=(kind:string,rid:string)=>String((ctx.catalogues[kind]||[]).find(r=>r.id===rid)?.[kind==='people'?'display_name':'name']||'');
         row={tone:'duty-violet',title:s(n,'Rule exception','Rule exceptions'),action:'Review',go:linked(i,'rules'),
-          context:e?[label('people',e.person_id),label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:addDays(e.ends_on,-1)}),n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval'};break;}
+          context:e?[label('people',e.person_id),label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval'};break;}
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;

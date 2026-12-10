@@ -1,5 +1,5 @@
 import {plural,formatDate} from './dom.js';
-import {shiftDay} from './date_picker.js';
+import {lastIncludedDate} from './date_picker.js';
 import {treeText,numbersText,daysText,validText,type Namer} from './rule_catalogue.js';
 import {staffNeeded,SETTING_LABELS} from './forms.js';
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2,type RuleLine} from './generated.js';
@@ -24,7 +24,7 @@ export function recordText(key:string,v:unknown,name:(id:string)=>string|undefin
   if(v==null&&(key==='who'||key==='where'))return key==='where'?'All clinics':'Everyone';
   if(v==null||v===''||Array.isArray(v)&&!v.length)return '—';
   // A day as every list shows it; an end stored as the day after (ends_on) as the last day included.
-  const id=(x:string)=>/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(key==='ends_on'?shiftDay(x,-1):x,'UTC'):name(x)||(UUID.test(x)?'Record':/^[a-z]+(_[a-z]+)+$/.test(x)?x.replaceAll('_',' '):x);
+  const id=(x:string)=>/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(key==='ends_on'?lastIncludedDate(x):x,'UTC'):name(x)||(UUID.test(x)?'Record':/^[a-z]+(_[a-z]+)+$/.test(x)?x.replaceAll('_',' '):x);
   const names={label:(field:string,x:string)=>{const n=name(x);return n?(field==='tags'?'#'+n:n):UUID.test(x)?'Record':x;},tag:()=>undefined} as unknown as Namer;
   if(key==='catalogue_id'&&typeof v==='string')return (RULE_CATALOGUE_V2.find(e=>e.id===v)||RULE_CATALOGUE.find(e=>e.id===v))?.name||words(v);
   if(key==='weekdays'&&Array.isArray(v))return daysText({weekdays:v} as RuleLine);
