@@ -3286,10 +3286,19 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // First use reads and redraws once. The pressed button uses the shared busy state, and a failure keeps the window. `replay`: the press that
   // asked, run again on the page drawn whole (onWholeUse). A name card still open when the whole rota lands is shown
   // again on its chip drawn whole, with its rota hours and rest; focus stays where it was.
-  let loadingWhole=false;
-  const loadWhole=async(pressed:HTMLButtonElement|null=null,replay?:()=>unknown):Promise<boolean>=>{const id=w!.id,panel=document.querySelector('#schedule-view'),
+  // A choice made while the whole rota loads (a second Rota tools entry, a press) waits for that one load and then runs
+  // instead of the earlier one: the latest wins, the same choice twice runs once, never dropped in silence (issue 3331).
+  let loadingWhole:Promise<boolean>|null=null,wholeNext:(()=>unknown)|undefined;
+  const loadWhole=(pressed:HTMLButtonElement|null=null,replay?:()=>unknown):Promise<boolean>=>{
+    if(replay)wholeNext=replay;
+    // A press queued on that load shows it waiting too (the shared busy state) until the load ends.
+    if(loadingWhole&&pressed){const release=busy(pressed,WHOLE_LOADING);void loadingWhole.finally(()=>void release());}
+    return loadingWhole||=readWhole(pressed).finally(()=>{loadingWhole=null;});};
+  const readWhole=async(pressed:HTMLButtonElement|null):Promise<boolean>=>{const id=w!.id,panel=document.querySelector('#schedule-view'),
     day=planDay,layout=schedView,content=w!.content_revision;
-    if(loadingWhole)return false;loadingWhole=true;
+    // The choice still waiting, taken once: what runs on the page drawn whole, or what a Retry runs; a load that ends
+    // otherwise (the person left the rota) leaves none behind for a later load.
+    const next=()=>{const f=wholeNext;wholeNext=undefined;return f;};
     const here=()=>workspaceId===id&&view==='schedule'&&!schedSubPage();
     const release=pressed?busy(pressed,WHOLE_LOADING):null;
     panel?.setAttribute('data-whole-loading','');if(!pressed)panel?.setAttribute('aria-busy','true');say(WHOLE_LOADING);
@@ -3310,11 +3319,13 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       say('Ready to edit');
       // The press was for the period on screen then and the sessions as read: never run on another period, nor on
       // sessions someone changed meanwhile (said, so it is pressed again knowingly).
+      const replay=next();
       if(replay&&planDay===day&&schedView===layout){if(held(id)!.workspace.content_revision!==content)notify('The rota changed while it loaded · press again.','info');
         else try{await replay();}catch(e){reportError(e);}}
       return true;}
-    catch(e){if(here()&&!sessionChanged(e))notify(couldntLoad('the whole rota'),'error',undefined,e);return false;}
-    finally{loadingWhole=false;panel?.removeAttribute('data-whole-loading');if(!pressed)panel?.removeAttribute('aria-busy');void release?.();}};
+    catch(e){const replay=next();
+      if(here()&&!sessionChanged(e))notify(couldntLoad('the whole rota'),'error',replay?{label:'Retry',run:()=>loadWhole(null,replay)}:undefined,e);return false;}
+    finally{next();panel?.removeAttribute('data-whole-loading');if(!pressed)panel?.removeAttribute('aria-busy');void release?.();}};
   // Runs `f` on the page drawn whole: now, or once loadWhole has drawn it.
   const onWhole=(f:()=>unknown)=>()=>windowDraft?loadWhole(null,f):f();
   // Picking a draft brings its days into view; a date in the address wins.
