@@ -126,6 +126,8 @@ def test_password_login_row_lock_logs_metadata_and_relation(pg, tmp_path, monkey
 
     def supply_diagnostic(session, _settings, _source, parameters, diagnostic):
         assert diagnostic == "row_lock" and "accounts" in parameters["relations"]
+        # A real statement detects a failed transaction if the operation savepoint was not rolled back.
+        assert session.scalar(text("SELECT pg_backend_pid()")) != holder_pid
         diagnostic_connections.append(bool(session.connection().info.get("rota_write")))
         return [blocker_row]
 
@@ -147,6 +149,7 @@ def test_password_login_row_lock_logs_metadata_and_relation(pg, tmp_path, monkey
                         context={"lock_diagnostic": "password_login", "lock_relations": ("accounts", "identities")})
         diagnostic = next(record for record in caplog.records
                            if record.message == "password_login_row_lock_diagnostic")
+        assert diagnostic.blockers, "The diagnostic transaction must be usable to log blocker metadata"
         blocker = next(blocker for blocker in diagnostic.blockers if blocker["relation"] == "accounts")
         assert blocker["pid"] == holder_pid
         assert BLOCKER_METADATA_FIELDS <= blocker.keys()
