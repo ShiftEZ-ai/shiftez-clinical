@@ -55,13 +55,16 @@ function declinedSwapBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
 export function requestStage(r:Row,history?:readonly SwapHistoryEvent[]):string{
   return r.source==='swap'&&declinedSwapBy(r,history)?'declined':r.stage;
 }
+/** An open offer nobody has taken: only an open offer names no recipient. The name decides, not open_offer: Home's
+ *  summary carries a taken offer's recipient name but not their id, and a colleague's view carries neither. */
+const untakenOffer=(r:Row)=>r.source==='swap'&&!r.recipient_person_id&&!r.recipient_name;
 /** A swap's status word: whose turn it is, "Waiting for your reply" for the reader (the line under it names the step). */
 export function requestStageWord(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[]){
   // SX-08 (maintenance absence_progress): waiting for approval until it is approved, then finding cover; the same word for everyone.
   if(isAbsenceReport(r)&&r.absence_progress)return ABSENCE_PROGRESS[String(r.absence_progress)]||stageWord(r.stage);
   if(r.source==='swap'&&declinedSwapBy(r,history))return 'Declined';
   if(r.stage!=='reply')return stageWord(r.stage);
-  if(r.effective_status==='offered'&&!r.recipient_person_id&&(r.open_offer||!r.recipient_name)){
+  if(r.effective_status==='offered'&&untakenOffer(r)){
     if(r.audience_failed)return 'Could not find colleagues';
     // SW-03: nobody could be told, so it never "waits for a colleague".
     if(r.no_eligible_recipients)return 'Nobody can take it';
@@ -612,7 +615,7 @@ function title(r:Row){
   if(r.source==='availability')return leaveTypeName(r)||RECORD_KINDS[r.kind]||'Unavailable';
   if(r.source==='pattern')return 'Every week';
   if(r.source==='wish')return r.duty_type?`${wishKindLabel(r.kind,true)==='Not'?'Not':'On'} ${r.duty_type}`:wishKindLabel(r.kind)+(r.limit!=null?` (${r.limit})`:'');
-  if(r.open_offer&&!r.recipient_person_id)return r.kind==='give'?'Open give-away':'Open swap';
+  if(untakenOffer(r))return r.kind==='give'?'Open give-away':'Open swap';
   return `${r.proposer_name} and ${r.recipient_name}`;
 }
 /** Whole days read as dates ("20 – 21 Oct 2026 · all day"); anything else keeps its times. */

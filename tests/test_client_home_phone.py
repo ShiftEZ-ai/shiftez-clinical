@@ -204,14 +204,14 @@ def test_phone_audit_classifies_every_needs_you_item_kind(client_modules):
 
 
 def test_swap_stage_words_address_viewer_on_home_and_show_colleague_decline(client_modules):
-    """Home my_requests strips recipient_person_id/proposer_person_id/open_offer; the recipient must see
+    """Home my_requests strips recipient_person_id/proposer_person_id; the recipient must see
     'Waiting for your reply' instead of their own name, and a colleague-declined swap must read Declined
     with the colleague's name while proposer self-withdrawal stays Withdrawn."""
     script = (
         f"const req=await import({json.dumps((client_modules/'requests.js').as_uri())});"
         f"const gov=await import({json.dumps((client_modules/'governance.js').as_uri())});"
         "const asViewer=(pid,iid)=>({me:{person_id:pid,identity_id:iid,organisation:{timezone:'UTC'}}});"
-        # Home summary row (home.py fields omit recipient_person_id, proposer_person_id, proposer_id, open_offer)
+        # Home summary row (home.py fields omit recipient_person_id, proposer_person_id, proposer_id)
         "const homeOffer={id:'s1',source:'swap',type:'swap',stage:'reply',status:'offered',effective_status:'offered',"
         "  person_id:'p1',proposer_name:'Staff 01(test)',recipient_name:'Staff 02(test)'};"
         "const homeCounter={...homeOffer,id:'s2',status:'counteroffered',effective_status:'counteroffered'};"
@@ -268,3 +268,28 @@ def test_swap_stage_words_address_viewer_on_home_and_show_colleague_decline(clie
         'selfNext': 'Withdrawn before it was published',
         'selfEvent': 'Withdrawn',
     }, got
+
+
+def test_home_open_offer_rows_read_as_requests_and_never_print_null(client_modules):
+    """Home's my_requests row keeps open_offer and the recipient's name but never their id: an untaken open offer reads
+    as Requests names it, and a taken one names both people (also for a row without open_offer, as older Homes sent)."""
+    script = (
+        f"const req=await import({json.dumps((client_modules/'requests.js').as_uri())});"
+        "const viewer={me:{person_id:'p3',identity_id:'i3',organisation:{timezone:'UTC'}}};"
+        "const home={id:'s1',source:'swap',type:'swap',kind:'give',stage:'reply',status:'offered',effective_status:'offered',"
+        "  open_offer:true,person_id:'p1',proposer_name:'Staff 01(test)',recipient_name:null,audience_pending:false,audience_failed:false};"
+        "const rows={homeGive:home,homeSwap:{...home,kind:'exchange'},homeGiveNoFlag:(({open_offer,...r})=>r)(home),"
+        "  requestsGive:{...home,recipient_person_id:null,proposer_person_id:'p1'},"
+        "  homeTaken:{...home,status:'accepted',effective_status:'accepted',stage:'waiting',recipient_name:'Staff 02(test)'}};"
+        "console.log(JSON.stringify(Object.fromEntries(Object.entries(rows).map(([k,r])=>[k,[req.requestTitle(r),req.requestStageWord(r,viewer)]]))));"
+    )
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    got = json.loads(out.stdout)
+    assert got.pop('homeTaken')[0] == 'Staff 01(test) and Staff 02(test)'
+    assert got == {
+        'homeGive': ['Open give-away', 'Waiting for a colleague'],
+        'homeSwap': ['Open swap', 'Waiting for a colleague'],
+        'homeGiveNoFlag': ['Open give-away', 'Waiting for a colleague'],
+        'requestsGive': ['Open give-away', 'Waiting for a colleague'],
+    }, got
+    assert 'null' not in out.stdout
