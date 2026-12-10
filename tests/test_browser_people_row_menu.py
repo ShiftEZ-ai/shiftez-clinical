@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, reconnect, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, reconnect, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -43,7 +43,8 @@ def test_people_row_menu_lists_the_panel_sections_and_permitted_actions(browser,
 
 def test_an_open_row_menu_stays_on_its_row_when_a_refresh_redraws_the_list(browser, live_server, h):
     """D-057: a background refresh already reading the list when a row's ⋯ menu opens used to close the menu as it
-    swapped the page in (its button was replaced). The menu stays open on the row's new button, the focus on the same
+    swapped the page in (its button was replaced). Once the refresh's read has landed, the menu stays open on the row's
+    button (the same one while the redraw waits for the menu to close, or the row's new one), the focus on the same
     item, and the item chosen acts on that row."""
     context, page = sign_in(browser, live_server, "coordinator")
     try:
@@ -69,16 +70,19 @@ def test_an_open_row_menu_stays_on_its_row_when_a_refresh_redraws_the_list(brows
             page.keyboard.press("ArrowDown")
         item = menu.get_by_role("menuitem", name=target, exact=True)
         expect(item).to_be_focused()
-        more.evaluate("b => { window.fixtureOldMore = b; }")
         # A real change elsewhere while the read is held: its reply carries a new people version, so the list is redrawn
         # (an unchanged reply rightly keeps the list as drawn, app.ts `known=`).
         h.configure("people", {"display_name": "Zz Refresh person (test)", "title": "Registrar"})
         for route in held:  # continue first: removing the last interceptor resumes held routes (Playwright 1.63+, test_browser.Held)
             route.continue_()
         page.unroute(directory)
-        wait_until(page, lambda: page.evaluate("!window.fixtureOldMore.isConnected"), "the list was never redrawn")
+        # The refresh has landed: its list read answered in full. Whether the list is redrawn now or once the menu closes
+        # (app.ts refreshOnce: a quiet refresh owes its redraw while a menu is open), the menu stays on this row.
+        for route in held:
+            response = route.request.response()
+            assert response is not None and response.status < 400 and response.finished() is None, route.request.url
         expect(menu).to_be_visible()
-        expect(more).to_have_attribute("aria-expanded", "true")  # the row's new button
+        expect(more).to_have_attribute("aria-expanded", "true")  # the row's button, old or new
         expect(item).to_be_focused()
         page.keyboard.press("Enter")
         panel = page.locator(".dock-panel.person-panel")

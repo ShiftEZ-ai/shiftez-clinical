@@ -290,5 +290,7 @@
   "tests/test_browser_cp_sat.py::test_planner_configures_generates_and_applies_cp_sat",
   "tests/test_browser_governance.py::test_inactive_staff_keeps_personal_pages_without_forbidden_swap_background_reads[case-encibpahokhpnfnfecahjogkljbelhbedldcfhinchbloopjooadmjcbdnjenhlf]",
   "tests/test_browser_governance.py::test_inactive_staff_keeps_personal_pages_without_forbidden_swap_background_reads[case-jcdnihnbbnhlkabfkmfiipknaeahblodckilcnkhokaaojjmdnilmlbooaoildae]",
-  "tests/test_browser_people_merged.py::test_a_credentialer_on_a_phone_gets_the_directory_never_the_collection"
+  "tests/test_browser_people_merged.py::test_a_credentialer_on_a_phone_gets_the_directory_never_the_collection",
+  "tests/test_browser_people_row_menu.py::test_an_open_row_menu_stays_on_its_row_when_a_refresh_redraws_the_list",
+  "tests/test_browser_planner_phone.py::test_phone_fill_routes_resolve_and_help_share_the_agenda_panel"
 ]

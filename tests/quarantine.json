@@ -170,26 +170,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_people_row_menu.py::test_an_open_row_menu_stays_on_its_row_when_a_refresh_redraws_the_list",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 819,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_planner_phone.py::test_phone_fill_routes_resolve_and_help_share_the_agenda_panel",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-15",
-    "issue": 837,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_qa_planner_a2.py::test_own_save_is_not_refreshed_twice_by_the_live_pulse",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
