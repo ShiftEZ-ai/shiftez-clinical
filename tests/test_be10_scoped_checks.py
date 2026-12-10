@@ -49,7 +49,9 @@ def test_historical_partial_scores_are_hidden_without_rewriting_evidence(h, scop
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Workspace, workspace['id'])
         assert fairness.schedule(db, row) is None
-        assert fairness.score_trend(db, row.department_id, date(2026, 10, 1), date(2026, 11, 1)) == []
+        [point] = fairness.score_trend(db, row.department_id, date(2026, 10, 1), date(2026, 11, 1))
+        assert point['publication_id'] == publication_id
+        assert point['score'] is None and point['publishable'] is None and not point['components']
         assert planner_tools.score_summary(db, row) is None
         assert row.validation == frozen == db.get(m.Publication, publication_id).validation
 

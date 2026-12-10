@@ -31,6 +31,7 @@ class N extends EventTarget{constructor(tag='#text',text=''){super();this.tagNam
   get children(){return this.kids.filter(k=>k.tagName!=='#TEXT');}get childNodes(){return [...this.kids];}
   get firstChild(){return this.kids[0]||null;}get lastElementChild(){return this.children.at(-1)||null;}get childElementCount(){return this.children.length;}
   get isConnected(){let n=this;while(n.parentElement)n=n.parentElement;return n===document.body;}
+  getRootNode(){let n=this;while(n.parentElement)n=n.parentElement;return n;}
   contains(n){while(n){if(n===this)return true;n=n.parentElement;}return false;}
   closest(s){let n=this;while(n&&!n.matches(s))n=n.parentElement;return n;}
   matches(s){return s.split(',').some(part=>{const last=part.trim().replace(/^:scope>/,'').split(/[\s>]+/).at(-1);

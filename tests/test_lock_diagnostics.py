@@ -66,15 +66,19 @@ def test_lock_diagnostic_sets_local_statement_timeout(diagnostic_engine):
     settings, engine = diagnostic_engine
     statements = []
 
-    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+    def capture(_connection, _cursor, statement, parameters, _context, _many):
         if "statement_timeout" in statement:
             statements.append(statement)
+        if "pg_stat_activity" in statement:
+            # Read the server's active timeout in place of the catalog scan.
+            return "SELECT current_setting('statement_timeout') AS timeout", ()
+        return statement, parameters
 
-    event.listen(engine, "before_cursor_execute", capture)
+    event.listen(engine, "before_cursor_execute", capture, retval=True)
     try:
         with db.transaction(engine, write=True, serialize=False) as session:
             prior_timeout = session.scalar(text("SHOW statement_timeout"))
-            db._advisory_blockers(session, settings)
+            assert db._advisory_blockers(session, settings) == [{"timeout": "37ms"}]
             assert session.scalar(text("SHOW statement_timeout")) == prior_timeout
     finally:
         event.remove(engine, "before_cursor_execute", capture)

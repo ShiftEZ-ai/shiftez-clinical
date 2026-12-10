@@ -419,7 +419,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         # Personal rows and authorized open offers, with Requests' waiting-first order and every request kind.
         # Home only needs public summary words and dates: reasons, rota IDs and workflow metadata stay out.
         fields = {"id", "person_id", "source", "type", "stage", "status", "kind", "start", "end", "starts_on",
-                  "ends_on", "first_day", "last_day", "duty_type", "proposer_name", "recipient_name",
+                  "ends_on", "first_day", "last_day", "duty_type", "open_offer", "proposer_name", "recipient_name",
                   "leave_type_id", "leave_type_name", "counts_as_unavailable", "effective_status", "decided_at",
                   "audience_pending", "audience_failed", "audience_count", "no_eligible_recipients",
                   "no_eligible_recipients_reason"}

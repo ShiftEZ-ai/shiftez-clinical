@@ -77,17 +77,30 @@ def test_the_decision_panel_opens_at_once_and_a_different_approver_declines(brow
 
 def test_a_failed_review_read_says_so_with_retry_and_decline_still_works(browser, live_server, h):
     rule, proposed = proposal(h)
+    said = {'message': 'Service unavailable'}
     context, page = sign_in(browser, live_server, 'approver')
     try:
         page.route(re.compile(rf".*/api/policies/{proposed['id']}/review$"),
-                   lambda route: route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'internal detail never shown'}}))
+                   lambda route: route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': said['message']}}))
         navigate(page, 'rules/days_in_a_row')
         page.locator('#main').get_by_role('button', name='Review and approve', exact=True).click()
         panel = page.locator('.rc-line-panel')
-        expect(panel.get_by_text('Couldn’t load the effect of this change.')).to_be_visible()
-        expect(panel.get_by_text('internal detail never shown')).to_have_count(0)  # never the raw error
-        expect(panel.get_by_role('button', name='Retry', exact=True)).to_be_visible()
-        expect(panel.get_by_role('button', name='Decline…', exact=True)).to_be_enabled()
+        # A failed read adds the server's message only when it is a sentence for people: a bare status phrase or a
+        # code is never shown (DESIGN.md failed reads; dom.ts errorWords).
+        expect(panel.get_by_text('Couldn’t load the effect of this change.', exact=True)).to_be_visible()
+        expect(panel).not_to_contain_text('Service unavailable')
+        expect(panel).not_to_contain_text('UNAVAILABLE')
+        retry = panel.get_by_role('button', name='Retry loading effect check', exact=True)
+        expect(retry).to_be_visible()
+        decline = panel.get_by_role('button', name='Decline…', exact=True)
+        expect(decline).to_be_enabled()
+        # Retry reads again; this time the server's message is a sentence for people, so it follows the failure words.
+        said['message'] = 'The rota service is restarting. Try again in a minute.'
+        retry.click()
+        expect(panel.get_by_text('Couldn’t load the effect of this change. The rota service is restarting. Try again in a minute.',
+                                 exact=True)).to_be_visible()
+        expect(panel).not_to_contain_text('UNAVAILABLE')
+        expect(decline).to_be_enabled()
     finally:
         context.close()
 

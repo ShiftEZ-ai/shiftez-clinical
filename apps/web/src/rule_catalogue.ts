@@ -7,7 +7,7 @@ import {readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} fro
 import {fullNameOf} from './person_label.js';
 import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
 import {LINE_ENDING_DAYS,TERMS} from './terms.js';
-import {openPicker} from './picker.js';
+import {openPicker,withoutPickerMarks} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,effectWords,effectReady,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
 import {setRuleDraftCheck,ruleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
@@ -1251,11 +1251,11 @@ function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,ot
 /** "Effect"'s help: only the drafts the line's dates overlap are checked (D6). */
 const effectHelp=(l:RuleLine)=>{const text=`Only drafts whose dates overlap ${lineDates(l)||'this line'} are checked. Other drafts are not affected.`;
   return helpButton(text,text);};
-/** The markup a repaint compares: a reach link's open state and the list it opened (picker.ts mounts it beside the
- *  link, with its arrow from dom.ts tether) are not content. */
+/** The markup a repaint compares: a reach link's open state (picker.ts's marks) and the list it opened (picker.ts mounts
+ *  it beside the link, with its arrow from dom.ts tether) are not content. */
 const paintedAs=(nodes:Iterable<Node>)=>[...nodes].filter(n=>!(n instanceof Element&&n.matches('.picker,.pop-arrow'))).map(n=>{
   if(!(n instanceof Element))return n.textContent;const c=n.cloneNode(true) as Element;
-  for(const b of [c,...c.querySelectorAll('.rc-reach-link')])if(b.matches('.rc-reach-link')){b.setAttribute('aria-expanded','false');b.classList.remove('is-open');}
+  for(const b of [c,...c.querySelectorAll('.rc-reach-link')])if(b.matches('.rc-reach-link'))withoutPickerMarks(b);
   return c.outerHTML;}).join('\u0000');
 /** Repaints `box` only when its content changes: a check that changes nothing keeps the reach list a reader just
  *  opened (it lives inside `box`), where replacing the nodes would close it under their click. */
@@ -2446,6 +2446,12 @@ function bulkActions(e:Entry,ids:string[],draft:Draft,changed:()=>void,redraw:()
 export type Chosen={e:Entry;draft:Draft;ids:Set<string>}[];
 /** The selection bar's button with this label (an action's popover is tied to it). */
 export const barButton=(label:string)=>document.querySelector<HTMLElement>(`.selection-bar:not([hidden]) button[aria-label="${CSS.escape(label)}"]`)||document.body;
+/** D-057 for a popover opened from a selection-bar button (dom.ts popover `keep`): its bar drawn again for the same
+ *  selection (the rule page's line check answering just after the press) hands the open popover to the same action's
+ *  new button. A changed or cleared selection, or another page's bar, finds none: it closes rather than act on lines no
+ *  longer chosen or report to a page no longer shown. */
+const sameBarButton=(anchor:HTMLElement)=>{const bar=anchor.closest<HTMLElement>('.selection-bar'),key=bar?.dataset.selectionKey,label=anchor.getAttribute('aria-label');
+  return ()=>bar&&key&&label&&bar.isConnected&&!bar.hidden&&bar.dataset.selectionKey===key?bar.querySelector<HTMLElement>(`button[aria-label="${CSS.escape(label)}"]`):null;};
 const chosenWords=(groups:Chosen)=>{const n=groups.reduce((a,g)=>a+g.ids.size,0);
   return groups.length===1?`Line${n===1?'':'s'} ${groups[0].draft.lines.flatMap((l,i)=>groups[0].ids.has(l.id)?[i+1]:[]).join(', ')}`:`${plural(n,'line')} in ${plural(groups.length,'rule')}`;};
 /** Lines changed in every chosen rule, checked by the server first (the same line twice, a number a rule refuses):
@@ -2501,7 +2507,7 @@ export function numbersPopover(anchor:HTMLElement,groups:Chosen,done:()=>void){
     panel.append(el('div',{class:'dt-pop-label'},`Numbers · ${plural(groups.reduce((a,g)=>a+g.ids.size,0),'line')}`),el('p',{class:'muted'},'Blank keeps each line’s own · Inherit takes it from the broader line'),
       el('div',{class:'rc-lp-grid'},...inputs.map(x=>x.f.wrap)),levels,said,el('div',{class:'actions'},button('Cancel',close,'ghost small'),apply));
     inputs[0]?.f.input.focus();
-  },{label:'Numbers',placement:'above-start'});
+  },{label:'Numbers',placement:'above-start',keep:sameBarButton(anchor)});
 }
 /** Valid dates… for the selected lines (checked first), or Duplicate…: copies of them, with these dates when given (a
  *  copy is a line to change next: the check marks it until it differs). */

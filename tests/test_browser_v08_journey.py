@@ -218,7 +218,10 @@ def test_v08_journey_across_roles(browser, cp_server, h):
         mine = rule_row(assignment.get_by_role('list', name='Rules applied to this assignment'), 'Journey weekly duty cap')
         expect(mine).to_contain_text('3 duties')
         expand(mine)
-        expect(mine).to_contain_text('matches the rule’s conditions')
+        # The opened row says where the number comes from, then ⋯ (Why panel v2, as the rota rules panel's rows).
+        detail = mine.locator('.rk-detail')
+        expect(detail.locator('p').first).to_contain_text('From the department rule')
+        expect(detail.get_by_role('button', name='More actions', exact=True)).to_be_visible()
         assignment.get_by_role('button', name='Close panel').click()
 
         # 6. The rule changed for this rota only (the rota breaks it and cannot be published), then Undo.

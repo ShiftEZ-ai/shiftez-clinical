@@ -520,7 +520,8 @@ console.log(JSON.stringify([await read(),await read('selected'),await read('',tr
 def test_the_auto_schedule_panel_starts_from_the_settings_captured_with_the_rota(client_modules):
     """The set-up panel's defaults are the ones the rota's job list returns (captured with the draft), over the
     engine's; only a reply without them falls back to the department's current values. A baseline capture or refresh,
-    or a department settings save, drops the jobs read. Apply updates the run already held."""
+    or a department settings save, drops the jobs read. Apply updates the run already held. Undo or Redo drops it and
+    counts an epoch, so a jobs read begun before it (one that still says the run is applied) is never drawn after it."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     defaults = cut(source, r'\n\s*(const defaults = \{ \.\.\.capability\.default_options, .*?\};)\n')
     patch_jobs = cut(source, r"\n\s*(if \(kind === 'generation\.apply'\).*?)\n\s*const id = r\?")
@@ -539,12 +540,14 @@ console.log(JSON.stringify({
   none:panel({generation_defaults:{}}),
   older:panel({jobs:[]}),
   drops:['workspace.baseline.capture','workspace.baseline.refresh.apply','department.settings','generation.apply','shift.update'].map(kind=>patched(kind)===null),
-  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).outcome.data.jobs[0].status}));""")
+  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).outcome.data.jobs[0].status,
+  undone:['workspace.undo','workspace.redo'].map(kind=>{const before=generationApplyEpoch;return [patched(kind)===null,generationApplyEpoch-before];})}));""")
     assert got['captured'] == {'search_minutes': 4, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['none'] == {'search_minutes': 5, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['older'] == {'search_minutes': 6, 'max_search_minutes': 30, 'mode': 'fill_gaps'}
     assert got['drops'] == [True, True, True, True, False]
     assert got['applied'] == 'applied'
+    assert got['undone'] == [[True, 1], [True, 1]]
 
 
 def test_a_failed_refresh_toasts_only_when_the_page_shows_nothing_of_its_own(client_modules):
@@ -728,8 +731,7 @@ def test_rule_effects_draft_selection_prefers_open_schedule_draft_ahead_of_soone
     current_drafts = cut(source, r'\n(let draftChoice = null;\nconst currentDrafts = .*?Promise\.resolve\(null\)\);)\n')
     got = node(r"""
 const CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver'};
-const toLocal=()=> '2026-10-03T09:00:00';
-const zone=()=> 'UTC';
+const departmentToday=()=> '2026-10-03';
 let workspaceId='',allowed=true,workspaces=[],reads=[];
 const permits=()=>allowed;
 const get=async path=>{reads.push(path);return {workspaces};};
@@ -995,3 +997,28 @@ console.log(JSON.stringify({seenActivity,first,beforeMinute,atMinute,quiet,after
     assert (got['first'], got['beforeMinute']) == (0, 0), got  # no fallback read while the stream is live
     assert got['atMinute'] == 1, got                           # the minute's check, counted from the start-up read
     assert (got['quiet'], got['after']) == (2, 3), got          # stream quiet: every 10 s
+
+
+def test_a_pending_check_on_the_fix_list_or_all_checks_is_joined_until_it_lands(client_modules):
+    """Issue 3334: the Fix list and All checks hand the rota they show to one rule. A coordinator's own draft whose
+    complete check is still pending on the server joins that check as the footer's does (autoCheck: it waits on the job,
+    which the stream's job notice wakes, then draws the page again from the checked rota); a current check settles any
+    held; a published, archived or read-only rota joins nothing. The rule is the compiled app's own."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    follow = cut(source, r'\n(function followCheck\(id, data\) \{.*?\n\})\n')
+    got = node(r"""
+const CAPABILITY={COORDINATOR:'coordinator'};let roles=['coordinator'],workspaceId='',calls=[];
+const me={identity_id:'i'},permits=k=>roles.includes(k),editableDraft=w=>w.owner!=='other';
+const serverChecking=v=>v?.scope==='command_changes';
+const autoCheck=data=>calls.push(['join',data.workspace.id,workspaceId]);
+const clearSettledCheck=(id,revision)=>calls.push(['settle',id,revision]);
+""" + follow + r"""
+const pending={scope:'command_changes'},rota=(o)=>({workspace:{id:'r1',status:'draft',revision:4,validation:pending,...o}});
+followCheck('r1',rota({}));
+followCheck('r1',rota({validation:{fingerprint:'f'},validation_current:true}));
+followCheck('r1',rota({status:'published'}));
+followCheck('r1',rota({archived_at:'2026-10-01'}));
+followCheck('r1',rota({owner:'other'}));
+roles=['auditor'];followCheck('r1',rota({}));
+console.log(JSON.stringify(calls));""")
+    assert got == [['join', 'r1', 'r1'], ['settle', 'r1', 4]], got
