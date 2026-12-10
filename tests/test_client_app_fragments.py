@@ -731,8 +731,7 @@ def test_rule_effects_draft_selection_prefers_open_schedule_draft_ahead_of_soone
     current_drafts = cut(source, r'\n(let draftChoice = null;\nconst currentDrafts = .*?Promise\.resolve\(null\)\);)\n')
     got = node(r"""
 const CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver'};
-const toLocal=()=> '2026-10-03T09:00:00';
-const zone=()=> 'UTC';
+const departmentToday=()=> '2026-10-03';
 let workspaceId='',allowed=true,workspaces=[],reads=[];
 const permits=()=>allowed;
 const get=async path=>{reads.push(path);return {workspaces};};
