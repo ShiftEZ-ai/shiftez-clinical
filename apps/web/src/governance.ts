@@ -1,4 +1,4 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY,departmentToday} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
@@ -69,7 +69,7 @@ function routeForm(ctx:Context,existing?:Row,copy=false,urgentOn=false){
       const name=field('Route name','text',existing?.name||'',{required:true,maxlength:160});
       // A swap route reviews swap amendments only and may overlap the rota routes (Department settings picks it).
       const purpose=select('Reviews',ROUTE_PURPOSES,existing?.purpose||'rota');
-      const start=field('Effective from','date',existing?.starts_on||toLocal(new Date().toISOString(),zone(ctx)).slice(0,10),{required:true});
+      const start=field('Effective from','date',existing?.starts_on||departmentToday(),{required:true});
       const end=field('Effective until (included)','date',existing?.ends_on||'');lastDayIncluded(end.input);
       const routine=stepBuilder(existing?.definition.steps||[{key:'',label:'Independent clinical review',role:APPROVER_ROLE}],'routine');
       const urgentEnabled=check('Enable urgent amendment route',Boolean(existing?.definition.urgent_steps)||urgentOn);
@@ -515,7 +515,7 @@ function outdatedSwap(ctx:Context,swapId:string):HTMLElement{
  *  definition.urgent_steps). Who is notified at once is those steps' role and number of people. Changing it is the
  *  route's own versioned flow: an admin proposes, another approver activates. */
 function urgentSection(ctx:Context,routes:Row[],phone=false):HTMLElement{
-  const today=toLocal(new Date().toISOString(),zone(ctx)).slice(0,10);
+  const today=departmentToday();
   const live=routes.find(r=>r.status==='active'&&r.purpose!=='swap'&&r.starts_on<=today&&(!r.ends_on||today<r.ends_on));
   const steps=(live?.definition.urgent_steps||[]) as ReviewStep[];
   const who=steps.map(st=>`${plural(st.approvals_required||1,roleLabel(st.role||APPROVER_ROLE).toLowerCase())}`).join(', then ');
@@ -575,7 +575,7 @@ async function selfApprovalForm(ctx:Context,actions:Action[],days?:number,granta
     const person=select('Person',access.identities.filter(i=>!i.disabled).map(i=>({value:i.id,label:String(i.display_name)})));
     const role=select('Role',ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)})),APPROVER_ROLE);
     const boxes=actions.map(a=>({key:a.key,box:check(a.label,false)}));
-    const today=toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
+    const today=departmentToday();
     const start=field('From','date',today,{required:true}),until=field('Until (included)','date'),reason=area('Reason','');reason.input.required=true;lastDayIncluded(until.input);
     // D4: an end date by default (the server's default length from the start, until one is typed; left empty, the
     // server applies the same default); an open-ended permission is the explicit "No end date".

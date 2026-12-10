@@ -1,4 +1,4 @@
-import {bidi,el,button,note,badge,legend,type Legend,field,sectionHead,formDialog,notify,labelOf,colourOf,rankColour,dateUnits,formatDate,plural,armed,toLocal,type Child,statusTone,type Tone,CAPABILITY,roleForCapability} from './dom.js';
+import {bidi,el,button,note,badge,legend,type Legend,field,sectionHead,formDialog,notify,labelOf,colourOf,rankColour,dateUnits,formatDate,plural,armed,type Child,statusTone,type Tone,CAPABILITY,roleForCapability} from './dom.js';
 import {get,command,download,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {pillList} from './table_menu.js';
@@ -12,7 +12,6 @@ import type {Row} from './types.js';
 const has=(ctx:Context,...keys:string[])=>ctx.permits(...keys);
 const canPeople=(ctx:Context)=>has(ctx,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),canCredentials=(ctx:Context)=>has(ctx,CAPABILITY.CREDENTIALER);
 const nameOf=(ctx:Context,kind:string,id:string)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id));
-const today=(ctx:Context)=>toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
 /** A planned clinic, skill, rank or programme. Its state is in words for everyone. */
 const chip=(ctx:Context,kind:string,id:string,add:boolean,key:Legend)=>{
   const words=add?'Will be added':'Already current';

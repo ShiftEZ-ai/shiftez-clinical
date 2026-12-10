@@ -1,4 +1,4 @@
-import {hasAccess,CAPABILITY,capabilityForRole,roleForCapability} from './dom.js';
+import {hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
 import {readFailed,alive} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 /** Requests: leave, unavailability, weekly availability, wishes, swaps and other requests in one list with one status flow
  *. Staff see their own; coordinators and approvers review everyone's, waiting
@@ -470,7 +470,7 @@ function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,
       details.replaceChildren(skeleton('panel','Loading the request…'));
       const box=el('div',{class:'form-grid'});
       try{
-        const today=toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
+        const today=departmentToday();
         const who=held?{person_id:held}:{};
         const build=k==='leave'?availabilityFields(ctx,box,true,{kinds:['leave'],...who}):k==='other'?availabilityFields(ctx,box,true,{kinds:['clinic_change','meeting','administrative'],...who})
           :k==='record'?availabilityFields(ctx,box,false,who):k==='weekly'?weeklyFields(ctx,box,held):k==='overtime'?await overtimeFields(ctx,box,held)
@@ -511,7 +511,7 @@ function weeklyFields(ctx:Context,form:HTMLElement,chosen=''){
   const people=multi('People',peopleChoices(ctx),chosen?[chosen]:[],'Choose one or more people');
   const days=multi('Days',weekdayOptions());
   const from=field('Not available from','time','13:00',{required:true}),until=field('Until','time','17:00',{required:true});
-  const start=field('Starting','date',toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10),{required:true}),end=field('Ending (included, optional)','date');lastDayIncluded(end.input);
+  const start=field('Starting','date',departmentToday(),{required:true}),end=field('Ending (included, optional)','date');lastDayIncluded(end.input);
   const text=field('Note','text','',{maxLength:200,placeholder:'e.g. school run, teaching'});
   people.wrap.classList.add('span-2');text.wrap.classList.add('span-2');
   form.append(...(coordinator?[people.wrap]:[]),days.wrap,from.wrap,until.wrap,dateRange('Dates',start,end),text.wrap);
@@ -538,7 +538,7 @@ onSessionReset(()=>{choiceNames.clear();swapDecliners.clear();});
 function overtimeEligibility(ctx:Context,fresh=false){
   if(!ctx.me.person_id||!ctx.permits(CAPABILITY.STAFF))return Promise.resolve(null);
   if(!fresh&&eligibility?.key===sessionKey())return eligibility.value;
-  const today=toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
+  const today=departmentToday();
   // A background read: never a kept page reply from the last visit (api.ts keptReads), which may predate a new line.
   const mine:{key:number;value:Promise<Eligibility|null>}={key:sessionKey(),value:background<Eligibility>(
     `/api/requests/overtime-eligibility?starts_on=${today}&ends_on=${addDays(today,92)}`).then(e=>{
@@ -549,8 +549,8 @@ function overtimeEligibility(ctx:Context,fresh=false){
 const overtimeOffered=async(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR)||!!(await overtimeEligibility(ctx,true))?.eligible;
 /** Available for overtime: chosen dates or every week in a period, optionally only some hours, one clinic or duty type. */
 async function overtimeFields(ctx:Context,form:HTMLElement,chosen=''){
-  const coordinator=ctx.permits(CAPABILITY.COORDINATOR),zone=ctx.me.organisation.timezone;
-  const today=toLocal(new Date().toISOString(),zone).slice(0,10);
+  const coordinator=ctx.permits(CAPABILITY.COORDINATOR);
+  const today=departmentToday();
   // Staff choose among what their own overtime lines allow (the server's answer); coordinators record for anyone from the
   // department's lists, and the server checks the person when the offer is sent.
   const allowed=coordinator?null:(await overtimeEligibility(ctx))?.choices;

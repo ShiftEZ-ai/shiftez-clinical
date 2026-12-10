@@ -5,7 +5,7 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
-import {select,plural,phoneQuery,typeColour,rankColour,legend,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
+import {select,plural,phoneQuery,typeColour,rankColour,legend,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,request,command,onSessionReset,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
@@ -602,7 +602,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   const findings=(planner?.data.workspace.validation?.findings||[]) as Row[];
   if(planner)visible=visible.filter(s=>(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||broken.has(s.id)));
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
-  const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),key=legend('Key'),today=toLocal(new Date().toISOString(),zone).slice(0,10);
+  const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),key=legend('Key'),today=departmentToday();
   // Staff's own schedule is only their duties: "Your duty" and "You" on every item would say nothing (S-21).
   const onlyMine=!!me&&('mine' in hooks?!!(hooks as WeekHooks).mine:(!planner||(hooks as WeekHooks).tallies===false));
   const personal=!!(hooks as WeekHooks).mine||!!(hooks as WeekHooks).personOnly;
@@ -1443,7 +1443,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
 
   // Weekend columns (Friday and Saturday) are shaded in every row that has one cell per day.
   // Today is tinted, and in longer ranges a firmer line marks where each week starts.
-  const today=toLocal(new Date().toISOString(),zone).slice(0,10),firstWeekday=((ctx.me.organisation.week_start??6)+1)%7;
+  const today=departmentToday(),firstWeekday=((ctx.me.organisation.week_start??6)+1)%7;
   const colClass=days.map((d,i)=>[isWeekend(d)?'weekend':'',d===today?'today':'',i&&days.length>7&&new Date(d+'T12:00:00Z').getUTCDay()===firstWeekday?'wk-weekstart':''].filter(Boolean));
   for(const row of grid.querySelectorAll<HTMLElement>(':scope>.wk-row'))if(row.childElementCount===days.length+1)[...row.children].slice(1).forEach((c,i)=>{c.classList.add(...colClass[i]);
     if(isWeekend(days[i]))weekendMark(c);if(days[i]===today)markToday(key,c);});

@@ -1,6 +1,6 @@
 /** The person hub's tabs (People › a person). Each tab reads its own permitted source; mutation forms, request
  *  decisions and rule sources stay with their canonical owners. Sections with nothing to say are left out. */
-import {isolate,el,button,field,select,note,empty,badge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,PAGE_WHY} from './dom.js';
+import {isolate,el,button,field,select,note,empty,badge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,PAGE_WHY,departmentToday} from './dom.js';
 import {readFailed,holdsLists,alive} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,newest,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
@@ -346,7 +346,7 @@ type CalendarEntry=CalendarResponse['events'][number];
 /** Published duties and time away (/api/calendar, which applies the leave-reason setting), rotations, attachments and
  *  academic dates in one chosen period of up to 31 days. */
 function personWork(ctx:Context,p:Row,calendar:boolean):HTMLElement{
-  const zone=ctx.me.organisation.timezone,today=toLocal(new Date().toISOString(),zone).slice(0,10),start=today.slice(0,7)+'-01';
+  const zone=ctx.me.organisation.timezone,today=departmentToday(),start=today.slice(0,7)+'-01';
   const first=field('From','date',start,{required:true}),last=field('Through','date',addDays(addDays(start,32).slice(0,7)+'-01',-1),{required:true});
   const range=dateRange('Dates',first,last,{maxDays:31});range.dataset.lookup='';
   const out=el('div',{class:'ph'}),box=el('div',{class:'ph'},range,out);

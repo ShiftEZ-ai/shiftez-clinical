@@ -2,7 +2,7 @@
  * wishesPanel (a month calendar with a points meter and the list with outcomes) is where programme leads and auditors,
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
-import {withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,toLocal,weekdayNames,type Tone,CAPABILITY} from './dom.js';
+import {withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
@@ -43,7 +43,7 @@ const state={month:'',person:null as string|null};
 
 /** `changed`: called instead of redrawing after a save (the Requests page redraws itself and this calendar). */
 export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personId?:string){
-  const me=ctx.me,today=toLocal(new Date().toISOString(),me.organisation.timezone).slice(0,10);  // the department's date, not UTC
+  const me=ctx.me,today=departmentToday();  // the department's date, not UTC
   const forAnyone=ctx.permits(CAPABILITY.COORDINATOR),readsAll=forAnyone||ctx.permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
   const ownWishes=ctx.permits(CAPABILITY.STAFF)&&!!me.person_id;
   if(personId&&!readsAll&&!(ownWishes&&personId===me.person_id))return note('You can view only your own wishes.');

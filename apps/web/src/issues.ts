@@ -1,4 +1,4 @@
-import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,unavailableNote,reportError,spanLabel,type Child} from './dom.js';
+import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,unavailableNote,reportError,spanLabel,type Child,departmentToday} from './dom.js';
 import {dataTable,type Column} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {command,request,get,undoInPlace,takeUndo,ApiError,rotaWhole,readOutcome,sessionChanged,serverChecking} from './api.js';
@@ -118,7 +118,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   const session=(r:Issue)=>sessionParts(r).filter(Boolean).join(' · ');
   const sessionNode=(r:Issue)=>el('span',{},...sessionParts(r).map((part,i)=>part&&(i>1||!r.shift&&r.f.start)?dateUnits([part]):part)
     .filter(Boolean).flatMap((part,i)=>[...(i?[' · ']:[]),part]));
-  const today=new Date().toISOString().slice(0,10),ranks=new Map<string,string>();
+  const today=departmentToday(),ranks=new Map<string,string>();
   for(const m of h.rows('memberships'))if(m.starts_on<=today&&(!m.ends_on||m.ends_on>today)&&!ranks.has(m.person_id))ranks.set(m.person_id,h.name('categories',m.category_id));
   // Who: the person, or for an issue of the whole session (companion cover, a short session) the words "Whole session":
   // the session itself is in When & where, never repeated as if it were a person (LIVE-44, F5).
