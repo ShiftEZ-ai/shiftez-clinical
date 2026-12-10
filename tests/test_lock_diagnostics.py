@@ -183,9 +183,24 @@ def test_plain_reader_is_not_reported_as_account_row_lock(pg, tmp_path, monkeypa
 @pytest.mark.postgres
 def test_gone_row_lock_blocker_is_an_empty_diagnostic(diagnostic_engine, caplog):
     settings, engine = diagnostic_engine
-    with caplog.at_level(logging.WARNING, logger="rota.db"):
-        with db.transaction(engine) as session:
-            assert db._row_lock_blockers(session, settings, ("identities",)) == []
+    scanned_relations = []
+
+    def empty_catalog(_connection, _cursor, statement, parameters, _context, _many):
+        if "pg_stat_activity" in statement:
+            scanned_relations.append(parameters["relations"])
+            # Model a blocker gone before the scan, using a real empty PostgreSQL result.
+            return "SELECT 1 WHERE FALSE", ()
+        return statement, parameters
+
+    event.listen(engine, "before_cursor_execute", empty_catalog, retval=True)
+    try:
+        with caplog.at_level(logging.WARNING, logger="rota.db"):
+            with db.transaction(engine) as session:
+                assert db._row_lock_blockers(session, settings, ("identities",)) == []
+    finally:
+        event.remove(engine, "before_cursor_execute", empty_catalog)
+
+    assert scanned_relations == [["identities"]]
     assert not any(record.message == "write_lock_diagnostics_unavailable" for record in caplog.records)
 
 
