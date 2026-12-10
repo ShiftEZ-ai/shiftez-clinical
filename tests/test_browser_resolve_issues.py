@@ -76,6 +76,9 @@ def test_kept_meeting_has_the_same_cause_and_actions_in_both_result_sections(bro
 
 
 def test_resolve_from_auto_schedule_replace_with_preview_undo_and_remove(browser, cp_server, h):
+    from sqlalchemy import select
+    from apps.api import models as m
+    from apps.api.db import transaction
     from apps.worker.main import process_one
     w, rule = conflicted(h)
     context, page = sign_in(browser, cp_server, 'coordinator')
@@ -142,9 +145,19 @@ def test_resolve_from_auto_schedule_replace_with_preview_undo_and_remove(browser
         assert not any(p['person_id'] == h.seed['people'][0] for s in h.detail(w)['shifts'] if s['start'].startswith('2026-10-05')
                        for p in s['participants'])
 
-        # One Undo puts the whole batch back.
+        # One Undo puts the whole batch back. The run above made the worker live (its heartbeat), so this assignment-only
+        # Undo answers before its complete check and queues that check for the worker (issue 3276): until the worker runs
+        # it, the counts are the reply's own and say so. Then the page is drawn from the checked rota (issue 3334).
         page.locator('.toast').last.get_by_role('button', name='Undo').click()
         main = issues_page(page)
+        expect(page.locator('.toast').filter(has_text='Undone')).to_contain_text('Checking the rota…')
+        expect(main.locator('.issues-counts')).to_contain_text(' · Checking…')
+        with transaction(h.app.state.engine) as db:
+            assert db.scalar(select(m.Job.id).where(m.Job.kind == 'validation', m.Job.status == 'queued')), \
+                'the complete check waits for the worker'
+        for _ in range(5):  # the worker runs what the Undo queued
+            if not process_one(h.app.state.engine):
+                break
         expect(main.locator('.issues-counts')).to_contain_text(' · 0 resolved', timeout=15000)
 
         # Remove a session: it acts at once (Undo in the draft, D42).
