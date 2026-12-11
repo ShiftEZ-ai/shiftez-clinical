@@ -11,7 +11,6 @@ from packages.domain.time import local_midnight
 from apps.api.errors import Problem
 from apps.api.services import rule_catalogue
 from apps.api.settings import Settings
-from tests.conftest import TEST_ZONE
 from tests.governance_support import identity
 from .clock_support import freeze_clock
 
@@ -214,7 +213,12 @@ def test_edits_show_immediately_and_unchanged_reads_are_not_resent(h):
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_programme_membership_labels_stay_private_when_access_expires_during_a_cache_rebuild(h, monkeypatch):
-    moment = local_midnight(date(2026, 10, 4), TEST_ZONE) - timedelta(minutes=1)
+    from apps.api import models as m
+    from apps.api.db import transaction
+
+    with transaction(h.app.state.engine) as db:
+        timezone = db.get(m.Organisation, h.seed['organisation_id']).timezone
+    moment = local_midnight(date(2026, 10, 4), timezone) - timedelta(minutes=1)
     freeze_clock(monkeypatch, lambda: moment)
     programme = h.configure('programmes', {'name': 'Synthetic programme', 'starts_on': '2026-01-01'})['record']
     lead = h.seed['people'][0]

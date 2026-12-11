@@ -30,6 +30,7 @@ import type {Row} from './types.js';
 import {WAITING,linesOf,isOn,numberText,draftOf,draftView,keepDraft,discardDraft,rememberProposed,restoreProposedDrafts,changesOf,changesIn,changedRules,namer,treeText,pills,numbersText,numbersNode,sourceWords,daysText,validText,
   newLine,newLinePicker,propose,moreActions,checkBeforeProposing,checkWords,changeList,missingNeeds,settingsOf,numbersPopover,datesDialog,barButton,keptRules,otherRulesContext,capturedRulesContext,ruleViewKey,validNode,olderPending,olderEffect,mayReviewOlder,reviewOlder,
   type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
+import {lastIncludedDate} from './date_picker.js';
 
 type Mode=NonNullable<RulesViewSettings['mode']>;
 /** `order`: the columns after Rule / who, as moved (Move left / right). `filters` + `conditions`: the shared Filter's
@@ -744,7 +745,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(f.kind==='none')return `Give ${L(f.ops[0].line_id)} no ${(f.numbers||[]).join(' and ')}`;
     // The line a removal targets: its own id, else its one op's (a fix may carry only the op).
     if(f.kind==='remove')return `Remove ${L(f.line_id??f.ops[0]?.line_id??x.line_ids[0])}`+(f.recommended&&x.kind==='both'?` (${L(x.line_ids.find(i=>i!==f.line_id)!)} already covers it)`:'');
-    if(f.kind==='extend')return `Extend to ${formatDate(new Date(Date.parse(f.ops[0].ends_on+'T12:00:00Z')-86400000).toISOString().slice(0,10))}`;
+    if(f.kind==='extend')return `Extend to ${formatDate(lastIncludedDate(f.ops[0].ends_on!))}`;
     if(f.kind==='advisory')return `Make ${f.ops.map(op=>L(op.line_id)).join(', ')} advisory`;
     if(f.kind==='resolve')return `Open Fix list (${f.workspace})`;
     const outcome={both:'Keep both',ending:'Let it end',nobody:'Keep',duplicate:'Keep both'}[x.kind]||'Keep';

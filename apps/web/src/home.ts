@@ -1,6 +1,6 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,needText,needCount,CAPABILITY} from './dom.js';
+import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,needText,needCount,CAPABILITY,departmentToday} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -27,6 +27,7 @@ import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {lastIncludedDate} from './date_picker.js';
 
 /** What Home needs from the app shell (state that lives in app.ts). */
 export interface HomeHooks {
@@ -77,7 +78,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   // the counts. Leaving Home aborts them all (api.ts leavePage).
   const reading=get<HomeData>('/api/home',{fresh:can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)})
     .then(d=>d,(e:Error)=>e);
-  const today=toLocal(new Date().toISOString(),zone).slice(0,10);
+  const today=departmentToday();
   const phone=hooks.phone;
   const team=!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.OPERATOR);
   const planner=!phone&&can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
@@ -236,7 +237,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
   const named=(i:Item)=>i.rota_name?i.rota_name+((i.rotas||1)>1?` and ${plural(i.rotas!-1,'other')}`:''):'';
   const span=(r:Row)=>leaveDates({type:'',starts_on:toLocal(r.start,zone).slice(0,10),ends_on:toLocal(new Date(Date.parse(r.end)-1).toISOString(),zone).slice(0,10)});
   // A day in another year says its year (SW3-C-01: "Tue 7 Sep" ten months away).
-  const year=toLocal(new Date().toISOString(),zone).slice(0,4);
+  const year=departmentToday().slice(0,4);
   const when=(r:Row)=>formatDay(r.start,zone,toLocal(String(r.start),zone).slice(0,4)!==year)+' '+formatTime(r.start,zone);
   const people=(filter:Record<string,string[]>)=>()=>{openAsOf('people','');openFiltered('people',{...filter,status:['Active'],membership:['Current member']});ctx.navigate('people');};
   const s=(n:number,one:string,many:string)=>n===1?one:many;
@@ -351,7 +352,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'exceptions':{const id=new URLSearchParams(String(i.link_target||'').split('?')[1]||'').get('exception'),e=id?(ctx.catalogues.exceptions||[]).find(r=>r.id===id):undefined;
         const label=(kind:string,rid:string)=>String((ctx.catalogues[kind]||[]).find(r=>r.id===rid)?.[kind==='people'?'display_name':'name']||'');
         row={tone:'duty-violet',title:s(n,'Rule exception','Rule exceptions'),action:'Review',go:linked(i,'rules'),
-          context:e?[label('people',e.person_id),label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:addDays(e.ends_on,-1)}),n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval'};break;}
+          context:e?[label('people',e.person_id),label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval'};break;}
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;
@@ -697,7 +698,7 @@ function calendarCard(hooks:HomeHooks){
 }
 
 function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Record<string,string>,day:string,span:string,clinic:string){
-  const zone=ctx.me.organisation.timezone,today=toLocal(new Date().toISOString(),zone).slice(0,10);
+  const zone=ctx.me.organisation.timezone,today=departmentToday();
   const days=Math.round((Date.parse(toLocal(e.start,zone).slice(0,10))-Date.parse(today))/864e5);
   const when=Date.parse(e.start)<=Date.now()?'On duty now':`Next duty · ${days===0?'today':days===1?'tomorrow':`in ${days} days`}`;
   // The duty's supervision team as the Schedule draws it (team_view.ts): you with your supervisor, or with your trainees.

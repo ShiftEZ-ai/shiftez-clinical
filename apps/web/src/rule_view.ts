@@ -2,8 +2,7 @@
  * when in one sentence; its exceptions (lines for a person or a programme); and how it fares in the current draft.
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
 import {probeValidity,formatDay,el,icon,plural,pluralWord,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar} from './dom.js';
-import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
-import {addDays} from './planner_logic.js';
+import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
 import {quotaUnits} from './quotas.js';
 import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText} from './conditions.js';
@@ -330,8 +329,8 @@ export function plainLines(d:Row):boolean{
   return d.rule.kind!=='allocation_overtime'&&d.line_number!=='session_priority'&&(d.per_person||[]).every((l:Row)=>(l.person_id||l.programme_id)
     &&extra.every(k=>l[k]==null||(Array.isArray(l[k])&&!l[k].length))&&Object.entries(l.settings||{}).every(([k,v])=>v==null||(Array.isArray(v)&&!v.length)||['maximum_amount','target_amount'].includes(k)));  // the server sends every setting, unset ones null
 }
-const datesOf=(l:Row,zone:string)=>l.starts_on&&l.ends_on?`${formatDate(l.starts_on,zone)} – ${formatDate(addDays(l.ends_on,-1),zone)}`
-  :l.ends_on?`until ${formatDate(addDays(l.ends_on,-1),zone)}`:l.starts_on?`from ${formatDate(l.starts_on,zone)}`:'';
+const datesOf=(l:Row,zone:string)=>l.starts_on&&l.ends_on?`${formatDate(l.starts_on,zone)} – ${formatDate(lastIncludedDate(l.ends_on),zone)}`
+  :l.ends_on?`until ${formatDate(lastIncludedDate(l.ends_on),zone)}`:l.starts_on?`from ${formatDate(l.starts_on,zone)}`:'';
 /** One exception's numbers in words: "minimum 1 · target 3"; "the rule's numbers" when it has none of its own. */
 export function lineNumbers(rule:Row,l:Row):string{
   const own=l.amount!=null||l.settings?.maximum_amount!=null||l.settings?.target_amount!=null,n=own?lineLimits(rule,l):null;

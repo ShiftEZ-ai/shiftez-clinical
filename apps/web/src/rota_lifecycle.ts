@@ -7,6 +7,7 @@ import {el,button,empty,confirmAction,notify,reportError,formatDate,departmentDa
 import {get,command,rotaMeta,ApiError,deleteWasRecoverable} from './api.js';
 import {dockPanel} from './side_panel.js';
 import type {Row} from './types.js';
+import {lastIncludedDate} from './date_picker.js';
 
 export type Lifecycle='workspace.delete_draft'|'workspace.archive'|'workspace.restore';
 const NAMES:Record<Lifecycle,[string,IconName]>={'workspace.delete_draft':['Delete draft','trash'],'workspace.archive':['Archive','inbox'],'workspace.restore':['Restore','reset']};
@@ -74,7 +75,6 @@ export function archivedLine(w:Row,me:string){
 /** Archived rotas: a docked list, newest first, 100 a page. */
 export async function archivedRotas(me:string,restored:(w:Row)=>unknown,offset=0):Promise<void>{
   const page=await get<{workspaces:Row[];total:number;has_more:boolean}>(`/api/workspaces?limit=100&offset=${offset}&archived_only=true`),list=page.workspaces;
-  const last=(d:string)=>new Date(Date.parse(d.slice(0,10)+'T12:00:00Z')-864e5).toISOString().slice(0,10);
   dockPanel({key:'archived-rotas',title:'Archived rotas',build:({body,close})=>{
     if(!list.length){body.append(empty('No archived rotas','Archived rotas appear here, ready to restore.',null,'history'));return;}
     body.append(el('ul',{class:'dock-list','aria-label':'Archived rotas'},...list.map(w=>{
@@ -89,7 +89,7 @@ export async function archivedRotas(me:string,restored:(w:Row)=>unknown,offset=0
       },'secondary small',{'aria-label':`Clear earlier draft link for ${w.name}`}):null;
       return el('li',{class:'discarded-row'},
         el('span',{class:'archived-text'},el('strong',{},w.name),
-          el('small',{class:'muted'},[`${formatDate(w.starts_on)} – ${formatDate(last(w.ends_on))}`,was?statusLabel(was):''].filter(Boolean).join(' · ')),
+          el('small',{class:'muted'},[`${formatDate(w.starts_on)} – ${formatDate(lastIncludedDate(w.ends_on))}`,was?statusLabel(was):''].filter(Boolean).join(' · ')),
           el('small',{class:'muted'},archivedLine(w,me))),
         clear?el('div',{class:'actions'},clear,restore):restore);})));
     if(page.has_more||offset>0)body.append(el('div',{class:'actions'},el('span',{},`${page.total} archived rotas · page ${offset/100+1}`),

@@ -7,7 +7,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {mustWords} from './fix_list.js';
 import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popover,menuItem,field,footerStatus,tabs,showDialog,table,
   formatDay,announce,departmentToday,type Child,type Choice,PAGE_WHY} from './dom.js';
-import {dateValue} from './date_picker.js';
+import {dateValue,lastIncludedDate} from './date_picker.js';
 import {ApiError} from './api.js';
 import {columnSizing} from './table_menu.js';
 import {openPicker} from './picker.js';
@@ -41,9 +41,19 @@ const firstOfNext=(iso:string)=>new Date(Date.UTC(+iso.slice(0,4),+iso.slice(5,7
 export function periodLabel(start:string|null,end:string|null){
   if(!start||!end)return 'Dates unknown';
   start=start.slice(0,10);end=end.slice(0,10);
-  const last=new Date(Date.parse(end+'T12:00:00Z')-86400000).toISOString().slice(0,10);
+  const last=lastIncludedDate(end);
   if(start.endsWith('-01')&&end===firstOfNext(start))return monthLabel(start);
   return start===last?day(start,{day:'numeric',month:'short',year:'numeric'}):`${day(start,{day:'numeric',month:'short'})} – ${day(last,{day:'numeric',month:'short',year:'numeric'})}`;
+}
+/** A file's period choices: whole months two years back and one ahead of the department's month (its today, so the
+ *  window turns at the department's midnight, not UTC's), plus the file's own period when it is not one of them. */
+export function periodChoices(s:Pick<api.ImportSource,'period_start'|'period_end'>,today=departmentToday()):Choice[]{
+  const out:Choice[]=[],year=+today.slice(0,4),month=+today.slice(5,7)-1;
+  for(let k=-24;k<=12;k++){const start=new Date(Date.UTC(year,month+k,1)).toISOString().slice(0,10);
+    out.push({value:start+'/'+firstOfNext(start),label:monthLabel(start)});}
+  const own=`${s.period_start}/${s.period_end}`;
+  if(s.period_start&&s.period_end&&!out.some(c=>c.value===own))out.unshift({value:own,label:periodLabel(s.period_start,s.period_end),hint:'As read'});
+  return out;
 }
 /** The page's name (its heading, the Schedule's action and command): the product named by its short name. */
 export const scoreCheckTitle=()=>`Compare your rota with ${brand().short_name}`;
@@ -134,13 +144,6 @@ async function uploadPage(target:HTMLElement,h:ScoreCheckHooks){
     timer=window.setTimeout(async()=>{if(!col.isConnected)return;const next=await api.readImport(imp!.id).catch(()=>null);
       if(next&&col.isConnected){imp=next;update();}else poll();},2000);};
   const edit=(s:api.ImportSource,patch:{group?:string;period_start?:string;period_end?:string})=>act(async()=>{imp=await api.updateSource(imp!,s.id,patch);update();announce('Saved.');},reload);
-  /** Months two years back and one ahead, plus the file's own period when it is not a whole month in that range. */
-  const months=(s:api.ImportSource)=>{const out:Choice[]=[],now=new Date();
-    for(let k=-24;k<=12;k++){const start=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+k,1)).toISOString().slice(0,10);
-      out.push({value:start+'/'+firstOfNext(start),label:monthLabel(start)});}
-    const own=`${s.period_start}/${s.period_end}`;
-    if(s.period_start&&s.period_end&&!out.some(c=>c.value===own))out.unshift({value:own,label:periodLabel(s.period_start,s.period_end),hint:'As read'});
-    return out;};
   const status=(s:api.ImportSource):HTMLElement=>s.status==='ready'?el('span',{class:'bm-ready'},icon('check'),'Ready')
     :s.status==='needs_check'?badge(plural(s.unclear_cells,'cell')+' to check','warn','',{icon:'alert'})
     :s.status==='failed'?badge('Not readable','err','',{icon:'alert',tip:s.error||''})
@@ -154,7 +157,7 @@ async function uploadPage(target:HTMLElement,h:ScoreCheckHooks){
       choices:imp!.groups.map(g=>({value:g,label:g})),selected:new Set([s.group]),onPick:g=>edit(s,{group:g})()});});
     const month=el('button',{type:'button',class:'bm-edit','data-edit':'month','aria-haspopup':'listbox'});
     month.addEventListener('click',()=>{const s=src(id);if(!s)return;openPicker(month,month.parentElement||document.body,{label:'Month',multiple:false,recent:false,
-      choices:months(s),selected:new Set([`${s.period_start}/${s.period_end}`]),onPick:v=>{const [a,b]=v.split('/');edit(s,{period_start:a,period_end:b})();}});});
+      choices:periodChoices(s),selected:new Set([`${s.period_start}/${s.period_end}`]),onPick:v=>{const [a,b]=v.split('/');edit(s,{period_start:a,period_end:b})();}});});
     const wrap=el('div',{class:'bm-said'},group,el('span',{class:'bm-sep','aria-hidden':'true'},'·'),month,el('span',{class:'bm-sep','aria-hidden':'true'},'·'),el('span',{'data-people':''}));
     fillSaid(wrap,s0);return wrap;};
   const relabel=(b:Element|null,text:string,aria:string)=>{if(!b)return;if(b.textContent!==text)b.textContent=text;const name=`${aria}: ${text}. Change`;if(b.getAttribute('aria-label')!==name)b.setAttribute('aria-label',name);};

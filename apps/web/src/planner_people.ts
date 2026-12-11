@@ -1,4 +1,4 @@
-import {type Legend,tagChip,rankColour,colourOf,legend,el,icon,popover,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note} from './dom.js';
+import {type Legend,tagChip,rankColour,colourOf,legend,el,icon,popover,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
 import {SEVERITY_WORDS,LEVEL_WORDS} from './issue_marker.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
@@ -152,7 +152,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   const days:string[]=range?[...range]:[];if(!range)for(let d=String(w.starts_on).slice(0,10);d<String(w.ends_on).slice(0,10)&&days.length<62;d=addDays(d,1))days.push(d);
   // Each duty says what the view's properties say (the one item renderer); a grid cell starts from the code alone.
   const props=propertiesOf(weekView.props,'chip'),pairs=showPairs('chip');
-  const today=toLocal(new Date().toISOString(),zone).slice(0,10);
+  const today=departmentToday();
   const byPerson=new Map<string,{shift:Row;p:Row}[]>();
   for(const s of visible)for(const p of s.participants){if(!byPerson.has(p.person_id))byPerson.set(p.person_id,[]);byPerson.get(p.person_id)!.push({shift:s,p});}
   // A person's must-fix findings on a session, as the one issue item (issue_marker.ts; UIUX-AUDIT L5: no "!" chip of its own).

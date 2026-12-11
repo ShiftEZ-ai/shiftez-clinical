@@ -128,6 +128,14 @@ def preview(db, actor, value, series_id=None, *, disclose=True):
         'conflict_token': checked['conflict_token']}
 
 
+def conflict_details(reply):
+    """Serialise a labelled save reply's overlap fields like the typed previews, so hidden leave stays null."""
+    keys = {key for key in ('overlap_conflicts', 'conflicts', 'conflict_token') if key in reply}
+    reply.update(s.CatalogueConflictDetails.model_validate({key: reply[key] for key in keys}).model_dump(
+        mode='json', include=keys))
+    return reply
+
+
 def preview_many(db, actor, items, *, disclose=True):
     """All occurrences in the existing bounded preview; saved instances override templates."""
     from .planning import series_occurrences

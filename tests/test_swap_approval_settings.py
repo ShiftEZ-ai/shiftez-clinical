@@ -784,11 +784,14 @@ def test_leave_outdating_a_swap_review_closes_it_in_one_step_without_a_leftover_
 @pytest.mark.parametrize("closing", ["reject", "withdraw"])
 def test_closing_a_swap_never_waits_on_archiving_its_rota_change(request, database, job_status, closing):
     """Issue 2740 review: a check queued or running on the swap's rota change refuses its archive. The swap still
-    closes, the skipped archive is audited, and the change it leaves stays unpublishable because its consent is closed."""
+    closes and the skipped archive is audited. The change cannot advance and the next swap has no overlap flag."""
     h = request.getfixturevalue(database)
-    result, _ = agree(h)
+    result, source = agree(h)
     row = result["swap"]
     amendment = h.detail(row["workspace_id"])["workspace"]
+    during_review = h.get("approver", "/api/schedule/overlaps?"
+                          f"starts_on={amendment['starts_on']}&ends_on={amendment['ends_on']}")
+    assert [draft["id"] for draft in during_review["drafts"]] == [amendment["id"]]
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.Job(department_id=h.seed["department_id"], workspace_id=amendment["id"], kind="validation",
                      status=job_status, requested_by=h.seed["identities"]["coordinator"],
@@ -805,4 +808,16 @@ def test_closing_a_swap_never_waits_on_archiving_its_rota_change(request, databa
             ("command.refused", "ROTA_JOB_RUNNING", row["id"], True)]
     refused = h.lifecycle(left, "approve", "approver", status=409)["error"]["code"]
     assert refused == ("SWAP_REJECTED" if closing == "reject" else "SWAP_WITHDRAWN")
+    assert h.lifecycle(left, "publish", status=409)["error"]["code"] == "WORKFLOW_STATE"
     assert len(h.get("coordinator", "/api/publications")["publications"]) == 1
+
+    first = source["shifts"][0]["participants"][0]["id"]
+    nxt = transition(h, offered(h, row["publication_id"], first, kind="give"), "accept", "staff_two")["swap"]
+    nxt = transition(h, nxt, "confirm")["swap"]
+    assert nxt["status"] == "reviewing"
+    workspace_id = nxt["workspace_id"]
+    listed = next(w for w in h.get("approver", "/api/workspaces")["workspaces"] if w["id"] == workspace_id)
+    overlaps = h.get("approver", "/api/schedule/overlaps?workspace_id=" + workspace_id)
+    assert (listed["overlap"], overlaps["drafts"]) == ({"drafts": [], "publications": []}, [])
+    review = h.get("approver", "/api/workspaces/" + workspace_id)
+    assert h.lifecycle(review["workspace"], "approve", "approver")["workspace"]["status"] == "published"

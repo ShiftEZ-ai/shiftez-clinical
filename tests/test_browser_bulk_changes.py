@@ -11,6 +11,7 @@ from apps.api.settings import Settings
 
 from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
 from .test_browser import whole_list
+from .test_browser_live_scopes import command
 
 pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
@@ -246,7 +247,9 @@ def test_services_by_tag_condition_change_light_path_and_switch_off_armed(browse
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, 'Description', 'Set to')
         row.locator('input').fill('Walk-in, no appointment')
-        submit(page, direct=True)
+        apply = panel(page).get_by_role('button', name='Apply 1 change', exact=True)
+        expect(apply).to_be_enabled()
+        apply.click()
         toast = page.locator('.toast', has_text='changed')
         expect(toast).to_be_visible()
         expect(panel(page)).to_have_count(0)  # the light path: no panel left open
@@ -348,6 +351,10 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
     other = h.get('admin', '/api/catalogues')['leave_types'][1]
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
     errors = errors_of(page)
+    out = set()  # the API reads out (the event stream aside), for the clock steps at the end
+    page.on('request', lambda r: out.add(r) if '/api/' in r.url and '/api/events' not in r.url else None)
+    page.on('requestfinished', lambda r: out.discard(r))
+    page.on('requestfailed', lambda r: out.discard(r))
     try:
         their_leave_of(page, 'Staff 01(test)')
         pop = toolbar(page.locator('#main'), 'Filter')
@@ -399,13 +406,20 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
             with page.expect_request(lambda r: '/api/workspaces?limit=50' in r.url):
                 held.release('**/api/leave-types*')
         close_popover(page)
+        # A read still out when the clock passes its 60 s limit (api.ts READ_TIMEOUT) is aborted, and the app rightly marks
+        # the connection lost and repays it with a full refresh. So each minute below starts with no read out and is one
+        # jump (fast_forward: the pulse timer fires once, at the end), never a run through its 10 s ticks whose first
+        # pulse read could still be out when the clock passes 60 s more.
+        no_read_out = lambda: wait_until(page, lambda: not out, lambda: [r.url for r in out])
         with page.expect_response(reread):  # the owed redraw, paid by the next tick
             page.clock.run_for(10_000)
         reads = []
         page.on('request', lambda r: reads.append(r.url) if '/api/me' in r.url or '/api/bulk/rows' in r.url else None)
         for _ in range(2):
+            no_read_out()
             with page.expect_response('**/api/pulse'):
-                page.clock.run_for(61_000)
+                page.clock.fast_forward(61_000)
+        no_read_out()  # the pulses owed meanwhile have answered too, and read nothing either
         assert reads == [], reads
         assert not errors, errors
     finally:
@@ -441,7 +455,9 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, re.compile('Leave type', re.I), 'Set to')
         row.locator('.bulk-value select').select_option(label=kinds[1]['name'])
-        submit(page, direct=True)
+        apply = panel(page).get_by_role('button', name='Apply 1 change', exact=True)
+        expect(apply).to_be_enabled()
+        apply.click()
         expect(page.locator('.toast', has_text='changed')).to_be_visible()
         expect(more).to_be_empty()
         for route in held:
@@ -853,7 +869,9 @@ def test_bulk_record_leave_keeps_whole_days_on_tab(browser, live_server, h):
             expect(field).to_have_value('Wed 10 Mar 2027')
         expect(row.get_by_label('From time', exact=True)).to_have_attribute('placeholder', 'All day')
         row.get_by_label('Private note', exact=True).fill('Recorded for the whole day')
-        submit(page, direct=True)
+        apply = panel(page).get_by_role('button', name='Apply 1 change', exact=True)
+        expect(apply).to_be_enabled()
+        apply.click()
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if r['person_id'] == person_id]
         assert len(made) == 1
@@ -882,7 +900,9 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         row.get_by_label('Until', exact=True).fill('10/03/2027')
         row.get_by_label('Until time', exact=True).fill('13:30')
         row.get_by_label('Private note', exact=True).fill('Recorded in bulk')
-        submit(page, direct=True)  # clean and small: applied at once (the light path)
+        apply = panel(page).get_by_role('button', name='Apply 1 change', exact=True)
+        expect(apply).to_be_enabled()
+        apply.click()  # clean and small: applied at once (the light path)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-03-10')]
         assert len(made) == 1 and made[0]['start'].startswith('2027-03-10T07:00') and made[0]['end'].startswith('2027-03-10T11:30'), made  # +02:00
@@ -893,7 +913,9 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         row = change_row(page, 'From', 'Set to')
         row.get_by_label('From', exact=True).fill('01/02/2027')
         row.get_by_label('From time', exact=True).fill('10:15')
-        submit(page, direct=True)
+        apply = panel(page).get_by_role('button', name='Apply 1 change', exact=True)
+        expect(apply).to_be_enabled()
+        apply.click()
         expect(page.locator('.toast').filter(has_text='1 leave & availability changed')).to_be_visible()
         moved = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-02-01')]
         assert len(moved) == 1 and moved[0]['start'].startswith('2027-02-01T08:15'), moved
@@ -1053,7 +1075,11 @@ def test_a_filtered_link_opens_people_on_its_own_day_with_a_dated_view_remembere
     ranked = h.configure('people', {'display_name': 'Fictional Ranked Since 2022'})['record']
     h.command('coordinator', 'membership.create', {'person_id': ranked['id'], 'category_id': h.seed['category'],
                                                    'starts_on': '2022-01-01'})
-    h.configure('people', {'display_name': 'Fictional Never Ranked'})
+    # Home counts current department members only (issue 125): a member whose only rank has ended.
+    unranked = h.configure('people', {'display_name': 'Fictional No Current Rank'})['record']
+    ended = h.configure('categories', {'name': 'Ended rank', 'starts_on': '2020-01-01', 'ends_on': '2020-06-01'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': unranked['id'], 'category_id': ended['id'],
+                                                   'starts_on': '2020-01-01'})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         remembered_dated_view(h, page)
@@ -1064,7 +1090,7 @@ def test_a_filtered_link_opens_people_on_its_own_day_with_a_dated_view_remembere
         page.locator('.home-needs-list li', has_text=re.compile('without a rank')).get_by_role('button', name='Show').click()
         expect_loaded(page, 'people')
         main = page.locator('#main')
-        expect(main.locator('tr', has_text='Fictional Never Ranked')).to_have_count(1)
+        expect(main.locator('tr', has_text='Fictional No Current Rank')).to_have_count(1)
         # No rank on the remembered view's day, a rank today: not among today's people without a rank.
         expect(main.locator('tr', has_text='Fictional Ranked Since 2022')).to_have_count(0)
         expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
@@ -1287,7 +1313,7 @@ def test_saved_views_that_do_not_load_draw_today_with_retry_and_a_retry_redraws_
         expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
         expect(main.locator('button.dt-saved')).to_be_enabled()
         failing['on'] = False
-        notice.get_by_role('button', name='Retry', exact=True).click()
+        notice.get_by_role('button', name='Retry loading saved views', exact=True).click()
         expect(notice).to_have_count(0)
         menu = toolbar(main, 'Saved views')
         expect(menu.get_by_role('menuitemradio', name=re.compile('^' + name))).to_be_visible()
@@ -1327,7 +1353,7 @@ def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, li
             h.command('coordinator', 'table_view.delete', {}, view['id'], view['revision'])
         with holding(page) as held:
             held.hold(views)  # the last route added answers first: the Retry's read is held, then let through
-            notice.get_by_role('button', name='Retry', exact=True).focus()
+            notice.get_by_role('button', name='Retry loading saved views', exact=True).focus()
             page.keyboard.press('Enter')  # from the keyboard: focus must follow the notice
             wait_held(page, held[views])
             expect(notice).to_be_visible()
@@ -2197,9 +2223,17 @@ def test_a_server_selection_with_an_exclusion_survives_a_redraw_of_the_list(brow
         expect(bar(page)).to_contain_text('209')
         page.evaluate('document.activeElement.blur()')  # nobody typing: a live update is drawn at once
         if redraw == 'activity':
-            with page.expect_request(lambda r: '/api/bulk/rows' in r.url):
-                tag = h.configure('tags', {'name': 'elsewhere', 'labels': ['services']})
-                assert tag['record']
+            # Another person adds a tag through the live server, as a deployment gets it: its stream announces the
+            # change at once and the list is read again. A harness write is made outside the server, which only the
+            # stream's 20 s re-check or the minute's check would find (issue 3295).
+            other, elsewhere = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
+            try:
+                with page.expect_request(lambda r: '/api/bulk/rows' in r.url):
+                    command(elsewhere, 'catalogue.create', {'catalogue': 'tags', 'value': {'name': 'elsewhere', 'labels': ['services']},
+                                                            'reason': 'Synthetic configuration for independent acceptance'})
+            finally:
+                other.close()
+            assert any(t['name'] == 'elsewhere' for t in h.get('admin', '/api/catalogues')['tags'])
         elif redraw == 'layout':
             toolbar(main, 'View settings').get_by_role('radio', name='Cards', exact=True).click()
             toolbar(main, 'View settings').get_by_role('radio', name='Table', exact=True).click()

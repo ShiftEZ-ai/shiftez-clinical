@@ -14,7 +14,7 @@ import {collectionToolbar} from './table_view.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {RuleMapProposal} from './generated.js';
-import {dateInput,dateValue,lastDayIncluded} from './date_picker.js';
+import {dateInput,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {staffingTally} from './planner_logic.js';
@@ -619,6 +619,8 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   const body=el('div',{class:'rk-body'});
   const sub=el('small',{},t.sub||'');
   const aside=keep||el('aside',{class:'rk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'rk-title'});
+  // A redraw's replacement of the same open panel is already up: it never rises again (only an opening does).
+  if(!keep&&old&&panelOf.get(old)===pinned)aside.classList.add('rk-steady');
   aside.setAttribute('aria-busy','true');
   aside.replaceChildren(
     el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',el('div',{class:'side-head-actions'},panelResizeButton(),x)),body);
@@ -652,7 +654,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   const unexplained=()=>items.filter(i=>i.state!=='replaced'&&said?.get(i.rule.id)?.unexplained).length;
   const rulesSub=[t.kind==='rota'?dataNow.workspace.name:many?sel.map(x=>x.label).join(' · '):t.sub,plural(items.filter(i=>i.state!=='replaced').length,'rule'),marks.length?plural(marks.length,'exception'):''].filter(Boolean).join(' · ');
   // Who's available is about the rota's dates: its heading line says them (the rules count belongs to the Rules tab).
-  const wk=dataNow.workspace,peopleSub=`${wk.name} · ${formatDate(String(wk.starts_on).slice(0,10))} – ${formatDate(lastDay(String(wk.ends_on).slice(0,10)))}`;
+  const wk=dataNow.workspace,peopleSub=`${wk.name} · ${formatDate(String(wk.starts_on).slice(0,10))} – ${formatDate(lastIncludedDate(String(wk.ends_on)))}`;
   // DL-037: the rules the explainer could not word, counted once at the end of the rules line, in the warning tone.
   const subOf=(people:boolean)=>{const n=unexplained();sub.replaceChildren(...people?[peopleSub]:[rulesSub,...n?[' · ',unexplainedLine(TERMS.rulesUnexplained(n))]:[]]);};
   subOf(t.kind==='rota'&&state.tab==='people');
@@ -980,7 +982,7 @@ function detailWords(i:Item,t:Target):string[]{
   const source=r.workspace_only?'From a rule added for this rota only.'
     :`From the department rule${s&&s.who&&s.who!=='Everyone'?' for '+s.who:''}${s&&s.where&&s.where!=='All clinics and duties'?' at '+s.where:''}${!byLine&&i.own?` (${lineWords(i.own)})`:''}${dept}`;
   const adjustments=adjustmentsOf(r).map(a=>{const who=byWho(a.by,a.by_name),person=a.person_id?fullNameOf(ctxNow?.catalogues.people.find(p=>p.id===a.person_id)):'';
-    const tail=`${person?' for '+person:''}${a.starts_on&&a.ends_on?` from ${formatDate(a.starts_on)} to ${formatDate(lastDay(a.ends_on))}`:''}${who?' by '+who:''}${a.at?' on '+formatDate(String(a.at).slice(0,10)):''}${a.reason?`: “${a.reason}”`:''}`;
+    const tail=`${person?' for '+person:''}${a.starts_on&&a.ends_on?` from ${formatDate(a.starts_on)} to ${formatDate(lastIncludedDate(a.ends_on))}`:''}${who?' by '+who:''}${a.at?' on '+formatDate(String(a.at).slice(0,10)):''}${a.reason?`: “${a.reason}”`:''}`;
     if(a.applied===false)return `${a.mode==='off'?'Saved switch-off request':`Saved adjustment to ${numOne(Number(a.amount))}`}${tail}. No longer applies. ${a.unapplied_reason}`;
     if(a.mode==='off')return `Switched off for this rota${tail}`;
     const was=r.department_value!=null&&!a.line_id?r.department_value:null,now=Number(a.amount);
@@ -1025,7 +1027,6 @@ let openAct='';
 function disabledAct(label:string,why:string){return el('div',{class:'rk-off'},el('span',{class:'rk-off-label'},label),el('small',{class:'muted'},why));}
 /** "Proposed by Dr A · 8 Nov": who proposed a waiting change and when (the server's privacy-safe name, or none). */
 const proposalWords=(p:RuleMapProposal)=>['Proposed'+(p.by_name?' by '+p.by_name:''),p.at?formatDate(String(p.at).slice(0,10)):''].filter(Boolean).join(' · ');
-const lastDay=(end:string)=>{const x=new Date(end+'T12:00:00Z');x.setUTCDate(x.getUTCDate()-1);return x.toISOString().slice(0,10);};
 function rotaOnly(r:MapRule):HTMLElement{
   // D16: every change for this rota carries its justification; the approver reads it with the rota.
   const why=el('input',{type:'text',class:'rk-why',required:true,minLength:3,maxLength:500,placeholder:'Why (reviewed with the rota)','aria-label':'Justification'}) as HTMLInputElement;
@@ -1148,7 +1149,8 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // from them ends (a moved row would also lose the pointer's hover, and no mouseleave would come). Moving the panel
   // drops its focus: it comes back on mount (an Esc before the next frame closes the panel, not the selection behind it)
   // and again on that frame, after the rest of the render; a focus preview comes back with that refocus.
-  if(keep){host.append(keep);endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
+  // Re-inserting an element restarts its CSS animation: the moved panel stays where it is instead of rising again.
+  if(keep){keep.classList.add('rk-steady');host.append(keep);endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
   else drawPanel(false,same?old:null);
   // The map is read when it is first needed (a highlight to show, a pinned panel, or the first hover or focus on the
   // schedule), not on every open: opening a view does not wait for it.

@@ -143,3 +143,31 @@ def test_the_announcement_says_the_state_not_a_ticking_clock(client_modules):
     assert said[2] == 'Waiting for the scheduler to restart. Restarted · attempt 2'
     assert said[3].endswith('Worker not responding. Restarted · attempt 2')
     assert said[4] == 'Waiting for the scheduler to start'
+
+
+def test_server_clock_offset_keeps_liveness_accurate_under_client_clock_skew(client_modules):
+    """A browser clock ahead of or behind the server stays aligned to X-Server-Time when judging heartbeat staleness."""
+    api = json.dumps((client_modules / 'api.js').as_uri())
+    fresh_job = job(status='running', attempts=1, started_at=OLD, heartbeat_at=FRESH)
+    stale_job = job(status='running', attempts=1, started_at=OLD, heartbeat_at=OLD)
+    out = node(client_modules, 'generation_options.js', (
+        f"const api=await import({api});"
+        f"const serverTs=Date.parse({json.dumps(NOW)}),w={json.dumps(UP)};"
+        # Browser clock 2 h ahead of server: calibrated via X-Server-Time, a fresh heartbeat stays active.
+        "let fakeNow=serverTs+7200_000;Date.now=()=>fakeNow;"
+        f"api.noteServerTime({json.dumps(NOW)},fakeNow);"
+        f"const aheadFresh=m.generationLiveness({json.dumps(fresh_job)},w);"
+        # Browser advances 65 s after last server response without a new heartbeat -> crosses 60 s max age -> stalled.
+        "fakeNow+=65_000;"
+        f"const aheadAfterTick=m.generationLiveness({json.dumps(fresh_job)},w);"
+        # Browser clock 2 h behind server: a genuinely 10-min-old heartbeat is still caught as stalled.
+        "fakeNow=serverTs-7200_000;"
+        f"api.noteServerTime({json.dumps(NOW)},fakeNow);"
+        f"const behindStale=m.generationLiveness({json.dumps(stale_job)},w);"
+        "console.log(JSON.stringify([aheadFresh,aheadAfterTick,behindStale].map("
+        "x=>({state:x.state,nonresponding:x.nonresponding,label:x.label,age:x.heartbeatAgeMs}))));"))
+    assert out == [
+        {'state': 'active', 'nonresponding': False, 'label': '', 'age': 10_000},
+        {'state': 'stalled', 'nonresponding': True, 'label': 'Worker not responding', 'age': 75_000},
+        {'state': 'stalled', 'nonresponding': True, 'label': 'Worker not responding', 'age': 600_000},
+    ]

@@ -5,6 +5,7 @@ import {segment} from './view_settings.js';
 import {markOpen} from './side_panel.js';
 import {issueMarker} from './issue_marker.js';
 import {enableDrag,focusOwed,type DragSpec} from './timeline_drag.js';
+import {lastIncludedDate} from './date_picker.js';
 
 /**
  * The Timeline layout of the shared collection system (Table · Cards · Timeline; approved mockup 21 Oct 2026): one row
@@ -74,7 +75,7 @@ const weekday=(day:string)=>(new Date(day+'T00:00:00Z').getUTCDay()+6)%7;
 const fmt=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{...o,timeZone:'UTC'}).format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');  // three-letter months everywhere
 export const shortDay=(day:string)=>fmt(day,{day:'numeric',month:'short'});
 /** "1 Oct – 30 Nov 2026" (the year once when both share it), from a start and the day after the last. */
-export const spanWords=(a:string,b:string)=>{const last=plusDays(b,-1);return `${shortDay(a)}${a.slice(0,4)===last.slice(0,4)?'':' '+a.slice(0,4)} – ${shortDay(last)} ${last.slice(0,4)}`;};
+export const spanWords=(a:string,b:string)=>{const last=lastIncludedDate(b);return `${shortDay(a)}${a.slice(0,4)===last.slice(0,4)?'':' '+a.slice(0,4)} – ${shortDay(last)} ${last.slice(0,4)}`;};
 export const lengthWords=(a:string,b:string)=>{const d=dayNumber(b)-dayNumber(a);return d>=14?`${Math.round(d/7)} wk`:plural(d,'day');};
 
 /** The first day of the department week (its first weekday) that holds a day. */
@@ -84,7 +85,7 @@ export function timelineWindow(zoom:Zoom,from:string){
   const s=SHOWS[zoom];
   const start=s.weeks?weekStartOf(from):from.slice(0,7)+'-01';
   const end=s.weeks?plusDays(start,s.weeks*7):plusMonths(start,s.months!);
-  const last=plusDays(end,-1);
+  const last=lastIncludedDate(end);
   const label=s.weeks?`${fmt(start,{day:'numeric',month:'short',year:'numeric'})} – ${fmt(last,{day:'numeric',month:'short',year:'numeric'})}`
     :`${fmt(start,{month:'short',year:'numeric'})} – ${fmt(last,{month:'short',year:'numeric'})}`;
   /** Previous or next: a week at week zoom, a month otherwise. */

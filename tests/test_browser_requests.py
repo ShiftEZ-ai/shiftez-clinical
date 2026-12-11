@@ -2069,6 +2069,50 @@ def test_edit_leave_record_without_reason_shows_visible_error_and_focuses_reason
         context.close()
 
 
+@pytest.mark.parametrize('opened', ['requests', 'profile'])
+@pytest.mark.parametrize('elsewhere', [False, True], ids=['own-change', 'other-session'])
+def test_leave_record_panel_retracts_after_its_own_change(browser, live_server, h, elsewhere, opened):
+    """Issue 2743: the panel follows its own save, so Retract right after Change in the same panel sends the revision
+    that save returned, wherever the panel was opened (Requests, or a person's Leave & requests). A change made by
+    another session in between is still refused."""
+    record = record_annual(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        if opened == 'requests':
+            navigate(page, 'requests')
+            whole_list(page)  # opened from its row in the whole list, as a coordinator does
+            row(page, 'Annual').locator('td[data-col=type]').click()
+        else:
+            navigate(page, f"people?open={h.seed['people'][0]}")
+            page.get_by_role('tab', name='Leave & requests', exact=True).click()
+            page.locator(f'.pr-requests [data-row="{record["id"]}"]').get_by_role('button').first.click()
+        panel = page.locator('.request-panel')
+        panel.get_by_role('button', name='Change leave record', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Change leave record', exact=True)
+        dialog.get_by_label('Record as', exact=True).select_option('off_duty')
+        dialog.get_by_label('Reason', exact=True).fill('Recorded as a day off')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog).to_have_count(0)
+        expect(page.locator('#toast-tray .toast', has_text='Leave record changed.')).to_be_visible()
+        assert h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']['revision'] == 2
+        if elsewhere:
+            h.command('coordinator', 'availability.update', {'end': f'{day(3)}T12:00:00+02:00', 'reason': 'Changed elsewhere'},
+                      record['id'], 2)
+        panel.get_by_role('button', name='Retract leave record', exact=True).click()
+        confirm = page.get_by_role('dialog', name='Retract leave record')
+        confirm.get_by_role('button', name='Retract', exact=True).click()
+        item = h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']
+        if elsewhere:
+            expect(page.get_by_text('Another session changed this record', exact=False).first).to_be_visible()
+            assert item['stage'] == 'approved' and item['revision'] == 3
+        else:
+            expect(page.locator('#toast-tray .toast', has_text='Record retracted.')).to_be_visible()
+            expect(page.get_by_text('Another session changed this record', exact=False)).to_have_count(0)
+            assert h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']['stage'] == 'withdrawn'
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role,width', [('coordinator', 1440), ('coordinator', 1024), ('staff', 1440), ('staff', 1024)])
 def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server, h, role, width):
     """S-07: at desktop widths the Wish calendar group stays on the toolbar's main row instead of wrapping alone."""
@@ -2084,6 +2128,55 @@ def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server
         assert abs(calendar.bounding_box()['y'] - saved.bounding_box()['y']) < 6, (
             saved.bounding_box(), calendar.bounding_box())
         no_horizontal_scroll(page)
+    finally:
+        context.close()
+
+
+ONE_ROW = '''([bar, words]) => {
+  const b = bar.getBoundingClientRect(), w = words.getBoundingClientRect(), range = document.createRange();
+  range.selectNodeContents(words);
+  return {beside: w.left >= b.right && b.top < w.bottom && w.top < b.bottom,
+          lines: new Set([...range.getClientRects()].filter(r => r.width > 0).map(r => Math.round(r.top))).size};
+}'''
+
+
+PAINT = "n => { const s = getComputedStyle(n); return [s.backgroundColor, s.color, s.outlineStyle].join(' | '); }"
+
+
+@pytest.mark.parametrize('width,theme', [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')])
+def test_wish_calendar_shows_open_state_and_points_keep_one_row(browser, live_server, h, width, theme):
+    """Issue 3156: the Wish calendar tool opens a panel, so while it is open it carries the shared open mark (accent ring
+    and tint) with aria-expanded, and neither once closed; the points bar and its words share one row, the words on one
+    line, on a phone too, in the toolbar and in the open calendar."""
+    context, page = _sign_in_themed(browser, live_server, 'staff', {'width': width, 'height': 900}, theme)
+    try:
+        navigate(page, 'requests')
+        points = page.locator('#main').get_by_role('group', name='Wish points', exact=True)
+        calendar = points.get_by_role('button', name='Wish calendar', exact=True)
+        expect(points.get_by_role('meter')).to_be_visible()
+        expect(calendar).to_have_attribute('aria-expanded', 'false')
+        expect(calendar).not_to_have_class(re.compile(r'\bis-open\b'))
+        closed = calendar.evaluate(PAINT)
+        shape = page.evaluate(ONE_ROW, [points.get_by_role('meter').element_handle(), points.locator('.request-wish-words').element_handle()])
+        assert shape == {'beside': True, 'lines': 1}, shape
+        no_horizontal_scroll(page)
+        calendar.click()
+        panel = page.get_by_role('region', name='Wishes', exact=True)
+        expect(panel.locator('.wish-meter')).to_be_visible()
+        expect(calendar).to_have_attribute('aria-expanded', 'true')
+        expect(calendar).to_have_class(re.compile(r'\bis-open\b'))
+        page.mouse.move(1, 1)  # the tint is the open mark, not hover
+        page.wait_for_function(f'([n, closed]) => ({PAINT})(n) !== closed', arg=[calendar.element_handle(), closed])
+        meter = panel.locator('.wish-meter')
+        shape = page.evaluate(ONE_ROW, [meter.get_by_role('meter').element_handle(), meter.locator(':scope > span').element_handle()])
+        assert shape == {'beside': True, 'lines': 1}, shape
+        no_horizontal_scroll(page)
+        calendar.click()
+        expect(page.locator('#request-wish-calendar')).to_be_hidden()
+        expect(calendar).to_have_attribute('aria-expanded', 'false')
+        expect(calendar).not_to_have_class(re.compile(r'\bis-open\b'))
+        page.mouse.move(1, 1)
+        page.wait_for_function(f'([n, closed]) => ({PAINT})(n) === closed', arg=[calendar.element_handle(), closed])  # after its fade
     finally:
         context.close()
 

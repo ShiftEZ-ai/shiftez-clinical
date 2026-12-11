@@ -3,7 +3,7 @@ import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
 import {dockPanel} from './side_panel.js';
-import {dateInput,dateTimeInput,dateValue,lastDayIncluded,shiftDay,showDay} from './date_picker.js';
+import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {dataTable,type Column} from './table_view.js';
 import {conditionBuilder} from './conditions.js';
 import {CONDITION_FIELD_DEFINITIONS} from './generated.js';
@@ -69,7 +69,7 @@ function valueText(collection:string,key:string,v:unknown):string{
   const s=String(v),spec=registry(collection)?.fields[key];
   const named=spec&&choicesOf(collection,key,spec).find(c=>c.value===s)?.label;if(named)return named;
   // ends_on is stored as the day after the last day: shown as the last day included, as every date field does.
-  if(/^\d{4}-\d{2}-\d{2}$/.test(s))return showDay(LAST_DAY.has(key)?shiftDay(s,-1):s);
+  if(/^\d{4}-\d{2}-\d{2}$/.test(s))return showDay(LAST_DAY.has(key)?lastIncludedDate(s):s);
   if(/^\d{4}-\d{2}-\d{2}T/.test(s))return departmentDateTime(s);
   return s;
 }
