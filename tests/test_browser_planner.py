@@ -281,7 +281,8 @@ def test_week_selection_target_is_24px_and_visible_at_rest(browser, live_server,
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         hit = page.locator('.wk-grid .wk-check-hit').first
         box = hit.bounding_box()
-        assert box['width'] >= 24 and box['height'] >= 24, box
+        # Chromium lays boxes out in 1/64 px units, so a 24 px box at a fractional offset can measure a hair short.
+        assert box['width'] >= 24 - 1 / 64 and box['height'] >= 24 - 1 / 64, box
         assert float(page.locator('.wk-grid .wk-check').first.evaluate('b => getComputedStyle(b).opacity')) > 0
         chip = page.locator('.wk-grid button.pchip').first.bounding_box()
         assert chip['x'] + chip['width'] <= box['x'] + 0.5, (chip, box)  # beside the name, not over it
