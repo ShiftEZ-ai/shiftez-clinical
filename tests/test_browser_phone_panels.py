@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_rota, planner_tool, auto_setup, whole_list_if_waiting  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_rota, planner_tool, auto_setup, whole_list_if_waiting, reconnect  # noqa: F401
 from .test_browser_rule_catalogue import shot
 from .test_browser_rules_in_planner import rota
 from .test_browser_requests import published, leave, day
@@ -179,5 +179,29 @@ def test_request_panel_and_wishes_on_a_phone(browser, live_server, h, role, widt
         assert days and min(days) >= 44, days
         wishes.scroll_into_view_if_needed()
         shot(page, f'wishes-{tag}', full_page=False)
+    finally:
+        context.close()
+
+
+def test_open_rules_sheet_stays_still_when_the_schedule_redraws(browser, live_server, h):
+    """A live refresh draws the Schedule again with the Rules sheet open: the sheet stays where it is. Moving or
+    redrawing it restarted its CSS rise, so it used to drop and rise again, and a check could measure it mid-way."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', phone(390))
+    try:
+        open_planner(page, w)
+        page.evaluate("""() => {window.rulesRises=[];document.addEventListener('animationstart',e=>{
+            if(e.target.matches?.('.rk-panel'))window.rulesRises.push(e.animationName);},true);}""")
+        planner_tool(page, 'Rules in this rota')
+        rules = page.get_by_role('dialog', name='Rules in this rota', exact=True)
+        assert_sheet(page, rules)
+        assert page.evaluate('window.rulesRises') == ['rk-up']  # opening it rises from the key
+        old = page.locator('#schedule-view').element_handle()
+        reconnect(page)  # a live refresh: the whole Schedule is drawn again
+        page.wait_for_function('node => !node.isConnected', arg=old)
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+        assert page.evaluate('window.rulesRises') == ['rk-up'], 'the moved sheet rose again'
+        assert_sheet(page, rules)
     finally:
         context.close()

@@ -619,6 +619,8 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   const body=el('div',{class:'rk-body'});
   const sub=el('small',{},t.sub||'');
   const aside=keep||el('aside',{class:'rk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'rk-title'});
+  // A redraw's replacement of the same open panel is already up: it never rises again (only an opening does).
+  if(!keep&&old&&panelOf.get(old)===pinned)aside.classList.add('rk-steady');
   aside.setAttribute('aria-busy','true');
   aside.replaceChildren(
     el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',el('div',{class:'side-head-actions'},panelResizeButton(),x)),body);
@@ -1147,7 +1149,8 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // from them ends (a moved row would also lose the pointer's hover, and no mouseleave would come). Moving the panel
   // drops its focus: it comes back on mount (an Esc before the next frame closes the panel, not the selection behind it)
   // and again on that frame, after the rest of the render; a focus preview comes back with that refocus.
-  if(keep){host.append(keep);endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
+  // Re-inserting an element restarts its CSS animation: the moved panel stays where it is instead of rising again.
+  if(keep){keep.classList.add('rk-steady');host.append(keep);endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
   else drawPanel(false,same?old:null);
   // The map is read when it is first needed (a highlight to show, a pinned panel, or the first hover or focus on the
   // schedule), not on every open: opening a view does not wait for it.
