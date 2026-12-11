@@ -3016,7 +3016,9 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     form.addEventListener('change',()=>error.replaceChildren());
     // An invalid field in a closed section: open it, so the browser can focus the field and say what is wrong.
     form.addEventListener('invalid',e=>{for(let d=(e.target as Element).closest('details');d;d=d.parentElement?.closest('details')??null)d.open=true;},true);
-    form.addEventListener('impact-calculated',()=>error.replaceChildren());
+    // An impact asked for (Calculate again, Save) answers the refusal afresh. An automatic one (the pause after typing, whose
+    // input already cleared it) answers none: finishing just after Save, it wiped the refusal Save had just said.
+    form.addEventListener('impact-calculated',e=>{if((e as CustomEvent<{asked?:boolean}|null>).detail?.asked!==false)error.replaceChildren();});
     form.addEventListener('submit',async event=>{
       event.preventDefault(); if(submit.disabled)return;
       if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
