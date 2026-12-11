@@ -1039,6 +1039,65 @@ def test_approvals_can_be_undone_singly_and_in_bulk(browser, live_server, h):
         context.close()
 
 
+def test_an_approval_confirms_and_redraws_its_row_while_the_live_stream_fails(browser, live_server, h):
+    """Issue 2473: with every live-update stream answering 503, the approval's own reply says it is saved and redraws its
+    row as Approved; nothing waits for a pushed update."""
+    leave(h, on=day(1))
+    context, page = sign_in(browser, live_server, 'approver')
+    streams = []
+    try:
+        def down(route):
+            streams.append(route.request.url)
+            route.fulfill(status=503, body='')
+        page.route(lambda url: urlparse(url).path == '/api/events', down)
+        page.evaluate("() => location.hash = 'requests'")
+        page.reload()
+        expect_loaded(page, 'requests')
+        whole_list(page)
+        expect(row(page, 'Leave').get_by_text('Waiting for approval', exact=True)).to_be_visible()
+        wait_until(page, lambda: streams, 'the page never opened the live stream')
+        row(page, 'Leave').get_by_role('button', name='Approve', exact=True).click()
+        page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
+        expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible()
+        expect(row(page, 'Leave').get_by_text('Approved', exact=True)).to_be_visible()
+        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_an_approval_whose_reply_is_lost_confirms_and_redraws_while_the_live_stream_fails(browser, live_server, h):
+    """Issue 2473: the live-update stream answers 503 and the approval's first reply is lost as a 502 after it committed.
+    The same command is sent again with the same key; its receipt says Approved and redraws the row, once."""
+    record = leave(h, on=day(1))
+    context, page = sign_in(browser, live_server, 'approver')
+    decisions = []
+    try:
+        page.route(lambda url: urlparse(url).path == '/api/events', lambda route: route.fulfill(status=503, body=''))
+        def lose_first_reply(route):
+            if route.request.method != 'POST' or route.request.post_data_json.get('kind') != 'request.decide':
+                return route.fallback()
+            decisions.append(route.request.headers.get('idempotency-key'))
+            if len(decisions) > 1:
+                return route.fallback()
+            route_fetch(route)  # committed on the server; the answer never reaches the page
+            route.fulfill(status=502, content_type='text/html', body='<html>Bad Gateway</html>')
+        page.route('**/api/commands', lose_first_reply)
+        page.evaluate("() => location.hash = 'requests'")
+        page.reload()
+        expect_loaded(page, 'requests')
+        whole_list(page)
+        row(page, 'Leave').get_by_role('button', name='Approve', exact=True).click()
+        page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
+        expect(page.locator('#toast-tray').get_by_text('Approved · ', exact=False)).to_be_visible(timeout=30000)
+        expect(row(page, 'Leave').get_by_text('Approved', exact=True)).to_be_visible()
+        expect(rows(page).get_by_text('Waiting for approval', exact=True)).to_have_count(0)
+        assert len(decisions) >= 2 and len(set(decisions)) == 1, decisions
+        assert h.get('approver', '/api/requests/all?id=' + record['id'])['item']['stage'] == 'approved'
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 @pytest.mark.parametrize('role,source', [('approver', 'request'), ('coordinator', 'pattern')])
 @pytest.mark.parametrize('decision', ['Approve', 'Decline'])
 def test_bulk_decision_and_undo_use_one_command_each(browser, live_server, h, role, source, decision):
