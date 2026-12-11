@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 from .governance_support import developer
 from .test_browser import browser, live_server, sign_in, navigate, pick_view, view_settings, open_config  # noqa: F401
 from .test_browser_feedback import send_as
+from .test_browser_live_scopes import command
 from .test_browser_rule_catalogue import flag, rule_action
 from .test_browser_rule_catalogue_v2 import v2_rule, line
 
@@ -74,13 +75,20 @@ def test_f7_show_on_schedule_follows_a_moved_session_and_says_a_removed_one(brow
         show = page.locator('#main [data-row]').filter(has_text='4 Oct').get_by_role('button', name='Show on schedule').first
         expect(show).to_be_visible()
         revision = h.detail(w)['workspace']['revision']
-        if change == 'moved':
-            h.command('coordinator', 'shift.update', {**{k: target[k] for k in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
-                'workspace_id': w['id'], 'shift_id': target['id'], 'start': '2026-10-10T08:00:00+02:00', 'end': '2026-10-10T12:00:00+02:00',
-                'participants': []}, revision=revision)
-        else:
-            h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [target['id']], 'action': 'remove',
-                'reason': 'Session no longer needed'}, revision=revision)
+        # Another coordinator makes the change through the live server, as a deployment gets it: its stream announces
+        # it at once. A harness write is made outside the server, which only the stream's 20 s re-check or the minute's
+        # check would find (issue 3371; the start-up pulse read counts as the minute's check since issue 3230).
+        other, elsewhere = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+        try:
+            if change == 'moved':
+                command(elsewhere, 'shift.update', {**{k: target[k] for k in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
+                    'workspace_id': w['id'], 'shift_id': target['id'], 'start': '2026-10-10T08:00:00+02:00', 'end': '2026-10-10T12:00:00+02:00',
+                    'participants': []}, revision=revision)
+            else:
+                command(elsewhere, 'shift.action', {'workspace_id': w['id'], 'shift_ids': [target['id']], 'action': 'remove',
+                    'reason': 'Session no longer needed'}, revision=revision)
+        finally:
+            other.close()
         before = page.evaluate('history.length')
         show.click()
         expect(page.locator('#main[data-loaded-view=schedule] .planner-main')).to_be_visible(timeout=20000)

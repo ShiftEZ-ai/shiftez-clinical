@@ -1593,6 +1593,8 @@ function shell(){
 }
 // Small counts on the sidebar and bell: what is waiting where. Loaded in the background, at most once a minute.
 let navBadges:Record<string,{text:string;label:string}>={},scheduleReviews=0,badgesLoaded=0,badgesRun=0,badgesLoading=false;
+/** How many unread counts the live pulse has shown on the bell (showUnread): a badge load that a newer count overtook keeps it. */
+let unreadShown=0;
 const setScheduleReviews=(count:number)=>{if(count!==scheduleReviews){scheduleReviews=count;applyNavBadges();}};
 /** A forced load asked for while one runs: run once more afterwards with what was asked (none named: every count). */
 let badgesOwed:{saved?:string[];scopes?:Set<LiveScope>|null}|null=null;
@@ -1643,7 +1645,7 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
       :{saved:[...badgesOwed.saved||[],...saved||[]],scopes:new Set([...badgesOwed.scopes||[],...scopes||[]])};
     return;}
   if(!me||badgesLoading||(!force&&Date.now()-badgesLoaded<60000))return;
-  const account=me,run=++badgesRun;
+  const account=me,run=++badgesRun,unreadBefore=unreadShown;
   // `saved`, `scopes`: the counts those saves and live changes cannot change are kept as they are.
   const some=!!saved||!!scopes;
   const reads=(badge:string)=>!some||!!saved?.some(k=>BADGE_SOURCES[badge].kinds.some(p=>k.startsWith(p)))||BADGE_SOURCES[badge].live.some(s=>scopes?.has(s));
@@ -1670,6 +1672,8 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
       if(counts){const steps=requiredSteps(counts),done=steps.filter(stepDone).length;if(done<steps.length)next.configuration={text:`${done}/${steps.length}`,label:`${done} of ${steps.length} setup steps done`};}}
     if(me!==account||run!==badgesRun)return;
     if(view==='requests'){if(navBadges.requests)next.requests=navBadges.requests;else delete next.requests;}
+    // A pulse showed a newer unread count while these reads ran: the bell keeps it, never the count read before it (issue 3372).
+    if(unreadShown!==unreadBefore){if(navBadges.inbox)next.inbox=navBadges.inbox;else delete next.inbox;}
     navBadges=next;badgesLoaded=Date.now();applyNavBadges();
   }finally{if(run===badgesRun){badgesLoading=false;const owed=badgesOwed;badgesOwed=null;if(owed)void loadNavBadges(true,owed.saved,owed.scopes);}}
 }
@@ -11195,7 +11199,7 @@ let inboxAlerts=freshInboxAlerts(),seenUnread:number|null=null,tabPushEnabled=fa
 function setUnreadBaseline(unread:number|null){setInboxBaseline(inboxAlerts,unread);seenUnread=inboxAlerts.seen;}
 /** The bell says the server's unread total (unreadCount); the app icon mirrors it while server push is enabled (D30). */
 function showUnread(unread:number){
-  if(unread)navBadges.inbox=unreadCount(unread);else delete navBadges.inbox;
+  unreadShown++;if(unread)navBadges.inbox=unreadCount(unread);else delete navBadges.inbox;
   applyNavBadges();setBadge(tabPushEnabled?unread:0);
 }
 async function inboxPulse(unread:number,pushEnabled:boolean){
