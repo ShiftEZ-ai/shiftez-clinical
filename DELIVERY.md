@@ -137,8 +137,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
-- `main-browser-sweep.yml` runs hourly and can be dispatched on `main`. Its workflow concurrency group keeps
-  sweeps from overlapping. Each sweep runs all browser files in at most 36 shards, skips Unit and uses one
+- `main-browser-sweep.yml` runs hourly on `main`. Its workflow concurrency group keeps sweeps from
+  overlapping. Each sweep runs all browser files in at most 36 shards, skips Unit and uses one
   replica with the first-attempt verdict. The reporter files one issue per UTC day and records each failed
   run attempt once, including when the issue has closed.
   Release-branch pushes, the nightly schedule and manual dispatches run both full suites. Nightly and manually
@@ -156,7 +156,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
   records first-attempt timings by job producer and event, using each run's slowest leg of each matrix.
 - File a bug for a red scheduled run that day and link the run.
-- If no hourly browser sweep starts on `main` in three hours, treat it like a missing nightly run. File a Bug, re-enable the workflow if disabled, and dispatch it on `main`.
+- During its daily check, Delivery reads the sweep run list. If no sweep succeeded on `main` in the past 24 hours, file a Bug. If inactivity disabled the workflow, run `gh workflow enable main-browser-sweep.yml` so it resumes at the next hourly start. Commits to `main` keep the repository active.
 - Every check, build, image publish and release job runs on GitHub-hosted runners, never on a machine of ours. A
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Checks prepares the trusted plan and build inputs before static checks and the selected suites fan out.

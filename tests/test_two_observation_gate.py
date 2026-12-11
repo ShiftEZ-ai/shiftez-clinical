@@ -582,27 +582,22 @@ class TwoObservationGateTests(unittest.TestCase):
                 "suites": {"unit": {"shards": []}, "browser": {"shards": [{"files": [browser_file]}]}}}
         needs = {"checks": {"result": "success"}, "static": {"result": "success"},
                  "unit": {"result": "skipped"}, "browser": {"result": "success"}}
-        sweep = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+        sweep = {"GITHUB_EVENT_NAME": "schedule", "GITHUB_SHA": "c" * 40, "GITHUB_REF": "refs/heads/main",
                  "GITHUB_EVENT_PATH": str(event_path), "GITHUB_WORKFLOW_REF": caller}
         with patch.dict(os.environ, sweep), patch.object(maker, "at_revision", return_value=self.current):
-            self.assertTrue(trusted_ci.main_browser_sweep(data, "workflow_dispatch"))
+            self.assertTrue(trusted_ci.main_browser_sweep(data, "schedule"))
             self.assertEqual(maker.context("b" * 40)["replicas"], [1])
             self.assertTrue(maker.first_attempt_gate(plan))
-            self.assertEqual(trusted_verdict.stale_options("workflow_dispatch", "main", data, "b" * 40, "c" * 40, None), {})
+            self.assertEqual(trusted_verdict.stale_options("schedule", "main", data, "b" * 40, "c" * 40, None), {})
             trusted_verdict.required_producers(json.dumps(needs), plan, sweep=True)
             for override in ({"unit": {"result": "success"}}, {"browser": {"result": "skipped"}},
                              {"browser": {"result": "failure"}}, {"static": {"result": "skipped"}}):
                 with self.subTest(override=override), self.assertRaisesRegex(ValueError, "Every selected producer"):
                     trusted_verdict.required_producers(json.dumps(needs | override), plan, sweep=True)
-        scheduled = sweep | {"GITHUB_EVENT_NAME": "schedule", "GITHUB_SHA": "c" * 40}
-        with patch.dict(os.environ, scheduled):
-            self.assertTrue(trusted_ci.main_browser_sweep(data, "schedule"))
-            trusted_verdict.required_producers(json.dumps(needs), plan, sweep=True)
-            self.assertEqual(trusted_verdict.stale_options("schedule", "main", data, "b" * 40, "c" * 40, None), {})
-        with patch.dict(os.environ, scheduled | {"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep.yml", "ci.yml")}):
+        with patch.dict(os.environ, sweep | {"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep.yml", "ci.yml")}):
             self.assertEqual(trusted_verdict.stale_options("schedule", "main", data, "b" * 40, "c" * 40, None),
                              {"nightly": True})
-        for override in ({"GITHUB_REF": "refs/heads/release/v0.1.1"}, {"GITHUB_EVENT_NAME": "push"},
+        for override in ({"GITHUB_REF": "refs/heads/release/v0.1.1"}, {"GITHUB_EVENT_NAME": "push"}, {"GITHUB_EVENT_NAME": "workflow_dispatch"},
                          {"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep.yml", "ci.yml")},
                          {"GITHUB_WORKFLOW_REF": caller.replace("refs/heads/main", "refs/heads/feature")}):
             with self.subTest(override=override), patch.dict(os.environ, sweep | override):

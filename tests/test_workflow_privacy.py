@@ -286,10 +286,10 @@ class DefaultBranchTests(unittest.TestCase):
             doc = yaml.load((self.REPO / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
             self.assertEqual(doc["on"]["push"]["branches"], branches)
         sweep = yaml.load((self.REPO / ".github/workflows/main-browser-sweep.yml").read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(sweep["on"], {"schedule": [{"cron": "17 * * * *"}], "workflow_dispatch": {}})
+        self.assertEqual(sweep["on"], {"schedule": [{"cron": "17 * * * *"}]})
         self.assertEqual(sweep["permissions"], {"actions": "read", "contents": "read"})
         self.assertEqual(sweep["concurrency"],
-                         {"group": "main-browser-sweep-${{ github.ref }}", "cancel-in-progress": "false"})
+                         {"group": "main-browser-sweep", "cancel-in-progress": "false"})
         self.assertEqual(set(sweep["jobs"]), {"sweep", "red-sweep-bug"})
         workflows = self.REPO / ".github/workflows"
         ci = yaml.load((workflows / "ci.yml").read_text(), Loader=yaml.BaseLoader)

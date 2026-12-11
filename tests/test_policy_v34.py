@@ -251,7 +251,6 @@ class ImporterV34Tests(unittest.TestCase):
             ('dispatch on release', 'workflow_dispatch', 'refs/heads/release/v1.2.3', {}, full),
             ('schedule on default', 'schedule', 'refs/heads/dev', {}, full),
             ('scheduled sweep', 'schedule', 'refs/heads/dev', {}, full - {'unit'}),
-            ('manual sweep', 'workflow_dispatch', 'refs/heads/dev', {}, full - {'unit'}),
             ('failed checks', 'pull_request', 'refs/pull/1/merge',
              {'checks': 'failure'}, {'checks', 'ci-gate'}),
             ('qualified affected unit', 'pull_request', 'refs/pull/1/merge', {}, {'checks', 'ci-gate'}),
@@ -283,7 +282,7 @@ class ImporterV34Tests(unittest.TestCase):
                     unit_only = label in ('single unit pull request', 'full unit pull request')
                     values = {
                         "github.event_name == 'schedule'": event == 'schedule',
-                        'inputs.browser_sweep': label in {'scheduled sweep', 'manual sweep'},
+                        'inputs.browser_sweep': label == 'scheduled sweep',
                         'github.run_attempt == 1': True,
                         "github.event_name == 'workflow_dispatch'": event == 'workflow_dispatch',
                         "github.ref == 'refs/heads/main'": ref == 'refs/heads/main',
@@ -300,7 +299,7 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs.checks.outputs.unit_count != '1'": label != 'single unit pull request',
                         "needs.checks.outputs.browser_count == '0'": unit_only,
                         "needs.checks.outputs.browser_count != '0'": not unit_only and label != 'no affected browsers',
-                        "needs.checks.outputs.unit_count != '0'": label not in {'no affected units', 'scheduled sweep', 'manual sweep'},
+                        "needs.checks.outputs.unit_count != '0'": label not in {'no affected units', 'scheduled sweep'},
                     }
                     for expression, value in values.items():
                         condition = condition.replace(expression, str(value))
@@ -339,7 +338,7 @@ class ImporterV34Tests(unittest.TestCase):
             },
             'main-guard.yml': {'group': 'main-guard', 'cancel-in-progress': 'true'},
             'main-browser-sweep.yml': {
-                'group': 'main-browser-sweep-${{ github.ref }}', 'cancel-in-progress': 'false',
+                'group': 'main-browser-sweep', 'cancel-in-progress': 'false',
             },
         }
         files = sorted(workflows.glob('*.yml')) + sorted(workflows.glob('*.yaml'))
@@ -566,7 +565,7 @@ class ImporterV34Tests(unittest.TestCase):
         sweep_error = 'Main browser sweep plan differs from the default-branch sweep event'
         cases = (
             ('schedule', 'refs/heads/main', {}, None),
-            ('workflow_dispatch', 'refs/heads/main', {}, None),
+            ('workflow_dispatch', 'refs/heads/main', {}, sweep_error),
             ('push', 'refs/heads/main', {}, sweep_error),
             ('push', 'refs/heads/main', full | {'unit': {'result': 'success'}}, None),
             ('push', 'refs/heads/main', full, 'Every selected CI producer must succeed'),
