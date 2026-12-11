@@ -251,7 +251,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('dispatch on release', 'workflow_dispatch', 'refs/heads/release/v1.2.3', {}, full),
             ('schedule on default', 'schedule', 'refs/heads/dev', {}, full),
             ('scheduled sweep', 'schedule', 'refs/heads/dev', {}, full - {'unit'}),
-            ('push sweep', 'push', 'refs/heads/dev', {}, full - {'unit'}),
+            ('manual sweep', 'workflow_dispatch', 'refs/heads/dev', {}, full - {'unit'}),
             ('failed checks', 'pull_request', 'refs/pull/1/merge',
              {'checks': 'failure'}, {'checks', 'ci-gate'}),
             ('qualified affected unit', 'pull_request', 'refs/pull/1/merge', {}, {'checks', 'ci-gate'}),
@@ -283,7 +283,7 @@ class ImporterV34Tests(unittest.TestCase):
                     unit_only = label in ('single unit pull request', 'full unit pull request')
                     values = {
                         "github.event_name == 'schedule'": event == 'schedule',
-                        'inputs.browser_sweep': label in {'scheduled sweep', 'push sweep'},
+                        'inputs.browser_sweep': label in {'scheduled sweep', 'manual sweep'},
                         'github.run_attempt == 1': True,
                         "github.event_name == 'workflow_dispatch'": event == 'workflow_dispatch',
                         "github.ref == 'refs/heads/main'": ref == 'refs/heads/main',
@@ -300,7 +300,7 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs.checks.outputs.unit_count != '1'": label != 'single unit pull request',
                         "needs.checks.outputs.browser_count == '0'": unit_only,
                         "needs.checks.outputs.browser_count != '0'": not unit_only and label != 'no affected browsers',
-                        "needs.checks.outputs.unit_count != '0'": label not in {'no affected units', 'scheduled sweep', 'push sweep'},
+                        "needs.checks.outputs.unit_count != '0'": label not in {'no affected units', 'scheduled sweep', 'manual sweep'},
                     }
                     for expression, value in values.items():
                         condition = condition.replace(expression, str(value))
@@ -546,6 +546,8 @@ class ImporterV34Tests(unittest.TestCase):
                         self.assertIn('Single-unit producer ran outside its protected PR plan', result.stderr)
 
     def test_main_browser_sweep_gate_requires_a_browser_only_default_branch_push(self):
+        import trusted_verdict
+
         workflow = yaml.load((HELPERS.parent / 'workflows/ci.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(workflow['jobs']['checks']['outputs']['browser_sweep'],
                          '${{ steps.select.outputs.browser_sweep }}')
@@ -561,27 +563,29 @@ class ImporterV34Tests(unittest.TestCase):
         full = {'checks': {'result': 'success', 'outputs': plan | {'browser_sweep': 'false', 'unit_count': '34'}}}
         sweep_error = 'Main browser sweep plan differs from the default-branch sweep event'
         cases = (
-            ('push', 'refs/heads/main', {}, None),
+            ('schedule', 'refs/heads/main', {}, None),
+            ('workflow_dispatch', 'refs/heads/main', {}, None),
+            ('push', 'refs/heads/main', {}, sweep_error),
             ('push', 'refs/heads/main', full | {'unit': {'result': 'success'}}, None),
             ('push', 'refs/heads/main', full, 'Every selected CI producer must succeed'),
-            ('push', 'refs/heads/release/v0.1.1', {}, sweep_error),
+            ('workflow_dispatch', 'refs/heads/release/v0.1.1', {}, sweep_error),
             ('pull_request', 'refs/pull/1/merge', {}, sweep_error),
-            ('schedule', 'refs/heads/main', {}, None),
-            ('workflow_dispatch', 'refs/heads/main', {}, sweep_error),
-            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'unit_count': '1'}}},
+            ('schedule', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'unit_count': '1'}}},
              sweep_error),
-            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'browser_count': '0'}}},
+            ('schedule', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'browser_count': '0'}}},
              sweep_error),
-            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'browser_count': 'x'}}},
+            ('schedule', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'browser_count': 'x'}}},
              sweep_error),
-            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'pr_unit_only': 'true'}}},
+            ('schedule', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'pr_unit_only': 'true'}}},
              'Unit producer results or plan counts differ from the default-branch PR'),
-            ('push', 'refs/heads/main', {'unit': {'result': 'success'}}, 'Every selected CI producer must succeed'),
-            ('push', 'refs/heads/main', {'browser': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
-            ('push', 'refs/heads/main', {'browser': {'result': 'failure'}}, 'Every selected CI producer must succeed'),
-            ('push', 'refs/heads/main', {'static': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
-            ('push', 'refs/heads/main', {'pr-unit': {'result': 'success'}}, 'Single-unit producer ran outside'),
+            ('schedule', 'refs/heads/main', {'unit': {'result': 'success'}}, 'Every selected CI producer must succeed'),
+            ('schedule', 'refs/heads/main', {'browser': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
+            ('schedule', 'refs/heads/main', {'browser': {'result': 'failure'}}, 'Every selected CI producer must succeed'),
+            ('schedule', 'refs/heads/main', {'static': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
+            ('schedule', 'refs/heads/main', {'pr-unit': {'result': 'success'}}, 'Single-unit producer ran outside'),
         )
+        sweep_plan = {"suites": {"unit": {"shards": []}, "browser": {"shards": [{}]}},
+                      "selection": trusted_verdict.MAIN_BROWSER_SWEEP}
         for event, ref, override, error in cases:
             with self.subTest(event=event, ref=ref, override=override), \
                  tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as directory:
@@ -598,6 +602,10 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, error is None, result.stderr)
                 if error is None:
                     self.assertEqual(output.read_text().splitlines(), ['run_verdict=true'])
+                    evidence = environment.read_text().removeprefix('NEEDS_JSON=')
+                    is_sweep = (valid | override)['checks']['outputs']['browser_sweep'] == 'true'
+                    with patch.dict(os.environ, {'GITHUB_EVENT_NAME': event}):
+                        trusted_verdict.required_producers(evidence, sweep_plan if is_sweep else None, sweep=is_sweep)
                 else:
                     self.assertIn(error, result.stderr)
                     self.assertFalse(output.exists())

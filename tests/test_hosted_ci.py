@@ -335,7 +335,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     seconds = {path: 30 + index for index, path in enumerate(browser)}
     event = {"repository": {"default_branch": "main", "full_name": "ShiftEZ-ai/shiftez-clinical"}}
     caller = "ShiftEZ-ai/shiftez-clinical/.github/workflows/main-browser-sweep.yml@refs/heads/main"
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     monkeypatch.setenv("GITHUB_WORKFLOW_REF", caller)
     monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
@@ -382,7 +382,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
         selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
         assert (selected["browser_sweep"], selected["pr_unit_only"]) == (expected, "false")
 
-    # Any other default-branch push caller keeps the full plan.
+    # The ordinary CI workflow keeps the full nightly plan.
     narrow = trusted_ci.settings() | {"unit_shards": 2, "browser_shards": 40}
     with monkeypatch.context() as context:
         context.setenv("GITHUB_WORKFLOW_REF", caller.replace("main-browser-sweep", "ci"))
@@ -390,11 +390,11 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
         full = trusted_ci.plan(base, False)
     assert "selection" not in full
     assert [len(full["suites"][suite]["shards"]) for suite in ("unit", "browser")] == [2, 40]
-    for kind in ("workflow_dispatch", "pull_request", "merge_group"):
+    for kind in ("push", "pull_request", "merge_group"):
         assert not trusted_ci.main_browser_sweep(event, kind)
 
     output.unlink()
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
     assert trusted_ci.plan(base, False)["selection"] == trusted_ci.MAIN_BROWSER_SWEEP
     trusted_ci.select()
     selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -402,6 +402,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     output.unlink()
     with monkeypatch.context() as context:
         context.setenv("GITHUB_WORKFLOW_REF", caller.replace("main-browser-sweep", "ci"))
+        context.setenv("GITHUB_EVENT_NAME", "schedule")
         context.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
         trusted_ci.select()
     selected = dict(line.split("=", 1) for line in output.read_text().splitlines())

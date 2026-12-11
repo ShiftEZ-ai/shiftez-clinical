@@ -38,7 +38,7 @@ def file_bug(api, *, today, sha, run_url, run_id, attempt):
             return "already recorded", number
         api("POST", path, {"body": f"Failed again at `{sha[:12]}`. [Run attempt]({run})\n\n{marker}"})
         return "commented", number
-    body = (f"The main browser sweep or its admission job failed on main at `{sha[:12]}`.\n\n"
+    body = (f"The main browser sweep failed on main at `{sha[:12]}`.\n\n"
             f"[Run attempt]({run})\n\n"
             "See the broken-trunk steps in DELIVERY.md. Investigate the selected tree and the preceding range.\n\n"
             f"{daily}\n{marker}\n")

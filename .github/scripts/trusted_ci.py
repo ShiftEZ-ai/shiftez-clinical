@@ -34,6 +34,7 @@ PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SM
             "tests/test_legacy_prefix_guard.py"}
 PR_UNIT_ONLY = {"reason": "pr-unit-only"}
 MAIN_BROWSER_SWEEP = {"reason": "main-browser-sweep"}
+MAIN_BROWSER_SWEEP_EVENTS = {"schedule", "workflow_dispatch"}
 MAIN_BROWSER_SWEEP_SHARDS = 36
 MAIN_BROWSER_SWEEP_WORKFLOW = ".github/workflows/main-browser-sweep.yml"
 UNRELATED_BASE = "the PR base is not an ancestor of the main commit running the selector"
@@ -111,7 +112,7 @@ def main_browser_sweep(data, kind):
     """Only a default-branch event from the main browser sweep workflow gets the sweep plan."""
     # A called workflow sees the caller's workflow ref. A direct schedule does not need this route.
     caller = os.getenv("GITHUB_WORKFLOW_REF", "")
-    if kind not in {"push", "schedule"} or f"/{MAIN_BROWSER_SWEEP_WORKFLOW}@" not in caller:
+    if kind not in MAIN_BROWSER_SWEEP_EVENTS or f"/{MAIN_BROWSER_SWEEP_WORKFLOW}@" not in caller:
         return False
     default = policy.default_branch(data)
     expected = f"{data['repository'].get('full_name')}/{MAIN_BROWSER_SWEEP_WORKFLOW}@refs/heads/{default}"
@@ -119,7 +120,7 @@ def main_browser_sweep(data, kind):
 
 
 def main_browser_sweep_shards(selected, seconds, count):
-    """The sweep runs every browser file as whole files in one wave of duration-balanced shards."""
+    """The sweep runs every browser file in duration-balanced, whole-file shards."""
     if not selected:
         return []
     return hosted.balance(selected, seconds, min(MAIN_BROWSER_SWEEP_SHARDS, count, len(selected)))
@@ -572,7 +573,7 @@ def plan(base, measurement, *, pr_unit_only=False):
         result["allowance_date"] = utc_today().isoformat()
     selected_files = None
     kind = os.getenv("GITHUB_EVENT_NAME")
-    sweep = (not measurement and kind in {"push", "schedule"}
+    sweep = (not measurement and kind in MAIN_BROWSER_SWEEP_EVENTS
              and main_browser_sweep(policy.event(), kind))
     if pr_unit_only:
         if event is None or not default_branch_pr(event, "pull_request") or replicas != [1]:

@@ -95,8 +95,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   changes cannot be read. Quarantine files count on neither side, as in unit selection. Merge `main` and push.
   Require `review-verdict` after its App cutover (§ Review).
 - **Tier 2, main fast guard.** Each push to `main` builds, typechecks and runs fast integration checks. A shared
-  concurrency group cancels superseded guards. Target 2–4 min. Each push also queues the main browser sweep of the
-  whole browser suite. A sweep tests the selected tree and gives Delivery the range to investigate on red.
+  concurrency group cancels superseded guards. Target 2–4 min.
+- **Hourly browser sweep.** Test the full browser suite on the selected main tree. Use the range since the
+  last green sweep to investigate a red result.
 - **Tier 3, full suite.** Run on `main` at least daily. This tier takes browser and end-to-end tests, compatibility
   matrices and full CodeQL out of PR admission, and runs the full unit, integration and property suites. High or
   critical code-scanning findings fail promotion. The exact main SHA that passes everything becomes the last
@@ -136,13 +137,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
-- Pushes to `main` run the fast guard in `main-guard.yml` and queue `main-browser-sweep.yml`. A scheduled trigger
-  also checks for a tree that has not started a sweep. The spacing check reads each history list in one bounded
-  request and refuses incomplete results. A sweep starts when the tree has not started a sweep and an hour has
-  elapsed since any previous sweep started. A later trigger can pick up the latest tree. Each sweep runs all browser files in at most 36 shards, skips Unit and uses one
-  replica with the first-attempt verdict. A new push replaces a pending run and lets the current one finish.
-  A failed spacing check or sweep files one issue per UTC day. Later failed attempts are recorded once on
-  that issue, including after it closes. The filing job alone can write issues.
+- `main-browser-sweep.yml` runs hourly and can be dispatched on `main`. Its workflow concurrency group keeps
+  sweeps from overlapping. Each sweep runs all browser files in at most 36 shards, skips Unit and uses one
+  replica with the first-attempt verdict. The reporter files one issue per UTC day and records each failed
+  run attempt once, including when the issue has closed.
   Release-branch pushes, the nightly schedule and manual dispatches run both full suites. Nightly and manually
   dispatched runs on `main` collect browser coverage for the candidate selected by Checks. Checks seals one UTC
   allowance date into the shard plan. Consumers accept only today or yesterday in UTC, including when a rerun
