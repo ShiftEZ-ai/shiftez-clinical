@@ -1359,7 +1359,6 @@ def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_se
             box = btn.bounding_box()
             if box is not None:
                 return box
-            page.wait_for_timeout(100)
         raise AssertionError(f'{btn} never settled attached')
 
     try:
