@@ -351,6 +351,10 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
     other = h.get('admin', '/api/catalogues')['leave_types'][1]
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
     errors = errors_of(page)
+    out = set()  # the API reads out (the event stream aside), for the clock steps at the end
+    page.on('request', lambda r: out.add(r) if '/api/' in r.url and '/api/events' not in r.url else None)
+    page.on('requestfinished', lambda r: out.discard(r))
+    page.on('requestfailed', lambda r: out.discard(r))
     try:
         their_leave_of(page, 'Staff 01(test)')
         pop = toolbar(page.locator('#main'), 'Filter')
@@ -402,13 +406,20 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
             with page.expect_request(lambda r: '/api/workspaces?limit=50' in r.url):
                 held.release('**/api/leave-types*')
         close_popover(page)
+        # A read still out when the clock passes its 60 s limit (api.ts READ_TIMEOUT) is aborted, and the app rightly marks
+        # the connection lost and repays it with a full refresh. So each minute below starts with no read out and is one
+        # jump (fast_forward: the pulse timer fires once, at the end), never a run through its 10 s ticks whose first
+        # pulse read could still be out when the clock passes 60 s more.
+        no_read_out = lambda: wait_until(page, lambda: not out, lambda: [r.url for r in out])
         with page.expect_response(reread):  # the owed redraw, paid by the next tick
             page.clock.run_for(10_000)
         reads = []
         page.on('request', lambda r: reads.append(r.url) if '/api/me' in r.url or '/api/bulk/rows' in r.url else None)
         for _ in range(2):
+            no_read_out()
             with page.expect_response('**/api/pulse'):
-                page.clock.run_for(61_000)
+                page.clock.fast_forward(61_000)
+        no_read_out()  # the pulses owed meanwhile have answered too, and read nothing either
         assert reads == [], reads
         assert not errors, errors
     finally:

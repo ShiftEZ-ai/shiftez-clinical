@@ -202,7 +202,7 @@ def test_unfinished_catalogue_check_never_reports_a_pass(browser, live_server, h
         expect(panel).to_be_visible()
         if outcome == 'failure':
             held[0].fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Check service unavailable'}})
-            expect(page.locator('.rc-checkbar')).to_contain_text('could not be checked')
+            expect(page.locator('.rc-checkbar')).to_contain_text('Couldn’t load the rule check. Check service unavailable')
         expect(panel).not_to_contain_text('✓ No duplicate or overlap')
     finally:
         context.close()
@@ -792,7 +792,7 @@ def test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustmen
         context_row.get_by_role('button', name='Use for this rota', exact=True).click()
         row = rule_row(context_rules, rest['name'])
         expect(row.locator('.rk-row-head')).to_contain_text('Changed for this rota.')
-        expect(row).to_contain_text('This rota uses 14 h instead of 12')
+        expect(row).to_contain_text('Raised from 12 to 14 for this rota')  # the opened row's words, as in test_browser_rules.py
         assert h.detail(workspace)['workspace']['rule_adjustments'][0]['amount'] == 14
         row.get_by_label('Justification', exact=True).fill('Back to the department rule')
         row.get_by_role('button', name='Back to the department rule', exact=True).click()

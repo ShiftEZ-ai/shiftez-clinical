@@ -13,6 +13,7 @@ from .test_browser import browser, live_server, sign_in, navigate, expect_loaded
 pytestmark = pytest.mark.browser
 CATALOGUES = re.compile(r'/api/catalogues(\?|$)')
 CAPABILITIES = re.compile(r'/api/policies/capabilities(\?|$)')
+BULK_SETTINGS = re.compile(r'/api/bulk/settings(\?|$)')
 FRAMES = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
 
 
@@ -129,6 +130,36 @@ def test_an_overtaken_auto_schedule_draw_leaves_the_guard_to_the_page_shown(brow
         fill.select_option(choice)
         leave_asks(page, 'auto_schedule')
         expect(fill).to_have_value(choice)
+    finally:
+        for route in held:
+            route.continue_()
+        context.close()
+
+
+def test_a_background_redraw_leaves_the_guard_with_the_page_shown(browser, live_server):
+    """A live change redraws Department settings in the background: the clean form stays on screen and usable while the
+    new draw reads. A change typed into it meanwhile is guarded: going to People asks first. Once the new draw is ready
+    it gives way to the edited page, and that page's guard still asks."""
+    context, page = sign_in(browser, live_server, 'admin')
+    held = []
+    try:
+        someone_changed, settled = live_changes(page)
+        navigate(page, 'configuration/department')
+        name = page.get_by_label('Department name', exact=True)
+        expect(name).to_have_count(1)
+        # Someone else changed people: the section redraws quietly, its own read (the bulk limits) held.
+        page.route(BULK_SETTINGS, lambda route: held.append(route))
+        someone_changed('people')
+        wait_held(page, held)
+        page.unroute(BULK_SETTINGS)
+        name.fill('Fictional unsaved department')
+        leave_asks(page, 'department')
+        # The redraw's read lands: it gives way to the edited page, which keeps its guard.
+        held.pop().continue_()
+        settled()
+        expect(name).to_have_value('Fictional unsaved department')
+        leave_asks(page, 'department')
+        expect(name).to_have_value('Fictional unsaved department')
     finally:
         for route in held:
             route.continue_()

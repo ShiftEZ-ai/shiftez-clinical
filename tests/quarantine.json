@@ -80,16 +80,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_bulk_changes.py::test_their_leave_pages_on_the_server_and_selects_all_matching_by_count",
-    "reason": "unstable: Red in only some observations of runs 44114266718 and 44131154009; see ci/bootstrap-union-evidence.json.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 969,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_edit_requests.py::test_another_persons_assign_reaches_the_watcher_from_its_pulse_with_no_rota_read",
     "reason": "unstable: Red in only some observations of runs 44114266718 and 44131154009; see ci/bootstrap-union-evidence.json.",
     "owner": "maintainers",
@@ -120,32 +110,12 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_operator_governance_actions.py::test_ui_end_self_approval_permission_reloads_ended_and_refuses_own_rule_activation",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-11",
-    "issue": 833,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_qa_planner_a2.py::test_own_save_is_not_refreshed_twice_by_the_live_pulse",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",
     "added": "2026-11-19",
     "expires": "2026-12-13",
     "issue": 835,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_resolve_issues.py::test_resolve_from_auto_schedule_replace_with_preview_undo_and_remove",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 954,
     "milestone": "v0.2.0",
     "blocker": false
   },
@@ -160,42 +130,12 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_rule_catalogue_v2.py::test_reach_popover_shows_shortfall_for_minimum_lines",
-    "reason": "unstable: Different measured outcomes between replicas in run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-12",
-    "issue": 984,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_schedule_flows.py::test_change_the_published_rota_opens_an_amendment_that_supersedes_it",
     "reason": "unstable: Red in only some observations of runs 44114266718 and 44131154009; see ci/bootstrap-union-evidence.json.",
     "owner": "maintainers",
     "added": "2026-11-19",
     "expires": "2026-12-13",
     "issue": 985,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_scheduler_checker_audit.py::test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustments[case-aljckohjkdbjfigiaeabapgpohnonejgkepegbdfdchcloeobhdgipjbpfdegljk]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-11",
-    "issue": 728,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_scheduler_checker_audit.py::test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustments[case-okdehodblbnocdajjdphcnbljkbfjkaonddfondlgcgfdijckhfgbgabaafhcafo]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-11",
-    "issue": 728,
     "milestone": "v0.2.0",
     "blocker": false
   },

@@ -302,5 +302,9 @@
   "tests/test_browser_v08_journey.py::test_v08_journey_across_roles",
   "tests/test_browser_home.py::test_drafts_with_gaps_name_their_open_places",
   "tests/test_browser_finding_causes.py::test_approved_leave_duty_fix_names_cover_and_remove_actions",
-  "tests/test_browser_a11y.py::test_toolbar_fitting_observers_are_released_when_pages_change"
+  "tests/test_browser_a11y.py::test_toolbar_fitting_observers_are_released_when_pages_change",
+  "tests/test_browser_operator_governance_actions.py::test_ui_end_self_approval_permission_reloads_ended_and_refuses_own_rule_activation",
+  "tests/test_browser_resolve_issues.py::test_resolve_from_auto_schedule_replace_with_preview_undo_and_remove",
+  "tests/test_browser_scheduler_checker_audit.py::test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustments[case-aljckohjkdbjfigiaeabapgpohnonejgkepegbdfdchcloeobhdgipjbpfdegljk]",
+  "tests/test_browser_scheduler_checker_audit.py::test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustments[case-okdehodblbnocdajjdphcnbljkbfjkaonddfondlgcgfdijckhfgbgabaafhcafo]"
 ]
