@@ -3428,6 +3428,8 @@ th>.rk-mark,.ag-head>.rk-mark,.pg-day>.rk-mark{margin-left:6px}
   .rk-panel,.page-planner .rk-panel{width:auto;max-height:68vh;animation-name:rk-up}
   .rk-spot-hint,.rk-spot-view{display:none}
 }
+/* A panel a redraw moved or drew again for the same target is already open: no second rise (planner_rules.ts). */
+.rk-panel.rk-steady,.page-planner .rk-panel.rk-steady{animation:none}
 @media print{.rk-panel,.rk-spot,.rk-mark,.rk-pin-btn{display:none!important}}
 .rk-dates{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .rk-dates label{display:flex;flex-direction:column;gap:2px;min-width:0}
@@ -3489,6 +3491,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .wish-month{min-width:9em;text-align:center}
 .wish-meter{display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
 .wish-meter meter{width:120px;height:10px}
+/* Phone: the same give-way as the Requests points row; the words never break beside the bar. */
+@media(max-width:720px){.wish-meter{flex-wrap:wrap;gap:4px 8px;min-width:0;max-width:100%}.wish-meter meter{flex:1 1 48px;min-width:48px;max-width:120px}.wish-meter>span{min-width:0;text-wrap:balance}}
 .wish-cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-bottom:14px}
 .wish-kinds .table-scroll{grid-column:1/-1}
 .wish-kinds input[type=number]{width:12ch}
@@ -4040,9 +4044,17 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
   .dt-toolbar:has(>.request-wishes>.request-wish-summary:not([hidden])) .dt-tool:not(.dt-saved){padding:0 8px}
   .dt-toolbar>.request-wishes meter{width:96px}
 }
-/* A phone's toolbar puts its icon tools on the first row and Search on the second: the wish calendar with no points shown
-   beside it (a reviewer, or the calendar open) is one of those icons, never a row of its own under Search. */
-@media(max-width:720px){.dt-toolbar>.request-wishes:not(:has(>.request-wish-summary:not([hidden]))){order:-1;flex:none}}
+/* A phone's toolbar puts its icon tools on the first row and Search on the last: the Wish calendar is one of those icons,
+   open or closed, and the points take a row of their own above Search. Bar and words share that row while both fit: the
+   bar gives way (down to 48px) before the words would wrap; when even that is too wide, the whole line of words moves
+   under the bar. */
+@media(max-width:720px){
+  .dt-toolbar>.request-wishes{display:contents}
+  .dt-toolbar>.request-wishes>.dt-tool{order:-1;flex:none}
+  .dt-toolbar>.request-wishes>.request-wish-summary:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;order:5;flex:1 1 100%;min-width:0}
+  .dt-toolbar>.request-wishes meter{flex:1 1 48px;min-width:48px;max-width:140px}
+  .dt-toolbar>.request-wishes .request-wish-words{flex:0 1 auto;text-wrap:balance}  /* balanced only when a row of its own is too narrow */
+}
 /* Equal tiles in even columns (C19): a kind never sits alone on a short row of uneven pills. */
 .request-kinds{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;border:0;margin:0;padding:0;grid-column:1/-1}
 .request-kinds legend{margin-bottom:8px;font-weight:600;color:var(--ink)}
@@ -4922,7 +4934,7 @@ span.rc-strength{cursor:default}
 .desktop-only p{font-size:14px;color:var(--muted);margin:0 0 10px}
 .desktop-only-actions{display:flex;flex-direction:column;align-items:stretch;gap:6px;width:100%}
 .desktop-only-actions .button{justify-content:center;min-height:44px}
-.desktop-only-continue{color:var(--muted)}
+.desktop-only-quiet{color:var(--muted)}
 .phone-banner{display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:4px 4px 4px 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--sub);color:var(--ink-2);font-size:13px}
 .phone-banner>span{flex:1}
 .phone-banner>svg{color:var(--muted);flex:none}
@@ -6622,7 +6634,9 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .dt-table .dt-group>td:not(.dt-check):has(>.dt-check-hit){padding-left:0!important}
   /* The one-line legend reserves the whole overflow target while retaining the painted pill. */
   :root .view-legend{min-height:calc(var(--target) + 1px);padding-block:0}
-  :root .view-legend .lg-more>.pill-more{min-width:var(--target);height:var(--target);margin-block:0;border-radius:0}
+  /* Its target also takes half the 14px gap before it (the mark stays put): a touch at its left edge would otherwise be
+     given to the row head under the key stuck to the window's foot, and land on the key's background. */
+  :root .view-legend .lg-more>.pill-more{min-width:calc(var(--target) + 7px);height:var(--target);margin-block:0;margin-inline-start:-7px;padding-inline-start:7px;border-radius:0}
   :root .view-legend li:first-child{max-width:calc(100% - var(--target) - 14px)}
   :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark:not(.cov-cell>*),.app-footer :is(button,a[href])),:root .side-panel .pchip.person-link{position:relative}  /* an absolute mark already holds its ::after */
   :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark,.app-footer :is(button,a[href]))::after,:root .side-panel .pchip.person-link::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}

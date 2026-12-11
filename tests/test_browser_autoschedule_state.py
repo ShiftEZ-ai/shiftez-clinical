@@ -486,9 +486,13 @@ def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(b
     try:
         # Let the browser open the job's EventSource. Deliver its first pulse only after the panel closes.
         page.route(stream, lambda route: pending.append(route), times=1)
-        open_rota(page, w['id'])
-        panel = page.locator('#auto-panel')
-        expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
+        # The open panel asks for the run's worker; no worker serves it, so the panel reads the run once more to show
+        # that (app.ts pollGenerationWorker). That read lands whenever the worker answer does, on a loaded runner after
+        # the close below: it is waited for here, before any read is counted.
+        with page.expect_request(status_url):
+            open_rota(page, w['id'])
+            panel = page.locator('#auto-panel')
+            expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
         wait_held(page, pending)
         # Boot can finish without an activity baseline. Recheck it while the job stream is held.
         with page.expect_response(cp_server + '/api/pulse') as baseline:
@@ -547,6 +551,66 @@ def test_a_pulse_naming_the_run_updates_the_footer_of_a_closed_auto_schedule_pan
         page.on('request', lambda r: reads.append(r.url) if '/api/jobs' in r.url else None)
         pulse = h.get('coordinator', '/api/pulse')
         pulse.update(changes=[{'scope': 'jobs', 'id': job['id']}])
+        with page.expect_request(status_url):
+            pending.pop().fulfill(status=200, content_type='text/event-stream', body=one_pulse(pulse))
+        expect(strip.get_by_role('status')).to_have_text('Step 5 of 5: Done')
+        expect(panel).to_be_hidden()
+        assert reads[0] == status_url, reads
+    finally:
+        context.close()
+
+
+def test_a_live_stream_back_after_a_drop_updates_the_footer_of_a_closed_auto_schedule_panel(browser, cp_server, h):
+    """Issue 2478: Auto-schedule closed over a queued run, the live stream drops and comes back while the run finishes.
+    The first pulse after the drop names nothing, and it still wakes the closed panel (app.ts streamResumed): the
+    Schedule footer shows the finish from that read. The page clock is paused from the close, so neither the panel's
+    30 s fallback nor the app's 10 s check can read it instead. The same pulse on the job subscription's first stream,
+    before any drop, reads nothing (PR 2567)."""
+    w = h.shift(h.workspace('Close before the run stream drops'), people=[])['workspace']
+    w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=w['revision'])['job']
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    stream = re.compile(r'/api/events\?.*\bjob_id=' + re.escape(job['id']) + r'(?:&|$)')
+    status_url = f"{cp_server}/api/jobs/{job['id']}/status?events=true"
+    pending, reads = [], []
+    try:
+        # Both connections of the job's EventSource are held: the subscription's first one and the browser's own
+        # reconnect after it drops. The page clock is installed first, so the closed panel's fallback runs on it.
+        page.route(stream, lambda route: pending.append(route), times=2)
+        page.clock.install()
+        # The panel's read after its worker answer is waited for, as in the test above.
+        with page.expect_request(status_url):
+            open_rota(page, w['id'])
+            panel = page.locator('#auto-panel')
+            expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
+        wait_held(page, pending)
+        # Boot can finish without an activity baseline. Recheck it while the job stream is held.
+        with page.expect_response(cp_server + '/api/pulse') as baseline:
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+        assert baseline.value.ok
+        pulse = baseline.value.json()
+        # Nothing in the department moves but the run: neither pulse below refreshes the Schedule or replaces the panel.
+        pulse.update(changes=None)
+
+        panel.get_by_role('button', name='Close auto-schedule', exact=True).click()
+        expect(panel).to_be_hidden()
+        strip = page.get_by_role('contentinfo', name='Status').locator('.asl-strip')
+        expect(strip).to_be_visible()
+        expect(strip.get_by_role('status')).not_to_have_text('Step 5 of 5: Done')
+        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
+        page.clock.pause_at(clock + timedelta(seconds=1))  # no page timer fires from here
+        page.on('request', lambda r: reads.append(r.url) if '/api/jobs' in r.url else None)
+
+        # The subscription's first stream gives one pulse naming nothing, then ends: the stream drops, and the browser
+        # reconnects by itself after the stream's 1 s retry (its own real-time timer, not the page clock).
+        pending.pop().fulfill(status=200, content_type='text/event-stream',
+                              body=f'retry: 1000\nevent: pulse\ndata: {json.dumps(pulse)}\n\n')
+        wait_held(page, pending)
+        assert not reads, f'The subscription pulse read jobs for the closed panel: {reads}'
+
+        h.process_jobs()
+        assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] == 'succeeded'
         with page.expect_request(status_url):
             pending.pop().fulfill(status=200, content_type='text/event-stream', body=one_pulse(pulse))
         expect(strip.get_by_role('status')).to_have_text('Step 5 of 5: Done')

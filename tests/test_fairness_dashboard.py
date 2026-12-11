@@ -58,6 +58,61 @@ def test_schedule_score_and_trend_for_planners_only(h):
     assert mine['schedule'] is None and mine['score_trend'] == []
 
 
+def publish_amendment(h, publication_id):
+    from .test_published_changes import change
+
+    [shift] = h.get('coordinator', '/api/publications/' + publication_id)['snapshot']['shifts']
+    amendment = change(h, publication_id, shift)['workspace']
+    submitted = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review the published-duty change'},
+                          target=publication_id, revision=amendment['revision'])['workspace']
+    approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+    return h.lifecycle(approved, 'publish')['publication_id']
+
+
+def test_score_trend_tracks_weekly_publications_and_changes_without_a_whole_rota_score(h, monkeypatch):
+    monkeypatch.setattr(fairness_service, 'clock_now', lambda: datetime(2026, 12, 5, tzinfo=timezone.utc))
+    a, b, _ = h.seed['people']
+    h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share'}, {}, severity='advisory')
+    route = '/api/fairness/goals?starts_on=2027-01-01&ends_on=2027-02-01'
+    client = h.client('coordinator')
+    publication_ids = []
+    for day in (1, 8):
+        start, end = f'2027-01-{day:02}', f'2027-01-{day + 7:02}'
+        draft = h.workspace(f'Published week {day}', start, end)
+        w = h.shift(draft, start=start + 'T08:00:00+03:00', end=start + 'T12:00:00+03:00',
+                    people=[a, b])['workspace']
+        publication_ids.append(h.publish(w)['publication_id'])
+        if day == 1:
+            routes = [route, route + '&workspace_id=' + w['id']]
+            first = [client.get(path) for path in routes]
+
+    second = []
+    for path, old in zip(routes, first):
+        assert old.status_code == 200
+        assert [p['publication_id'] for p in old.json()['score_trend']] == publication_ids[:1]
+        response = client.get(path, headers={'if-none-match': old.headers['etag']})
+        assert response.status_code == 200 and response.headers['etag'] != old.headers['etag']
+        body = response.json()
+        assert [p['publication_id'] for p in body['score_trend']] == publication_ids
+        assert all(p['score'] is not None for p in body['score_trend'])
+        assert any(len(goal['trend']) == 2 for goal in body['goals'])
+        second.append(response)
+
+    amended = publish_amendment(h, publication_ids[-1])
+    issued = h.get('coordinator', '/api/publications/' + amended)['original_validation']
+    assert issued['scope'] == 'published_changes' and 'score' not in issued
+
+    for path, old in zip(routes, second):
+        response = client.get(path, headers={'if-none-match': old.headers['etag']})
+        assert response.status_code == 200 and response.headers['etag'] != old.headers['etag']
+        body = response.json()
+        assert [p['publication_id'] for p in body['score_trend']] == [publication_ids[0], amended]
+        assert body['score_trend'][0]['score'] is not None
+        assert body['score_trend'][1]['score'] is None
+        assert body['score_trend'][1]['publishable'] is None
+        assert any(len(goal['trend']) == 2 for goal in body['goals'])
+
+
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('changed_input', ['session', 'scoring', 'grant'])
 def test_draft_schedule_currency_matches_the_check_gate(h, changed_input):
@@ -213,7 +268,9 @@ def test_historical_empty_score_is_not_applicable_in_insights_without_rewriting_
         issued = db.get(m.Publication, publication).validation if publication else None
     assert stored['score']['score'] == 100
     body = h.get('coordinator', '/api/fairness/goals?workspace_id=' + w['id'] + PERIOD)
-    assert body['schedule'] is None and body['score_trend'] == []
+    assert body['schedule'] is None
+    assert [point['publication_id'] for point in body['score_trend']] == ([publication] if publication else [])
+    assert all(point['score'] is None and point['publishable'] is None for point in body['score_trend'])
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, w['id']).validation == stored
         if publication:

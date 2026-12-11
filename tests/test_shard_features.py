@@ -231,6 +231,39 @@ def sqlite_helper():
     assert detect(candidate) == (False, False)
 
 
+@pytest.mark.parametrize("module", ["conftest", "shared_helpers"])
+def test_named_local_import_only_follows_referenced_web_helpers(candidate, module):
+    (candidate / "tests" / (module + ".py")).write_text('''
+def plain():
+    return "sqlite"
+
+def asset_path():
+    return "apps/web/dist"
+
+def render():
+    return asset_path()
+''', encoding="utf-8")
+    (candidate / TEST_FILE).write_text(f"from .{module} import plain\n" + PURE_TEST, encoding="utf-8")
+    assert detect(candidate) == (False, False)
+    (candidate / TEST_FILE).write_text(f"from .{module} import render as preview\n" + PURE_TEST, encoding="utf-8")
+    assert detect(candidate) == (False, True)
+
+
+def test_named_local_import_keeps_web_dependencies_run_at_import_time(candidate):
+    (candidate / "tests/shared_helpers.py").write_text('''
+def asset_path():
+    return "apps/web/dist"
+
+def load_asset(asset=asset_path()):
+    return asset
+
+def plain():
+    return "sqlite"
+''', encoding="utf-8")
+    (candidate / TEST_FILE).write_text("from .shared_helpers import plain\n" + PURE_TEST, encoding="utf-8")
+    assert detect(candidate) == (False, True)
+
+
 @pytest.mark.parametrize(("name", "source"), [
     ("test_web_example.py", PURE_TEST),
     ("test_client_example.py", PURE_TEST),

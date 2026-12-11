@@ -2,6 +2,7 @@
 import {labelOf,toLocal,WEEKEND_DAYS} from './dom.js';
 import type {Row,Catalogues,PlannerSession} from './types.js';
 import {PLANNER_LAYER_DEFAULTS,type PlannerViewDefinition,type PlannerLayers,type WhyLeave} from './generated.js';
+import {lastIncludedDate} from './date_picker.js';
 
 /** The Schedule's Layers before anyone changes them (the contract's PLANNER_LAYER_DEFAULTS): a draft shown (which one
  *  the Schedule chooses), leave and wishes shown, rotations shown, everyone's duties, one draft to edit. */
@@ -54,7 +55,7 @@ export function calendarPeriod(workspace:Row,range:PlanRange,page:number,weekSta
   const span=(start:string,length:number)=>Array.from({length},(_,index)=>addDays(start,index)).filter(inRota);
   if(range==='rota')return {page:0,has_previous:false,has_next:false,label:workspace.starts_on,days:span(workspace.starts_on,Math.max(1,Math.round((Date.parse(workspace.ends_on)-Date.parse(workspace.starts_on))/86400000))),unit};
   if(range==='month'){
-    const max=monthNumber(addDays(workspace.ends_on,-1))-monthNumber(workspace.starts_on);
+    const max=monthNumber(lastIncludedDate(workspace.ends_on))-monthNumber(workspace.starts_on);
     const bounded=Math.min(max,Math.max(0,page));
     const first=new Date(workspace.starts_on.slice(0,7)+'-01T12:00:00Z');first.setUTCMonth(first.getUTCMonth()+bounded);
     const next=new Date(first);next.setUTCMonth(next.getUTCMonth()+1);

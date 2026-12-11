@@ -1,4 +1,4 @@
-import {hasAccess,CAPABILITY,capabilityForRole,roleForCapability} from './dom.js';
+import {hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
 import {readFailed,alive} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 /** Requests: leave, unavailability, weekly availability, wishes, swaps and other requests in one list with one status flow
  *. Staff see their own; coordinators and approvers review everyone's, waiting
@@ -8,7 +8,7 @@ import {skeleton} from './loading.js';
 import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,field,area,select,multi,check,withIcon,iconButton,sectionHead,formDialog,confirmAction,
   dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,disabledWhy} from './dom.js';
 import {get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
-import {dateRange,dateList,dateValue,lastDayIncluded} from './date_picker.js';
+import {dateRange,dateList,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
 import {dockPanel,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {editRoles,type BulkAction} from './bulk.js';
@@ -55,13 +55,16 @@ function declinedSwapBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
 export function requestStage(r:Row,history?:readonly SwapHistoryEvent[]):string{
   return r.source==='swap'&&declinedSwapBy(r,history)?'declined':r.stage;
 }
+/** An open offer nobody has taken: only an open offer names no recipient. The name decides, not open_offer: Home's
+ *  summary carries a taken offer's recipient name but not their id, and a colleague's view carries neither. */
+const untakenOffer=(r:Row)=>r.source==='swap'&&!r.recipient_person_id&&!r.recipient_name;
 /** A swap's status word: whose turn it is, "Waiting for your reply" for the reader (the line under it names the step). */
 export function requestStageWord(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[]){
   // SX-08 (maintenance absence_progress): waiting for approval until it is approved, then finding cover; the same word for everyone.
   if(isAbsenceReport(r)&&r.absence_progress)return ABSENCE_PROGRESS[String(r.absence_progress)]||stageWord(r.stage);
   if(r.source==='swap'&&declinedSwapBy(r,history))return 'Declined';
   if(r.stage!=='reply')return stageWord(r.stage);
-  if(r.effective_status==='offered'&&!r.recipient_person_id&&(r.open_offer||!r.recipient_name)){
+  if(r.effective_status==='offered'&&untakenOffer(r)){
     if(r.audience_failed)return 'Could not find colleagues';
     // SW-03: nobody could be told, so it never "waits for a colleague".
     if(r.no_eligible_recipients)return 'Nobody can take it';
@@ -114,7 +117,7 @@ export const factWords=(r:Row)=>(['overtime_offer','protected_time'].includes(r.
   :[factNumbers(r)]).filter(Boolean);
 /** A person fact's requested days: ends_on is exclusive, so the last day shown is the day before it. */
 function factWhenParts(r:Row):string[]{
-  const last=r.ends_on?addDays(r.ends_on,-1):'';
+  const last=r.ends_on?lastIncludedDate(r.ends_on):'';
   if(r.starts_on&&last)return [dayRange(r.starts_on,last)];
   return r.starts_on?['From '+formatDate(r.starts_on)]:last?['Until '+formatDate(last)]:[];
 }
@@ -467,7 +470,7 @@ function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,
       details.replaceChildren(skeleton('panel','Loading the request…'));
       const box=el('div',{class:'form-grid'});
       try{
-        const today=toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
+        const today=departmentToday();
         const who=held?{person_id:held}:{};
         const build=k==='leave'?availabilityFields(ctx,box,true,{kinds:['leave'],...who}):k==='other'?availabilityFields(ctx,box,true,{kinds:['clinic_change','meeting','administrative'],...who})
           :k==='record'?availabilityFields(ctx,box,false,who):k==='weekly'?weeklyFields(ctx,box,held):k==='overtime'?await overtimeFields(ctx,box,held)
@@ -508,7 +511,7 @@ function weeklyFields(ctx:Context,form:HTMLElement,chosen=''){
   const people=multi('People',peopleChoices(ctx),chosen?[chosen]:[],'Choose one or more people');
   const days=multi('Days',weekdayOptions());
   const from=field('Not available from','time','13:00',{required:true}),until=field('Until','time','17:00',{required:true});
-  const start=field('Starting','date',toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10),{required:true}),end=field('Ending (included, optional)','date');lastDayIncluded(end.input);
+  const start=field('Starting','date',departmentToday(),{required:true}),end=field('Ending (included, optional)','date');lastDayIncluded(end.input);
   const text=field('Note','text','',{maxLength:200,placeholder:'e.g. school run, teaching'});
   people.wrap.classList.add('span-2');text.wrap.classList.add('span-2');
   form.append(...(coordinator?[people.wrap]:[]),days.wrap,from.wrap,until.wrap,dateRange('Dates',start,end),text.wrap);
@@ -535,7 +538,7 @@ onSessionReset(()=>{choiceNames.clear();swapDecliners.clear();});
 function overtimeEligibility(ctx:Context,fresh=false){
   if(!ctx.me.person_id||!ctx.permits(CAPABILITY.STAFF))return Promise.resolve(null);
   if(!fresh&&eligibility?.key===sessionKey())return eligibility.value;
-  const today=toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
+  const today=departmentToday();
   // A background read: never a kept page reply from the last visit (api.ts keptReads), which may predate a new line.
   const mine:{key:number;value:Promise<Eligibility|null>}={key:sessionKey(),value:background<Eligibility>(
     `/api/requests/overtime-eligibility?starts_on=${today}&ends_on=${addDays(today,92)}`).then(e=>{
@@ -546,8 +549,8 @@ function overtimeEligibility(ctx:Context,fresh=false){
 const overtimeOffered=async(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR)||!!(await overtimeEligibility(ctx,true))?.eligible;
 /** Available for overtime: chosen dates or every week in a period, optionally only some hours, one clinic or duty type. */
 async function overtimeFields(ctx:Context,form:HTMLElement,chosen=''){
-  const coordinator=ctx.permits(CAPABILITY.COORDINATOR),zone=ctx.me.organisation.timezone;
-  const today=toLocal(new Date().toISOString(),zone).slice(0,10);
+  const coordinator=ctx.permits(CAPABILITY.COORDINATOR);
+  const today=departmentToday();
   // Staff choose among what their own overtime lines allow (the server's answer); coordinators record for anyone from the
   // department's lists, and the server checks the person when the offer is sent.
   const allowed=coordinator?null:(await overtimeEligibility(ctx))?.choices;
@@ -612,21 +615,21 @@ function title(r:Row){
   if(r.source==='availability')return leaveTypeName(r)||RECORD_KINDS[r.kind]||'Unavailable';
   if(r.source==='pattern')return 'Every week';
   if(r.source==='wish')return r.duty_type?`${wishKindLabel(r.kind,true)==='Not'?'Not':'On'} ${r.duty_type}`:wishKindLabel(r.kind)+(r.limit!=null?` (${r.limit})`:'');
-  if(r.open_offer&&!r.recipient_person_id)return r.kind==='give'?'Open give-away':'Open swap';
+  if(untakenOffer(r))return r.kind==='give'?'Open give-away':'Open swap';
   return `${r.proposer_name} and ${r.recipient_name}`;
 }
 /** Whole days read as dates ("20 – 21 Oct 2026 · all day"); anything else keeps its times. */
 function spanParts(start:string,end:string,zone:string):string[]{
   const a=toLocal(start,zone),b=toLocal(end,zone);
-  if(a.slice(11,16)==='00:00'&&b.slice(11,16)==='00:00'){const last=addDays(b.slice(0,10),-1);return [formatDate(a.slice(0,10),zone),...(last===a.slice(0,10)?[]:['– '+formatDate(last,zone)]),'· all day'];}
+  if(a.slice(11,16)==='00:00'&&b.slice(11,16)==='00:00'){const last=lastIncludedDate(b);return [formatDate(a.slice(0,10),zone),...(last===a.slice(0,10)?[]:['– '+formatDate(last,zone)]),'· all day'];}
   return a.slice(0,10)===b.slice(0,10)?[formatDate(start,zone),`· ${formatTime(start,zone)}–${formatTime(end,zone)}`]:[formatDate(start,zone),formatTime(start,zone),'– '+formatDate(end,zone),formatTime(end,zone)];
 }
 function whenParts(r:Row,zone:string):string[]{
   // Offered dates read as the dates themselves, not the period around them.
-  if(isOvertime(r)&&r.overtime){const o=r.overtime,d=o.dates?.length?[...o.dates as string[]].sort():[o.starts_on,addDays(o.ends_on,-1)];
+  if(isOvertime(r)&&r.overtime){const o=r.overtime,d=o.dates?.length?[...o.dates as string[]].sort():[o.starts_on,lastIncludedDate(o.ends_on)];
     return [formatDate(d[0]),...(d[d.length-1]!==d[0]?['– '+formatDate(d[d.length-1])]:[])];}
   if(r.source==='request'||r.source==='availability')return spanParts(r.start,r.end,zone);
-  if(r.source==='pattern')return ['From '+formatDate(r.starts_on),...(r.ends_on?['to '+formatDate(addDays(r.ends_on,-1))]:[])];
+  if(r.source==='pattern')return ['From '+formatDate(r.starts_on),...(r.ends_on?['to '+formatDate(lastIncludedDate(r.ends_on))]:[])];
   if(r.source==='wish')return wishWhenParts(r);
   if(r.source==='scheduling_fact')return factWhenParts(r);
   return r.offered_assignment?spanParts(r.offered_assignment.start,r.offered_assignment.end,zone):[];
@@ -635,8 +638,8 @@ const when=(r:Row,zone:string)=>whenParts(r,zone).join(' ');
 /** A request's first and last day (both included) in the department's calendar: what Dates · Start / End filter on. */
 const firstDay=(r:Row,zone:string)=>{const v=r.start||r.offered_assignment?.start;return v?toLocal(v,zone).slice(0,10):r.first_day||r.starts_on||'';};
 const lastDay=(r:Row,zone:string)=>{const v=r.end||r.offered_assignment?.end;
-  if(v){const t=toLocal(v,zone);return t.slice(11,16)==='00:00'?addDays(t.slice(0,10),-1):t.slice(0,10);}
-  if(r.source==='pattern'||r.source==='scheduling_fact')return r.ends_on?addDays(r.ends_on,-1):'';  // ends_on is exclusive; none: End is empty
+  if(v){const t=toLocal(v,zone);return t.slice(11,16)==='00:00'?lastIncludedDate(t):t.slice(0,10);}
+  if(r.source==='pattern'||r.source==='scheduling_fact')return r.ends_on?lastIncludedDate(r.ends_on):'';  // ends_on is exclusive; none: End is empty
   return r.last_day||firstDay(r,zone);};
 export const requestWhenNode=(r:Row,zone:string)=>dateUnits(whenParts(r,zone));
 export {title as requestTitle,when as requestWhen,firstDay as requestFirstDay,lastDay as requestLastDay,sortKey as requestSortKey};
@@ -851,8 +854,8 @@ function wishControls(ctx:Context,w:WishPoints){
   const own=w.used!==undefined;
   const box=el('div',{id:'request-wish-calendar',class:'request-wish-calendar'});
   let summary=own?wishSummary(w):null;
-  // Open, the calendar's own meter (for the month it shows) is the one shown.
-  const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;calendar.setAttribute('aria-expanded',String(calendarOpen));if(!calendarOpen){box.replaceChildren();return;}
+  // Open, the calendar's own meter (for the month it shows) is the one shown, and the tool keeps the shared open mark (.is-open).
+  const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;calendar.setAttribute('aria-expanded',String(calendarOpen));calendar.classList.toggle('is-open',calendarOpen);if(!calendarOpen){box.replaceChildren();return;}
     box.replaceChildren(skeleton('lines'));
     wishesPanel(ctx,ctx.refresh).then(n=>box.replaceChildren(n),e=>box.replaceChildren(readFailed('the wish calendar',e,show)));};
   // Visible label on desktop; collapses to an icon tool at narrow widths via the shared toolbar rules.
@@ -918,7 +921,12 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
   setQuery(q=>q.set('open',id));
   // The leave balances are read once per panel: the detail's redraw keeps them unless the stage they project from changed.
   let balances:{waiting:boolean;node:HTMLElement}|null=null;
+  // A save made in this panel redraws it wherever it was opened (issue 2743): the Requests list's reload already reads it
+  // again, a person's Leave & requests does not, and a stale draw would send the pre-save revision with the next action.
+  let reads=0;
+  const here:Context=Object.assign(Object.create(ctx),{refresh:async()=>{const before=reads;await ctx.refresh();if(panel===self&&reads===before)await fill();}});
   const fill=async()=>{
+    reads++;
     let data:RequestListDetail;
     try{data=await get(`/api/requests/all?id=${encodeURIComponent(id)}`);}
     catch(e){if(panel!==self)return;const failed=readFailed('the request',e,fill);
@@ -934,7 +942,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     draw(item,data.history);
   };
   const draw=(r:Row,history?:RequestListDetail['history'])=>{
-    const {buttons,menu}=actions(ctx,r,hooks),own=ownRequest(ctx,r);
+    const {buttons,menu}=actions(here,r,hooks),own=ownRequest(ctx,r);
     d.setHead(title(r),panelSub(r,own));
     // Your own request does not name you again; a reviewer sees whose it is.
     const facts:[string,Node|string][]=[...(own?[]:[[r.source==='swap'?'People':'Person',requestPeople(ctx,r)] as [string,Node]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(detail(r,zone,ctx)?[['Details',detail(r,zone,ctx)] as [string,string]]:[]),
