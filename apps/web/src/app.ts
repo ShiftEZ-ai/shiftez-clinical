@@ -3305,9 +3305,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // instead of the earlier one: the latest wins, the same choice twice runs once, never dropped in silence (issue 3331).
   let loadingWhole:Promise<boolean>|null=null,wholeNext:(()=>unknown)|undefined;
   const loadWhole=(pressed:HTMLButtonElement|null=null,replay?:()=>unknown):Promise<boolean>=>{
-    if(replay)wholeNext=replay;
-    // A press queued on that load shows it waiting too (the shared busy state) until the load ends.
+    // A control pressed while that load runs (Add session, Auto-schedule, a session) shows the wait (the shared busy
+    // state) until the load ends but is never queued: a write runs only when pressed on the page drawn whole.
     if(loadingWhole&&pressed){const release=busy(pressed,WHOLE_LOADING);void loadingWhole.finally(()=>void release());}
+    else if(replay)wholeNext=replay;
     return loadingWhole||=readWhole(pressed).finally(()=>{loadingWhole=null;});};
   const readWhole=async(pressed:HTMLButtonElement|null):Promise<boolean>=>{const id=w!.id,panel=document.querySelector('#schedule-view'),
     day=planDay,layout=schedView,content=w!.content_revision;
