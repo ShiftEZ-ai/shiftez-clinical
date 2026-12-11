@@ -1778,7 +1778,7 @@ const SESSION_MOVED=(day:string)=>`This session moved to ${day}`,SESSION_REMOVED
  *  background check (keptReads) resolves it again against the fresh replies, and so does any later draw of its rota
  *  that finds it on another day or gone (F7: the fresh rota may arrive only with a live update), so a session moved or
  *  removed elsewhere is said there. */
-let shiftLink:{id:string;serial:number;rota:string;day:string;person:string}|null=null;
+let shiftLink:{id:string;serial:number;rota:string;day:string;person:string;ring?:Ring}|null=null;
 /** `step`: a new Back step even within the same page (the phone notice's "Open the published schedule": Back returns to it). */
 function navigate(target:string,step=false){
   if(!leaving(()=>navigate(target,step),pageName(target)))return;
@@ -2364,14 +2364,18 @@ async function drawPage(live=false,readsBefore?:number){
           const publishedShift=!draftShift&&!workspaceId?exportSessions.find(s=>String(s.id)===id):undefined;
           const at=draftShift||publishedShift;
           const person=routePerson||(shiftLink?.id===id?shiftLink.person:'');
-          shiftLink={id,serial,rota:workspaceId,day:at?toLocal(at.start,zone()).slice(0,10):'',person};markShift(id,person);routePerson='';
+          shiftLink={id,serial,rota:workspaceId,day:at?toLocal(at.start,zone()).slice(0,10):'',person};markShift(id,person);shiftLink.ring=ringOf(id);routePerson='';
           // Settled: the link leaves the address (replaced, never a new entry), so Back or a reload does not replay it.
           if(routeQuery.get('panel')!=='session'||!at){routeQuery.delete('shift');if(!at)routeQuery.delete('panel');writeRoute();}
           if(routeQuery.get('panel')==='session'){
             if(draftShift){if(!openSession(draftShift))readOnlySession(draftShift);}
             else if(publishedShift)readOnlySession(publishedShift);
           }}
-      });}}}
+      });}
+      // A redraw while the link's ring still runs (a live update of the change it followed landing just after the open,
+      // F7) draws the ring on from where it was, never cut short; once it has run, a redraw leaves the session plain.
+      else if(view==='schedule'&&!schedSubPage()&&shiftLink?.ring&&shiftLink.rota===workspaceId){const link=shiftLink,ring=link.ring!;
+        requestAnimationFrame(()=>{if(serial===renderSerial&&shiftLink===link)ringOn(link.id,ring);});}}}
   catch(e){waitToolbar();waitDrafts();if(serial===renderSerial){drawnGuard(serial,false);
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
@@ -5789,12 +5793,25 @@ function showOnSchedule(s:Row){
 }
 /** Scrolls to a session and rings it; one the view does not draw (the search, filters or layers hide it) is said. */
 function markShift(id:string,person=''){
-  const spots=[...document.querySelectorAll<HTMLElement>(`[data-rk*='"shift":"${CSS.escape(id)}"']`)];
+  const spots=spotsOf(id);
   if(!spots.length){notify('That session is not shown with the current view, search or filters.','info');return;}
   // A link naming a person on the session (G-05) focuses their chip, not the session's first.
   const first=spots.find(n=>person&&n.dataset.person===person)||spots[0];
   scrollPlannerTo(first,{block:'center',inline:'nearest'});first.focus({preventScroll:true});
   for(const n of spots){n.classList.remove('issue-spot');void n.offsetWidth;n.classList.add('issue-spot');}
+}
+const spotsOf=(id:string)=>[...document.querySelectorAll<HTMLElement>(`[data-rk*='"shift":"${CSS.escape(id)}"']`)];
+/** A session's ring (.issue-spot) as it runs: when it began and ends, read from its CSS animation (none: no ring). */
+type Ring={from:number;until:number};
+const ringsOf=(n:HTMLElement)=>n.getAnimations().filter(a=>a instanceof CSSAnimation&&a.animationName==='issue-spot');
+function ringOf(id:string):Ring|undefined{
+  const end=Number(spotsOf(id).flatMap(ringsOf)[0]?.effect?.getComputedTiming().endTime)||0,now=performance.now();
+  return end>0?{from:now,until:now+end}:undefined;
+}
+/** The ring drawn on a redrawn session at the point it had reached (a redraw replaces its nodes); none once it has run. */
+function ringOn(id:string,ring:Ring){
+  const now=performance.now();if(now>=ring.until)return;
+  for(const n of spotsOf(id)){n.classList.add('issue-spot');for(const a of ringsOf(n))a.currentTime=now-ring.from;}
 }
 /** The current absence warnings on the published sessions in view, one per duty (publication, session and person). */
 const absentOnDuty=(layer:ScheduleLayer,shown:Pick<WorkspaceData,'shifts'>):PublishedOperationalWarning[]=>{const ids=new Set(shown.shifts.map(s=>s.id));
