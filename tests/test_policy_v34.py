@@ -898,12 +898,6 @@ class ImporterV34Tests(unittest.TestCase):
                         # The observed browser tail still needs the original cap. See DELIVERY.md.
                         self.assertEqual(job.get('timeout-minutes'),
                                          "${{ inputs.suite == 'unit' && " + str(unit_limit) + " || 60 }}")
-                    elif name == 'ci.yml' and job_id == 'ci-gate':
-                        # Its artifact downloads share the browser stall (issue 856). See DELIVERY.md.
-                        self.assertEqual(job.get('timeout-minutes'), '10')
-                    elif name == 'ci.yml' and job_id in {'checks', 'browser-bundle'}:
-                        # The old Checks sample included browser input preparation in the same job.
-                        self.assertEqual(job.get('timeout-minutes'), '5')
                     elif job_id not in measured.get(name, {}):
                         # A new job keeps the default cap until the timing sample measures it.
                         self.assertEqual(job.get('timeout-minutes'), '10',
@@ -915,6 +909,10 @@ class ImporterV34Tests(unittest.TestCase):
                         self.assertEqual(job.get('timeout-minutes'), str(limit))
                     for step in job.get('steps', []):
                         self.assertNotIn('timeout-minutes', step)
+        image = yaml.load((root/'image.yml').read_text(), Loader=yaml.BaseLoader)
+        image_limit, image_max = job_limit('image.yml', 'publish')
+        self.assertLess(image_max, image_limit * 60)
+        self.assertEqual(image['jobs']['publish']['timeout-minutes'], str(image_limit))
         trusted_ci = (HELPERS/'trusted_ci.py').read_text()
         for option in ('--timeout=600', '--timeout-method=signal', 'faulthandler_timeout=540'):
             self.assertIn(option, trusted_ci)

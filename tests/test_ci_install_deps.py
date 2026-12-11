@@ -297,6 +297,18 @@ def test_browser_bundle_cold_setup_requires_only_locked_python_before_chromium()
     assert "--require-hashes --only-binary=:all: -r requirements/test.lock" in dependencies["run"]
 
 
+def test_chromium_download_is_off_the_static_and_unit_dependency_path():
+    jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]
+    for job in ("checks", "static", "unit", "pr-unit"):
+        assert all("playwright install" not in step.get("run", "") for step in jobs[job].get("steps", [])), job
+    for job in ("static", "unit", "pr-unit", "browser-bundle"):
+        assert jobs[job]["needs"] == "checks"
+    assert jobs["browser"]["needs"] == ["checks", "browser-bundle"]
+    assert "python -m playwright install --no-shell chromium" in (
+        checks_steps("browser-bundle")["Prepare the locked Chromium bundle"]["run"]
+    )
+
+
 def run_script(tmp_path, stand_ins, script, *, expected=0, shell=("bash", "-e", "-o", "pipefail")):
     path = tmp_path / "step.sh"
     path.write_text(stand_ins + "\n" + script, encoding="utf-8", newline="\n")
@@ -324,11 +336,9 @@ def test_checks_and_shard_retries_share_one_transient_error_pattern():
     patterns = [TRANSIENT_PATTERN.findall(text) for text in (jobs["checks"]["env"]["CI_RETRY_INSTALL"], fallback["run"])]
     assert len(patterns[0]) == len(patterns[1]) == 1 and patterns[0] == patterns[1]
     assert "server returned code (429|5[0-9][0-9])" in patterns[0][0] and "socket hang up" in patterns[0][0]
-    assert sum(RETRY_CALL in step.get("run", "") for step in jobs["checks"]["steps"]) == len(CHECKS_RETRY_SITES)
+    retry_sites = {step["name"] for step in jobs["checks"]["steps"] if RETRY_CALL in step.get("run", "")}
+    assert retry_sites == INSTALL_RETRY_SITES.keys() - {"Prepare the locked Chromium bundle"}
     assert jobs["browser-bundle"]["env"]["CI_RETRY_INSTALL"] == jobs["checks"]["env"]["CI_RETRY_INSTALL"]
-    assert checks_steps("browser-bundle")["Prepare the locked Chromium bundle"]["run"] == (
-        checks_steps()["Seed Chromium for the shared dependency cache"]["run"]
-    )
 
 
 @pytest.mark.parametrize(("pip_failures", "npm_failures", "transient", "expected_calls"), [
@@ -440,7 +450,7 @@ def test_retry_install_retries_only_transient_download_errors(tmp_path, line, tr
     assert not list(tmp_path.glob("ci-install.*"))
 
 
-CHECKS_RETRY_SITES = {
+INSTALL_RETRY_SITES = {
     "Install the trusted workflow parser": (
         "pip",
         "ERROR: Could not install packages due to an OSError: Connection reset by peer",
@@ -455,10 +465,10 @@ CHECKS_RETRY_SITES = {
 }
 
 
-@pytest.mark.parametrize("site", sorted(CHECKS_RETRY_SITES))
+@pytest.mark.parametrize("site", sorted(INSTALL_RETRY_SITES))
 @pytest.mark.parametrize(("failures", "transient"), [(1, True), (3, True), (1, False)])
 def test_checks_retries_only_transient_download_errors(tmp_path, site, failures, transient):
-    tool, transient_line, permanent_line = CHECKS_RETRY_SITES[site]
+    tool, transient_line, permanent_line = INSTALL_RETRY_SITES[site]
     job = "browser-bundle" if tool == "chromium" else "checks"
     step = checks_steps(job)[site]
     assert RETRY_CALL in step["run"] and "shell" not in step
@@ -619,13 +629,15 @@ def test_checks_uses_the_next_single_mirror_after_a_stalled_update(tmp_path):
 
 def test_browser_package_deadline_preserves_upload_for_shard_fallback(tmp_path):
     workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)
-    steps = workflow["jobs"]["browser-bundle"]["steps"]
+    bundle = workflow["jobs"]["browser-bundle"]
+    steps = bundle["steps"]
     deadline = next(step for step in steps if step.get("id") == "package-deadline")
     directory = deadline.get("working-directory", workflow["defaults"]["run"]["working-directory"])
     assert not (tmp_path / "candidate").exists()
     run_script(tmp_path / directory, 'unset EPOCHSECONDS\nEPOCHSECONDS=1000\nGITHUB_OUTPUT="$PWD/output"',
                deadline["run"])
-    assert (tmp_path / "output").read_text() == "epoch=1240\n"
+    deadline_epoch = 1000 + (int(bundle["timeout-minutes"]) - 1) * 60
+    assert (tmp_path / "output").read_text() == f"epoch={deadline_epoch}\n"
     output, debs = run_checks_download(tmp_path, "Missing system dependencies (1):\n  browser-fonts\n", 1,
                                       stall_updates=True, package_seconds=13)
     assert (tmp_path / "apt-attempts").read_text().splitlines() == ["update 9", "update 2"]
