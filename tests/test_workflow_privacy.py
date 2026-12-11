@@ -21,7 +21,6 @@ if not HELPERS.is_dir():
     HELPERS = Path(__file__).resolve().parent
 sys.path.insert(0, str(HELPERS))
 import job_pool
-import nightly_budget
 import sweep_spacing
 import workflow_privacy
 
@@ -293,27 +292,24 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertIn("schedule", sweep["on"])
         self.assertEqual(sweep["permissions"], {"actions": "read", "contents": "read"})
         self.assertEqual(sweep["concurrency"], {"group": "main-browser-sweep", "cancel-in-progress": "false"})
-        self.assertEqual(set(sweep["jobs"]), {"sweep", "red-sweep-bug"})
+        self.assertEqual(set(sweep["jobs"]), {"spacing", "sweep", "red-sweep-bug"})
         workflows = self.REPO / ".github/workflows"
         ci = yaml.load((workflows / "ci.yml").read_text(), Loader=yaml.BaseLoader)
         runner = sweep["jobs"]["sweep"]
-        self.assertIn("github.run_attempt == 1", runner["if"])
-        self.assertNotIn("needs", runner)
-        self.assertEqual(runner["concurrency"], {"group": "ci-bulk-admission", "cancel-in-progress": "false"})
-        self.assertIn("github.event_name == 'schedule' && !inputs.browser_sweep && 'ci-bulk-admission'",
-                      ci["concurrency"]["group"])
-        admission = ci["jobs"]["nightly-budget"]
-        self.assertEqual(admission["steps"][0], workflow_privacy.HOSTED_STEP)
-        self.assertEqual(sweep_spacing.ADMISSION_JOB, runner["name"] + " / " + admission["name"])
-        spacing, budget, start = admission["steps"][2:]
-        self.assertEqual(spacing["run"], "python3 -I .trusted-controls/.github/scripts/sweep_spacing.py")
-        self.assertEqual(budget["if"], "${{ !inputs.browser_sweep || steps.spacing.outputs.sweep == 'true' }}")
-        self.assertEqual(budget["run"], "python3 -I .trusted-controls/.github/scripts/nightly_budget.py")
-        self.assertEqual(start["if"], "inputs.browser_sweep && steps.budget.outputs.admitted == 'true'")
+        self.assertEqual(runner["if"], "github.run_attempt == 1 && needs.spacing.outputs.sweep == 'true'")
+        self.assertEqual(runner["needs"], "spacing")
+        self.assertNotIn("concurrency", runner)
+        spacing = sweep["jobs"]["spacing"]
+        self.assertIn("github.run_attempt == 1", spacing["if"])
+        self.assertEqual(spacing["name"], sweep_spacing.SPACING_JOB)
+        self.assertEqual(spacing["outputs"], {"sweep": "${{ steps.spacing.outputs.sweep }}"})
+        hosted, checkout, check, start = spacing["steps"]
+        self.assertEqual(hosted, workflow_privacy.HOSTED_STEP)
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(checkout["with"]["sparse-checkout"], ".github/scripts/sweep_spacing.py")
+        self.assertEqual(check["run"], "python3 -I .github/scripts/sweep_spacing.py")
         self.assertEqual(start["name"], sweep_spacing.START_STEP)
-        self.assertEqual(ci["jobs"]["checks"]["needs"], "nightly-budget")
-        self.assertEqual(admission["outputs"]["admitted"],
-                         "${{ steps.spacing.outputs.sweep == 'false' && 'false' || steps.budget.outputs.admitted }}")
+        self.assertEqual(start["if"], "steps.spacing.outputs.sweep == 'true'")
         # A called workflow can only lower the caller's scopes.
         called = required_scopes(yaml.load((workflows / name).read_text(), Loader=yaml.BaseLoader)
                                  for name in ("ci.yml", "ci-tests.yml"))
@@ -322,11 +318,12 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(runner["permissions"], called)
         self.assertEqual(runner["with"], {"browser_sweep": "true"})
         self.assertEqual(set(called), {"actions", "contents", "pull-requests", "issues"})
-        self.assertEqual(job_pool.workflow_width(workflows / "main-browser-sweep.yml", "schedule"),
-                         nightly_budget.NIGHTLY_JOBS)
+        for event in sweep["on"]:
+            self.assertLess(job_pool.workflow_width(workflows / "main-browser-sweep.yml", event), job_pool.pool())
         bug = sweep["jobs"]["red-sweep-bug"]
-        self.assertEqual(bug["needs"], "sweep")
-        self.assertEqual(bug["if"], "${{ !cancelled() && needs.sweep.result == 'failure' }}")
+        self.assertEqual(bug["needs"], ["spacing", "sweep"])
+        self.assertEqual(bug["if"], "${{ !cancelled() && (needs.spacing.result == 'failure' "
+                                   "|| needs.sweep.result == 'failure') }}")
         # The only write scope in this workflow: the bug job files or comments on one issue.
         self.assertEqual(bug["permissions"], {"actions": "read", "contents": "read", "issues": "write"})
         self.assertEqual(bug["steps"][0], workflow_privacy.HOSTED_STEP)
@@ -335,7 +332,6 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(checkout["with"]["persist-credentials"], "false")
         self.assertEqual(filing["run"], "python3 -I .github/scripts/red_sweep_bug.py")
         self.assertEqual(filing["env"]["GH_TOKEN"], "${{ github.token }}")
-        ci = yaml.load((self.REPO / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertNotIn("branches", ci["on"]["pull_request"])
         self.assertNotIn("merge_group", ci["on"])
         self.assertNotIn("paths", ci["on"]["pull_request"])

@@ -8,49 +8,15 @@ env:
   PYTHON_VERSION: 3.13.5
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
 jobs:
-  nightly-budget:
-    name: Nightly capacity
-    if: github.event_name == 'schedule' && !inputs.browser_sweep && vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
-    runs-on: ubuntu-24.04
-    timeout-minutes: 1
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      admitted: ${{ steps.budget.outputs.admitted }}
-      reason: ${{ steps.budget.outputs.reason }}
-    steps:
-    - name: Require GitHub-hosted execution
-      env:
-        HOSTED_KIND: ${{ runner.environment }}
-      working-directory: .
-      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: refs/heads/${{ github.event.repository.default_branch }}
-        path: .trusted-controls
-        fetch-depth: 1
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Check available CI jobs
-      id: budget
-      working-directory: .
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: python3 -I .trusted-controls/.github/scripts/nightly_budget.py
   checks:
     environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Checks
     permissions:
       actions: read
       contents: read
-    needs: nightly-budget
     if: >-
-      always() && !cancelled() && vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+      vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
       && (!inputs.browser_sweep || github.run_attempt == 1)
-      && (github.event_name != 'schedule' || inputs.browser_sweep || needs['nightly-budget'].result == 'success'
-          && needs['nightly-budget'].outputs.admitted == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     env:
@@ -641,7 +607,6 @@ jobs:
     env:
       TRUSTED_BOOTSTRAP: ${{ needs.checks.outputs.bootstrap }}
     needs:
-    - nightly-budget
     - checks
     - static
     - unit
@@ -677,10 +642,8 @@ jobs:
         from pathlib import Path
 
         needs = json.loads(os.environ["NEEDS_JSON"])
-        if set(needs) != {"nightly-budget", "checks", "static", "unit", "pr-unit", "browser"}:
+        if set(needs) != {"checks", "static", "unit", "pr-unit", "browser"}:
             raise SystemExit("CI producer inventory changed")
-        budget = needs.pop("nightly-budget")
-        sweep_call = os.getenv("SWEEP_CALL", "false") == "true"
         pr_unit = needs.pop("pr-unit")
         checks = needs["checks"].get("outputs", {})
         scope = checks.get("quota_scope", "")
@@ -700,6 +663,7 @@ jobs:
         elif pr_unit["result"] != "skipped":
             raise SystemExit("Single-unit producer ran outside its protected PR plan")
         sweep = checks.get("browser_sweep") == "true"
+        sweep_call = os.getenv("SWEEP_CALL", "false") == "true"
         if sweep != sweep_call or sweep and (os.environ["GITHUB_EVENT_NAME"] not in {"push", "schedule"}
                       or os.environ["GITHUB_REF"] != "refs/heads/" + os.environ["DEFAULT_BRANCH"]
                       or pr_unit_only or scope or checks.get("unit_count") != "0"
@@ -707,31 +671,10 @@ jobs:
             raise SystemExit("Main browser sweep plan differs from the default-branch sweep event")
         results = {job: row["result"] for job, row in needs.items()}
 
-        if sweep_call:
-            if budget["result"] != "skipped":
-                raise SystemExit("Nightly capacity must be skipped for a browser sweep")
-        elif os.environ["GITHUB_EVENT_NAME"] == "schedule":
-            if budget["result"] != "success":
-                raise SystemExit(f"Nightly capacity check did not succeed ({budget['result']})")
-            decision = budget.get("outputs", {})
-            admitted = decision.get("admitted")
-            if (admitted == "false" and not scope
-                    and all(result == "skipped" for result in results.values())):
-                message = decision.get("reason") or "Nightly capacity refused the run without a recorded reason."
-                with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
-                    print(message, file=summary)
-                raise SystemExit(message)
-            if admitted != "true":
-                raise SystemExit("Nightly capacity decision is missing or inconsistent")
-        elif budget["result"] == "skipped":
-            print("Nightly capacity skipped because this event is not scheduled")
-        elif budget["result"] != "success":
-            raise SystemExit("Nightly capacity check failed or was cancelled")
-
         if scope:
             expected = {"checks": "success", "static": "skipped", "unit": "skipped", "browser": "skipped"}
             if (os.environ["GITHUB_EVENT_NAME"] != "pull_request" or scope != "quota-unit-expectation"
-                    or budget["result"] != "skipped" or results != expected
+                    or results != expected
                     or not os.environ["PR_BASE"] or checks.get("trusted_sha") != os.environ["PR_BASE"]):
                 raise SystemExit(f"Unexpected affected unit producer results: {results}")
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:

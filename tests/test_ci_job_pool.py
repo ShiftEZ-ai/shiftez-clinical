@@ -1,6 +1,4 @@
-"""Every workflow run fits the project's job pool (r54 4.1); the bound counts matrices, waves, needs and calls."""
-from datetime import date
-import json
+"""Every workflow run fits the job pool, counting matrices, waves, needs and workflow calls."""
 from pathlib import Path
 import shutil
 import sys
@@ -18,34 +16,10 @@ def workflow(root, name, text):
     return path
 
 
-def settings_root(tmp_path, **changes):
-    data = json.loads((job_pool.ROOT / ".github/ci-settings.json").read_text(encoding="utf-8")) | changes
-    (tmp_path / ".github").mkdir(exist_ok=True)
-    (tmp_path / ".github/ci-settings.json").write_text(json.dumps(data), encoding="utf-8")
-    return tmp_path
-
-
 def test_every_workflow_fits_the_job_pool():
     widths = {path.name: job_pool.worst_case(path) for path in job_pool.workflows()}
-    assert widths and {name: width for name, width in widths.items() if width > job_pool.pool()} == {}
-
-
-def test_every_budget_increase_is_unexpired_and_ends_within_30_days():
-    # Real clock: an expired increase fails here until result reuse lands or a reviewed PR renews it.
-    assert job_pool.limit() >= job_pool.pool()
-
-
-def test_a_budget_increase_raises_the_limit_only_until_it_expires(tmp_path):
-    increase = {"what": "PR runs concurrent jobs", "measured_burst": 106,
-                "reason": "Full shard plans until result reuse lands.", "expires": "2027-01-07"}
-    root = settings_root(tmp_path, pool=57, budget_increases=[increase])
-    assert job_pool.limit(root, today=date(2026, 12, 8)) == 106
-    assert job_pool.limit(root, today=date(2027, 1, 7)) == 106
-    with pytest.raises(ValueError, match="expired on 2027-01-07"):
-        job_pool.limit(root, today=date(2027, 1, 8))
-    with pytest.raises(ValueError, match="more than 30 days ahead"):
-        job_pool.limit(root, today=date(2026, 12, 7))
-    assert job_pool.limit(settings_root(tmp_path, pool=57, budget_increases=[]), today=date(2027, 1, 8)) == 57
+    size = job_pool.pool()
+    assert widths and {name: width for name, width in widths.items() if width > size} == {}
 
 
 def test_a_limit_is_a_number_or_one_value_for_a_named_event_and_another_for_the_rest():

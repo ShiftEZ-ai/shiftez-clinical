@@ -542,7 +542,7 @@ def test_pr_unit_waves_never_outgrow_the_longest_full_inventory_shard(monkeypatc
     selected = sorted(file for file in seconds if file.startswith("mid_"))
     # The full inventory plans 34 shards of 1,000 s; one wave of 12 would put two 700 s files in five shards.
     shards = pr_unit_shards(selected, seconds, 34, 34, inventory=list(seconds), workers=4)
-    assert max(row["expected_seconds"] for row in shards) <= 1000
+    assert max(row["expected_seconds"] for row in shards) == 700
     assert {path for row in shards for path in row["files"]} == set(selected)
 
 
@@ -562,7 +562,7 @@ def test_pr_unit_shards_keep_full_plan_shards_when_no_wave_fits(monkeypatch):
     monkeypatch.setattr(trusted_ci.hosted, "balance", lopsided)
     full = [set(row["files"]) for row in balance(sorted(seconds), seconds, 34)]
     shards = trusted_ci.pr_unit_shards(sorted(seconds)[:150], seconds, 34, 34, inventory=list(seconds), workers=4)
-    assert max(row["expected_seconds"] for row in shards) <= 1000
+    assert all(row["expected_seconds"] == 100 * len(row["files"]) for row in shards)
     assert all(any(set(row["files"]) <= files for files in full) for row in shards)
     assert sorted(path for row in shards for path in row["files"]) == sorted(seconds)[:150]
 
@@ -580,7 +580,7 @@ def test_pr_unit_bound_ignores_timings_for_retired_files(monkeypatch):
     shards = pr_unit_shards(selected, seconds | retired, 34, 34, inventory=inventory, workers=4)
     assert shards == pr_unit_shards(selected, seconds, 34, 34, inventory=inventory, workers=4)
     assert {path for row in shards for path in row["files"]} == set(selected)
-    assert max(row["expected_seconds"] for row in shards) <= 400
+    assert max(row["expected_seconds"] for row in shards) == 400
     assert pr_unit_shards(selected[-1:], seconds | retired, 34, 34, inventory=inventory, workers=4) == [
         {"files": selected[-1:], "expected_seconds": 250}]
     with pytest.raises(ValueError, match="do not cover any verified Unit test files"):
