@@ -881,6 +881,10 @@ export function relabel(b:HTMLElement,text:string){const l=b.querySelector('.lab
 /** A button's attributes. A disabled button always says why: `disabled` needs `why`, the type
  *  refuses one without it (tests/test_web_rules_review_shared.py). Later changes go through `disabledWhy`. */
 export type ButtonAttrs=Record<string,unknown>&({disabled?:undefined;why?:undefined}|{disabled:boolean;why:string});
+const heldAfterPress=new WeakMap<HTMLButtonElement,()=>boolean>();
+/** A button its view keeps disabled while `blocked()` (Approve beside a fresh-check gate): the end of a press asks
+ *  again instead of enabling it, so a hold the view set while the press ran is kept. */
+export const holdAfterPress=<T extends HTMLButtonElement>(b:T,blocked:()=>boolean):T=>{heldAfterPress.set(b,blocked);return b;};
 export function button(label: string, action: () => unknown | Promise<unknown>, kind = 'secondary', attrs: ButtonAttrs = {}) {
   const {disabled,why,...rest}=attrs as Record<string,unknown>;
   const b = el('button',{type:'button',class:`button ${kind}`,...rest},label);
@@ -901,7 +905,7 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
     try {await r;} catch(e) {reportError(e);} finally {
       if(busyOpener===ownBusy)busyOpener=null;
       await done();if(hadFocus){document.removeEventListener('focusin',moved,true);document.removeEventListener('pointerdown',pointed,true);}
-      if(b.isConnected){b.disabled=false;if(restore&&document.activeElement===document.body)b.focus({preventScroll:true});}}});
+      if(b.isConnected){b.disabled=!!heldAfterPress.get(b)?.();if(restore&&document.activeElement===document.body)b.focus({preventScroll:true});}}});
   return b;
 }
 /** Icon-only button: accessible name and hover/focus tooltip come from `label`. */
@@ -3012,7 +3016,9 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     form.addEventListener('change',()=>error.replaceChildren());
     // An invalid field in a closed section: open it, so the browser can focus the field and say what is wrong.
     form.addEventListener('invalid',e=>{for(let d=(e.target as Element).closest('details');d;d=d.parentElement?.closest('details')??null)d.open=true;},true);
-    form.addEventListener('impact-calculated',()=>error.replaceChildren());
+    // An impact asked for (Calculate again, Save) answers the refusal afresh. An automatic one (the pause after typing, whose
+    // input already cleared it) answers none: finishing just after Save, it wiped the refusal Save had just said.
+    form.addEventListener('impact-calculated',e=>{if((e as CustomEvent<{asked?:boolean}|null>).detail?.asked!==false)error.replaceChildren();});
     form.addEventListener('submit',async event=>{
       event.preventDefault(); if(submit.disabled)return;
       if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}

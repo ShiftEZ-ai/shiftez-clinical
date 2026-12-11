@@ -116,6 +116,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Checks prints one `PR unit selection: FULL (...)` line per cause. When `main` moved past the PR base in ways that
   can change ownership, the trusted selector reads ownership from the verified base tree instead. A TypeScript
   source with no direct test owner selects the unit tests that read a compiled bundle importing it.
+  Python changes under `tests/` select `tests/test_shard_features.py` to check setup requirements across the
+  candidate's entire Unit inventory.
   A verified removal-only change to `tests/quarantine.json` selects the Unit files containing the removed nodes
   and the quarantine and policy guard tests, alongside coverage for other changed files. The optional change to
   `tests/quarantine-retired.json` may only append matching nodes. Invalid or unreadable changes to either list

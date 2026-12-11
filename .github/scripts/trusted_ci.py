@@ -57,7 +57,9 @@ PR_HARD_LIMIT_TESTS = (
       "apps/api/services/leaver", "apps/api/commands.py"),
      {"tests/test_data_safety.py", "tests/test_migration_ids.py"}),
 )
-TEST_SOURCE_GUARDS = {"tests/test_clock_guard.py", "tests/test_cpu_budget.py", "tests/test_timing_guard.py"}
+SHARD_INVENTORY_GUARD = "tests/test_shard_features.py"
+TEST_SOURCE_GUARDS = {"tests/test_clock_guard.py", "tests/test_cpu_budget.py", "tests/test_timing_guard.py",
+                      SHARD_INVENTORY_GUARD}
 QUARANTINE_GUARDS = {
     "tests/test_hosted_ci.py", "tests/test_known_failures.py", "tests/test_policy_importer_v32.py",
     "tests/test_policy_v33.py", "tests/test_policy_v34.py", "tests/test_postgres_markers.py",
@@ -251,6 +253,9 @@ def pr_required_files(changed, files, *, exact_base=False):
         required |= PR_SMOKE
     if any(TOP_LEVEL_TEST.fullmatch(path) for path in changed):
         required |= TEST_SOURCE_GUARDS
+    # The inventory reads every unit file and its local helpers, outside the ownership graph.
+    elif any(path.startswith("tests/") and path.endswith(".py") for path in changed):
+        required.add(SHARD_INVENTORY_GUARD)
     for group, prefixes, tests in PR_HARD_LIMIT_TESTS:
         touched = {area for area in prefixes if any(path.startswith(area) for path in changed)}
         if touched:

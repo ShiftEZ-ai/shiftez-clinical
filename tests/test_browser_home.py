@@ -1350,6 +1350,17 @@ def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_se
     context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE, phone_notice=True)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
+
+    def tap_box(btn):
+        # Retried and re-resolved: a background redraw (notices, live refresh) may replace the row or bar between the
+        # visibility check and the read, so bounding_box() can see a detached button once.
+        for _ in range(50):
+            expect(btn).to_be_visible()
+            box = btn.bounding_box()
+            if box is not None:
+                return box
+        raise AssertionError(f'{btn} never settled attached')
+
     try:
         page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
         page.reload()
@@ -1371,7 +1382,7 @@ def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_se
         resubmit_open = resubmit_row.get_by_role('button', name='Open', exact=True)
         overlap_open = overlap_row.get_by_role('button', name='Open', exact=True)
         for btn in (resubmit_open, overlap_open):
-            box = btn.bounding_box()
+            box = tap_box(btn)
             assert box['width'] >= 44 and box['height'] >= 44, box
         no_horizontal_scroll(page)
 
@@ -1384,8 +1395,7 @@ def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_se
         expect(bar).to_contain_text('Outdated approved rota')
         expect(bar).to_contain_text('Needs resubmitting')
         reopen_btn = bar.get_by_role('button', name='Reopen as draft', exact=True)
-        expect(reopen_btn).to_be_visible()
-        reopen_box = reopen_btn.bounding_box()
+        reopen_box = tap_box(reopen_btn)
         assert reopen_box['width'] >= 44 and reopen_box['height'] >= 44, reopen_box
         no_horizontal_scroll(page)
         page.reload()

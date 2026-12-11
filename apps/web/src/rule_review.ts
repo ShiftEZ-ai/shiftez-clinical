@@ -1,5 +1,5 @@
 import {get,command,request,ApiError,rotaMeta,sessionChanged,sessionKey,onSessionReset} from './api.js';
-import {weekdayOptions,el,button,note,select,area,check,showDialog,table,notify,field,formDialog,multi,toLocal,icon,plural,spanLabel,bidi} from './dom.js';
+import {weekdayOptions,el,button,note,select,area,check,showDialog,table,notify,field,formDialog,multi,toLocal,icon,plural,spanLabel,bidi,holdAfterPress} from './dom.js';
 import type {Row} from './types.js';
 import {conditionBuilder,scopeAsConditions} from './conditions.js';
 import {ruleConditionFields,safetyRule,type Context} from './forms.js';
@@ -318,6 +318,8 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
     const stopProtection=()=>{protectionRead?.abort();protectionRead=undefined;};
     onClose(stopProtection);
     const activationBlocked=()=>protectionPending||(protectionFailed&&ownsProposal)||needsReviewer||!gate.hidden;
+    // A refresh that holds Approve while a refused press still shows busy keeps it held when the press ends.
+    if(activate)holdAfterPress(activate,activationBlocked);
     const updateActivation=()=>{
       if(!activate)return;
       activate.disabled=activationBlocked();

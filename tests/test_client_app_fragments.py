@@ -104,7 +104,7 @@ def test_tab_alert_and_app_badge_follow_push_switches(client_modules):
         f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
         r"""
 const {freshInboxAlerts,beginInboxRise,takeInboxArrivals,failInboxRise}=n;
-let inboxAlerts=freshInboxAlerts(),seenUnread=null,tabPushEnabled=false,wanted=true,pushOnDevice=false,release,reads=0;
+let inboxAlerts=freshInboxAlerts(),seenUnread=null,tabPushEnabled=false,wanted=true,pushOnDevice=false,release,reads=0,unreadShown=0;
 let session=0;const sessionKey=()=>session;
 const navBadges={},unreadCount=n=>n,applyNavBadges=()=>{},badges=[],alerts=[],view='inbox';
 const document={hidden:true},Notification={permission:'granted'},window={Notification};
@@ -624,7 +624,7 @@ def test_requests_badge_requires_a_person_link_for_staff_only(client_modules):
         f"const {{CAPABILITY,hasAccess}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         f"const cases={json.dumps([[name, roles, pid] for name, roles, pid, _ in cases])};\n"
         + r"""
-let me=null,navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,rotaTotal=0,applied=0;
+let me=null,navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,rotaTotal=0,applied=0,unreadShown=0;
 const view='people',seenUnread=null,urls=[];
 const scheduleBadge=()=>undefined,setScheduleReviews=()=>{},reviewAttention=()=>null,
   unreadCount=n=>({text:String(n),label:`${n} unread`}),
@@ -1065,3 +1065,38 @@ renderSerial=3;setLeaveCheck(3,'three');renderedSerial=3;drawnGuard(3,true);now(
 renderSerial=5;setLeaveCheck(4,'four');now();                        // draw 4, overtaken by draw 5, sets nothing
 console.log(JSON.stringify(seen));""")
     assert got == [None, 'one', 'one', 'one edited', 'one edited', 'three', 'three'], got
+
+
+def test_a_badge_load_keeps_an_unread_count_a_pulse_showed_while_it_ran(client_modules):
+    """Issue 3372: the start-up badge load takes the unread count it knows (1), then waits on its other reads. A
+    notification arrives and the live pulse shows 2 on the bell meanwhile. The load's end keeps the newer 2, never puts
+    the 1 it read before back. loadNavBadges and showUnread are the compiled app's own."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    permits_fn = cut(source, r'\n(const permits = .*?;)\n')
+    badge_sources = cut(source, r'\n(const ROTA_KINDS = .*?;\s*const BADGE_SOURCES = \{.*?\};)\n')
+    load_badges = cut(source, r'\n(async function loadNavBadges\(force.*?\n\})\n')
+    show_unread = cut(source, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
+    got = node(
+        f"const {{CAPABILITY,hasAccess}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
+        + r"""
+let me={roles:['coordinator'],person_id:null},navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,
+  rotaTotal=0,unreadShown=0,seenUnread=1,tabPushEnabled=false,listed;
+const view='people',shown=[];
+const scheduleBadge=()=>undefined,setScheduleReviews=()=>{},reviewAttention=()=>null,setBadge=()=>{},
+  unreadCount=n=>({text:String(n),label:`${n} unread`}),
+  setupCounts=async()=>null,ctx=()=>({}),requiredSteps=()=>[],stepDone=()=>true,
+  applyNavBadges=()=>{shown.push(navBadges.inbox?.text??null);};
+const background=path=>path.startsWith('/api/workspaces')?new Promise(r=>{listed=r;}):Promise.resolve({counts:{to_decide:0}});
+""" + permits_fn + "\n" + badge_sources + "\n" + load_badges + "\n" + show_unread + r"""
+showUnread(1);                                  // the start-up pulse: 1 unread
+const loading=loadNavBadges(true);              // takes that 1, then waits on the rota list
+await new Promise(r=>setTimeout(r,0));
+showUnread(2);                                  // the live pulse: a notification arrived
+listed({total:0,workspaces:[]});await loading;  // the badge load ends
+const overtaken=navBadges.inbox?.text??null;
+const again=loadNavBadges(true);                // a later load with no pulse meanwhile applies the count it read
+listed({total:0,workspaces:[]});await again;
+console.log(JSON.stringify({overtaken,shown,later:navBadges.inbox?.text??null}));""")
+    assert got['overtaken'] == '2', got
+    assert got['shown'] == ['1', '2', '2', '1'], got
+    assert got['later'] == '1', got
