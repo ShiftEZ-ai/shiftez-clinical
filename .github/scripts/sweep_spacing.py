@@ -10,8 +10,8 @@ SPACING = timedelta(hours=1)
 WORKFLOW = "main-browser-sweep.yml"
 SPACING_JOB = "Check browser sweep spacing"
 START_STEP = "Start the sweep"
-PAGE_SIZE = 50
-MAX_PAGES = 20
+PAGE_SIZE = 100
+MAX_ATTEMPTS = 20
 HISTORY_SECONDS = 120
 
 
@@ -22,21 +22,22 @@ def timestamp(value):
     return parsed.astimezone(timezone.utc)
 
 
-def pages(api, path, key, **query):
-    read = 0
-    for page in range(1, MAX_PAGES + 1):
-        params = urllib.parse.urlencode(dict(query, per_page=PAGE_SIZE, page=page))
-        response = api(f"{path}?{params}")
-        rows, total = response[key], response["total_count"]
-        if not isinstance(rows, list) or type(total) is not int or len(rows) > PAGE_SIZE:
-            raise ValueError(f"Invalid GitHub {key} page")
-        read += len(rows)
-        if total < read or (len(rows) < PAGE_SIZE and total != read):
-            raise ValueError(f"GitHub {key} history is incomplete")
-        yield from rows
-        if total == read:
-            return
-    raise ValueError(f"GitHub {key} history reached the sweep read limit")
+def complete_page(api, path, key, **query):
+    # Offset pagination can silently miss a run if GitHub's history changes between requests.
+    params = urllib.parse.urlencode(dict(query, per_page=PAGE_SIZE))
+    response = api(f"{path}?{params}")
+    rows, total = response[key], response["total_count"]
+    if not isinstance(rows, list) or type(total) is not int or total != len(rows) or total > PAGE_SIZE:
+        raise ValueError(f"GitHub {key} history is incomplete")
+    identities = set()
+    for row in rows:
+        identity = row["id"]
+        if type(identity) is not int or identity < 1:
+            raise ValueError(f"Invalid GitHub {key} history row ID")
+        if identity in identities:
+            raise ValueError(f"GitHub returned repeated {key} history rows")
+        identities.add(identity)
+    return rows
 
 
 def sweep_starts(api, runs, current, since):
@@ -45,13 +46,13 @@ def sweep_starts(api, runs, current, since):
         if since is not None and timestamp(run["updated_at"]) < since:
             continue
         attempt = run["run_attempt"]
-        if type(attempt) is not int or not 1 <= attempt <= MAX_PAGES:
+        if type(attempt) is not int or not 1 <= attempt <= MAX_ATTEMPTS:
             raise ValueError("GitHub run attempt history reached the sweep read limit")
         for number in range(attempt, 0, -1):
             if (run_id, number) == current:
                 continue
             path = f"actions/runs/{run_id}/attempts/{number}/jobs"
-            for job in pages(api, path, "jobs"):
+            for job in complete_page(api, path, "jobs"):
                 if job["name"] == SPACING_JOB:
                     for step in job["steps"]:
                         if step["name"] == START_STEP and step["conclusion"] == "success":
@@ -68,10 +69,10 @@ def decide(api, current, *, now, sha):
     # Admission only runs for recent events and its job is capped well below an hour. The third hour
     # includes jobs that crossed the freshness boundary between this read and the start step.
     window = f"{(now - 3 * SPACING).isoformat(timespec='seconds')}..{now.isoformat(timespec='seconds')}"
-    history = pages(api, path, "workflow_runs", created=window)
+    history = complete_page(api, path, "workflow_runs", created=window)
     if any(start > since for start in sweep_starts(api, history, current, since)):
         return False
-    same_tree = pages(api, path, "workflow_runs", head_sha=sha)
+    same_tree = complete_page(api, path, "workflow_runs", head_sha=sha)
     return next(sweep_starts(api, same_tree, current, None), None) is None
 
 

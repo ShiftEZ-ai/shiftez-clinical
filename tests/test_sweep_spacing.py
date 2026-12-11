@@ -28,7 +28,7 @@ def run(run_id, number, *, attempts=1, updated=0):
 
 
 def jobs(minutes_ago, conclusion="success"):
-    return [{"name": sweep_spacing.SPACING_JOB, "steps": [
+    return [{"id": 1, "name": sweep_spacing.SPACING_JOB, "steps": [
         {"name": "Start the sweep", "started_at": stamp(minutes_ago), "conclusion": conclusion},
     ]}]
 
@@ -57,7 +57,7 @@ class Api:
             key = "jobs"
         else:
             return {"created_at": stamp(self.created)}
-        start = (int(query["page"][0]) - 1) * sweep_spacing.PAGE_SIZE
+        start = (int(query.get("page", ["1"])[0]) - 1) * sweep_spacing.PAGE_SIZE
         return {key: rows[start:start + sweep_spacing.PAGE_SIZE], "total_count": len(rows)}
 
 
@@ -125,7 +125,8 @@ def test_recent_sweep_after_a_full_page_of_skipped_runs_refuses_admission():
     skipped = [run(run_id, run_id) for run_id in range(100, 100 + sweep_spacing.PAGE_SIZE)]
     attempts = {(row["id"], 1): [] for row in skipped}
     attempts[9, 1] = jobs(5)
-    assert not decide(Api(skipped + [run(9, 9)], attempts))
+    with pytest.raises(ValueError, match="workflow_runs history is incomplete"):
+        decide(Api(skipped + [run(9, 9)], attempts))
 
 
 def test_recent_rerun_of_a_lower_numbered_run_refuses_admission():
@@ -139,10 +140,42 @@ def test_old_run_attempt_still_checks_newer_runs_and_its_own_prior_attempt():
 
 
 def test_history_bound_refuses_admission(monkeypatch):
-    monkeypatch.setattr(sweep_spacing, "MAX_PAGES", 1)
-    rows = [run(n, n, updated=61) for n in range(100, 101 + sweep_spacing.PAGE_SIZE)]
-    with pytest.raises(ValueError, match="history reached"):
-        decide(Api(rows))
+    monkeypatch.setattr(sweep_spacing, "MAX_ATTEMPTS", 1)
+    with pytest.raises(ValueError, match="attempt history reached"):
+        decide(Api([run(9, 9, attempts=2)]))
+
+
+def test_a_run_shifting_between_pages_refuses_admission():
+    ids = range(100, 100 + sweep_spacing.PAGE_SIZE)
+    skipped = [run(n, n) for n in ids]
+    api = Api(skipped + [run(9, 9)], {(n, 1): [] for n in ids} | {(9, 1): jobs(5)})
+    recent_queries = []
+
+    def shifting(url):
+        query = parse_qs(urlsplit(url).query)
+        if "created" in query:
+            recent_queries.append(query)
+            if query.get("page") == ["2"]:
+                # Deleting a skipped row moved the earlier sweep onto the page already read.
+                api.runs.pop(0)
+        return api(url)
+
+    with pytest.raises(ValueError, match="workflow_runs history is incomplete"):
+        decide(shifting)
+    assert len(recent_queries) == 1
+
+
+def test_repeated_run_rows_refuse_admission_even_when_the_count_matches():
+    api = Api([run(9, 9), run(9, 9)], {(9, 1): []})
+    with pytest.raises(ValueError, match="repeated workflow_runs history rows"):
+        decide(api)
+
+
+def test_repeated_job_rows_refuse_admission_even_when_the_count_matches():
+    skipped = jobs(5, "skipped")
+    api = Api([run(9, 9)], {(9, 1): skipped + skipped})
+    with pytest.raises(ValueError, match="repeated jobs history rows"):
+        decide(api)
 
 
 def test_short_run_page_with_unread_results_refuses_admission():

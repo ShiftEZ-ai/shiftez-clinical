@@ -137,9 +137,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
 - Pushes to `main` run the fast guard in `main-guard.yml` and queue `main-browser-sweep.yml`. A scheduled trigger
-  also checks for a tree that has not started a sweep. A sweep starts when the attempt history is readable,
-  the tree has not started a sweep, and an hour has elapsed since any previous sweep started. A later trigger
-  can pick up the latest tree. Each sweep runs all browser files in at most 36 shards, skips Unit and uses one
+  also checks for a tree that has not started a sweep. The spacing check reads each history list in one bounded
+  request and refuses incomplete results. A sweep starts when the tree has not started a sweep and an hour has
+  elapsed since any previous sweep started. A later trigger can pick up the latest tree. Each sweep runs all browser files in at most 36 shards, skips Unit and uses one
   replica with the first-attempt verdict. A new push replaces a pending run and lets the current one finish.
   A failed spacing check or sweep files one issue per UTC day. Later failed attempts are recorded once on
   that issue, including after it closes. The filing job alone can write issues.
