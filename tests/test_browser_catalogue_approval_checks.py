@@ -123,8 +123,18 @@ def check_and_approve_in_panel(page, h, workspace, proposal, title):
     expect(review.get_by_label('Approve without a complete check of these drafts', exact=True)).not_to_be_visible()
     assert policy(h, proposal['id'])['status'] == 'proposed'
     # "Waiting to check" shows before the job is stored; on a loaded runner the list can still be empty: wait for the job.
-    page.wait_for_function("""async id => { const r = await fetch('/api/jobs?workspace_id=' + id);
-        return r.ok && (await r.json()).jobs.length > 0; }""", arg=workspace['id'])
+    # wait_for_function does not await a returned Promise (any Promise is truthy), so the predicate stays synchronous and
+    # reads the answer of its own earlier fetch, asking again until this proposal's stored check job is listed.
+    page.wait_for_function("""([id, policy]) => {
+        const seen = window.__checkJobListed ??= {};
+        if (!(policy in seen)) {
+          seen[policy] = null;
+          fetch('/api/jobs?workspace_id=' + encodeURIComponent(id), {cache: 'no-store'})
+            .then(r => r.ok ? r.json() : {jobs: []})
+            .then(b => b.jobs.some(j => (j.checked_rules || []).some(c => c.policy_id === policy)), () => false)
+            .then(listed => { if (listed) seen[policy] = true; else delete seen[policy]; });
+        }
+        return seen[policy] === true; }""", arg=[workspace['id'], proposal['id']], polling=100)
     job = h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
     assert job['kind'] == 'feasibility'
     assert job['checked_rules'][0]['policy_id'] == proposal['id']
