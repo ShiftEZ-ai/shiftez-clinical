@@ -792,7 +792,7 @@ def test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustmen
         context_row.get_by_role('button', name='Use for this rota', exact=True).click()
         row = rule_row(context_rules, rest['name'])
         expect(row.locator('.rk-row-head')).to_contain_text('Changed for this rota.')
-        expect(row).to_contain_text('This rota uses 14 h instead of 12')
+        expect(row).to_contain_text('Raised from 12 to 14 for this rota')  # the opened row's words, as in test_browser_rules.py
         assert h.detail(workspace)['workspace']['rule_adjustments'][0]['amount'] == 14
         row.get_by_label('Justification', exact=True).fill('Back to the department rule')
         row.get_by_role('button', name='Back to the department rule', exact=True).click()
