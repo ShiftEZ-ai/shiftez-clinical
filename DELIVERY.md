@@ -19,10 +19,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   applicable) and act in the turn the result arrives. Remove watches on parked or handed-off PRs. Give the lead
   any unfinished PR and let armed auto-merge handle routine green results.
 - Fetch the target before cutting or pushing a change. The publisher checks target freshness on a push.
-  For a critical change, give the publisher the independent GO that covers the head before its first push.
-- Open one PR with the branch's fixes, tests and docs at its first push. Use a draft while work remains and
-  mark it ready once. Arm auto-merge on the ready PR when the applicable review gate permits it.
-  The target is a ready PR through the App at the first push so hosted CI starts immediately.
+- Open one ready PR through the App at the branch's first push so hosted CI starts immediately. Use a draft
+  only when handing unfinished work back at the end of a turn, and link the draft from its item.
+  Arm auto-merge on the ready PR when the applicable review gate permits it.
   Batch findings that share a root cause. Every revision keeps working.
   An unfinished feature may sit behind an existing admin feature flag, off by default, when the off state is safe.
 - Every finding is an issue first, one per root cause. A review's non-blocking findings share one follow-up issue,
@@ -58,8 +57,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   live preflight. After a NO_GO or a change to reviewed critical files, the same reviewer checks the
   corrective diff and refuses it if a finding remains open.
 - The reviewer posts `VERDICT: GO <40-char head sha>` or `VERDICT: NO_GO <40-char head sha>`.
-  Review runs alongside CI. A GO requires every other applicable check to pass on that head first. The reviewer
-  posts through the App and reads the exact verdict back before repeating any ambiguous write.
+  Posting a GO requires every other applicable check to pass on that head first. The reviewer posts through
+  the App and reads the exact verdict back before repeating any ambiguous write.
 - On PRs, `ci-gate` reads its verdict logic, reviewer list and critical-path list from the protected checkout.
   It refuses a missing, stale, malformed or negative verdict, or unreadable evidence. The gate can carry a GO
   forward when the reviewed critical files have the same modes and contents at the new head.
@@ -67,9 +66,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   gate job to read the new verdict. Keep the manual gate for workflow changes until `review-verdict` is required
   and bound to the independent reviewer App.
   [PR 3142](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3142) wired verdict enforcement into `ci-gate`.
-- The App publisher checks existing comments before posting a GO. For workflow changes, record the exact-head
-  GO before arming. To hand-check a critical PR before arming, publish it as a draft, read back its exact head and
-  confirm the independent GO covers it, then mark it ready and arm auto-merge pinned to that head.
+- Before the first push of a critical head, give the App publisher the independent GO for that exact head.
+  Open the PR ready. If a manual check is required before arming, leave auto-merge off until the check passes,
+  then arm it for the verified head.
+  The App publisher checks existing comments before posting a GO.
   The verdict is the review evidence. Deploy audits and build provenance keep their own records.
 - The clinical safety review requirement applies until the golden scenarios cover every safety rule kind and
   option. Routine dev, CI and synthetic test host changes need passing checks and a ready rollback. Review
@@ -460,7 +460,6 @@ rules and sessions before increasing slot limits or running larger rotas.
 | Nightly quarantine reporting | Separate nightly reporting for retained quarantine is tracked in issue 1003. Its implementation started on 8 Dec in a separate change. The scheduled nightly runs from 4 to 6 Dec were cancelled, and their causes are fixed on `main`. Proof waits for the first hosted nightly run after the issue 1003 change lands. | 2026-12-10 |
 | Tier 1 PR gate, review timing, verdict enforcement and required checks | The publisher refuses the first push of a critical head without an independent GO covering that head. The Delivery Lead retires that rule only after a separately reviewed policy and publisher cutover makes the independent reviewer App's `review-verdict` status a required check and Delivery verifies its enforcement and the review and code scanning evidence for the exact merge candidate. [Issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261) and [issue 2354](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2354). | 2026-12-12 |
 | Critical-path scope | [PR 3036](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3036) linked AGENTS.md to `ci/review_required_paths.txt`. The list covers paths outside the standard's critical classes, including dependencies, install files and broad API and infrastructure patterns. The publisher also retains a PR's critical classification when the diff shrinks. The Master Lead decides whether to narrow the list or retain a standing deviation. [Issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261). | 2026-12-15 |
-| Ready PRs on first publish | § Branching and merging allows a draft while work remains. § Review allows a draft to hand-check a critical PR before arming. The Delivery Lead decides whether to retire both draft paths and verifies the resulting first-publish flow. [Issue 3243](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3243). | 2026-12-15 |
 | Existing test allowances | Legacy quarantine entries still honoured by the gate include known failures. The QA Lead clears ineligible entries as their causes are fixed. The Delivery Lead limits admission to proven flaky tests outside authorization, privacy, migration, concurrency and safety rules. Each entry needs a High Bug with a named owner and due date. Delivery enforces the 10-entry cap, makes entries block again at expiry after at most 14 days, and removes or escalates them in the daily check. [Issue 3219](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3219). | 2026-12-11 |
 | Zero failed or skipped tests before a v0.1.1 tag | The approved exception retains visible failures and reviewed skips. On the exact release tree, the QA Lead verifies that every quarantined test has an open issue with an owner and a due date. At most 258 quarantined tests may fail. Hard-limit tests must stay out of quarantine, known failures and skips. Before the first production deploy, the QA Lead clears safety, tenancy, privacy and data-safety quarantine and halves the rest. [Issue 3244](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3244). | Ends at the first production deploy, review 2026-12-10 |
 | CI setup retries | The hosted browser dependency install still retries a mirror or installation failure so it can produce test evidence. PR 3186 cuts the install from 3 attempts to 2 of 600 s each. Across 2,156 runs from 1 to 8 Dec, online fallback installs took 549 s at p99.9, and all 5 stalls recovered on the second attempt. The 2-attempt bound stays unproven on a live runner until an online fallback install runs; the last one ran on 3 Dec. The root fix in issue 1458 is one verified, version-matched browser package input, which retires the per-shard online installs. Test verdicts use first attempts as described above. | 2026-12-15 |
