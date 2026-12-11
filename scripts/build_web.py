@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from pathlib import Path
+import argparse
 import json
 import shutil
 import subprocess
@@ -8,7 +9,11 @@ from preload_web import add_preloads
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "apps/web"
-subprocess.run([sys.executable, str(ROOT / "scripts/generate_contracts.py"), "--check"], cwd=ROOT, check=True)
+parser = argparse.ArgumentParser(description="Build apps/web/dist with the pinned TypeScript compiler.")
+parser.add_argument("--skip-contracts", action="store_true",
+                    help="skip generate_contracts.py --check; CI shards rely on the required Static checks job")
+if not parser.parse_args().skip_contracts:
+    subprocess.run([sys.executable, str(ROOT / "scripts/generate_contracts.py"), "--check"], cwd=ROOT, check=True)
 compiler = ROOT / "node_modules/typescript/bin/tsc"
 node = shutil.which("node")
 if not node or not compiler.exists():
