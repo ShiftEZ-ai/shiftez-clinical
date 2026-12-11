@@ -261,7 +261,10 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
     assert plan["replicas"] == [1]
     assert plan["suites"]["browser"]["shards"] == []
     shards = plan["suites"]["unit"]["shards"]
-    assert len(shards) == (1 if small else 4 if full or heavy else 3)
+    if full:
+        assert sorted(row["expected_seconds"] for row in shards) == [130, 130, 260, 260, 260]
+    else:
+        assert len(shards) == (1 if small else 4 if heavy else 3)
     if small:
         assert shards[0]["expected_seconds"] == 24 * len(required)
     expected = unit_inventory if full else required

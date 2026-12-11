@@ -16,8 +16,9 @@ def job(name, created, started):
 
 def test_pickup_is_started_less_created_per_suite_and_skips_unstarted_jobs():
     jobs = [job("Unit (1/34, run 1) / Tests", 0, 5), job("Unit (2/34, run 1) / Tests", 0, 45),
+            job("Pull request unit tests / unit", 0, 35),
             job("Browser (1/52, run 1) / Tests", 10, 70), job("Static", 0, 2), job("ci-gate", 0, None)]
-    assert job_pickup.pickups(jobs) == {"Unit": [5.0, 45.0], "Browser": [60.0], "Other": [2.0]}
+    assert job_pickup.pickups(jobs) == {"Unit": [5.0, 45.0, 35.0], "Browser": [60.0], "Other": [2.0]}
 
 
 def test_report_gives_percentiles_and_jobs_over_the_cap():

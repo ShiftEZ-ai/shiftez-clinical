@@ -24,7 +24,11 @@ def pickups(jobs):
     rows = {}
     for job in jobs:
         if job.get("created_at") and job.get("started_at"):
-            suite = next((name for name in SUITES if job["name"].startswith(name + " (")), "Other")
+            label = job["name"].partition(" / ")[0]
+            if label == "Pull request unit tests":
+                suite = "Unit"
+            else:
+                suite = next((name for name in SUITES if label.startswith(name + " (")), "Other")
             rows.setdefault(suite, []).append((moment(job["started_at"]) - moment(job["created_at"])).total_seconds())
     return rows
 
