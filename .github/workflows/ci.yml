@@ -572,8 +572,8 @@ jobs:
       && (!inputs.browser_sweep || github.run_attempt == 1)
     strategy:
       fail-fast: false
-      # Limit Browser fan-out on pull requests. Full suites run the shards in two waves, as any width up to 51
-      # would, and leave pool room for pull request runs.
+      # Limit Browser fan-out on pull requests. The scheduled default-branch run has one replica and
+      # runs its 52 Browser shards in two waves.
       max-parallel: ${{ github.event_name == 'pull_request' && 3 || 26 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
@@ -842,16 +842,6 @@ jobs:
         include-hidden-files: true
         if-no-files-found: warn
         retention-days: 7
-    - name: Report runner pickup for this run
-      # A measurement only: it never changes the verdict. Main's protected copy runs once it lands.
-      if: always() && steps.producers.outputs.run_verdict == 'true'
-      continue-on-error: true
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        if test -f .trusted-verdict/.github/scripts/job_pickup.py; then
-          python3 -I .trusted-verdict/.github/scripts/job_pickup.py
-        fi
   static:
     environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Static checks

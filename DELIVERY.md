@@ -146,8 +146,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   allowance date into the shard plan. Consumers accept only today or yesterday in UTC, including when a rerun
   retains the original Checks output.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
-  reports from the current run. A separate step reports each suite's runner pickup against the 30 s cap,
-  measured from each job's creation to its start.
+  reports from the current run.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   Only `main-browser-sweep.yml` may call `ci.yml`.
   Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
