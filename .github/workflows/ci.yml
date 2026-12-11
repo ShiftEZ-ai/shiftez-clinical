@@ -998,39 +998,6 @@ jobs:
             os.execlp("python", "python", "-m", "pytest", "-q", "-p", "no:cacheprovider",
                       "-n", str(workers), "--dist=worksteal", "--max-worker-restart=0", *files)
         PY
-  runner-pickup:
-    name: Runner pickup
-    needs: [checks, static, unit, pr-unit, browser]
-    if: "!cancelled() && vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private"
-    permissions:
-      actions: read
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    continue-on-error: true
-    defaults:
-      run:
-        working-directory: .
-    steps:
-    - name: Require GitHub-hosted execution
-      env:
-        HOSTED_KIND: ${{ runner.environment }}
-      working-directory: .
-      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
-    - name: Load pickup reporting from the workflow commit
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ github.workflow_sha }}
-        sparse-checkout: .github/scripts/job_pickup.py
-        sparse-checkout-cone-mode: false
-        fetch-depth: 1
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Report runner pickup for this attempt
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: python3 -I .github/scripts/job_pickup.py
   browser-coverage:
     name: Browser coverage
     needs: [checks, browser]

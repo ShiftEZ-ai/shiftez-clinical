@@ -250,7 +250,6 @@ class ImporterV34Tests(unittest.TestCase):
             ('dispatch on default', 'workflow_dispatch', 'refs/heads/dev', {}, full),
             ('dispatch on release', 'workflow_dispatch', 'refs/heads/release/v1.2.3', {}, full),
             ('schedule on default', 'schedule', 'refs/heads/dev', {}, full),
-            ('failed scheduled unit', 'schedule', 'refs/heads/dev', {'unit': 'failure'}, full),
             ('failed checks', 'pull_request', 'refs/pull/1/merge',
              {'checks': 'failure'}, {'checks', 'ci-gate'}),
             ('qualified affected unit', 'pull_request', 'refs/pull/1/merge', {}, {'checks', 'ci-gate'}),
@@ -258,7 +257,7 @@ class ImporterV34Tests(unittest.TestCase):
         for default, (label, event, ref, overrides, expected) in (
                 (default, case) for default in ('dev', 'main') for case in cases):
             ref = ref.replace('refs/heads/dev', 'refs/heads/' + default)
-            if default == 'main' and label in {'dispatch on default', 'schedule on default', 'failed scheduled unit'}:
+            if default == 'main' and label in {'dispatch on default', 'schedule on default'}:
                 expected = expected | {'browser-coverage'}
             with self.subTest(case=label, default=default):
                 results, ancestors = {}, {}
@@ -309,8 +308,7 @@ class ImporterV34Tests(unittest.TestCase):
 
                 for job in jobs:
                     run(job)
-                self.assertEqual({name for name, result in results.items() if result != 'skipped'},
-                                 expected | {'runner-pickup'})
+                self.assertEqual({name for name, result in results.items() if result != 'skipped'}, expected)
 
     def test_concurrency_cancels_only_superseded_pull_requests(self):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
@@ -369,9 +367,6 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(gate['if'], 'always()')
         producers = ('checks', 'static', 'unit', 'browser')
         self.assertCountEqual(gate['needs'], ('pr-unit', *producers))
-        pickup = jobs['runner-pickup']
-        self.assertCountEqual(pickup['needs'], gate['needs'])
-        self.assertEqual(pickup['continue-on-error'], 'true')
         step = next(step for step in gate['steps'] if step.get('id') == 'producers')
         self.assertNotIn('if', step)
         self.assertEqual(step['shell'], 'python')
@@ -651,7 +646,6 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertIn('--head "$CANDIDATE_SHA"', generate['run'])
                 self.assertIn('["head"] == os.environ["CANDIDATE_SHA"]', match['run'])
                 runner_jobs.remove('browser-coverage')
-                runner_jobs.remove('runner-pickup')
                 limits = {
                     'unit': '12',
                     'browser': "${{ github.event_name == 'pull_request' && 3 || 26 }}",
