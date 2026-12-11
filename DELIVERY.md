@@ -70,10 +70,16 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   the failed gate job after posting so it reads the new verdict. Keep the manual gate for workflow changes until
   the `review-verdict` transition ends.
   [PR 3142](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3142) wired verdict enforcement into `ci-gate`.
-- For a critical PR that needs a manual check before arming, use the publisher's `push --no-arm` to open it ready,
-  post the exact-head GO and leave auto-merge off. The publisher refuses this option on an armed PR. After the
-  check passes, use `automerge <pr> <verdict>` to verify the head and arm auto-merge. Until `--no-arm` is installed,
-  use a draft for this case.
+- Immediately before arming a critical PR that needs a manual check, read back the live PR head and confirm
+  the independent GO and manual check both name that exact SHA. If the head moves, including in a base-only
+  merge, obtain a new independent GO and repeat the manual check for the new head before arming.
+- Until `--no-arm` is installed, publish the manual-check PR as a draft. Do the manual check, read back the
+  live head and confirm the GO and check both name that SHA. Run `gated_write.py pr-ready <n> <40-hex head>`
+  with that SHA. Repeat the head readback and confirmation immediately before running
+  `worker_pr.py automerge <n> <verdict>` with the GO for that same head.
+- Once `--no-arm` is installed, publish ready with `push --no-arm` to post the exact-head GO and leave auto-merge
+  off. The publisher refuses the option on an armed PR. After the manual check, read back and confirm the head
+  as above, then run `worker_pr.py automerge <n> <verdict>` with the GO for that head.
 - The verdict is the review evidence. Deploy audits and build provenance keep their own records.
 - The clinical safety review requirement applies until the golden scenarios cover every safety rule kind and
   option. Routine dev, CI and synthetic test host changes need passing checks and a ready rollback. Review
