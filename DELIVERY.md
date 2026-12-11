@@ -157,6 +157,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
   records first-attempt timings by job producer and event, using each run's slowest leg of each matrix.
 - File a bug for a red scheduled run that day and link the run.
+- If no hourly browser sweep starts on `main` in three hours, treat it like a missing nightly run. File a Bug, re-enable the workflow if disabled, and dispatch it on `main`.
 - Every check, build, image publish and release job runs on GitHub-hosted runners, never on a machine of ours. A
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Checks prepares the trusted plan and build inputs before static checks and the selected suites fan out.

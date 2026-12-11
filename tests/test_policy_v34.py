@@ -338,7 +338,9 @@ class ImporterV34Tests(unittest.TestCase):
                 'group': '${{ github.workflow }}-${{ github.run_id }}', 'cancel-in-progress': 'false',
             },
             'main-guard.yml': {'group': 'main-guard', 'cancel-in-progress': 'true'},
-            'main-browser-sweep.yml': {'group': 'main-browser-sweep', 'cancel-in-progress': 'false'},
+            'main-browser-sweep.yml': {
+                'group': 'main-browser-sweep-${{ github.ref }}', 'cancel-in-progress': 'false',
+            },
         }
         files = sorted(workflows.glob('*.yml')) + sorted(workflows.glob('*.yaml'))
         self.assertTrue(expected.keys() <= {path.name for path in files})

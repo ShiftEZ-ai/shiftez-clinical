@@ -3,7 +3,7 @@ permissions:
   actions: read
   contents: read
 concurrency:
-  group: main-browser-sweep
+  group: main-browser-sweep-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   sweep:
