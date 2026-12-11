@@ -137,14 +137,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
 - Pushes to `main` run the fast guard in `main-guard.yml` and queue `main-browser-sweep.yml`. A scheduled trigger
-  also checks for a tree that has not started a sweep. Admission ends if an earlier attempt started a sweep less
-  than an hour ago, the tree already started one, the history cannot be verified or the shared nightly capacity
-  check denies admission. The sweep and nightly share one concurrency group from admission through completion,
-  and the sweep has its own group for pending pushes. A later trigger can pick up the latest tree. Each admitted
-  sweep runs all browser files in at most 36 shards, skips Unit and uses one replica with the first-attempt
-  verdict. A new push replaces a pending run and lets the current one finish. A failed admission or sweep attempt files one issue per UTC day.
-  Later failed attempts are recorded once on that issue, including after it closes. The filing job alone can
-  write issues.
+  also checks for a tree that has not started a sweep. A sweep starts when the attempt history is readable,
+  the tree has not started a sweep, and an hour has elapsed since any previous sweep started. A later trigger
+  can pick up the latest tree. Each sweep runs all browser files in at most 36 shards, skips Unit and uses one
+  replica with the first-attempt verdict. A new push replaces a pending run and lets the current one finish.
+  A failed spacing check or sweep files one issue per UTC day. Later failed attempts are recorded once on
+  that issue, including after it closes. The filing job alone can write issues.
   Release-branch pushes, the nightly schedule and manual dispatches run both full suites. Nightly and manually
   dispatched runs on `main` collect browser coverage for the candidate selected by Checks. Checks seals one UTC
   allowance date into the shard plan. Consumers accept only today or yesterday in UTC, including when a rerun

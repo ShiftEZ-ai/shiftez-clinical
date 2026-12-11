@@ -28,7 +28,7 @@ def run(run_id, number, *, attempts=1, updated=0):
 
 
 def jobs(minutes_ago, conclusion="success"):
-    return [{"name": sweep_spacing.ADMISSION_JOB, "steps": [
+    return [{"name": sweep_spacing.SPACING_JOB, "steps": [
         {"name": "Start the sweep", "started_at": stamp(minutes_ago), "conclusion": conclusion},
     ]}]
 

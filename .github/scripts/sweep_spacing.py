@@ -8,7 +8,7 @@ import urllib.request
 
 SPACING = timedelta(hours=1)
 WORKFLOW = "main-browser-sweep.yml"
-ADMISSION_JOB = "Main browser sweep / Nightly capacity"
+SPACING_JOB = "Check browser sweep spacing"
 START_STEP = "Start the sweep"
 PAGE_SIZE = 50
 MAX_PAGES = 20
@@ -52,7 +52,7 @@ def sweep_starts(api, runs, current, since):
                 continue
             path = f"actions/runs/{run_id}/attempts/{number}/jobs"
             for job in pages(api, path, "jobs"):
-                if job["name"] == ADMISSION_JOB:
+                if job["name"] == SPACING_JOB:
                     for step in job["steps"]:
                         if step["name"] == START_STEP and step["conclusion"] == "success":
                             yield timestamp(step["started_at"])

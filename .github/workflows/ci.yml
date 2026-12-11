@@ -2,9 +2,7 @@ name: CI
 permissions:
   contents: read
 concurrency:
-  group: >-
-    ${{ github.event_name == 'schedule' && !inputs.browser_sweep && 'ci-bulk-admission'
-        || format('{0}-{1}', github.workflow, github.event_name == 'pull_request' && github.ref || github.run_id) }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   PYTHON_VERSION: 3.13.5
@@ -12,16 +10,14 @@ env:
 jobs:
   nightly-budget:
     name: Nightly capacity
-    if: >-
-      (github.event_name == 'schedule' || inputs.browser_sweep) && vars.HOSTED_CI_ENABLED == 'true'
-      && !github.event.repository.private && (!inputs.browser_sweep || github.run_attempt == 1)
+    if: github.event_name == 'schedule' && !inputs.browser_sweep && vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.browser_sweep && 5 || 1 }}
+    timeout-minutes: 1
     permissions:
       actions: read
       contents: read
     outputs:
-      admitted: ${{ steps.spacing.outputs.sweep == 'false' && 'false' || steps.budget.outputs.admitted }}
+      admitted: ${{ steps.budget.outputs.admitted }}
       reason: ${{ steps.budget.outputs.reason }}
     steps:
     - name: Require GitHub-hosted execution
@@ -31,30 +27,18 @@ jobs:
       run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        ref: ${{ inputs.browser_sweep && github.sha || format('refs/heads/{0}', github.event.repository.default_branch) }}
+        ref: refs/heads/${{ github.event.repository.default_branch }}
         path: .trusted-controls
         fetch-depth: 1
         persist-credentials: false
         submodules: false
         lfs: false
-    - name: Check whether the sweep is due
-      id: spacing
-      if: inputs.browser_sweep
-      working-directory: .
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: python3 -I .trusted-controls/.github/scripts/sweep_spacing.py
     - name: Check available CI jobs
       id: budget
-      if: ${{ !inputs.browser_sweep || steps.spacing.outputs.sweep == 'true' }}
       working-directory: .
       env:
         GH_TOKEN: ${{ github.token }}
       run: python3 -I .trusted-controls/.github/scripts/nightly_budget.py
-    - name: Start the sweep
-      if: inputs.browser_sweep && steps.budget.outputs.admitted == 'true'
-      working-directory: .
-      run: 'true'
   checks:
     environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Checks
@@ -65,7 +49,7 @@ jobs:
     if: >-
       always() && !cancelled() && vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
       && (!inputs.browser_sweep || github.run_attempt == 1)
-      && (github.event_name != 'schedule' && !inputs.browser_sweep || needs['nightly-budget'].result == 'success'
+      && (github.event_name != 'schedule' || inputs.browser_sweep || needs['nightly-budget'].result == 'success'
           && needs['nightly-budget'].outputs.admitted == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 7
@@ -697,11 +681,6 @@ jobs:
             raise SystemExit("CI producer inventory changed")
         budget = needs.pop("nightly-budget")
         sweep_call = os.getenv("SWEEP_CALL", "false") == "true"
-        if sweep_call and budget["result"] == "success" and budget.get("outputs", {}).get("admitted") == "false":
-            if any(row["result"] != "skipped" for row in needs.values()):
-                raise SystemExit("A sweep producer ran without capacity admission")
-            print("Browser sweep deferred by admission")
-            raise SystemExit(0)
         pr_unit = needs.pop("pr-unit")
         checks = needs["checks"].get("outputs", {})
         scope = checks.get("quota_scope", "")
@@ -729,8 +708,8 @@ jobs:
         results = {job: row["result"] for job, row in needs.items()}
 
         if sweep_call:
-            if budget["result"] != "success" or budget.get("outputs", {}).get("admitted") != "true":
-                raise SystemExit("Main browser sweep did not have shared capacity admission")
+            if budget["result"] != "skipped":
+                raise SystemExit("Nightly capacity must be skipped for a browser sweep")
         elif os.environ["GITHUB_EVENT_NAME"] == "schedule":
             if budget["result"] != "success":
                 raise SystemExit(f"Nightly capacity check did not succeed ({budget['result']})")
