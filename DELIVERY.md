@@ -116,10 +116,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   change selects the full Unit inventory on default and release branches because the application source identity
   hashes the locks.
   Checks prints one `PR unit selection: FULL (...)` line per cause, and the plan records each cause's rule and
-  changed paths in `full_unit_causes`, including on release branches and when required tests and multiple inputs
-  fill the inventory. When `main` moved past the PR base in ways that can change ownership, the trusted selector
-  reads ownership from the verified base tree instead. A TypeScript
-  source with no direct test owner selects the unit tests that read a compiled bundle importing it.
+  changed paths in `full_unit_causes`, including on release branches, on the initial bootstrap PR and when
+  required tests and multiple inputs fill the inventory. When `main` moved past the PR base in ways that can change
+  ownership, the trusted selector reads ownership from the verified base tree instead. A TypeScript source with no
+  direct test owner selects the unit tests that read a compiled bundle importing it.
   Python changes under `tests/` select `tests/test_shard_features.py` to check setup requirements across the
   candidate's entire Unit inventory.
   A verified removal-only change to `tests/quarantine.json` selects the Unit files containing the removed nodes

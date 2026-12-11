@@ -564,10 +564,11 @@ def plan(base, measurement, *, pr_unit_only=False):
     candidate = hosted.git("rev-parse", "HEAD")
     candidate_tree = hosted.git("rev-parse", "HEAD^{tree}")
     event = None
-    if (not measurement and os.getenv("GITHUB_EVENT_NAME") == "pull_request"
-            and os.getenv("TRUSTED_BOOTSTRAP") != "true"):
+    initial = False
+    if not measurement and os.getenv("GITHUB_EVENT_NAME") == "pull_request":
         event = policy.event()
         merge_base = policy.pr_test_base(event, candidate)
+        initial = policy.bootstrap(event, "pull_request", merge_base)
         branch = event["pull_request"]["base"]["ref"]
         default = policy.default_branch(event)
         if branch == default or policy.release_branch(branch):
@@ -593,7 +594,7 @@ def plan(base, measurement, *, pr_unit_only=False):
     sweep = (not measurement and os.getenv("GITHUB_EVENT_NAME") == "push"
              and main_browser_sweep(policy.event(), "push"))
     if pr_unit_only:
-        if event is None or not default_branch_pr(event, "pull_request") or replicas != [1]:
+        if event is None or initial or not default_branch_pr(event, "pull_request") or replicas != [1]:
             raise ValueError("Unit-only planning requires a qualified default-branch pull request")
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
         changed = pr_changed_files(base, candidate, policy.git)
@@ -607,7 +608,7 @@ def plan(base, measurement, *, pr_unit_only=False):
         changed, scope = set(), None
         try:
             changed = pr_changed_files(base, candidate, policy.git)
-            if context["bootstrap"]:
+            if initial or context["bootstrap"]:
                 causes = full_unit_causes(changed, changed, event["pull_request"]["labels"])
                 causes.append(full_cause("bootstrap requires full selection", changed))
             else:

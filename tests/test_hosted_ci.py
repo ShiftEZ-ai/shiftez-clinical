@@ -961,6 +961,43 @@ def test_release_branch_plan_records_full_unit_lock_cause(monkeypatch, tmp_path,
         assert {path for shard in plan["suites"][suite]["shards"] for path in shard["files"]} == expected
 
 
+def test_initial_bootstrap_plan_records_every_changed_lock(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    locks = {"requirements/audit-tool.lock", "requirements/build.lock"}
+    units = {"tests/test_first.py", "tests/test_second.py"}
+    browser = {"tests/test_browser_initial.py"}
+    base = git_repo(tmp_path, dict.fromkeys(units | browser, "pass\n") | dict.fromkeys(locks, "demo==1\n"))
+    head = git_repo(tmp_path, dict.fromkeys(locks, "demo==2\n") | {"packages/example.py": "pass\n"})
+    repo = {"id": trusted_ci.policy.REPOSITORY, "full_name": "ShiftEZ-ai/shiftez-clinical", "default_branch": "main"}
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({
+        "repository": repo,
+        "pull_request": {"base": {"ref": "main", "sha": base, "repo": repo},
+                         "head": {"sha": head, "repo": repo}, "labels": []},
+    }), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.setenv("TRUSTED_BOOTSTRAP", "true")
+    monkeypatch.delenv("CI_ALLOWANCE_DATE", raising=False)
+    monkeypatch.setattr(trusted_ci, "settings", lambda **kwargs: {"unit_shards": 2, "browser_shards": 1})
+
+    plan = trusted_ci.plan(base, False)
+
+    assert plan["base_sha"] == base and plan["sha"] == head
+    assert plan["replicas"] == [1, 2] and "selection" not in plan
+    for suite, expected in (("unit", units), ("browser", browser)):
+        assert {path for shard in plan["suites"][suite]["shards"] for path in shard["files"]} == expected
+    assert plan["full_unit_causes"] == [
+        {"rule": "lockfile", "paths": sorted(locks)},
+        {"rule": "bootstrap requires full selection", "paths": sorted(locks | {"packages/example.py"})},
+    ]
+
+
 @pytest.mark.parametrize("combined", [False, True])
 def test_full_selection_reports_required_and_combined_ownership(monkeypatch, combined):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
