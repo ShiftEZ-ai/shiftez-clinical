@@ -1,10 +1,10 @@
 """The most jobs each workflow can run at once, checked against this project's job pool."""
 
-from datetime import date, datetime, timezone
 import math
 from pathlib import Path
 import re
 import sys
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_settings import ROOT, load_ci_settings
@@ -17,27 +17,9 @@ EVENT_LIMIT = re.compile(r"\$\{\{\s*github\.event_name\s*==\s*'([a-z_]+)'\s*&&\s
                          r"\|\|\s*([1-9][0-9]*)\s*\}\}")
 
 
-INCREASE_DAYS = 30
-
-
 def pool(root=ROOT):
-    """The jobs this project may run at once, shared by every workflow."""
+    """The concurrent job cap applied to each workflow run."""
     return load_ci_settings(root)["pool"]
-
-
-def limit(root=ROOT, today=None):
-    """The jobs this project's runs together may hold at once: the pool, raised to a measured burst only while a
-    reviewed budget increase for it is unexpired. One workflow run must still fit the pool itself."""
-    data = load_ci_settings(root)
-    today = today or datetime.now(timezone.utc).date()  # real clock: budget increases expire on UTC dates
-    for row in data["budget_increases"]:
-        expires = date.fromisoformat(row["expires"])
-        if expires < today:
-            raise ValueError(f"The budget increase for {row['what']} expired on {expires}. Remove it, or renew it "
-                             "with a reviewed ci-budget-increase PR.")
-        if (expires - today).days > INCREASE_DAYS:
-            raise ValueError(f"The budget increase for {row['what']} ends more than {INCREASE_DAYS} days ahead.")
-    return max([data["pool"], *(row["measured_burst"] for row in data["budget_increases"])])
 
 
 def parallel_limit(value, event):
@@ -106,8 +88,6 @@ def widest(widths, needs):
 
 
 def load(path):
-    import yaml  # The nightly capacity check imports this module from a bare runner Python without PyYAML.
-
     return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
 
@@ -141,8 +121,7 @@ def workflows(folder=WORKFLOWS):
 
 
 def main():
-    allowed, size = limit(), pool()
-    print(f"Pool {size}; all runs together may hold {allowed} while their budget increases last.")
+    size = pool()
     widths = {path.name: worst_case(path) for path in workflows()}
     for name, width in widths.items():
         print(f"{name}: {width} of {size} jobs at once")

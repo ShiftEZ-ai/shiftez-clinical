@@ -3,13 +3,5 @@
   "lanes": ["delivery-ci", "g21", "g22", "g23", "g24", "qa", "design"],
   "pr_cap_per_lane": 3,
   "unit_wave": 12,
-  "slow_by_nature": [],
-  "budget_increases": [
-    {
-      "what": "PR runs concurrent jobs",
-      "measured_burst": 106,
-      "reason": "Concurrent pull request runs use full shard plans until result reuse lands.",
-      "expires": "2027-01-07"
-    }
-  ]
+  "slow_by_nature": []
 }
