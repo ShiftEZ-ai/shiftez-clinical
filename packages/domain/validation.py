@@ -28,6 +28,7 @@ from .recurrence import inactive, series_definition, usual_assignee_ids, with_se
 from .overlap import evaluate_overlaps
 from .supervision_levelling import levelled_finding, session_spread_groups, session_spread_policies, spread_gap, spread_policy_key
 from .generation_scope import pooled_anchor, selected_session_ids
+from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
 
 # 47: bind rotation leave policies and actual-absence conflicts to validation results.
 # 48: invalidate stored checks for actionable, grouped session overlap findings.
@@ -42,7 +43,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 60: combine baseline safety with error-level findings for mandatory session supervision spread.
 # 61: also bind complete quota catalogues, overlaid bounds, and distinct scoped cover lines.
 # 62: check drafts against their captured booked places and services until Refresh.
-ENGINE_VERSION = "manual-core-62"
+# 63: invalidate checks without advisory staffing combination findings.
+ENGINE_VERSION = "manual-core-63"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -51,7 +53,8 @@ OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 # Rule kinds the per-person rule loop of `evaluate` leaves to other checks (restrictions, quotas, cover, shapes...).
 NOT_PERSON_RULES = frozenset({"restriction", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly",
-                              "allocation_preference", "allocation_overtime", "balance_goal", "team_lead_requirement"}) | SHAPE_KINDS
+                              "allocation_preference", "allocation_overtime", "balance_goal", "team_lead_requirement",
+                              "staffing_combinations"}) | SHAPE_KINDS
 PERSON_ROWS = ("memberships", "grants", "eligibilities", "availability", "rotations", "programme_memberships", "mentorships")
 # Quotas and balance own their periods; minimum rest already selects every neighbouring commitment.
 VALIDITY_FOCAL_ONLY_KINDS = WORKLOAD_COUNT_KINDS - {'block_quota', 'balance_goal', 'min_rest'}
@@ -2533,7 +2536,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # Restrictions in rule order, each with the only people it can apply to (most name one person): asked per participant.
     restrictions = [(p, named_people(p["definition"]["scope"])) for p in data["policies"]
                     if p["definition"]["rule"]["kind"] == "restriction"]
-    staffing = [p for p in counted_policies if p['definition']['rule']['kind'] in STAFFING_RULE_KINDS]
+    staffing = [p for p in counted_policies if p['definition']['rule']['kind'] in STAFFING_RULE_KINDS | {'staffing_combinations'}]
 
     def cover_peers(policy, a, b):
         key = (staffing_key(policy), a, b)
@@ -2700,6 +2703,18 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         elif count > rule['maximum']:
                             add('CAPACITY_OVERFLOW', policy['name'] + ': configured overflow places used', sid, a=a, b=b,
                                 severity='warning', rule=policy, extra=detail)
+                    continue
+                if rule['kind'] == 'staffing_combinations':
+                    from packages.contracts.rule_catalogue import staffing_combination_message
+                    eligible = staffing_credit(data, policy, shift, a, b, {p['person_id']: 1 for p in available})
+                    classes = membership_classes(data, rule['groups'], shift, a, b, eligible)
+                    alternatives = rule['combinations']
+                    rank, missing = rank_and_shortfall(alternatives, classes)
+                    if rank:
+                        add(STAFFING_COMBINATION_TARGET, staffing_combination_message(alternatives, rank), sid,
+                            a=a, b=b, severity='warning', rule=policy,
+                            extra={'combination_rank': rank, 'combination_count': len(alternatives),
+                                   'next_combination_missing': missing})
                     continue
                 peers = cover_peers(policy, a, b) if rule.get('aggregation') == 'service_group' else [shift]
                 coverage_focus = focus if partial is None else partial.get('coverage_focus', focus)
