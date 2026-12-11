@@ -6632,7 +6632,9 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .dt-table .dt-group>td:not(.dt-check):has(>.dt-check-hit){padding-left:0!important}
   /* The one-line legend reserves the whole overflow target while retaining the painted pill. */
   :root .view-legend{min-height:calc(var(--target) + 1px);padding-block:0}
-  :root .view-legend .lg-more>.pill-more{min-width:var(--target);height:var(--target);margin-block:0;border-radius:0}
+  /* Its target also takes half the 14px gap before it (the mark stays put): a touch at its left edge would otherwise be
+     given to the row head under the key stuck to the window's foot, and land on the key's background. */
+  :root .view-legend .lg-more>.pill-more{min-width:calc(var(--target) + 7px);height:var(--target);margin-block:0;margin-inline-start:-7px;padding-inline-start:7px;border-radius:0}
   :root .view-legend li:first-child{max-width:calc(100% - var(--target) - 14px)}
   :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark:not(.cov-cell>*),.app-footer :is(button,a[href])),:root .side-panel .pchip.person-link{position:relative}  /* an absolute mark already holds its ::after */
   :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark,.app-footer :is(button,a[href]))::after,:root .side-panel .pchip.person-link::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
