@@ -813,7 +813,7 @@ def test_staff_schedule_reports_missing_leave_and_retains_confirmed_cover(browse
         page.route(route, lambda r: r.fulfill(status=503, json={'error': {'code': 'SERVER_BUSY', 'message': 'Busy'}}))
         navigate(page, f'schedule/week/{early}', alert=True)
         view = page.locator('#schedule-view')
-        retry = view.get_by_role('button', name='Retry loading leave', exact=True)
+        retry = view.get_by_role('button', name='Retry loading your leave status', exact=True)
         expect(retry).to_be_visible()
 
         def check_duties(approval_known):
@@ -826,6 +826,9 @@ def test_staff_schedule_reports_missing_leave_and_retains_confirmed_cover(browse
                     if blocked:
                         expect(notice).to_be_visible()
                         expect(notice).to_have_text(words)
+                    elif not approval_known:  # The failed leave read leaves this duty's leave status unknown.
+                        expect(notice).to_have_text('Leave status unavailable')
+                        expect(notice).to_have_class(re.compile(r'\bunknown\b'))
                     else:
                         expect(notice).to_have_count(0)
                 else:

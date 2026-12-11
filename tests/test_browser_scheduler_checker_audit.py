@@ -202,7 +202,7 @@ def test_unfinished_catalogue_check_never_reports_a_pass(browser, live_server, h
         expect(panel).to_be_visible()
         if outcome == 'failure':
             held[0].fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Check service unavailable'}})
-            expect(page.locator('.rc-checkbar')).to_contain_text('could not be checked')
+            expect(page.locator('.rc-checkbar')).to_contain_text('Couldn’t load the rule check. Check service unavailable')
         expect(panel).not_to_contain_text('✓ No duplicate or overlap')
     finally:
         context.close()

@@ -1593,6 +1593,8 @@ function shell(){
 }
 // Small counts on the sidebar and bell: what is waiting where. Loaded in the background, at most once a minute.
 let navBadges:Record<string,{text:string;label:string}>={},scheduleReviews=0,badgesLoaded=0,badgesRun=0,badgesLoading=false;
+/** How many unread counts the live pulse has shown on the bell (showUnread): a badge load that a newer count overtook keeps it. */
+let unreadShown=0;
 const setScheduleReviews=(count:number)=>{if(count!==scheduleReviews){scheduleReviews=count;applyNavBadges();}};
 /** A forced load asked for while one runs: run once more afterwards with what was asked (none named: every count). */
 let badgesOwed:{saved?:string[];scopes?:Set<LiveScope>|null}|null=null;
@@ -1643,7 +1645,7 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
       :{saved:[...badgesOwed.saved||[],...saved||[]],scopes:new Set([...badgesOwed.scopes||[],...scopes||[]])};
     return;}
   if(!me||badgesLoading||(!force&&Date.now()-badgesLoaded<60000))return;
-  const account=me,run=++badgesRun;
+  const account=me,run=++badgesRun,unreadBefore=unreadShown;
   // `saved`, `scopes`: the counts those saves and live changes cannot change are kept as they are.
   const some=!!saved||!!scopes;
   const reads=(badge:string)=>!some||!!saved?.some(k=>BADGE_SOURCES[badge].kinds.some(p=>k.startsWith(p)))||BADGE_SOURCES[badge].live.some(s=>scopes?.has(s));
@@ -1670,19 +1672,29 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
       if(counts){const steps=requiredSteps(counts),done=steps.filter(stepDone).length;if(done<steps.length)next.configuration={text:`${done}/${steps.length}`,label:`${done} of ${steps.length} setup steps done`};}}
     if(me!==account||run!==badgesRun)return;
     if(view==='requests'){if(navBadges.requests)next.requests=navBadges.requests;else delete next.requests;}
+    // A pulse showed a newer unread count while these reads ran: the bell keeps it, never the count read before it (issue 3372).
+    if(unreadShown!==unreadBefore){if(navBadges.inbox)next.inbox=navBadges.inbox;else delete next.inbox;}
     navBadges=next;badgesLoaded=Date.now();applyNavBadges();
   }finally{if(run===badgesRun){badgesLoading=false;const owed=badgesOwed;badgesOwed=null;if(owed)void loadNavBadges(true,owed.saved,owed.scopes);}}
 }
 
 /** Settings pages with Save (Department settings, Auto-schedule, Names) register whether they hold unsaved changes;
  * leaving asks first with the same Keep editing / Discard changes choice as a dialog (leaveGuard), naming where you were
- * going. Every page render clears it. A page may say what is unsaved itself (a rule's draft: "3 changes not yet
- * proposed. …"): that draft is kept, so the choice is Keep editing / Go to <page>. */
+ * going. The guard belongs to the page on screen: a page change clears it, and a redraw that keeps the page on screen and
+ * usable (a live update) leaves it until the new draw is shown. A page may say what is unsaved itself (a rule's draft:
+ * "3 changes not yet proposed. …"): that draft is kept, so the choice is Keep editing / Go to <page>. */
 let leaveCheck:(()=>boolean|string)|null=null;
-/** Sets the guard for the draw `mySerial` (the serial drawPage drew the page with) only while that draw is the newest or
- * the one shown. A draw overtaken before it was shown, or replaced on screen, never takes the guard from the page shown;
- * a page still shown after a newer redraw gave way (drawPage) goes on setting and clearing its own. */
-function setLeaveCheck(mySerial:number,check:(()=>boolean|string)|null){if(mySerial===renderSerial||mySerial===renderedSerial)leaveCheck=check;}
+/** The guard the newest draw set before it was shown: drawPage puts it in place when it shows that draw (drawnGuard). */
+let pendingLeave:{serial:number,check:(()=>boolean|string)|null}|null=null;
+/** Sets the guard for the draw `mySerial` (the serial drawPage drew the page with): the page's own once that draw is
+ * shown, held for it while it is the newest draw not yet shown. A draw overtaken before it was shown, or replaced on
+ * screen, never takes the guard from the page shown; a page still shown while a newer redraw reads, or after one gave
+ * way (drawPage), goes on setting and clearing its own. */
+function setLeaveCheck(mySerial:number,check:(()=>boolean|string)|null){
+  if(mySerial===renderedSerial)leaveCheck=check;else if(mySerial===renderSerial)pendingLeave={serial:mySerial,check};}
+/** drawPage: draw `serial` is shown (`shown`: the guard it set, or none, takes over) or gave way (the page shown keeps the
+ * guard it set last). Either way its held guard goes. */
+function drawnGuard(serial:number,shown:boolean){if(shown)leaveCheck=pendingLeave?.serial===serial?pendingLeave.check:null;pendingLeave=null;}
 // SW3-D-09: within Configuration the guard names the section you were going to ("Tags"), not the page you are on.
 const pageName=(target:string)=>{const [page,part]=target.replace(/^#/,'').split(/[?]/)[0].split('/');
   return page==='configuration'&&part?kindLabel(kindAt(part)):paths[page]?.title||'another page';};
@@ -2145,8 +2157,7 @@ function revealConfigNav(scope:ParentNode|null,keepScroll=false){
 let latestRender:Promise<void>=Promise.resolve();
 function renderPage(live=false,readsBefore?:number){return latestRender=drawPage(live,readsBefore);}
 async function drawPage(live=false,readsBefore?:number){
-  const leaving=leaveCheck;
-  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);const waitToolbar=view==='schedule'&&!schedSubPage()&&view===renderedView?awaitAdoptionPrefix('schedule:'):()=>{};reuseFor=reusePlanner?serial:0;reusePlanner=false;leaveCheck=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
+  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);const waitToolbar=view==='schedule'&&!schedSubPage()&&view===renderedView?awaitAdoptionPrefix('schedule:'):()=>{};reuseFor=reusePlanner?serial:0;reusePlanner=false;pendingLeave=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage)configNavScroll=null;
   if(changedPage||view!=='rules'||routeParts.length)rulesSource.workspace='';
@@ -2154,6 +2165,9 @@ async function drawPage(live=false,readsBefore?:number){
   // Refresh); a background redraw keeps the page on screen and usable and swaps it quietly.
   const waited=changedPage||location.hash!==renderedHash||foregroundRender;foregroundRender=false;openingPage(waited);
   const quiet=live&&!waited;
+  // The unsaved-changes guard belongs to the page on screen: a page being opened starts clean; one that stays on screen
+  // and usable while this draw reads keeps its guard until this draw is shown (drawnGuard).
+  if(waited)leaveCheck=null;
   // SW3-A-24: leaving the Schedule closes the auto-schedule panel; it no longer opens by itself on the next visit.
   if(changedPage&&renderedView==='schedule')schedulingSettings.open=schedulingSettings.editing=false;
   // D-139: a panel editing a rota (Add session) closes, or asks, once the page shows another rota or leaves the Schedule.
@@ -2207,7 +2221,7 @@ async function drawPage(live=false,readsBefore?:number){
   // A live update's redraw reads while that page stays usable, so someone may open a filter or a dialog on it meanwhile.
   // What the frame shows for it (title, actions, footer status) is kept, so the redraw can give way at the swap (below).
   const frameShown=quiet&&!keep&&previous.length?{title:document.querySelector('.topbar .page-title'),actions:[...document.querySelector('.topbar .page-actions')?.childNodes||[]],
-    status:[...document.querySelector('.app-footer .page-status')?.childNodes||[]],leave:leaving}:null;
+    status:[...document.querySelector('.app-footer .page-status')?.childNodes||[]]}:null;
   // The same page already on screen: if this read fails at the server or the connection, it stays (with the stale banner).
   const shownBefore=!changedPage&&!keep&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
   const keptBanner=refreshFailed&&staleBanner&&shownBefore.includes(staleBanner.node)?staleBanner.node:null;
@@ -2230,9 +2244,9 @@ async function drawPage(live=false,readsBefore?:number){
       main.append(empty('Restricted page','This page needs another role. Your account does not have access to this page.',button('Go to Home',()=>navigate('home'),'secondary'),'lock'));
       main.setAttribute('data-loaded-view','restricted');
     }
-    waitToolbar();waitDrafts();orient();return;
+    drawnGuard(serial,true);waitToolbar();waitDrafts();orient();return;
   }
-  if(phoneLite()&&!fitsPhone(view,routeParts,routeQuery)){main.append(desktopOnly());main.setAttribute('data-loaded-view','desktop-only');waitToolbar();waitDrafts();orient();return;}
+  if(phoneLite()&&!fitsPhone(view,routeParts,routeQuery)){main.append(desktopOnly());main.setAttribute('data-loaded-view','desktop-only');drawnGuard(serial,true);waitToolbar();waitDrafts();orient();return;}
   const body=el('div',{});
   // Another rota is loading: the previous rota's grid stays visible but cannot be used (a click there would act on the
   // rota being left, e.g. open a session panel the new rota then drops).
@@ -2309,9 +2323,9 @@ async function drawPage(live=false,readsBefore?:number){
     if(frameShown.title)document.querySelector('.topbar .page-title')?.replaceWith(frameShown.title);
     document.querySelector('.topbar .page-actions')?.replaceChildren(...frameShown.actions);
     document.querySelector('.app-footer .page-status')?.replaceChildren(...frameShown.status);
-    leaveCheck=frameShown.leave;
+    drawnGuard(serial,false);
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);waitToolbar();waitDrafts();redrawOwed=refreshSkipped=true;return;}
-  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;pageFailed=false;renderedHash=location.hash;
+  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;drawnGuard(serial,true);pageFailed=false;renderedHash=location.hash;
       if(deferredPlannerBar?.serial===serial){const apply=deferredPlannerBar.apply;deferredPlannerBar=null;apply();}
       liftHeader(content);liftFooterStatus(content);
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
@@ -2358,7 +2372,7 @@ async function drawPage(live=false,readsBefore?:number){
             else if(publishedShift)readOnlySession(publishedShift);
           }}
       });}}}
-  catch(e){waitToolbar();waitDrafts();if(serial===renderSerial){
+  catch(e){waitToolbar();waitDrafts();if(serial===renderSerial){drawnGuard(serial,false);
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
@@ -2372,7 +2386,7 @@ async function drawPage(live=false,readsBefore?:number){
     const update=updateAfter(!(e instanceof ApiError&&e.status===0));
     if(update==='reload')return;
     keptBanner?.remove();
-    pageFailed=true;if(keep)main.replaceChildren(body);body.inert=false;const failed=readFailed(failedPageName(),e,update==='ask'?undefined:retryRefresh,undefined,view==='requests'?requestsWaiting():undefined);
+    pageFailed=true;leaveCheck=null;if(keep)main.replaceChildren(body);body.inert=false;const failed=readFailed(failedPageName(),e,update==='ask'?undefined:retryRefresh,undefined,view==='requests'?requestsWaiting():undefined);
     if(update==='ask'&&!refused(e))failed.firstChild!.after(' ',button('Reload to update',()=>{if(!reloadFor(serverBuild))reloadToUpdate();},'primary small'));
     body.replaceChildren(failed,
     // A rota that fails to load must not trap the planner: every rota is one step away.
@@ -3295,9 +3309,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // instead of the earlier one: the latest wins, the same choice twice runs once, never dropped in silence (issue 3331).
   let loadingWhole:Promise<boolean>|null=null,wholeNext:(()=>unknown)|undefined;
   const loadWhole=(pressed:HTMLButtonElement|null=null,replay?:()=>unknown):Promise<boolean>=>{
-    if(replay)wholeNext=replay;
-    // A press queued on that load shows it waiting too (the shared busy state) until the load ends.
+    // A control pressed while that load runs (Add session, Auto-schedule, a session) shows the wait (the shared busy
+    // state) until the load ends but is never queued: a write runs only when pressed on the page drawn whole.
     if(loadingWhole&&pressed){const release=busy(pressed,WHOLE_LOADING);void loadingWhole.finally(()=>void release());}
+    else if(replay)wholeNext=replay;
     return loadingWhole||=readWhole(pressed).finally(()=>{loadingWhole=null;});};
   const readWhole=async(pressed:HTMLButtonElement|null):Promise<boolean>=>{const id=w!.id,panel=document.querySelector('#schedule-view'),
     day=planDay,layout=schedView,content=w!.content_revision;
@@ -6348,7 +6363,7 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
       const latest=await background<Me>('/api/me');
       return latest.department.revision!==deptBase.revision||latest.organisation.revision!==orgBase.revision;}});
   form.addEventListener('input',()=>{save.disabled=false;});form.addEventListener('change',()=>{save.disabled=false;});
-  form.addEventListener('submit',e=>{e.preventDefault();save.click();});leaveCheck=()=>!save.disabled;
+  form.addEventListener('submit',e=>{e.preventDefault();save.click();});setLeaveCheck(mySerial,()=>!save.disabled);
 
   // Independent saves (and their Undo) update their own panels, keeping the unsaved department form and its guard.
   const independentSaved=async(result:Row)=>{if(result.department){me!.department=dept=result.department;deptBase=drawnBase(dept);}
@@ -11185,7 +11200,7 @@ let inboxAlerts=freshInboxAlerts(),seenUnread:number|null=null,tabPushEnabled=fa
 function setUnreadBaseline(unread:number|null){setInboxBaseline(inboxAlerts,unread);seenUnread=inboxAlerts.seen;}
 /** The bell says the server's unread total (unreadCount); the app icon mirrors it while server push is enabled (D30). */
 function showUnread(unread:number){
-  if(unread)navBadges.inbox=unreadCount(unread);else delete navBadges.inbox;
+  unreadShown++;if(unread)navBadges.inbox=unreadCount(unread);else delete navBadges.inbox;
   applyNavBadges();setBadge(tabPushEnabled?unread:0);
 }
 async function inboxPulse(unread:number,pushEnabled:boolean){
