@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction, retry_write
-from apps.worker.main import process_one, claim_job, heartbeat_job
+from apps.worker.main import claim_job, finish_job, heartbeat_job, needs_more_time, prepare_deferred_generation, process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
 from .test_browser import minutes_words, auto_setup, footer_working, wait_run_created, browser, live_server, sign_in, navigate, open_rota, open_scheduling  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
@@ -64,20 +64,30 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         assert queued['effective_options']['search_minutes'] == 7
         assert queued['input_fingerprint'] is None
         # D76: while queued the run offers only Cancel; more time once its search runs (below).
-        expect(panel.get_by_role('button', name=re.compile(r'^Add \d+ min$'))).to_have_count(0)
+        add_time = panel.get_by_role('button', name=re.compile(r'^Add \d+ min$'))
+        expect(add_time).to_have_count(0)
         expect(panel.get_by_role('button', name='Cancel auto-schedule', exact=True)).to_be_visible()
 
-        # A stored time-limit outcome isolates the journey; native cache/hint recovery has domain/worker coverage.
-        def needs_time(snapshot, **options):
-            return {'status': 'needs_more_time', 'algorithm_version': snapshot['compiler_version'],
-                    'input_fingerprint': snapshot['fingerprint'],
-                    'phase_timings': {'preparation_seconds': 180, 'search_seconds': 420,
-                                      'validation_seconds': 0, 'summary_seconds': 0}}
-        assert process_one(h.app.state.engine, scheduler=needs_time)
+        # Progress only moves forward. Check the finished search while it still has room for another minute.
+        engine = h.app.state.engine
+        original = retry_write(engine, claim_job)
+        assert original['id'] == queued['id']
+        prepare_deferred_generation(engine, original, h.settings)
+        summary = {'stage': 'summarizing', 'search_elapsed_seconds': 420}
+        assert retry_write(engine, lambda db: heartbeat_job(db, original, summary))
+        expect(panel.locator('.auto-stage')).to_contain_text('Scoring')
+        expect(panel.get_by_role('button', name='Stop and keep best', exact=True)).to_be_enabled()
+        expect(add_time).to_have_count(0)
+        with transaction(engine) as db:
+            result = needs_more_time(db.get(m.Job, original['id']))
+        result['phase_timings'] = {'preparation_seconds': 180, 'search_seconds': 420,
+                                   'validation_seconds': 0, 'summary_seconds': 0}
+        assert retry_write(engine, lambda db: finish_job(db, original, result, None))
         first = h.get('coordinator', '/api/jobs/' + queued['id'])['job']
-        assert first['input_fingerprint']
+        assert first['outcome'] == 'needs_more_time'
+        assert first['input_fingerprint'] and first['input_fingerprint'] == original['input']['fingerprint']
         # Expired preparation still continues the frozen inputs and explains the rebuild.
-        with transaction(h.app.state.engine, write=True) as db:
+        with transaction(engine, write=True) as db:
             old = db.get(m.Job, first['id'])
             age = timedelta(days=h.settings.generation_resume_days + 1)
             old.created_at -= age
@@ -122,11 +132,11 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         assert resumed['id'] != first['id'] and resumed['input_fingerprint'] == first['input_fingerprint']
         assert resumed['effective_options']['search_minutes'] == 3
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
-        claim = retry_write(h.app.state.engine, claim_job)
+        claim = retry_write(engine, claim_job)
         assert claim['id'] == resumed['id']
-        assert retry_write(h.app.state.engine, lambda db: heartbeat_job(db, claim, {'stage': 'summarizing'}))
-        expect(panel.get_by_role('button', name='Add 5 min', exact=True)).to_be_disabled()
-        assert retry_write(h.app.state.engine, lambda db: heartbeat_job(db, claim, {'stage': 'finding'}))
+        prepare_deferred_generation(engine, claim, h.settings)
+        assert claim['input']['fingerprint'] == first['input_fingerprint']
+        assert retry_write(engine, lambda db: heartbeat_job(db, claim, {'stage': 'finding'}))
         expect(panel.get_by_role('button', name='Add 5 min', exact=True)).to_be_enabled()
         panel.get_by_role('button', name='Add 5 min', exact=True).click()
         dialog = page.get_by_role('dialog', name='Add search time', exact=True)
@@ -143,17 +153,20 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         expect(dialog.get_by_role('textbox', name='Time to add', exact=True)).to_have_value('1 min')
         extended = confirm(page, 'Add search time', 'Add time', 'Use the remaining search minute')['job']
         assert extended['search_control']['minutes'] == 8
-        expect(panel.get_by_role('button', name='Add 0 min', exact=True)).to_be_disabled()
+        expect(add_time).to_have_count(0)
         panel.get_by_role('button', name='Stop and keep best', exact=True).click()
         stopped = confirm(page, 'Stop and keep best', 'Stop and keep best', 'Keep all prepared work')['job']
         assert stopped['search_control']['stop']
         expect(panel.get_by_role('button', name='Keeping the best result…', exact=True)).to_be_disabled()
         shot(page, f'autoschedule-stop-{width}-{scheme}')
         assert h.detail(workspace)['shifts'] == before
-        with transaction(h.app.state.engine) as db:
-            actions = set(db.scalars(select(m.AuditEvent.action).where(
+        with transaction(engine) as db:
+            events = set(db.execute(select(m.AuditEvent.target_id, m.AuditEvent.action, m.AuditEvent.reason).where(
                 m.AuditEvent.target_id.in_([first['id'], resumed['id']]))))
-        assert {'job.continue', 'job.add_time', 'job.stop_keep_best'} <= actions
+        assert {(first['id'], 'job.continue', 'Continue the synthetic prepared attempt'),
+                (resumed['id'], 'job.add_time', 'Allow four more search minutes'),
+                (resumed['id'], 'job.add_time', 'Use the remaining search minute'),
+                (resumed['id'], 'job.stop_keep_best', 'Keep all prepared work')} <= events
     finally:
         context.close()
 
