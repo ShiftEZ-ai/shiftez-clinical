@@ -17,7 +17,6 @@ ALLOWED = {
     "test_browser_operator_footer.py": 1,
     "test_browser_planner.py": 2,  # SI-01: "past the help delay, still no help card" (nothing happens)
     "test_browser_planner_phone.py": 2,
-    "test_browser_qa_planner_a2.py": 2,
     "test_browser_qa_staff.py": 4,  # "a later check with nothing changed does not redraw" needs a full poll interval
     "test_browser_redesign.py": 1,
     "test_browser_recurring_sessions.py": 2,  # a Python-side poll of the API until saved; a deliberately slow check (held route) under test
