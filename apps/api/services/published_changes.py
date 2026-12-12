@@ -84,15 +84,29 @@ def active_change(change):
     return change['status'] != 'withdrawn'
 
 
+def change_list_owners(row):
+    """Withdrawn entries still identify their workspace, but no longer exclude other amendments."""
+    yield row.workspace_id
+    for change in row.changes:
+        yield change['workspace_id']
+
+
+def has_active_changes(row):
+    return any(active_change(c) for c in row.changes)
+
+
+def publication_swap(workspace_id, publication_id):
+    return select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace_id,
+                                          m.SwapRequest.publication_id == publication_id)
+
+
 def owns_publication_changes(db, workspace, publication):
     row = change_list(db, publication.id)
-    if row and (row.workspace_id == workspace.id or any(c['workspace_id'] == workspace.id for c in row.changes)):
+    if row and workspace.id in change_list_owners(row):
         return True
-    if db.scalar(select(m.SwapRequest.id).where(
-        m.SwapRequest.workspace_id == workspace.id,
-        m.SwapRequest.publication_id == publication.id)):
+    if db.scalar(publication_swap(workspace.id, publication.id)):
         return True
-    return (not row or not any(active_change(c) for c in row.changes)) and (
+    return (not row or not has_active_changes(row)) and (
         getattr(workspace, 'base_publication_id', None) == publication.id
         and getattr(workspace, 'archived_at', None) is None
         and getattr(workspace, 'status', None) in schedule.LIVE)

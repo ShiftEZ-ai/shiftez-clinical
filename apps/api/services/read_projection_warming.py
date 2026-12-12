@@ -6,11 +6,15 @@ from sqlalchemy.orm import Session, defer
 
 from apps.api import models as m
 from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, transaction
-from apps.api.settings import Settings, quota_policy_limit
-from packages.domain.input_manifest import digest, toolchain
-from .read_projections import cached, input_stamp, source_identity, CANONICAL_AUDIENCE
+from apps.api.settings import Settings
+from apps.api.snapshots import _baseline_hint, current_toolchain_digest
+from apps.api.workspace_baselines import latest_baseline_id
+from packages.domain.input_manifest import digest
+from .events import projection_expiry
+from .read_projections import cached, fingerprint_stamp, source_identity, CANONICAL_AUDIENCE
 
 log = logging.getLogger('rota.worker')
+FINGERPRINT_VERSION = 1
 
 
 def warm_process(engine):
@@ -40,7 +44,8 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
     failed, report_failure = None, False
     with transaction(reader) as db:
         W, D, O, C = m.Workspace, m.Department, m.Organisation, m.WorkspaceReadProjection
-        compiler = digest(toolchain(quota_policy_limit()))
+        B = m.WorkspaceBaseline
+        compiler = current_toolchain_digest()
         fields = {'input': O.input_revision, 'availability': O.availability_revision,
                   'workspace': W.revision, 'content': W.content_revision, 'department': D.revision}
         # Revisit live reviews warmed before the worker stored their review currency.
@@ -57,12 +62,18 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
         source_missing = C.value['source'].as_string().is_(None)
         stale = [C.stamp.is_(None), C.value.is_(None),
                  source_missing if blocking else and_(source_missing, or_(retry_at.is_(None), retry_due)),
-                 C.value['toolchain'].as_string().is_distinct_from(compiler)]
+                 C.value['toolchain'].as_string().is_distinct_from(compiler),
+                 # Older receipts cannot prove clock currency, even for drafts without a baseline.
+                 C.value['fingerprint_version'].as_integer().is_distinct_from(FINGERPRINT_VERSION),
+                 C.value['baseline_id'].as_string().is_distinct_from(B.id),
+                 C.value['baseline_hash'].as_string().is_distinct_from(B.payload_hash),
+                 C.value['events_until'].as_float() <= m.now().timestamp()]
         stale += [C.value[key].as_integer().is_distinct_from(column) for key, column in fields.items()]
         # Failure receipts are disposable maintenance state, never successful read projections.
         stale.append(failure['error_code'].as_string().is_not(None) if blocking else
                      retry_due)
-        query = select(W).options(defer(W.validation), defer(W.review_snapshot)).join(D).join(O).outerjoin(C,
+        query = select(W).options(defer(W.validation), defer(W.review_snapshot)).join(D).join(O).outerjoin(
+            B, B.id == latest_baseline_id()).outerjoin(C,
             (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE) & (C.kind == 'warm')).where(
             W.archived_at.is_(None), or_(*stale)).order_by(W.id).limit(1)
         workspace = db.scalar(query)
@@ -79,18 +90,22 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
             db.execute(insert(Cursor).values(key=cursor_key).on_conflict_do_nothing(index_elements=['key']))
         if db.scalar(select(Cursor).where(Cursor.key == cursor_key).with_for_update(skip_locked=not blocking)) is None:
             return False
-        stamp = input_stamp(db, workspace)
+        baseline_id, baseline_hash = _baseline_hint(db, workspace)
         department = db.get(D, workspace.department_id)
         organisation = db.get(O, department.organisation_id)
         under_review = workspace.status in ('submitted', 'approved')
         revisions = {'input': organisation.input_revision, 'availability': organisation.availability_revision,
             'workspace': workspace.revision, 'content': workspace.content_revision, 'department': department.revision,
             'review_fingerprint': 2 if under_review else None,
+            'fingerprint_version': FINGERPRINT_VERSION,
+            'baseline_id': baseline_id, 'baseline_hash': baseline_hash,
             'source': source, 'toolchain': compiler}
         previous = db.scalar(select(C.value).where(C.workspace_id == workspace.id,
             C.audience == CANONICAL_AUDIENCE, C.kind == 'warm')) or {}
-        previous_failure = (previous.get('failure') or {}) if all(
-            previous.get(key) == value for key, value in revisions.items()) else {}
+        expiry = previous.get('events_until')
+        previous_failure = (previous.get('failure') or {}) if (
+            (expiry is None or expiry > m.now().timestamp())
+            and all(previous.get(key) == value for key, value in revisions.items())) else {}
         if blocking and previous_failure.get('retry_at', 0) > m.now().timestamp():
             raise RuntimeError(f"Read projection warming failed for {workspace.id} "
                                f"({previous_failure['projection_kind']}: {previous_failure['error_code']}); retry pending")
@@ -103,6 +118,9 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
             with db.begin_nested():
                 if source is None:
                     raise RuntimeError('Source changed since startup; restart before warming projections')
+                stage = 'fingerprint_stamp'
+                revisions['events_until'] = projection_expiry(db, organisation.id)
+                stamp = fingerprint_stamp(db, workspace)
                 stage = 'stored_check'
                 check = stored_checks(db, [workspace])
                 stage = 'fingerprint'
@@ -113,10 +131,12 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
                            lambda wid: tokens[wid], audience=CANONICAL_AUDIENCE)
                     cached(db, [workspace.id], 'fingerprint', {workspace.id: stamp}, lambda wid: tokens[wid][0])
                 stage = 'summary_check'
-                summary_check(db, workspace)
+                full = tokens[workspace.id][0] if under_review else tokens[workspace.id]
+                summary_check(db, workspace, current_fingerprint=full)
         except (SQLAlchemyError, DatabaseWriteDeferred, DatabaseWriteTimeout):
             raise  # Connection/transaction failures belong to the worker's database retry policy.
         except Exception as exc:
+            stamp = digest(revisions)
             failed = (type(exc), exc, exc.__traceback__)
             origin = exc.__traceback__
             while origin.tb_next is not None:

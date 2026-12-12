@@ -2,13 +2,13 @@
 import logging
 from copy import deepcopy
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
-from sqlalchemy import select, text
+from sqlalchemy import case, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
 from apps.api.db import request_database, sqlite_no_busy_wait
-from apps.api.settings import Settings, quota_policy_limit
+from apps.api.settings import Settings
 from apps.api.workspace_baselines import workspace_generation_defaults
-from packages.domain.input_manifest import digest, toolchain
+from packages.domain.input_manifest import digest
 
 
 # Shared planning context is eligible for the same audience as published context.
@@ -26,7 +26,7 @@ def source_identity(db):
 
 
 def input_stamp(db, workspace, *, for_feasibility=False, context_hint=None):
-    from apps.api.snapshots import context_draft_hint, draft_policy_hint
+    from apps.api.snapshots import context_draft_hint, current_toolchain_digest, draft_policy_hint
 
     # Keep strong references within this transaction (SQLAlchemy's identity map is weak).
     held = db.info.setdefault('read_projection_inputs', {})
@@ -48,14 +48,24 @@ def input_stamp(db, workspace, *, for_feasibility=False, context_hint=None):
     return digest([org.input_revision, org.availability_revision,
         workspace.revision, workspace.content_revision, workspace.status,
         department.generation_defaults if for_feasibility else workspace_generation_defaults(db, workspace, department),
-        digest(toolchain(quota_policy_limit())), *policy_basis.values(), *context_hint.values()])
+        current_toolchain_digest(), *policy_basis.values(), *context_hint.values()])
+
+
+def fingerprint_stamp(db, workspace, *, context_hint=None):
+    """A first baseline capture and expiring projected events need no revision bump."""
+    from apps.api.snapshots import _baseline_hint
+    from .events import projection_expiry
+
+    stamp = input_stamp(db, workspace, context_hint=context_hint)
+    department = db.get(m.Department, workspace.department_id)
+    return digest([stamp, _baseline_hint(db, workspace), projection_expiry(db, department.organisation_id)])
 
 
 def _store(db, audience, kind, values, stamps, seen):
     """Store disposable values, isolating a lock from the reader's work.
 
     `seen` is each existing row's stamp as the reader found it: a row a writer changed since then holds newer
-    work, so the reader's older value never replaces it on PostgreSQL. None makes this an insert-only backfill.
+    work, so the reader's older value never replaces it. Missing rows use insert-only backfill.
     """
     C = m.WorkspaceReadProjection
     bind = db.get_bind()
@@ -63,18 +73,19 @@ def _store(db, audience, kind, values, stamps, seen):
     if engine.dialect.name != 'postgresql':
         # SQLite (local development) has one writer and no row locks; a second connection would only
         # wait for this transaction, so store in it and let its commit publish the values.
-        # ponytail: no stamp comparison here; a reader that began its own transaction gets BUSY_SNAPSHOT
-        # (skipped) after a newer commit, one that did not can still replace it. Compare `seen` as below if
-        # SQLite ever serves real use.
         from sqlalchemy.dialects.sqlite import insert
         statement = insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
                                        'value': values[wid], 'stamp': stamps[wid]} for wid in values])
         key = ['workspace_id', 'audience', 'kind']
-        if seen is None:
+        if not seen:
             statement = statement.on_conflict_do_nothing(index_elements=key)
         else:
+            # A legacy SELECT need not start a snapshot. Compare each observed stamp
+            # inside the write, including NULL stamps but never a missing observation.
+            observed = case(seen, value=C.workspace_id)
             statement = statement.on_conflict_do_update(index_elements=key,
-                set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp})
+                set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp},
+                where=C.workspace_id.in_(seen) & C.stamp.is_not_distinct_from(observed))
         connection = db.connection()
         raw = connection.connection.driver_connection
         try:

@@ -31,7 +31,7 @@ from packages.domain.conditions import PERSON_SCOPE_KEYS, SESSION_FIELDS, condit
 from packages.domain.rota_summary import normalized_check
 from packages.domain.rule_lines import bound_policies
 from packages.domain.time import aware, local_midnight
-from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHEDULING_ORDER, DomainSnapshot,
+from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHEDULING_ORDER, UNPUBLISHED_ROTA_STATES, DomainSnapshot,
                                 _snapshot_policy_where, scheduling_inputs, scheduling_sources, tag_data)
 from .common import scoped
 from .date_sets import data as date_set_data
@@ -68,11 +68,25 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False):
              .where(D.id == actor.department_id))
     if workspace_id:
         options = (defer(W.validation), defer(W.review_snapshot))
+        planner_goals = with_publications and sees_everyone(actor)
         # Keep the fetched workspace alive for scoped() to run its usual visibility checks.
-        revisions = db.execute(query.add_columns(W).outerjoin(
-            W, and_(W.id == workspace_id, W.department_id == D.id)).options(*options)).one()
+        query = query.add_columns(W).outerjoin(
+            W, and_(W.id == workspace_id, W.department_id == D.id)).options(*options)
+        if planner_goals:
+            from apps.api.workspace_baselines import latest_baseline_id
+            from .workspace_reads import check_stamp, stored_check_stamp
+            B = m.WorkspaceBaseline
+            query = query.outerjoin(B, B.id == latest_baseline_id()).add_columns(
+                stored_check_stamp(W.id).label('validation_stamp'), B.id.label('baseline_id'), B.payload_hash)
+        revisions = db.execute(query).one()
         workspace = scoped(db, W, workspace_id, actor, options=options)
         target = (workspace.id, workspace.revision, workspace.content_revision)
+        # Automatic checks replace the score without advancing either revision.
+        # Published rotas cannot be rechecked and share the unnamed planner body.
+        if planner_goals and workspace.status in UNPUBLISHED_ROTA_STATES:
+            from apps.api.snapshots import remember_baseline_hint
+            baseline = remember_baseline_hint(db, workspace, revisions.baseline_id, revisions.payload_hash)
+            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline)
     else:
         workspace = None
         revisions = db.execute(query).one()
@@ -111,10 +125,16 @@ def _goals_inputs(db, actor, workspace_id):
     """The rota (or, unnamed, the organisation's local day that picks one), the dashboard revisions and the
     current publications, whose scores form the trend whichever rota is read."""
     inputs, workspace = _dashboard_inputs(db, actor, workspace_id, with_publications=True)
-    if workspace_id:
-        return inputs, workspace, None
-    today = _organisation_today(db, actor.department_id)
-    return (today.isoformat(), *inputs[1:], inputs[0]), None, today
+    today = None
+    if not workspace_id:
+        today = _organisation_today(db, actor.department_id)
+        inputs = (today.isoformat(), *inputs[1:], inputs[0])
+    if sees_everyone(actor):
+        # Planner responses include the saved score's current check status.
+        from .workspace_reads import fingerprint_environment
+        from .rota_summary import display_contract
+        inputs = (*inputs, fingerprint_environment(db, actor), display_contract())
+    return inputs, workspace, today
 
 
 def _goals_scope(actor):
@@ -976,7 +996,7 @@ def schedule(db, workspace, *, focus_ids=None):
     """
     from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints
     from apps.api.workspace_baselines import workspace_generation_defaults
-    from .rota_summary import reusable_check
+    from .rota_summary import live_amendment, reusable_check, saved_check_fresh
     score = (normalized_check(workspace.validation) or {}).get('score')
     if not score or score['score'] is None:
         return None
@@ -988,7 +1008,8 @@ def schedule(db, workspace, *, focus_ids=None):
         current = fingerprints(db, [workspace], checks=checks)[workspace.id]
     defaults = workspace_generation_defaults(db, workspace, db.get(m.Department, workspace.department_id))
     fresh = (reusable_check(workspace.validation, current, defaults)
-             and {row['shift_id'] for row in workspace.validation['coverage']} == set(focus_ids))
+             and {row['shift_id'] for row in workspace.validation['coverage']} == set(focus_ids)
+             and (not live_amendment(workspace) or saved_check_fresh(db, workspace, current)))
     return {**{k: score.get(k) for k in ('score', 'publishable', 'gate', 'components', 'why')}, 'fresh': fresh}
 
 

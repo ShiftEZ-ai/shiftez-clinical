@@ -64,6 +64,34 @@ def own_client(h, role):
 
 
 @pytest.mark.parametrize('h', BACKENDS, indirect=True)
+def test_named_goals_follow_first_baseline_without_a_separate_lookup(h, monkeypatch):
+    from apps.api import workspace_baselines
+    from tests.test_lifecycle_read_stamp import legacy_draft
+
+    draft = legacy_draft(h)
+    path = ROUTE + '?workspace_id=' + draft['id']
+    client = h.client('coordinator')
+    builds = counted_builds(monkeypatch)
+    before = client.get(path)
+    assert before.status_code == 200 and len(builds) == 1
+    h.command('coordinator', 'workspace.baseline.capture', {'reason': 'Capture the first baseline'},
+              draft['id'], draft['revision'], hydrate_validation=False)
+    after = client.get(path, headers={'If-None-Match': before.headers['etag']})
+    assert after.status_code == 200 and len(builds) == 2
+    assert after.headers['etag'] != before.headers['etag']
+    assert after.json() == h.get('coordinator', path)
+    assert len(builds) == 2
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, draft['id']).revision == draft['revision']
+
+    def unexpected_lookup(*args, **kwargs):
+        pytest.fail('The goals validator already fetched the latest baseline identity')
+
+    monkeypatch.setattr(workspace_baselines, 'latest', unexpected_lookup)
+    assert client.get(path, headers={'If-None-Match': after.headers['etag']}).status_code == 304
+
+
+@pytest.mark.parametrize('h', BACKENDS, indirect=True)
 def test_published_goals_build_one_snapshot_with_the_same_schedule_currency(h, monkeypatch):
     workspace, _ = published_rota(h, monkeypatch)
     expected = legacy_fresh(h, workspace['id'])

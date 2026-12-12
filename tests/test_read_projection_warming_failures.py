@@ -34,7 +34,7 @@ def test_warming_checks_source_only_for_stale_work(backend, monkeypatch):
     assert calls == [True]
 
 
-@pytest.mark.parametrize('stage', ['stored_check', 'fingerprint', 'summary_check'])
+@pytest.mark.parametrize('stage', ['fingerprint_stamp', 'stored_check', 'fingerprint', 'summary_check'])
 @pytest.mark.parametrize('in_generator', [False, True])
 def test_failed_projection_backs_off_logs_once_and_recovers_after_input_change(backend, monkeypatch, caplog, stage, in_generator):
     h = backend
@@ -42,7 +42,8 @@ def test_failed_projection_backs_off_logs_once_and_recovers_after_input_change(b
     engine = h.app.state.engine
     with transaction(engine) as db:
         stored_validation = deepcopy(db.get(m.Workspace, workspace['id']).validation)
-    module, name = {'stored_check': (workspace_reads, 'stored_checks'),
+    module, name = {'fingerprint_stamp': (warming, 'projection_expiry'),
+                    'stored_check': (workspace_reads, 'stored_checks'),
                     'fingerprint': (snapshots, 'fingerprints'),
                     'summary_check': (rota_summary, 'summary_check')}[stage]
     original, attempts = getattr(module, name), []
@@ -206,11 +207,11 @@ def test_failed_workspace_does_not_starve_other_workspaces(backend, monkeypatch,
     rows = sorted([h.workspace('First'), h.workspace('Second')], key=lambda w: w['id'])
     original = rota_summary.summary_check
     seen = []
-    def summary(db, workspace):
+    def summary(db, workspace, *, current_fingerprint):
         seen.append(workspace.id)
         if workspace.id == rows[0]['id']:
             raise StopIteration()
-        return original(db, workspace)
+        return original(db, workspace, current_fingerprint=current_fingerprint)
     monkeypatch.setattr(rota_summary, 'summary_check', summary)
     assert not warming.warm_one(h.app.state.engine)
     assert warming.warm_one(h.app.state.engine)

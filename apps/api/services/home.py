@@ -15,7 +15,7 @@ from sqlalchemy.orm import load_only
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.serialization import record
-from apps.api.snapshots import cheap_fingerprints, inactive_series_shift_ids
+from apps.api.snapshots import collection_fresh_checks, inactive_series_shift_ids
 from packages.contracts.schemas import PERMISSIONS
 from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
@@ -57,8 +57,11 @@ def _home_stamp(db, actor, now):
     today = now.astimezone(ZoneInfo(row.timezone)).date()
     content = m.DepartmentContent
     pending = _pending_acknowledgements(actor, today).with_only_columns(content.id, content.revision)
-    latest_audit, acknowledgement_stamp = db.execute(
-        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending))
+    from .workspace_reads import collection_fingerprint_stamp
+    rotas = collection_fingerprint_stamp(db, actor) if actor.permits(
+        'coordinator', 'approver', 'programme_lead', 'auditor') else literal(None)
+    latest_audit, acknowledgement_stamp, rota_stamp = db.execute(
+        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending), rotas)
         .where(m.AuditEvent.department_id == actor.department_id)).one()
     delegation_edge = review_refresh_at = None
     if actor.roles & reviews.REVIEW_ROLES:
@@ -74,7 +77,7 @@ def _home_stamp(db, actor, now):
         delegation_edge, review_refresh_at = db.execute(
             select(func.max(edge), func.min(future)).where(G.department_id == actor.department_id,
                 G.revoked.is_(False), or_(G.delegate_id == actor.identity_id, G.id.in_(used)))).one()
-    stamp = (*row, latest_audit, acknowledgement_stamp, today, delegation_edge, review_refresh_at,
+    stamp = (*row, latest_audit, acknowledgement_stamp, rota_stamp, today, delegation_edge, review_refresh_at,
              validation_job_stamp(db, department_id=actor.department_id))
     return stamp, review_refresh_at, acknowledgement_stamp != EMPTY_ROW_REVISION_STAMP
 
@@ -88,7 +91,7 @@ def rota_strip(db, actor, start, end, limit, offset):
     W = m.Workspace
     rows = list(db.scalars(select(W).options(load_only(W.id, W.name, W.status, W.starts_on, W.ends_on,
         W.revision, W.content_revision, W.base_publication_id, W.department_id, W.accepted_issues,
-        W.context_draft_id, W.submitted_fingerprint)).where(
+        W.context_draft_id, W.submitted_fingerprint, W.archived_at)).where(
         W.department_id == actor.department_id, W.archived_at.is_(None),
         W.status.in_((*schedule.LIVE, 'published')), W.starts_on < end, W.ends_on > start)
         .order_by(W.starts_on, W.id).offset(offset).limit(limit + 1)))
@@ -97,8 +100,9 @@ def rota_strip(db, actor, start, end, limit, offset):
     proposal_by_workspace = proposals(db, actor, rows[:limit])
     from .workspace_reads import stored_checks
     checks = stored_checks(db, rows[:limit])
-    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks, confirm_catalogue_changes=True)
-    _, outdated = reviews.read_input_status(db, rows[:limit], checks=checks)
+    review_inputs, outdated = reviews.read_input_status(db, rows[:limit], checks=checks)
+    fresh = collection_fresh_checks(db, rows[:limit], checks, review_inputs=review_inputs,
+                                    confirm_catalogue_changes=True)
     from .rota_summary import checking_workspaces
     checking = checking_workspaces(db, [row.id for row in rows[:limit]])
     names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in rows[:limit]})
@@ -114,7 +118,7 @@ def rota_strip(db, actor, start, end, limit, offset):
             value = {**value, 'summary': {key: summary[key] for key in (
                 'session_count', 'places_needed', 'places_filled', 'places_open', 'sessions_with_gaps',
                 'other_gaps', 'issues', 'repair_counts', 'fix_list')}}
-        value['fresh'] = bool(checks[row.id]['checked'] and checks[row.id]['fingerprint'] == current_inputs.get(row.id))
+        value['fresh'] = row.id in fresh
         workspaces.append({**{key: getattr(row, key) for key in ('id', 'status', 'starts_on', 'ends_on', 'base_publication_id')},
                            'name': names[row.id], 'outdated': row.id in outdated,
                            'health': value, **({'proposal': proposal_by_workspace[row.id]} if row.id in proposal_by_workspace else {})})
@@ -187,8 +191,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         checking = checking_workspaces(db, [w.id for w in live])
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
-        # Drafts with stale checks stay unchecked until a current check is saved.
-        current_inputs = cheap_fingerprints(db, drafts, checks=checks, confirm_catalogue_changes=True)
+        fresh = collection_fresh_checks(db, drafts, checks, confirm_catalogue_changes=True)
         _, outdated = reviews.read_input_status(db, live, checks=checks)
         review_rotas = [
             {'id': w.id, 'name': names[w.id], 'status': w.status,
@@ -196,7 +199,6 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
              'base_publication_id': w.base_publication_id, 'outdated': w.id in outdated}
             for w in live if w.status == 'submitted'
         ]
-        fresh = {w.id for w in drafts if checks[w.id]['checked'] and checks[w.id]['fingerprint'] == current_inputs.get(w.id)}
 
         def health(w):
             summary = checks[w.id].get('health', {}).get('summary')

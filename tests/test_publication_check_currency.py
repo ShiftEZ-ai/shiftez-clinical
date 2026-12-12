@@ -368,6 +368,46 @@ def stored_quota(h, shape):
 
 
 @pytest.mark.parametrize('database', DATABASES)
+@pytest.mark.parametrize('status', ['submitted', 'approved'])
+def test_review_health_requires_current_check_evidence_after_publication(database, request, status):
+    from apps.api.services.read_projection_warming import warm_all
+
+    h = request.getfixturevalue(database)
+    stored_quota(h, SHAPES['history'])
+    reader = month(h, 'First month', '2026-10-01', '2026-11-01', '2026-10-05')
+    later = month(h, 'Later month', '2028-02-01', '2028-03-01', '2028-02-09')
+    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    reader = h.lifecycle(reader, 'submit')['workspace']
+    if status == 'approved':
+        reader = h.lifecycle(reader, 'approve', 'approver')['workspace']
+    engine, client = h.app.state.engine, h.client('coordinator')
+    saved = h.snapshot(reader)['fingerprint']
+
+    def check(fresh, previous=None):
+        response = client.get('/api/workspaces', headers={'If-None-Match': previous} if previous else {})
+        assert response.status_code == 200
+        row = next(w for w in response.json()['workspaces'] if w['id'] == reader['id'])
+        assert row['status'] == status and not row['outdated']
+        assert row['health']['checked'] and row['health']['fresh'] is fresh
+        assert home_check_current(h, reader) is fresh
+        tag = response.headers['etag']
+        assert client.get('/api/workspaces', headers={'If-None-Match': tag}).status_code == 304
+        return tag
+
+    assert warm_all(engine) > 0
+    before = check(True)
+    h.lifecycle(later, 'publish')
+    # A retained quota prevents isolation but is absent from this reader's evaluation.
+    assert h.snapshot(reader)['fingerprint'] == saved
+    cold = check(False, before)
+    check(False)  # Reading review status alone must not renew the saved check.
+    assert warm_all(engine) > 0
+    check(True, cold)
+    with transaction(engine) as db:
+        assert db.get(m.Workspace, reader['id']).validation['fingerprint'] == saved
+
+
+@pytest.mark.parametrize('database', DATABASES)
 @pytest.mark.parametrize('shape', SHAPES)
 def test_a_publication_inside_a_stored_over_limit_quota_invalidates_its_reader(database, request, shape):
     h = request.getfixturevalue(database)

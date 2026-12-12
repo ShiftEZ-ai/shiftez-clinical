@@ -35,6 +35,21 @@ def test_only_owned_change_lists_scope_validation_while_all_amendments_keep_issu
         assert data['_published_session_checks'] == set()
 
 
+def test_swap_ownership_precedes_activity_of_other_change_entries(monkeypatch):
+    workspace = SimpleNamespace(id='swap', base_publication_id='publication', status='draft')
+    publication = SimpleNamespace(id='publication')
+    row = SimpleNamespace(workspace_id='other', changes=[{'workspace_id': 'other'}])
+    monkeypatch.setattr(changes, 'change_list', lambda *args: row)
+    db = SimpleNamespace(scalar=Mock(return_value='owned swap'))
+    assert changes.owns_publication_changes(db, workspace, publication)
+
+    db.scalar.return_value = None
+    row.changes[0]['status'] = 'submitted'
+    assert not changes.owns_publication_changes(db, workspace, publication)
+    row.changes[0]['status'] = 'withdrawn'
+    assert changes.owns_publication_changes(db, workspace, publication)
+
+
 def test_foreign_department_publication_cannot_scope_or_mutate_validation(monkeypatch):
     workspace = SimpleNamespace(id='w', base_publication_id='pub', department_id='d')
     db = SimpleNamespace(get=Mock(return_value=SimpleNamespace(department_id='other')))

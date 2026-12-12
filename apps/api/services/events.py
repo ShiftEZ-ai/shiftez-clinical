@@ -1,5 +1,5 @@
 """Dated event occurrences: shared audiences, catalogue history and durable M1 receipts."""
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 import logging
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid5
@@ -119,6 +119,54 @@ def blocking_sources(department_ids, lo, hi):
             (m.EventOccurrence.original_start >= lo - timedelta(days=2)) & (m.EventOccurrence.original_start < hi))),
         'events': (m.Event, m.Event.department_id.in_(department_ids) & m.Event.cancelled.is_(False) &
             (m.Event.start < hi) & m.Event.occurrence_data['type']['blocks_duties'].as_boolean().is_(True))}
+
+
+def recurring_blockers(organisation_id):
+    departments = select(m.Department.id).where(m.Department.organisation_id == organisation_id)
+    E = m.Event
+    return select(E).where(E.department_id.in_(departments), E.cancelled.is_(False),
+        E.repeat['anchor'].as_string().is_not(None),
+        E.occurrence_data['type']['blocks_duties'].as_boolean().is_(True))
+
+
+def projection_expiry(db, organisation_id):
+    """Bound clock-only changes once per organisation, including widened quota windows.
+
+    Only projected ends can disappear. Bound reuse by every possible end clock,
+    even on excluded or overridden dates. Never expand an unrelated scheduling
+    window here: only the actual snapshot can validate its local wall times.
+    """
+    now = aware(m.now())
+    memo = db.info.setdefault('read_projection_inputs', {})
+    key = ('event_expiry', db.get_transaction(), organisation_id)
+    if key in memo and (memo[key] is None or now.timestamp() < memo[key]):
+        return memo[key]
+    clocks = set()
+    for repeat in db.scalars(recurring_blockers(organisation_id).with_only_columns(m.Event.repeat)):
+        series = s.SeriesDefinition.model_validate(repeat)
+        for day in series.days:
+            overnight = day.end_time == '24:00' or day.end_time < day.start_time
+            clock = '00:00' if day.end_time == '24:00' else day.end_time
+            clocks.add((series.timezone, (day.weekday + overnight) % 7, clock))
+    if not clocks:
+        memo[key] = None
+        return None
+    deadline = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    dates = [now.date() + timedelta(days=offset) for offset in (-1, 0, 1)]
+    by_weekday = {day.weekday(): day for day in dates}
+    for zone, weekday, clock in clocks:
+        # An end before UTC midnight falls on today's UTC date or an adjacent
+        # local date. Both offsets bound cache reuse across a fold or gap.
+        # Neither is used to schedule an occurrence.
+        if weekday not in by_weekday:
+            continue
+        local = datetime.combine(by_weekday[weekday], time.fromisoformat(clock), ZoneInfo(zone))
+        for fold in (0, 1):
+            end = aware(local.replace(fold=fold))
+            if now < end < deadline:
+                deadline = end
+    memo[key] = deadline.timestamp()
+    return memo[key]
 
 
 def blocking_occurrences(db, department_ids, lo, hi, *, acquired=None, now=None):

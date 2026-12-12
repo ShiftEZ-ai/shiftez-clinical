@@ -2330,10 +2330,12 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.conditional_reads import conditional_response
             from .services.workspace_reads import workspace_list_etag
             archived_only = archived_only or archived
+            max_days = settings.workspace_read_max_days
             representation = [limit, offset, start, end, current_only, archived, include_archived, archived_only, q,
-                              copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None]
+                              copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None,
+                              max_days]
             db.info['_request_parents'] = {}
-            tag = workspace_list_etag(db, actor, representation)
+            tag, today = workspace_list_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -2352,9 +2354,8 @@ def create_app(settings: Settings | None = None, engine=None):
             # Keep the first page useful when a department retains years of rotas: current and
             # upcoming periods sort ahead of historical/far-future rows, while explicit filters
             # still expose the complete bounded history through offset/limit.
-            today = m.now().date()
-            near_until = today + timedelta(days=settings.workspace_read_max_days)
-            near_since = today - timedelta(days=settings.workspace_read_max_days)
+            near_until = today + timedelta(days=max_days)
+            near_since = today - timedelta(days=max_days)
             query = select(m.Workspace).options(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)).where(
                 m.Workspace.department_id == actor.department_id)
             if archived_only:
@@ -2365,7 +2366,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 query = query.where(~m.Workspace.id.in_(select(m.PublicationChangeList.workspace_id)))
             if search_options is not None:
                 from .services.search import predicate
-                query = query.where(predicate(db, actor, 'workspaces', q, search_options))
+                query = query.where(predicate(db, actor, 'workspaces', q, search_options, as_of=today))
             elif q.strip():
                 term = q.strip()
                 escape = lambda value: value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -2398,12 +2399,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id.in_([r.id for r in rows]),
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})))) if rows else set()
             # Only submitted and approved rotas need an authoritative answer on a cold read.
-            from .snapshots import cheap_fingerprints
+            from .snapshots import collection_fresh_checks
             from .services.workspace_reads import stored_checks
             checks = stored_checks(db, rows)
-            visible = [r for r in rows if r.ends_on > near_since and r.starts_on < near_until]
-            current_inputs = cheap_fingerprints(db, visible, checks=checks)
-            _, outdated = reviews.read_input_status(db, rows, checks=checks)
+            review_inputs, outdated = reviews.read_input_status(db, rows, checks=checks)
+            visible = [r for r in rows if r.id in review_inputs or (r.ends_on > near_since and r.starts_on < near_until)]
+            fresh = collection_fresh_checks(db, visible, checks, review_inputs=review_inputs)
             # Competing rotas for the same days, and published rotas overlapped without a decision (schedule.flags).
             overlap = schedule.flags(db, actor.department_id, rows)
             publications = {wid: pid for wid, pid in db.execute(select(m.Publication.workspace_id, m.Publication.id).where(
@@ -2438,7 +2439,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                                                       forks[r.id].source_revision)
                                                                                      - forks[r.id].source_revision)}}
                                        if r.id in forks else {}),
-                                    "health": {**checks[r.id]['health'], 'fresh': bool(checks[r.id]['checked'] and checks[r.id]['fingerprint'] == current_inputs.get(r.id))}, "outdated": r.id in outdated,
+                                    "health": {**checks[r.id]['health'], 'fresh': r.id in fresh}, "outdated": r.id in outdated,
                                     "publication_id": publications.get(r.id), "overlap": overlap.get(r.id),
                                     "suggested_name": suggested_rota_name(r.starts_on, r.ends_on),
                                     "coverage_gaps": [g for g in gaps if r.id in (g['before_workspace_id'], g['after_workspace_id'])]}
@@ -2653,7 +2654,8 @@ def create_app(settings: Settings | None = None, engine=None):
             shift = next((s for s in data["shifts"] if s["id"] == shift_id), None)
             require(shift is not None, "NOT_FOUND", "Session not found in this rota", 404)
             validation = workspace.validation or {}
-            fresh = bool(validation) and validation.get("fingerprint") == data["fingerprint"]
+            from .services.rota_summary import saved_check_fresh
+            fresh = saved_check_fresh(db, workspace, data["fingerprint"])
             # A Balance goal's findings are per person over the period (no session): they count on each of that person's sessions.
             findings = [f for f in validation.get("findings", []) if f.get("rule_id") and (
                 f.get("shift_id") == shift_id or not f.get("shift_id") and f.get("code") in GOAL_FINDINGS)]
@@ -2696,7 +2698,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     if any(r["id"] == policy["id"] and (r["own_line"] or {}).get("id") == line for r in rows) or not applies(policy, person_id, start, end):
                         continue
                     hits = [f for f in findings if f["rule_id"] == policy["id"] and f.get("person_id") in (person_id, None)]
-                    status = ("broken" if any(f["severity"] == "error" for f in hits) else "warning" if hits
+                    status = ("unchecked" if workspace.base_publication_id and not fresh else
+                              "broken" if any(f["severity"] == "error" for f in hits) else "warning" if hits
                               else "passes" if fresh else "unchecked")
                     rows.append(row(policy, person_id, start, end, status, hits))
                 # Rules that would apply here but another rule replaces for this person.
@@ -2768,13 +2771,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 return cached
             db.refresh(workspace, attribute_names=("validation",))
             validation = normalized_check(workspace.validation) or {}
-            # A stored check is compared with its dirty hint only.  Rebuilding a full
-            # scheduling snapshot just to label a cached map as fresh made the first
-            # rules read pay the whole rota cost before the map cache could help.
-            # The currency test reads only the stored check's scope and input manifest, as approval replies pass it;
-            # projecting the check first rebuilt its whole Fix list summary on every map read (issue 1227).
+            # The map omits scheduling inputs. Label it from a proven hint or the
+            # full warmed fingerprint without building a second snapshot or Fix list.
             from .snapshots import cheap_fingerprints
-            current = (cheap_fingerprints(db, [workspace], checks={workspace.id: workspace.validation}).get(workspace.id)
+            from .services.rota_summary import saved_check_fresh
+            checks = {workspace.id: workspace.validation}
+            current = (cheap_fingerprints(db, [workspace], checks=checks, stored_ids={workspace.id}).get(workspace.id)
                        if validation else None)
             began = time.perf_counter()
             adjusted = [r["policy_id"] for r in workspace.rule_adjustments or []]
@@ -2789,7 +2791,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 return rule_map(data, originals, masks=rule_masks(db, workspace))
             # One body per rota content for every planner who can open it; the viewer's names, proposals and
             # check status are added below on copies, so the shared value is never changed.
-            shared = cached_projection(db, [workspace.id], 'rule_map', {workspace.id: rule_map_content_stamp(db, workspace)},
+            stamps = {workspace.id: rule_map_content_stamp(db, actor, workspace)}
+            shared = cached_projection(db, [workspace.id], 'rule_map', stamps,
                                        build_map, audience=CANONICAL_AUDIENCE)[workspace.id]
             result = {**shared, 'markers': [dict(marker) for marker in shared['markers']],
                       'rules': [{**rule, 'adjusted': rule['adjusted'] and dict(rule['adjusted'])} for rule in shared['rules']]}
@@ -2797,7 +2800,7 @@ def create_app(settings: Settings | None = None, engine=None):
             # this avoids loading the full snapshot altogether.
             data = prepared.get('data') or {'workspace': {'starts_on': workspace.starts_on},
                                             'organisation': {'timezone': db.get(m.Organisation, actor.organisation_id).timezone}}
-            fresh = bool(validation) and validation.get("fingerprint") == current
+            fresh = saved_check_fresh(db, workspace, current)
             aliases = {source_id: rule['id'] for rule in result['rules']
                        for source_id in rule.pop('_display_source_ids', [])}
             findings = [{**finding, 'rule_id': aliases.get(finding.get('rule_id'), finding.get('rule_id'))}

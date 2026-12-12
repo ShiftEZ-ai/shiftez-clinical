@@ -568,6 +568,12 @@ def fingerprint(db, workspace, *, content_revision=None) -> str:
     return manifest(data, content_revision=content_revision)['token']
 
 
+def remember_baseline_hint(db, workspace, baseline_id, payload_hash):
+    hint = [baseline_id, payload_hash]
+    db.info.setdefault('_baseline_hints', {})[workspace.id, workspace.revision] = hint
+    return hint
+
+
 def _baseline_hint(db, workspace):
     if not hasattr(db, 'scalar'):
         return [None, None]
@@ -578,19 +584,20 @@ def _baseline_hint(db, workspace):
         return memo[key]
     from .workspace_baselines import latest
     row = latest(db, workspace.id, include_payload=False)
-    hint = [row.id, row.payload_hash] if row is not None else [None, None]
-    memo[key] = hint
-    return hint
+    return remember_baseline_hint(db, workspace, row.id if row else None, row.payload_hash if row else None)
 
 
 def _seed_baseline_hints(db, workspaces):
     from .workspace_baselines import latest_many
 
-    baselines = latest_many(db, [workspace.id for workspace in workspaces])
     memo = db.info.setdefault('_baseline_hints', {})
-    for workspace in workspaces:
+    missing = [w for w in workspaces if (w.id, w.revision) not in memo]
+    if not missing:
+        return
+    baselines = latest_many(db, [workspace.id for workspace in missing])
+    for workspace in missing:
         row = baselines.get(workspace.id)
-        memo[workspace.id, workspace.revision] = [row.id, row.payload_hash] if row else [None, None]
+        remember_baseline_hint(db, workspace, row.id if row else None, row.payload_hash if row else None)
 
 
 def _verified_baseline(db, workspace):
@@ -665,13 +672,18 @@ def context_draft_hint(db, workspace):
 REVIEW_CURRENCY_PROJECTION = 'review_currency'
 
 
+def current_toolchain_digest():
+    from packages.domain.input_manifest import digest, toolchain
+    return digest(toolchain(quota_policy_limit()))
+
+
 def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, review=False):
     """One shared acquisition per organisation for a visible batch; never authority across transactions.
 
     With `rebuild`, a rota it rejects is never rebuilt: it gets its current stored manifest or
     durable projection, or is omitted so the caller treats it as unconfirmed (not fresh).
     """
-    from packages.domain.input_manifest import digest, toolchain
+    from .services.events import projection_expiry
     workspaces = list(workspaces)
     if not workspaces:
         return {}
@@ -682,11 +694,13 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
     if checks is None:
         from .services.workspace_reads import stored_checks
         checks = stored_checks(db, workspaces)
-    from .services.read_projections import cached as cached_reads, input_stamp, CANONICAL_AUDIENCE
+    from .services.read_projections import cached as cached_reads, fingerprint_stamp, CANONICAL_AUDIENCE
     kind = REVIEW_CURRENCY_PROJECTION if review else 'fingerprint'
+    if review and len(workspaces) > 1:
+        _seed_baseline_hints(db, workspaces)
     shared, result, pending, department_revisions = {}, {}, {}, {}
     context_hints = context_draft_hints(db, workspaces)
-    current_toolchain = digest(toolchain(quota_policy_limit()))
+    current_toolchain = current_toolchain_digest()
 
     def currency(manifest):
         return [manifest['token'], manifest['review_token']] if review else manifest['token']
@@ -705,19 +719,20 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
                 'department_revisions': revisions, 'baseline': _baseline_hint(db, workspace),
                 **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})}
                 ) and cached.get('components', {}).get('toolchain') == current_toolchain
-                and (not review or cached.get('review_token'))):
+                and (not review or cached.get('review_token'))
+                and projection_expiry(db, org.id) is None):
             result[workspace.id] = currency(cached)
             continue
         pending[workspace.id] = workspace
-    skipped = [wid for wid, workspace in pending.items() if rebuild is not None and not rebuild(workspace)]
+    skipped = {wid: workspace for wid, workspace in pending.items() if rebuild is not None and not rebuild(workspace)}
     if skipped:
-        # Collection reads must not rebuild many drafts per request; the worker warms these rows.
-        C = m.WorkspaceReadProjection
-        stored = db.execute(select(C.workspace_id, C.stamp, C.value).where(C.workspace_id.in_(skipped),
-            C.audience == CANONICAL_AUDIENCE, C.kind == kind)).all()
-        result.update({wid: value for wid, stamp, value in stored if stamp == input_stamp(db, pending[wid], context_hint=context_hints.get(wid, {}))})
+        result.update(_stored_fingerprints(db, skipped, kind, context_hints))
         for wid in skipped:
             del pending[wid]
+    if len(pending) > 1:
+        from .workspace_baselines import seed_generation_defaults
+        seed_generation_defaults(db, list(pending.values()))
+
     def build(wid):
         workspace = pending[wid]
         if review and (existing := db.info.get('read_snapshots', {}).get(wid)) is not None:
@@ -732,7 +747,7 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
             db.info.setdefault('read_snapshots', {})[wid] = data
         return currency(data['input_manifest']) if review else data['fingerprint']
     result.update(cached_reads(db, pending, kind,
-        {wid: input_stamp(db, workspace, context_hint=context_hints.get(wid, {}))
+        {wid: fingerprint_stamp(db, workspace, context_hint=context_hints.get(wid, {}))
          for wid, workspace in pending.items()}, build, audience=CANONICAL_AUDIENCE if review else None))
     return result
 
@@ -744,24 +759,84 @@ def _fingerprint_shared_inputs(db, workspace):
     return prepared_snapshot_inputs(db, organisation)
 
 
-def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False):
-    """Return currencies proven by stored dirty hints.
+def _stored_fingerprints(db, workspaces, kind, context_hints):
+    """Read the same canonical projections for every caller that forbids rebuilding."""
+    from .services.read_projections import CANONICAL_AUDIENCE, fingerprint_stamp
+    from .workspace_baselines import seed_generation_defaults
+
+    C = m.WorkspaceReadProjection
+    stored = db.execute(select(C.workspace_id, C.stamp, C.value).where(C.workspace_id.in_(workspaces),
+        C.audience == CANONICAL_AUDIENCE, C.kind == kind)).all()
+    if len(stored) > 1:
+        seed_generation_defaults(db, [workspaces[wid] for wid, _, _ in stored])
+    return {wid: value for wid, stamp, value in stored
+            if value is not None and stamp == fingerprint_stamp(db, workspaces[wid], context_hint=context_hints.get(wid, {}))}
+
+
+def _check_scope(check):
+    return check.get('scope') or (check.get('validation') or {}).get('scope')
+
+
+def _obsolete_published_check(check):
+    from .services.published_changes import PUBLISHED_CHECK_VERSION
+
+    return _check_scope(check) == 'published_changes' and check.get('published_check_version') != PUBLISHED_CHECK_VERSION
+
+
+def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None, confirm_catalogue_changes=False):
+    """Use the full review fingerprints for health. Only the review gate uses review tokens."""
+    from .services.rota_summary import current_amendments
+
+    review_inputs = review_inputs or {}
+    # A review can remain actionable after publication invalidates the saved
+    # check's hint. As for drafts, require a matching hint or a current full
+    # projection before restoring health. Amendments prove their own revisions.
+    reviewed_amendments = {w.id: review_inputs[w.id] for w in workspaces if w.id in review_inputs and w.base_publication_id}
+    others = [w for w in workspaces if w.id not in reviewed_amendments]
+    stored = {w.id for w in others if w.archived_at is None and w.status in UNPUBLISHED_ROTA_STATES}
+    current = cheap_fingerprints(db, others, checks=checks, stored_ids=stored, review_inputs=review_inputs,
+                                 confirm_catalogue_changes=confirm_catalogue_changes)
+    current.update(reviewed_amendments)
+    fresh, amendments = set(), {}
+    for workspace in workspaces:
+        wid = workspace.id
+        check = checks[wid]
+        if wid in review_inputs and not input_current(current.get(wid), review_inputs[wid]):
+            continue
+        if not check['checked'] or not input_current(check['fingerprint'], current.get(wid)):
+            continue
+        if workspace.base_publication_id:
+            scope = _check_scope(check)
+            if scope == 'published_changes' and check.get('amendment') and not _obsolete_published_check(check):
+                amendments[wid] = workspace
+            elif (not scope and check.get('whole_amendment') and workspace.archived_at is None
+                  and workspace.status in UNPUBLISHED_ROTA_STATES):
+                amendments[wid] = workspace
+        elif _check_scope(check) != 'published_changes':
+            fresh.add(wid)
+    return fresh | current_amendments(db, amendments, checks, current)
+
+
+def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False, stored_ids=None,
+                       review_inputs=None):
+    """Use stored hints and verify canonical full projections for the requested workspace IDs.
 
     Callers can confirm checked drafts after a catalogue-only change through the
     full fingerprint reader. Other mismatches stay unconfirmed.
     """
-    from packages.domain.input_manifest import digest, feasibility_token, toolchain
-    from .services.published_changes import PUBLISHED_CHECK_VERSION
+    from packages.domain.input_manifest import feasibility_token
+    from .services.events import projection_expiry
 
-    current_toolchain = digest(toolchain(quota_policy_limit()))
+    current_toolchain = current_toolchain_digest()
     departments = {}
     revision_stamps = {}
     result = {}
     catalogue_changes = []
     context_hints = context_draft_hints(db, workspaces)
-    if feasibility and workspaces:
+    unresolved = {}
+    if workspaces and (feasibility or (stored_ids is not None and len(workspaces) > 1)):
         _seed_baseline_hints(db, workspaces)
-        if checks:
+        if feasibility and checks:
             from .services.read_projections import CANONICAL_AUDIENCE, input_stamp
             C = m.WorkspaceReadProjection
             by_id = {workspace.id: workspace for workspace in workspaces if workspace.id in checks}
@@ -773,8 +848,7 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
         if workspace.id in result:
             continue
         check = (checks or {}).get(workspace.id) or {}
-        scope = check.get('scope') or (check.get('validation') or {}).get('scope')
-        if not feasibility and scope == 'published_changes' and check.get('published_check_version') != PUBLISHED_CHECK_VERSION:
+        if not feasibility and _obsolete_published_check(check):
             continue
         manifest = check.get('input_manifest') or {}
         if feasibility and ('format' not in manifest or not {'content', 'mandatory_inputs', 'toolchain'} <=
@@ -799,10 +873,14 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
         current = {**revision_stamps[organisation_id], 'content_revision': workspace.content_revision,
                    'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace),
                    **context_hints.get(workspace.id, {})}
-        if currency_match(hint, current):
+        # Manifest hints carry no proof of same-day recurring event expiry.
+        clock_dependent = not feasibility and projection_expiry(db, organisation_id) is not None
+        # The live full review token also resolves expiry for an otherwise matching hint.
+        confirmed = input_current(manifest['token'], (review_inputs or {}).get(workspace.id))
+        if (not clock_dependent or confirmed) and currency_match(hint, current):
             result[workspace.id] = (feasibility_token({'input_manifest': manifest})
                                     if feasibility else manifest['token'])
-        elif (confirm_catalogue_changes and not feasibility and workspace.status == 'draft'
+        elif (confirm_catalogue_changes and not clock_dependent and not feasibility and workspace.status == 'draft'
               and not getattr(workspace, 'base_publication_id', None)):
             # Access history can move the catalogue counter while the checked inputs stay the same.
             previous_departments = hint.get('department_revisions')
@@ -812,8 +890,12 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
                     and [row[:2] for row in previous_departments] == [row[:2] for row in current_departments]
                     and currency_match({**hint, 'department_revisions': current_departments}, current)):
                 catalogue_changes.append(workspace)
-    if catalogue_changes:
-        result.update(fingerprints(db, catalogue_changes, checks=checks))
+        if not feasibility and stored_ids and workspace.id in stored_ids and workspace.id not in result:
+            unresolved[workspace.id] = workspace
+    if unresolved:
+        result.update(_stored_fingerprints(db, unresolved, 'fingerprint', context_hints))
+    if unconfirmed := [w for w in catalogue_changes if w.id not in result]:
+        result.update(fingerprints(db, unconfirmed, checks=checks))
     return result
 
 
