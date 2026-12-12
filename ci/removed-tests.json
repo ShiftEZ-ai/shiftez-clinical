@@ -253,6 +253,16 @@
       "reason": "Renamed to test_unrelated_midnight_membership_does_not_multiply_advisory_workload_cost. Restrictions are always mandatory. The advisory workload limit keeps the assignment, score parity and stable cost assertions."
     },
     {
+      "node": "tests/test_environment_contracts.py::test_authored_environment_journeys_reference_existing_local_functions[case-bflhidcbmlileifajepehoeihjiepcnibeomobobmliiefbdghafocjbnlablmpa]",
+      "owner": "maintainer",
+      "reason": "The missing test_postgres.py is replaced by test_postgres_review.py. The same guard checks its imported helpers."
+    },
+    {
+      "node": "tests/test_environment_contracts.py::test_authored_environment_journeys_reference_existing_local_functions[case-napdfhdhdimondjgdhllpffggacabhcecnbemfgjmeednkdcndbcicgmogepneam]",
+      "owner": "maintainer",
+      "reason": "The missing test_browser_postgres.py is replaced by test_browser_postgres_review_layouts.py. The same guard checks its imported helpers."
+    },
+    {
       "node": "tests/test_event_blocking.py::test_event_protection_uses_exact_overnight_instants_and_exclusive_end[case-cdodmpfgnmjfhaakfbpjnjodjfldepegjfhappkkpdpbjmckljnbnaifgeokmfin]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-pjihefemafodaihglojnnmgkoaeaihkiekdkhjebdlnajcfmnehgmkmehcfllgld]."

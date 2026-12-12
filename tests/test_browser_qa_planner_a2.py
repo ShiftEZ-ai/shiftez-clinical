@@ -6,8 +6,9 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import auto_setup, wait_run_created, browser, live_server, sign_in, navigate, pick_view, planner_tool, open_scheduling  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, auto_setup, wait_run_created, browser, live_server, sign_in, navigate, pick_view, planner_tool, open_scheduling  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401 (one fixture: server and in-test worker both on CP-SAT)
+from .test_browser_live_scopes import RECORD_PULSES
 
 pytestmark = pytest.mark.browser
 
@@ -61,16 +62,23 @@ def test_own_save_is_not_refreshed_twice_by_the_live_pulse(browser, live_server,
     h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        # The live stream opens on the first periodic tick; its first pulse records the starting point.
-        with page.expect_request(re.compile(r'/api/events'), timeout=30000):
-            navigate(page, 'planner'); settled(page)
-        page.wait_for_timeout(1000)
+        # The signed-in app opens its stream at boot, before navigation to the planner.
+        context.add_init_script(RECORD_PULSES)
+        page.reload()
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        navigate(page, 'planner'); settled(page)
+        page.wait_for_function('() => window.livePulses.length > 0', timeout=PAGE_LOAD_MS)
         lists, sent = [], []
         page.on('request', lambda r: lists.append(r.url) if '/api/workspaces?limit=50' in r.url else None)
         page.on('request', lambda r: sent.append(r.url.split('/api/')[1]) if '/api/' in r.url and not re.search(r'/api/(pulse|events)', r.url) else None)
-        page.locator('.planner-bar').get_by_role('button', name='Undo last edit').click()  # Undo lives in the top bar (S-05)
+        with page.expect_request(lambda r: r.url.endswith('/api/commands') and r.method == 'POST'
+                                 and r.post_data_json['kind'] == 'workspace.undo') as undo:
+            page.locator('.planner-bar').get_by_role('button', name='Undo last edit').click()
         expect(page.locator('.toast').last).to_contain_text('Undone')
-        page.wait_for_timeout(2500)  # long enough for the live pulse of this change to arrive and be handled
+        page.wait_for_function("""([id, key]) => window.livePulses.some(p => (p.changes || []).some(
+            c => c.scope === 'workspace' && c.id === id && c.command === key))""",
+            arg=[w['id'], undo.value.headers['idempotency-key']])
+        page.wait_for_timeout(2500)  # Observe any duplicate reads after the app merges the pushed changes.
         assert lists == [], lists  # its own pulse reads nothing
         # Undo applies in place: from the reply's delta (edit_delta.ts; the draft read again only when the reply has none),
         # never the session, the lists in memory or the rota list.
