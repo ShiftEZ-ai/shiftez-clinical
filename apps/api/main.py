@@ -2330,10 +2330,12 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.conditional_reads import conditional_response
             from .services.workspace_reads import workspace_list_etag
             archived_only = archived_only or archived
+            max_days = settings.workspace_read_max_days
             representation = [limit, offset, start, end, current_only, archived, include_archived, archived_only, q,
-                              copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None]
+                              copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None,
+                              max_days]
             db.info['_request_parents'] = {}
-            tag = workspace_list_etag(db, actor, representation)
+            tag, today = workspace_list_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -2352,9 +2354,8 @@ def create_app(settings: Settings | None = None, engine=None):
             # Keep the first page useful when a department retains years of rotas: current and
             # upcoming periods sort ahead of historical/far-future rows, while explicit filters
             # still expose the complete bounded history through offset/limit.
-            today = m.now().date()
-            near_until = today + timedelta(days=settings.workspace_read_max_days)
-            near_since = today - timedelta(days=settings.workspace_read_max_days)
+            near_until = today + timedelta(days=max_days)
+            near_since = today - timedelta(days=max_days)
             query = select(m.Workspace).options(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)).where(
                 m.Workspace.department_id == actor.department_id)
             if archived_only:
@@ -2365,7 +2366,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 query = query.where(~m.Workspace.id.in_(select(m.PublicationChangeList.workspace_id)))
             if search_options is not None:
                 from .services.search import predicate
-                query = query.where(predicate(db, actor, 'workspaces', q, search_options))
+                query = query.where(predicate(db, actor, 'workspaces', q, search_options, as_of=today))
             elif q.strip():
                 term = q.strip()
                 escape = lambda value: value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

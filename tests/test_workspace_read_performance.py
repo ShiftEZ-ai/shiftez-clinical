@@ -281,6 +281,105 @@ def test_clock_change_only_blocks_the_affected_snapshot(backend, monkeypatch, in
             assert snapshots.fingerprints(db, [row], rebuild=lambda _: False) == {}
 
 
+def test_warmed_list_rolls_over_only_at_organisation_midnight(backend, monkeypatch):
+    from apps.api.services import conditional_reads, search
+    from apps.api.services.events import projection_expiry
+    from apps.api.services.read_projection_warming import warm_all
+
+    h = backend
+    engine = h.app.state.engine
+    now = datetime(2026, 10, 5, 21, 59, 59, tzinfo=timezone.utc)
+    freeze_clock(monkeypatch, lambda: now)
+
+    def draft(start, end):
+        row = h.workspace('Window ' + start, start=start, end=end)
+        return h.shift(row, start + 'T08:00:00+02:00', start + 'T12:00:00+02:00')['workspace']['id']
+
+    # At local midnight the 92-day bounds move from July 5 and January 5 to July 6 and January 6.
+    leaving = draft('2026-07-05', '2026-07-06')
+    fifth = draft('2026-10-05', '2026-10-06')
+    sixth = draft('2026-10-06', '2026-10-07')
+    entering = draft('2027-01-05', '2027-01-06')
+    ids = [leaving, fifth, sixth, entering]
+    with transaction(engine, write=True) as db:
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        assert org.timezone == 'Etc/GMT-2'
+        assert projection_expiry(db, org.id) is None
+        org.input_revision += 1
+        saved = {wid: db.get(m.Workspace, wid).validation['fingerprint'] for wid in ids}
+    assert warm_all(engine) == len(ids)
+
+    def no_build(db, workspace, *args, **kwargs):
+        pytest.fail(f'Warmed draft rebuilt: {workspace.id}')
+
+    monkeypatch.setattr(snapshots, '_domain_snapshot', no_build)
+    with transaction(engine) as db:
+        rows = [db.get(m.Workspace, wid) for wid in ids]
+        checks = {w.id: w.validation for w in rows}
+        revision = db.get(m.Organisation, h.seed['organisation_id']).input_revision
+        assert all(check['input_manifest']['dirty_hint']['input_revision'] != revision for check in checks.values())
+        assert snapshots.cheap_fingerprints(db, rows, checks=checks) == {}
+        assert snapshots.fingerprints(db, rows, rebuild=lambda _: False) == saved
+
+    client = h.client('coordinator')
+    path = '/api/workspaces'
+
+    def page(order, outside, first_ready):
+        response = client.get(path)
+        assert response.status_code == 200
+        rows = response.json()['workspaces']
+        assert [w['id'] for w in rows] == order
+        for row in rows:
+            assert row['health']['checked'] is True
+            assert row['health']['fresh'] is (row['id'] != outside)
+        attention = h.get('coordinator', '/api/home')['attention']
+        assert [(item['rota_id'], item['count']) for item in attention
+                if item['key'] == 'ready_to_submit'] == [(first_ready, 3)]
+        return response.headers['etag'], response.json()
+
+    before, body = page([fifth, sixth, leaving, entering], entering, leaving)
+    assert client.get(path, headers={'If-None-Match': before}).status_code == 304
+
+    # Cross local midnight after validation but before search, ordering and health selection.
+    conditional, predicate = conditional_reads.conditional_response, search.predicate
+    search_days = []
+
+    def cross_midnight(*args, **kwargs):
+        nonlocal now
+        result = conditional(*args, **kwargs)
+        now += timedelta(seconds=2)
+        return result
+
+    def capture_day(*args, **kwargs):
+        search_days.append(kwargs.get('as_of'))
+        return predicate(*args, **kwargs)
+
+    params = {'q': 'Window', 'search_options': '{"scope":"self"}'}
+    filtered = client.get(path, params=params)
+    assert filtered.status_code == 200 and filtered.json() == body
+    with monkeypatch.context() as patch:
+        patch.setattr(conditional_reads, 'conditional_response', cross_midnight)
+        patch.setattr(search, 'predicate', capture_day)
+        crossing = client.get(path, params=params)
+        assert crossing.status_code == 200 and crossing.json() == body
+        assert crossing.headers['etag'] == filtered.headers['etag']
+        assert search_days == [datetime(2026, 10, 5).date()]
+
+    changed = client.get(path, headers={'If-None-Match': before})
+    assert changed.status_code == 200 and changed.headers['etag'] != before
+    order = [sixth, entering, fifth, leaving]
+    after, body = page(order, leaving, fifth)
+    assert (changed.headers['etag'], changed.json()) == (after, body)
+    headers = {'If-None-Match': after}
+    assert client.get(path, headers=headers).status_code == 304
+
+    # UTC midnight falls within October 6 locally. Neither the body nor the validator may move.
+    for now in (datetime(2026, 10, 5, 23, 59, 59, tzinfo=timezone.utc),
+                datetime(2026, 10, 6, 0, 0, 1, tzinfo=timezone.utc)):
+        assert client.get(path, headers=headers).status_code == 304
+        assert page(order, leaving, fifth) == (after, body)
+
+
 def test_warm_review_collections_batch_baseline_settings(backend, monkeypatch):
     from apps.api.services.read_projection_warming import warm_all
     from apps.api.workspace_baselines import latest_many

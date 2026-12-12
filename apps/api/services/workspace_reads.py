@@ -105,7 +105,7 @@ def collection_fingerprint_stamp(db, actor):
 
 
 def workspace_list_etag(db, actor, representation):
-    """Revision validator for the paged workspace menu before health projections run."""
+    """Return the validator and its local day so the page cannot roll over mid-request."""
     department, organisation = db.execute(select(m.Department, m.Organisation).join(
         m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
         m.Department.id == actor.department_id)).one()
@@ -132,15 +132,15 @@ def workspace_list_etag(db, actor, representation):
     # increments the owning workspace revision, so workspace_stamp already
     # invalidates this ETag; scanning the full access history here was a
     # repeated 3M-row read on large departments.
-    from zoneinfo import ZoneInfo
     today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
-    return revision_etag("workspace-list", actor.department_id, actor.identity_id, actor.person_id,
-                         sorted(actor.roles), representation,
-                         (department.revision, department.catalogue_revision, organisation.revision,
-                          organisation.input_revision, organisation.availability_revision,
-                          today, tuple(workspace_stamp), job_stamp(db, department_id=actor.department_id),
-                          related[:4], related[4:8], related[8:], DRAFT_POLICY_BASIS,
-                          REVIEW_CURRENCY_PROJECTION))
+    tag = revision_etag("workspace-list", actor.department_id, actor.identity_id, actor.person_id,
+                        sorted(actor.roles), representation,
+                        (department.revision, department.catalogue_revision, organisation.revision,
+                         organisation.input_revision, organisation.availability_revision,
+                         today, tuple(workspace_stamp), job_stamp(db, department_id=actor.department_id),
+                         related[:4], related[4:8], related[8:], DRAFT_POLICY_BASIS,
+                         REVIEW_CURRENCY_PROJECTION))
+    return tag, today
 
 
 def summary_etag(db, actor, workspace, view, group_version_id):
