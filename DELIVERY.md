@@ -156,7 +156,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
   records first-attempt timings by job producer and event, using each run's slowest leg of each matrix.
 - File a bug for a red scheduled run that day and link the run.
-- During its daily check, Delivery reads the sweep run list. If no sweep succeeded on `main` in the past 24 hours, file a Bug. If inactivity disabled the workflow, run `gh workflow enable main-browser-sweep.yml` so it resumes at the next hourly start. Commits to `main` keep the repository active.
+- Delivery reads the sweep's run list and workflow state daily. After more than 24 hours without a successful sweep on `main`, Delivery files a Bug and inspects the workflow state first.
+  If the workflow was disabled inadvertently, Delivery re-enables it through the approved GitHub App. Otherwise, Delivery investigates scheduling.
 - Every check, build, image publish and release job runs on GitHub-hosted runners, never on a machine of ours. A
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Checks prepares the trusted plan and build inputs before static checks and the selected suites fan out.
