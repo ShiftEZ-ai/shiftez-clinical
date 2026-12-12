@@ -104,3 +104,74 @@ def test_a_reader_store_never_replaces_a_projection_changed_since_it_read_postgr
     with transaction(engine) as db:
         _store(db, CANONICAL_AUDIENCE, 'stored_check', {wid: old}, {wid: 'refreshed'}, {wid: newer.stamp})
     assert stored_row(engine, wid) == ('refreshed', old)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_legacy_amendment_recovery_cannot_overwrite_a_newer_validation(h, monkeypatch):
+    from datetime import datetime, timezone
+    from sqlalchemy.orm import defer
+    from apps.api.services import published_changes, workspace_reads
+    from tests.clock_support import freeze_clock
+    from tests.test_published_operational import issue
+
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, tzinfo=timezone.utc))
+    engine = h.app.state.engine
+    _, publication, _ = issue(h, days=(4,))
+    amendment = h.workspace(base=publication)
+    wid = amendment['id']
+    with transaction(engine, write=True) as db:
+        workspace = db.get(m.Workspace, wid)
+        workspace.validation = {**workspace.validation,
+                                'published_check_version': published_changes.PUBLISHED_CHECK_VERSION - 1}
+    client = h.client('coordinator')
+    path = '/api/workspaces'
+
+    def health(response):
+        assert response.status_code == 200
+        return next(row['health'] for row in response.json()['workspaces'] if row['id'] == wid)
+
+    before = client.get(path)
+    assert health(before)['fresh'] is False
+    with transaction(engine, write=True) as db:
+        projection = db.get(C, (wid, CANONICAL_AUDIENCE, 'stored_check'))
+        observed = projection.stamp
+        projection.value = {k: v for k, v in projection.value.items() if k != 'amendment'}
+
+    writer_rows = []
+    def finish_validation(db, audience, kind, values, stamps, seen):
+        if db is reader and kind == 'stored_check':
+            assert seen == {wid: observed} and values[wid]['amendment']
+            raw = db.connection().connection.driver_connection
+            if engine.dialect.name == 'sqlite':
+                assert engine.url.database and engine.url.database != ':memory:'
+                assert not raw.in_transaction
+            # The old validation has been streamed, but the reader has not written yet.
+            connections = []
+            def checkout(connection, *_):
+                connections.append(connection)
+            event.listen(engine, 'checkout', checkout)
+            try:
+                result = h.command('coordinator', 'workspace.validate', {'reason': 'Refresh the saved check'},
+                                   wid, amendment['revision'], hydrate_validation=False)
+            finally:
+                event.remove(engine, 'checkout', checkout)
+            assert connections and all(connection is not raw for connection in connections)
+            assert result['workspace']['revision'] == amendment['revision']
+            newer = stored_row(engine, wid)
+            assert newer.stamp != observed and newer.value != values[wid]
+            assert newer.value['published_check_version'] == published_changes.PUBLISHED_CHECK_VERSION
+            writer_rows.append(newer)
+        return _store(db, audience, kind, values, stamps, seen)
+
+    with transaction(engine) as reader, monkeypatch.context() as guard:
+        guard.setattr(workspace_reads, '_store', finish_validation)
+        row = reader.scalar(select(m.Workspace).options(defer(m.Workspace.validation)).where(m.Workspace.id == wid))
+        workspace_reads.stored_checks(reader, [row])
+        assert 'validation' not in row.__dict__
+    [writer] = writer_rows
+    assert stored_row(engine, wid) == writer
+    after = client.get(path, headers={'If-None-Match': before.headers['etag']})
+    assert health(after) == {**writer.value['health'], 'fresh': True}
+    assert after.headers['etag'] != before.headers['etag']
+    assert client.get(path, headers={'If-None-Match': after.headers['etag']}).status_code == 304
+    assert stored_row(engine, wid) == writer

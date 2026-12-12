@@ -178,7 +178,7 @@ def difference(before, after):
             "ambiguous_pairing": ambiguous, "basis": "Exact content; matching is not a merge or permission to publish"}
 
 
-def score_summary(db, workspace):
+def score_summary(db, workspace, *, current=None):
     from .rota_summary import saved_check_fresh
     score = (normalized_check(workspace.validation) or {}).get("score")
     if not score or score['score'] is None:
@@ -186,7 +186,8 @@ def score_summary(db, workspace):
     return {"score": score["score"], "publishable": score["publishable"],
             "components": {c: v["value"] for c, v in score["components"].items()},
             # A published rota is frozen: its score is the one it was published with, whatever changed since.
-            "fresh": workspace.status in ("published", "superseded") or saved_check_fresh(db, workspace, fingerprint(db, workspace))}
+            "fresh": workspace.status in ("published", "superseded") or saved_check_fresh(
+                db, workspace, current or fingerprint(db, workspace))}
 
 
 def score_detail(db, before, after):
@@ -227,12 +228,14 @@ def compare(db, actor, workspace_id, other_id, limit=100, offset=0):
             "COMPARISON_LIMIT", "Compare workspaces within the supported 500-session bound", 409)
     result = difference(left["shifts"], right["shifts"])
     total = len(result["changes"])
+    before_token, after_token = fingerprint(db, before), fingerprint(db, after)
     result.update({"before": record(before, exclude=("validation",)), "after": record(after, exclude=("validation",)),
-        "before_fingerprint": fingerprint(db, before),
-        "after_fingerprint": fingerprint(db, after),
+        "before_fingerprint": before_token,
+        "after_fingerprint": after_token,
         "scope_matches": before.starts_on == after.starts_on and before.ends_on == after.ends_on,
         # Each rota's score from its last check (None when never checked); the dialog shows the deltas.
-        "scores": {"before": score_summary(db, before), "after": score_summary(db, after), "detail": score_detail(db, before, after)},
+        "scores": {"before": score_summary(db, before, current=before_token),
+                   "after": score_summary(db, after, current=after_token), "detail": score_detail(db, before, after)},
         "changes": result["changes"][offset:offset+limit], "total": total, "limit": limit, "offset": offset,
         "has_more": offset + limit < total})
     return result

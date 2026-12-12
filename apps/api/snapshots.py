@@ -786,15 +786,19 @@ def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None, confi
     current = cheap_fingerprints(db, others, checks=checks, stored_ids=drafts,
                                  confirm_catalogue_changes=confirm_catalogue_changes)
     current.update(review_inputs)
-    fresh, amendments = set(), set()
+    fresh, amendments = set(), {}
     for workspace in workspaces:
         wid = workspace.id
         check = checks[wid]
         if not check['checked'] or not input_current(check['fingerprint'], current.get(wid)):
             continue
         if workspace.base_publication_id:
-            if _check_scope(check) == 'published_changes' and check.get('amendment') and not _obsolete_published_check(check):
-                amendments.add(wid)
+            scope = _check_scope(check)
+            if scope == 'published_changes' and check.get('amendment') and not _obsolete_published_check(check):
+                amendments[wid] = workspace
+            elif (not scope and check.get('whole_amendment') and workspace.archived_at is None
+                  and workspace.status in UNPUBLISHED_ROTA_STATES):
+                amendments[wid] = workspace
         elif _check_scope(check) != 'published_changes':
             fresh.add(wid)
     return fresh | current_amendments(db, amendments, checks, current)

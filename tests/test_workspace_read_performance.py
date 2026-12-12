@@ -685,7 +685,7 @@ def test_amendment_health_needs_current_ownership_even_with_an_equal_token(backe
     create_event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}),
                  start='2026-12-06T09:00:00+02:00', end='2026-12-06T10:00:00+02:00',
                  repeat=repeat(anchor='2026-12-06'))
-    _, publication, [issued_shift] = issue(h, days=(4,))
+    issued, publication, [issued_shift] = issue(h, days=(4,))
     amendment = h.workspace(base=publication)
     if status != 'draft':
         amendment = h.lifecycle(amendment, 'submit')['workspace']
@@ -751,8 +751,9 @@ def test_amendment_health_needs_current_ownership_even_with_an_equal_token(backe
     assert warm_all(engine) > 0
     warm = read(True, previous=cold)
     assert read(True) == warm
-    h.command('coordinator', 'publication.change', {'kind': 'cancel', 'shift_id': issued_shift,
-              'reason': 'Cancel the issued session'}, target=publication, hydrate_validation=False)
+    takeover = h.command('coordinator', 'publication.change', {
+        'kind': 'cancel', 'shift_id': issued_shift, 'reason': 'Cancel the issued session'},
+        target=publication, hydrate_validation=False)
     assert warm_all(engine) > 0
     changed = read(False, previous=warm, rebuild_map=True)
     assert read(False) == changed
@@ -769,6 +770,85 @@ def test_amendment_health_needs_current_ownership_even_with_an_equal_token(backe
         assert row.validation == saved and row.revision == amendment['revision']
         assert snapshots.fingerprints(db, [row], rebuild=lambda _: False) == {wid: token}
         assert not service.current_check(db, row, token)
+
+    if status == 'draft':
+        def validate():
+            result = h.command('coordinator', 'workspace.validate', {'reason': 'Check current duties'},
+                               wid, amendment['revision'], hydrate_validation=False)
+            assert result['workspace']['revision'] == amendment['revision']
+            with transaction(engine) as db:
+                return db.get(m.Workspace, wid).validation
+
+        # Another workspace owns the change list. A manual check now evaluates every duty.
+        whole = validate()
+        assert not whole.get('scope') and whole['fingerprint'] == token
+        score = whole['score']['score']
+        assert score is not None
+        for missing in ('_session_parts', 'score_dependencies', 'score', 'contracts', 'evaluated_at'):
+            assert service.whole_amendment_evidence({k: v for k, v in whole.items() if k != missing}) is None
+        for partial in ({'scope': 'command_changes'}, {'checking': True}, {'display_pending': True}):
+            assert service.whole_amendment_evidence({**whole, **partial}) is None
+        manual = read(True, previous=changed)
+        with transaction(engine, write=True) as db:
+            db.execute(delete(C).where(C.workspace_id == wid, C.kind.in_(['warm', 'fingerprint'])))
+        unproven = read(False, previous=manual)
+        assert warm_all(engine) > 0
+        confirmed = read(True, previous=unproven)
+
+        detail_tags = {}
+        def verify_saved_score(current, previous=None):
+            with transaction(engine) as db:
+                row = db.get(m.Workspace, wid)
+                assert row.validation == whole and not service.current_check(db, row, token)
+                assert service.saved_check_fresh(db, row, token) is current
+            path = f'/api/workspaces/{wid}'
+            for suffix in ('', '?view=compact'):
+                headers = {'If-None-Match': detail_tags[suffix]} if suffix in detail_tags else {}
+                response = client.get(path + suffix, headers=headers)
+                assert response.status_code == 200 and response.headers['etag'] != detail_tags.get(suffix)
+                detail_tags[suffix] = response.headers['etag']
+                assert client.get(path + suffix, headers={'If-None-Match': detail_tags[suffix]}).status_code == 304
+                detail = response.json()
+                assert detail['current_fingerprint'] == token and detail['health']['fresh']
+                assert not detail['workspace']['validation_current']
+                assert (detail['workspace']['validation'].get('scope') == 'published_changes') is (not current)
+            session = h.get('coordinator', f'{path}/shifts/{shift}/rules')
+            assert session['fresh'] is current
+            label = next(r for r in session['people'][0]['rules'] if r['id'] == rule['id'])
+            assert label['status'] == ('passes' if current else 'unchecked')
+            comparison = h.get('coordinator', f"{path}/compare?other_id={issued['id']}")
+            shown = comparison['scores']['before']
+            assert shown['score'] == score and shown['fresh'] is current
+            goals = '/api/fairness/goals?workspace_id=' + wid
+            response = client.get(goals, headers={'If-None-Match': previous} if previous else {})
+            tag = response.headers['etag']
+            assert response.status_code == 200 and tag != previous
+            schedule = response.json()['schedule']
+            assert schedule['score'] == score and schedule['fresh'] is current
+            assert client.get(goals, headers={'If-None-Match': tag}).status_code == 304
+            return tag
+
+        score_tag = verify_saved_score(True)
+        assert read(True) == confirmed
+        h.command('coordinator', 'publication.change.undo', {
+            'change_id': takeover['change']['id'], 'reason': 'Restore the issued duty'},
+            publication, takeover['workspace']['revision'], hydrate_validation=False)
+        reversed_cold = read(False, previous=confirmed, rebuild_map=True)
+        assert warm_all(engine) > 0
+        reversed_warm = read(False, previous=reversed_cold)
+        verify_saved_score(False, score_tag)
+        with transaction(engine) as db:
+            row = db.get(m.Workspace, wid)
+            org = db.get(m.Organisation, h.seed['organisation_id'])
+            # Matching counters alone cannot prove whole-rota mode after the list is withdrawn.
+            proof = {**service.whole_amendment_evidence(whole), 'input': org.input_revision,
+                     'availability': org.availability_revision}
+            assert not service.current_amendments(db, {wid: row}, {wid: {'whole_amendment': proof}}, {wid: token})
+        assert read(False) == reversed_warm
+        scoped = validate()
+        assert scoped['scope'] == 'published_changes' and scoped['fingerprint'] == token
+        read(True, previous=reversed_warm)
+        assert h.detail(amendment)['workspace']['validation_current']
 
 
 def test_home_expires_amendments_on_check_version_alone(backend, monkeypatch):
@@ -817,7 +897,7 @@ def test_amendment_scope_reads_are_batched_and_legacy_proofs_are_recovered(backe
     h = backend
     engine = h.app.state.engine
     freeze_clock(monkeypatch, datetime(2026, 10, 3, tzinfo=timezone.utc))
-    _, publication, _ = issue(h, days=(4,))
+    _, publication, [issued_shift] = issue(h, days=(4,))
     drafts = [h.workspace(f'Amendment {i}', base=publication) for i in range(6)]
     ids = [w['id'] for w in drafts]
     for w in drafts:
@@ -832,6 +912,7 @@ def test_amendment_scope_reads_are_batched_and_legacy_proofs_are_recovered(backe
     def forbidden(*args, **kwargs):
         pytest.fail('An amendment collection rebuilt a scheduling snapshot')
 
+    original = snapshots._domain_snapshot
     monkeypatch.setattr(snapshots, '_domain_snapshot', forbidden)
     def read(batch):
         with transaction(engine) as db:
@@ -857,6 +938,33 @@ def test_amendment_scope_reads_are_batched_and_legacy_proofs_are_recovered(backe
                                       {'contract': []}, {'input': None}, {'availability': None}], strict=True):
             check = checks[row.id]
             checks[row.id] = {**check, 'amendment': {**check['amendment'], **change}}
+        assert snapshots.collection_fresh_checks(db, rows, checks) == set()
+
+    # No recurring clock here. Both hint-only and warmed reads must respect full mode.
+    with monkeypatch.context() as setup:
+        setup.setattr(snapshots, '_domain_snapshot', original)
+        h.command('coordinator', 'publication.change', {'kind': 'cancel', 'shift_id': issued_shift,
+                  'reason': 'Cancel the issued duty'}, target=publication, hydrate_validation=False)
+        for w in drafts:
+            h.command('coordinator', 'workspace.validate', {'reason': 'Check all amendment duties'},
+                      w['id'], w['revision'], hydrate_validation=False)
+    read(ids)
+    with monkeypatch.context() as setup:
+        setup.setattr(snapshots, '_domain_snapshot', original)
+        assert warm_all(engine) > 0
+    _, pair = measure(h, 'whole_amendment_pair', lambda: read(ids[:2]))
+    _, batch = measure(h, 'whole_amendment_batch', lambda: read(ids))
+    assert batch['sql']['SELECT'] == pair['sql']['SELECT']
+    with transaction(engine) as db:
+        rows = list(db.scalars(select(m.Workspace).options(defer(m.Workspace.validation)).where(m.Workspace.id.in_(ids))))
+        checks = stored_checks(db, rows)
+        for row, change in zip(rows, [{'dependencies': None}, {'covered': []}, {'covered': [issued_shift]},
+                                      {'token': None}, {'input': None}, {'availability': None}], strict=True):
+            check = checks[row.id]
+            proof = check['whole_amendment']
+            if change.get('covered'):
+                change = {'covered': [*proof['covered'], issued_shift]}
+            checks[row.id] = {**check, 'whole_amendment': {**proof, **change}}
         assert snapshots.collection_fresh_checks(db, rows, checks) == set()
 
 

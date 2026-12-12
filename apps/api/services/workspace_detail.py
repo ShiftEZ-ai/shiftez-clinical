@@ -33,7 +33,7 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
     from .common import scoped
     from .people import with_adjustment_names
     from .planning import health
-    from .rota_summary import current_check
+    from .rota_summary import current_check, saved_check_fresh
 
     saved = result['workspace']
     workspace = scoped(db, m.Workspace, saved['id'], actor)
@@ -59,8 +59,8 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
     fields = {key: result['workspace'][key] for key in ('name', 'status', 'revision', 'submitted_at', 'accepted_issues')}
     fields['allowed_actions'] = allowed_actions(db, actor, workspace)
     validation_current = current_check(db, workspace, current_fingerprint)
-    fresh = (validation_current if workspace.base_publication_id else
-             bool(check and check.get('fingerprint') == current_fingerprint))
+    fresh = (validation_current if workspace.base_publication_id and (check or {}).get('scope') else
+             saved_check_fresh(db, workspace, current_fingerprint))
     detail = {
         'workspace': fields, 'review_snapshot': workspace.review_snapshot,
         'current_fingerprint': current_fingerprint, 'current_input_revision': org.input_revision,

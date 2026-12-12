@@ -2,7 +2,7 @@
 import logging
 from copy import deepcopy
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
-from sqlalchemy import select, text
+from sqlalchemy import case, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
 from apps.api.db import request_database, sqlite_no_busy_wait
@@ -65,7 +65,7 @@ def _store(db, audience, kind, values, stamps, seen):
     """Store disposable values, isolating a lock from the reader's work.
 
     `seen` is each existing row's stamp as the reader found it: a row a writer changed since then holds newer
-    work, so the reader's older value never replaces it on PostgreSQL. None makes this an insert-only backfill.
+    work, so the reader's older value never replaces it. Missing rows use insert-only backfill.
     """
     C = m.WorkspaceReadProjection
     bind = db.get_bind()
@@ -73,18 +73,19 @@ def _store(db, audience, kind, values, stamps, seen):
     if engine.dialect.name != 'postgresql':
         # SQLite (local development) has one writer and no row locks; a second connection would only
         # wait for this transaction, so store in it and let its commit publish the values.
-        # ponytail: no stamp comparison here; a reader that began its own transaction gets BUSY_SNAPSHOT
-        # (skipped) after a newer commit, one that did not can still replace it. Compare `seen` as below if
-        # SQLite ever serves real use.
         from sqlalchemy.dialects.sqlite import insert
         statement = insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
                                        'value': values[wid], 'stamp': stamps[wid]} for wid in values])
         key = ['workspace_id', 'audience', 'kind']
-        if seen is None:
+        if not seen:
             statement = statement.on_conflict_do_nothing(index_elements=key)
         else:
+            # A legacy SELECT need not start a snapshot. Compare each observed stamp
+            # inside the write, including NULL stamps but never a missing observation.
+            observed = case(seen, value=C.workspace_id)
             statement = statement.on_conflict_do_update(index_elements=key,
-                set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp})
+                set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp},
+                where=C.workspace_id.in_(seen) & C.stamp.is_not_distinct_from(observed))
         connection = db.connection()
         raw = connection.connection.driver_connection
         try:

@@ -126,8 +126,9 @@ def _goals_inputs(db, actor, workspace_id):
     if sees_everyone(actor):
         # Planner responses include the saved score's current check status.
         from .workspace_reads import fingerprint_environment
-        draft = workspace if workspace and workspace.status == 'draft' else None
-        inputs = (*inputs, fingerprint_environment(db, actor, draft))
+        from .rota_summary import display_contract
+        draft = workspace if workspace and workspace.status in UNPUBLISHED_ROTA_STATES else None
+        inputs = (*inputs, fingerprint_environment(db, actor, draft), display_contract())
     return inputs, workspace, today
 
 
@@ -990,7 +991,7 @@ def schedule(db, workspace, *, focus_ids=None):
     """
     from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints
     from apps.api.workspace_baselines import workspace_generation_defaults
-    from .rota_summary import reusable_check
+    from .rota_summary import live_amendment, reusable_check, saved_check_fresh
     score = (normalized_check(workspace.validation) or {}).get('score')
     if not score or score['score'] is None:
         return None
@@ -1002,7 +1003,8 @@ def schedule(db, workspace, *, focus_ids=None):
         current = fingerprints(db, [workspace], checks=checks)[workspace.id]
     defaults = workspace_generation_defaults(db, workspace, db.get(m.Department, workspace.department_id))
     fresh = (reusable_check(workspace.validation, current, defaults)
-             and {row['shift_id'] for row in workspace.validation['coverage']} == set(focus_ids))
+             and {row['shift_id'] for row in workspace.validation['coverage']} == set(focus_ids)
+             and (not live_amendment(workspace) or saved_check_fresh(db, workspace, current)))
     return {**{k: score.get(k) for k in ('score', 'publishable', 'gate', 'components', 'why')}, 'fresh': fresh}
 
 

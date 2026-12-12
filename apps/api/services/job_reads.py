@@ -225,6 +225,12 @@ def complete_validation_delta(db, job, workspace):
                and bool(watermark) and watermark == cheap_fingerprints(
                    db, [workspace], checks={workspace.id: projection}).get(workspace.id))
     partial = bool(validation.get('scope') or validation.get('checking'))
+    if current and workspace.base_publication_id:
+        from .rota_summary import saved_check_fresh
+        stored = workspace.validation or {}
+        current = (stored.get('scope') == validation.get('scope')
+                   and stored.get('evaluated_at') == validation.get('evaluated_at')
+                   and saved_check_fresh(db, workspace, watermark))
     summary = None
     if current and not partial:
         from .planning import health

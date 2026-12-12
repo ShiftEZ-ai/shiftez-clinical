@@ -81,11 +81,15 @@ def reusable_check(check, current_fingerprint, options):
     return score.version == SCORE_VERSION and score.settings == settings_of(options)
 
 
-def amendment_contract():
+def _validation_contract():
     from packages.domain.input_manifest import FORMAT
     from packages.domain.validation import ENGINE_VERSION, check_contracts
+    return [ENGINE_VERSION, check_contracts(), FORMAT]
+
+
+def amendment_contract():
     from .published_changes import PUBLISHED_CHECK_VERSION
-    return [PUBLISHED_CHECK_VERSION, ENGINE_VERSION, check_contracts(), FORMAT]
+    return [PUBLISHED_CHECK_VERSION, *_validation_contract()]
 
 
 def amendment_evidence(check):
@@ -122,17 +126,86 @@ def amendment_coverage(proof, current, base_id, until, organisation):
     return None
 
 
+def whole_check_contract():
+    from packages.domain.finding_causes import DIAGNOSTIC_VERSION
+    return [*_validation_contract(), DIAGNOSTIC_VERSION, SCORE_VERSION]
+
+
+def display_contract():
+    from .published_changes import PUBLISHED_CHECK_VERSION
+    return [PUBLISHED_CHECK_VERSION, whole_check_contract()]
+
+
+def whole_amendment_evidence(check):
+    """Validate a complete score once. The reader still has to prove its settings and mode."""
+    from packages.domain.input_manifest import digest
+    if (not check or check.get('scope') or check.get('checking') or check.get('display_pending')
+            or check.get('stale') or check.get('partial')):
+        return None
+    token = check.get('fingerprint')
+    dependencies = check.get('score_dependencies')
+    options = dependencies.get('options') if isinstance(dependencies, dict) else None
+    if (not token or not isinstance(options, dict) or not isinstance(check.get('coverage'), list)
+            or not all(isinstance(r, dict) and isinstance(r.get('shift_id'), str) for r in check['coverage'])):
+        return None
+    # The options here are historical JSON, not validated live department settings.
+    from pydantic import ValidationError
+    try:
+        if not reusable_check(check, token, options):
+            return None
+    except ValidationError:
+        return None
+    hint = check['input_manifest'].get('dirty_hint') or {}
+    return {'token': token, 'input': hint.get('input_revision'), 'availability': hint.get('availability_revision'),
+            'dependencies': digest([whole_check_contract(), dependencies]),
+            'covered': [row['shift_id'] for row in check['coverage']]}
+
+
+def _whole_coverage(db, candidates, checks, current):
+    """An unscoped amendment is a full check only while another workspace owns active changes."""
+    from apps.api.workspace_baselines import seed_generation_defaults
+    from packages.domain.input_manifest import digest
+    from .published_changes import change_list_ownership, publication_swap
+
+    W, P, D, O, L = m.Workspace, m.Publication, m.Department, m.Organisation, m.PublicationChangeList
+    scopes = db.execute(select(W.id, P.id.label('base_id'), D.generation_defaults,
+                               O.input_revision, O.availability_revision)
+        .select_from(W).join(P, (P.id == W.base_publication_id) & (P.department_id == W.department_id))
+        .join(D, D.id == W.department_id).join(O, O.id == D.organisation_id)
+        .where(W.id.in_(candidates), ~publication_swap(W.id, P.id).exists())).all()
+    if not scopes:
+        return {}
+    # Read each list once, even for many amendments of one publication.
+    ownership = {row.publication_id: change_list_ownership(row) for row in db.execute(
+        select(L.publication_id, L.workspace_id, L.changes).join(P, (P.id == L.publication_id)
+            & (P.department_id == L.department_id)).where(P.id.in_({row.base_id for row in scopes})))}
+    seed_generation_defaults(db, [candidates[row.id] for row in scopes])
+    covered = {}
+    for row in scopes:
+        proof = checks[row.id]['whole_amendment']
+        owners, active = ownership.get(row.base_id, ((), False))
+        if (not active or row.id in owners or proof['token'] != current[row.id]
+                or proof['input'] != row.input_revision or proof['availability'] != row.availability_revision):
+            continue
+        options = workspace_generation_defaults(db, candidates[row.id], row)
+        if proof['dependencies'] == digest([whole_check_contract(), score_dependencies(options)]):
+            covered[row.id] = set(proof['covered'])
+    return covered
+
+
 def current_amendments(db, candidates, checks, current):
-    """Batch the same scoped evidence as current_check for visible collection rows."""
+    """Batched display eligibility. Whole-rota evidence never grants command reuse."""
     if not candidates:
         return set()
+    whole = {wid: workspace for wid, workspace in candidates.items() if checks[wid].get('whole_amendment')}
+    covered = _whole_coverage(db, whole, checks, current) if whole else {}
+    scoped = candidates.keys() - whole.keys()
     W, P, D, O = m.Workspace, m.Publication, m.Department, m.Organisation
     scopes = db.execute(select(W.id, P.id.label('base_id'), P.effective_until,
                                O.input_revision, O.availability_revision)
         .select_from(W).join(P, (P.id == W.base_publication_id) & (P.department_id == W.department_id))
         .join(D, D.id == W.department_id).join(O, O.id == D.organisation_id)
-        .where(W.id.in_(candidates))).all()
-    covered = {}
+        .where(W.id.in_(scoped))).all() if scoped else ()
     for row in scopes:
         ids = amendment_coverage(checks[row.id].get('amendment'), current[row.id],
                                  row.base_id, row.effective_until, row)
@@ -144,7 +217,10 @@ def current_amendments(db, candidates, checks, current):
                                      .where(m.Shift.workspace_id.in_(covered))):
             if shift not in covered[wid]:
                 fresh.discard(wid)
-    return fresh
+            elif wid in whole:
+                covered[wid].remove(shift)
+    # Only scoped checks may carry surrounding duties.
+    return {wid for wid in fresh if wid not in whole or not covered[wid]}
 
 
 def saved_check_fresh(db, workspace, current):
@@ -152,9 +228,14 @@ def saved_check_fresh(db, workspace, current):
     check = workspace.validation or {}
     if not current or check.get('fingerprint') != current:
         return False
-    if workspace.base_publication_id:
+    if not workspace.base_publication_id:
+        return check.get('scope') != 'published_changes'
+    if check.get('scope'):
         return current_check(db, workspace, current)
-    return check.get('scope') != 'published_changes'
+    proof = whole_amendment_evidence(check) if live_amendment(workspace) else None
+    wid = workspace.id
+    return bool(proof and wid in current_amendments(db, {wid: workspace}, {wid: {'whole_amendment': proof}},
+                                                    {wid: current}))
 
 
 def current_check(db, workspace, current_fingerprint=None):
@@ -199,7 +280,7 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
     check_job = checking_workspaces(db, [workspace.id]).get(workspace.id)
     checking = bool(check_job and check_job['checking'])
     amendment = live_amendment(workspace)
-    reuse = (current_check(db, workspace, current_fingerprint) if amendment else
+    reuse = (saved_check_fresh(db, workspace, current_fingerprint) if amendment else
              not workspace.base_publication_id and reusable_check(validation, current_fingerprint, defaults))
     shifts = workspace_shifts(db, workspace.id) if reuse and include_shifts else None
     # A complete full check covers even cancelled/closed focus sessions. Missing rows are not a fresh summary.
@@ -255,7 +336,7 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
                  workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
                  base_until.isoformat() if base_until else None]
         if workspace.base_publication_id:
-            stamp.extend((amendment_contract(), organisation.input_revision, organisation.availability_revision))
+            stamp.extend((display_contract(), organisation.input_revision, organisation.availability_revision))
         value = cached(db, {workspace.id: workspace}, 'summary_check', {workspace.id: digest(stamp)}, build)[workspace.id]
         validation, shifts = value['validation'], value['shifts']
         checked_at = validation['evaluated_at']
