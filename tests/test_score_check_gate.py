@@ -195,15 +195,16 @@ def test_toggle_preserves_ordinary_fingerprints_scores_and_optimizer_inputs(depa
     from apps.api.services import planning
     from packages.domain.score import schedule_score
     h = department
+    other_id = m.uid()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Department(id=other_id, organisation_id=h.seed['organisation_id'], name='Other department'))
     base = h.publish(h.shift(h.workspace('Baseline'))['workspace'])['publication_id'] if amendment else None
     draft = h.shift(h.workspace('Ordinary draft', base=base))['workspace']
+
     def evidence():
         with transaction(h.app.state.engine) as db:
             workspace = db.get(m.Workspace, draft['id'])
             snapshot = snapshots.domain_snapshot(db, workspace)
-            # Saving the toggle changes its audited metadata, not scheduling inputs.
-            for key in ('revision', 'catalogue_revision', 'score_check_enabled'):
-                snapshot['department'].pop(key)
             checked = planning.revalidate(db, workspace, store=False)
             if amendment:
                 assert checked['scope'] == 'published_changes' and 'score' not in checked
@@ -212,13 +213,49 @@ def test_toggle_preserves_ordinary_fingerprints_scores_and_optimizer_inputs(depa
                 defaults = db.get(m.Department, workspace.department_id).generation_defaults
                 assert checked['score'] == schedule_score(snapshot, checked, defaults)
             return snapshots.fingerprint(db, workspace), snapshot, checked.get('score')
+
     job = h.command('coordinator', 'job.create', {'workspace_id': draft['id'], 'kind': 'generation'},
                     revision=draft['revision'])['job']
-    before = evidence()
-    setting(h, True)
-    assert evidence() == before
-    setting(h, False, role='admin')
-    assert evidence() == before
+    with transaction(h.app.state.engine) as db:
+        queued = db.get(m.Job, job['id'])
+        original_inputs = copy.deepcopy(queued.input_snapshot), queued.input_fingerprint
+    fingerprint, expected, score = evidence()
+    ident = h.seed['department_id']
+    dept = expected['department']
+    live = expected['_live_safety_departments']
+    hints = expected['input_manifest']['dirty_hint']['department_revisions']
+    assert other_id in expected['departments']
+    assert any(row['id'] == other_id for row in live)
+    assert any(row[0] == other_id for row in hints)
+    current, = (row for row in live if row['id'] == ident)
+    hint, = (row for row in hints if row[0] == ident)
+    copies = (dept, expected['departments'][ident], current)
+    revision, catalogue = dept['revision'], dept['catalogue_revision']
+    assert hint == [ident, revision, catalogue]
+    for row in copies:
+        assert row['id'] == ident and row['score_check_enabled'] is False
+        assert (row['revision'], row['catalogue_revision']) == (revision, catalogue)
+
+    # Only advance the selected department in the expected snapshot. Compare every fresh snapshot intact.
+    for enabled, role in ((True, 'operator'), (False, 'admin')):
+        saved = setting(h, enabled, role=role)
+        assert saved['previous']['score_check_enabled'] is (not enabled)
+        revision += 1
+        catalogue += 1
+        for row in copies:
+            row.update(score_check_enabled=enabled, revision=revision, catalogue_revision=catalogue)
+        hint[1:] = [revision, catalogue]
+        assert evidence() == (fingerprint, expected, score)
+        with transaction(h.app.state.engine) as db:
+            persisted = db.get(m.Job, job['id'])
+            assert (persisted.input_snapshot, persisted.input_fingerprint) == original_inputs
+            history = db.scalars(select(m.DefinitionHistory).where(
+                m.DefinitionHistory.kind == 'department_settings', m.DefinitionHistory.object_id == ident,
+                m.DefinitionHistory.object_revision == revision)).one()
+            assert history.department_id == ident and history.actor_id == h.seed['identities'][role]
+            assert history.snapshot == saved['department']
+            assert history.snapshot['score_check_enabled'] is enabled
+            assert (history.snapshot['revision'], history.snapshot['catalogue_revision']) == (revision, catalogue)
     with transaction(h.app.state.engine, write=True) as db:
         assert db.get(m.Job, job['id']).input_snapshot.get('score_baseline') is None
         assert claim_job(db)['id'] == job['id']
