@@ -1579,9 +1579,10 @@ def test_your_own_request_reads_as_yours_and_a_decider_keeps_the_decision_in_rea
     try:
         navigate(page, f"requests?open={made['id']}")
         panel = page.locator('.request-panel')
+        expect(panel.locator('.request-history').get_by_text('Submitted', exact=True)).to_be_visible()
         foot = panel.locator('.request-foot')
         expect(foot.get_by_role('button', name='Approve', exact=True)).to_be_visible()
-        assert foot.evaluate('f => getComputedStyle(f).position') == 'sticky'
+        expect(foot).to_have_css('position', 'sticky')
         expect(panel.locator('.request-status')).not_to_contain_text('An approver decides')
         expect(panel.locator('.request-facts dt', has_text='Person')).to_have_count(1)
     finally:
