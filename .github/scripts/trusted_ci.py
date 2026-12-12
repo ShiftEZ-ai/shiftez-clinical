@@ -411,8 +411,7 @@ def pr_unit_selection(changed, files, *, base, candidate, trusted_sha, labels=()
             causes.append(full_cause(UNRELATED_BASE, changed))
         elif drift is not None:
             # The base is trusted history, so its tests are read as data by the trusted selector.
-            print(f"PR unit selection: reading test ownership from PR base {base}; "
-                  f"main differs first at {drift}")
+            print("PR unit selection: reading test ownership from the verified PR base because main differs")
             ownership_base = base
     if not causes and (control := pr_test_control(scope - {SHARD_WEIGHTS}, base, candidate)):
         path, why = control

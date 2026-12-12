@@ -736,6 +736,7 @@ def test_pr_unit_stale_base_selects_from_its_verified_tree_and_logs_each_full_ca
                 raise subprocess.CalledProcessError(1, "git")
             return b""
         if args[0] == "archive":
+            assert args == ("archive", "--format=tar", base)
             return tar_of({owner: "from apps.api.services import example\n"})
         return b"A\0tests/test_new_on_main.py\0"
 
@@ -757,7 +758,9 @@ def test_pr_unit_stale_base_selects_from_its_verified_tree_and_logs_each_full_ca
 
     selected, causes, out = select(changed)
     assert owner in selected and {guard, unrelated}.isdisjoint(selected) and causes == []
-    assert f"reading test ownership from PR base {base}; main differs first at A tests/test_new_on_main.py" in out
+    assert trusted_ci.ownership_drift(git, base, trusted) == "A tests/test_new_on_main.py"
+    assert base not in out and trusted not in out and "tests/test_new_on_main.py" not in out
+    assert "reading test ownership from the verified PR base because main differs" in out
     assert "FULL" not in out
 
     ancestor = False
