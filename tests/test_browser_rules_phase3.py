@@ -1,9 +1,11 @@
 """Rule simplification phase 3 in the browser: a quota as a range (form, sentence, change), lines with their own
 settings (read-only columns, editing, phone width), ended rules in Group similar rules (an approver retires them, Undo
 restores), changes that propose several rules, Restore in History (with the server's refusal inline, Undo retires
-again), and extending a clinic permission (Undo puts the earlier end back)."""
+again), extending a clinic permission (Undo puts the earlier end back) and shortening one (asked again only when
+published cover is lost)."""
 import os
 import re
+from datetime import date, timedelta
 
 import pytest
 from playwright.sync_api import expect
@@ -12,6 +14,7 @@ from .test_browser import route_fetch, browser, live_server, sign_in, navigate, 
 from .test_rule_templates import propose, activate
 from .rules_support import rule_status
 from packages.contracts.schemas import ENDED_REASON
+from packages.domain.time import now as clock_now
 
 pytestmark = pytest.mark.browser
 SHOTS = os.environ.get('ROTA_SHOTS')  # a folder: keep screenshots while reviewing the UI
@@ -314,4 +317,75 @@ def test_extend_a_clinic_permission_until_changed_with_undo(browser, live_server
         back = next(r for r in catalogue(h, 'credentialer')['eligibilities'] if r['id'] == row['id'])
         assert back['ends_on'] == ended['ends_on'] == '2026-10-01'
     finally:
+        context.close()
+
+
+def test_change_dates_asks_again_only_when_shortening_loses_published_cover(browser, live_server, h):
+    """Change dates on a clinic permission: lengthening saves on one click; shortening saves on one click when the
+    clinic preview finds no published duty losing cover, and asks again (Confirm?) when it finds one. The server
+    counts only the removed days (test_catalogue_preview, clinic lifecycle update_dates)."""
+    person = h.seed['people'][0]
+    who = names(h)[person]
+
+    def current():
+        return next(r for r in catalogue(h, 'credentialer')['eligibilities'] if r['id'] == row['id'])
+
+    row = next(r for r in catalogue(h, 'credentialer')['eligibilities']
+               if r['person_id'] == person and not r.get('ends_on') and not r.get('revoked'))
+    clinic = next(s['name'] for s in catalogue(h)['services'] if s['id'] == row['service_id'])
+    first = max(date.fromisoformat(row['starts_on']), clock_now().date())
+    later, sooner = first + timedelta(days=60), first + timedelta(days=30)
+    lost, previews = [], []  # the published duties the clinic preview reports losing cover; empty: none
+
+    def preview(route):
+        data = route_fetch(route).json()
+        previews.append(data)
+        data.update(published_impact={'count': len(lost), 'sessions': lost}, draft_impact={'count': 0, 'sessions': []})
+        route.fulfill(json=data)
+
+    context, page = sign_in(browser, live_server, 'credentialer')
+    try:
+        page.route('**/api/catalogue/preview', preview)
+        navigate(page, 'people')
+        page.locator('.dt-table tbody tr', has_text=who).first.get_by_text(who, exact=True).first.click()
+        details = page.get_by_role('region', name=who)
+
+        def change_dates(last_day, reason, said=None):
+            details.get_by_role('button', name=f'More for {clinic}', exact=True).click()
+            page.get_by_role('menu', name=f'More for {clinic}', exact=True).get_by_role('menuitem', name='Change dates', exact=True).click()
+            form = page.get_by_role('dialog', name=f'Change dates · {clinic}', exact=True)
+            form.get_by_label('Last day (included, optional)', exact=True).fill(last_day)
+            form.get_by_label('Reason', exact=True).fill(reason)
+            if said:  # the save must wait for the preview that decides whether it asks again
+                expect(form.locator('.configuration-impact-output')).to_contain_text(said)
+            return form.locator('button[type=submit]')
+
+        def saved():
+            done = page.locator('.toast').filter(has_text=f'{clinic} dates changed.')
+            expect(done).to_have_count(1)
+            done.get_by_role('button', name='Dismiss message').click()
+            expect(done).to_have_count(0)
+
+        # Shortening with no published duty in the removed days: one click saves.
+        save = change_dates(later.isoformat(), 'Fictional shorter permission', 'No duties need cover.')
+        save.click()
+        saved()
+        shortened = current()['ends_on']
+        assert shortened is not None and previews and previews[-1]['cover_preview'] and not previews[-1].get('cover_limited')
+        # Lengthening (no last day): one click saves.
+        save = change_dates('', 'Fictional continuation')
+        save.click()
+        saved()
+        assert current()['ends_on'] is None
+        lost.append({'person': who, 'type': 'Clinical review session', 'start': f'{sooner + timedelta(days=1)}T10:00:00+00:00'})
+        # Shortening that loses published cover: the first click asks again and saves nothing; the second saves.
+        save = change_dates(sooner.isoformat(), 'Fictional shortest permission', 'published duty would need cover')
+        save.click()
+        expect(save).to_have_text('Confirm?')
+        assert current()['ends_on'] is None
+        save.click()
+        saved()
+        assert current()['ends_on'] is not None and current()['ends_on'] < shortened
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()

@@ -253,6 +253,16 @@
       "reason": "Renamed to test_unrelated_midnight_membership_does_not_multiply_advisory_workload_cost. Restrictions are always mandatory. The advisory workload limit keeps the assignment, score parity and stable cost assertions."
     },
     {
+      "node": "tests/test_environment_contracts.py::test_authored_environment_journeys_reference_existing_local_functions[case-bflhidcbmlileifajepehoeihjiepcnibeomobobmliiefbdghafocjbnlablmpa]",
+      "owner": "maintainer",
+      "reason": "The missing test_postgres.py is replaced by test_postgres_review.py. The same guard checks its imported helpers."
+    },
+    {
+      "node": "tests/test_environment_contracts.py::test_authored_environment_journeys_reference_existing_local_functions[case-napdfhdhdimondjgdhllpffggacabhcecnbemfgjmeednkdcndbcicgmogepneam]",
+      "owner": "maintainer",
+      "reason": "The missing test_browser_postgres.py is replaced by test_browser_postgres_review_layouts.py. The same guard checks its imported helpers."
+    },
+    {
       "node": "tests/test_event_blocking.py::test_event_protection_uses_exact_overnight_instants_and_exclusive_end[case-cdodmpfgnmjfhaakfbpjnjodjfldepegjfhappkkpdpbjmckljnbnaifgeokmfin]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-pjihefemafodaihglojnnmgkoaeaihkiekdkhjebdlnajcfmnehgmkmehcfllgld]."
@@ -841,6 +851,41 @@
       "node": "tests/test_policy_v34.py::ImporterV34Tests::test_expiry_extension_changes_nothing_except_existing_date",
       "owner": "maintainer",
       "reason": "Expiry renewal of a known-failures entry is now refused (the list is removal-only); renamed to test_expiry_extension_is_refused_even_without_other_changes, which keeps every changed-field case and asserts the bare extension is refused."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_admission_records_a_reason_for_capacity_and_read_failures",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_fails_after_a_worker_cannot_read_the_census",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_queries_cannot_exceed_the_remaining_census_time",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_reads_running_jobs_concurrently_against_one_deadline",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_requires_19_free_jobs",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_reserve_matches_the_single_wave_tier3_fan_out",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_pr695_repins.py::test_change_dates_arms_only_for_removed_days_and_counts_only_removed_window",
+      "owner": "maintainer",
+      "reason": "An empty placeholder, always skipped, that checked nothing. Its browser spec now runs in tests/test_browser_rules_phase3.py (Change dates asks again only when shortening loses published cover); the server counting only the removed days is the clinic lifecycle preview test in tests/test_catalogue_preview.py."
     },
     {
       "node": "tests/test_qa_backend_history.py::test_session_history_tracks_assignment_fields_without_private_provenance[case-hikimdgaankmjfainkijjpbcpflhdnpmmonlnkaijongnhpoalflclnbbhkaaiin]",

@@ -101,7 +101,7 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         seconds = hosted.load_durations(durations)["suites"]["unit"]["files"]
         config = settings()
         shards = pr_unit_shards(sorted(selected_files), seconds, counts["unit"], config["unit_shards"],
-                               workers=config["unit_workers"])
+                               inventory=selected["unit"], workers=config["unit_workers"])
         if hosted.digest(plan["suites"]["unit"]["shards"]) != hosted.digest(shards):
             raise ValueError("Unit-only plan differs from the verified balanced shards")
     elif sweep:

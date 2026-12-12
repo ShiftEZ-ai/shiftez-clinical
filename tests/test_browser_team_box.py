@@ -340,11 +340,10 @@ def test_phone_agenda_keeps_an_open_place_the_team_box_does_not_explain(browser,
         context.close()
 
 
-@pytest.mark.skipif(not os.getenv('TEAM_BOX_SHOTS'), reason='screenshots only (TEAM_BOX_SHOTS)')
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_screenshots(browser, live_server, h, scheme):
-    """Week and Month at 1440 and 390 and the phone agenda, with no assertions, so the same data can be shot on any
-    revision (before/after)."""
+    """Week and Month at 1440 and 390 and the phone agenda draw their grids. TEAM_BOX_SHOTS=<folder> keeps a screenshot
+    of each, so the same data can be shot on any revision (before/after)."""
     w, _ = fixture(h)
     for width in (1440, 390):
         context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, color_scheme=scheme)
