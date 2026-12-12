@@ -43,6 +43,10 @@ class ImporterV34Tests(unittest.TestCase):
         ):
             with self.subTest(interval=interval):
                 self.assertIn(f"| {interval} | {target} |", releases)
+        self.assertIn("Exact SHA first passes full CI and code-scanning gates → handoff published | "
+                      "Record the first eligibility timestamp for that SHA", releases)
+        self.assertIn("First user-facing outage or write lock → user access restored and readiness verified | "
+                      "Record both timestamps in the production deploy audit", releases)
 
     def test_merge_group_probe_only_stops_on_confirmed_supersession(self):
         ref = "refs/heads/gh-readonly-queue/main/pr-3-" + "a" * 40
