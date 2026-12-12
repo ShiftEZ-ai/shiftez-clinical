@@ -242,8 +242,9 @@ export const prorated=(p?:ProrationLike|null)=>{
   const plan=p.planned_days==null||p.window_days==null?'':`, ${num(p.planned_days)} of ${num(p.window_days)} planned days`;
   const days=prorationDays(p);
   const body=`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}`;
-  if(!p.full_working_days)return ` (${body}, configured amount retained)`;
-  if((p.weekdays?.length||p.basis==='eligible_duty_days')&&p.configured_amount!=null&&p.amount!=null&&p.amount===p.configured_amount)return ` (${body})`;
+  const hasAmounts=p.configured_amount!=null&&p.amount!=null;
+  if(!p.full_working_days&&(!hasAmounts||p.amount===p.configured_amount))return ` (${body}, configured amount retained)`;
+  if((p.weekdays?.length||p.basis==='eligible_duty_days')&&hasAmounts&&p.amount===p.configured_amount)return ` (${body})`;
   return ` (prorated: ${body})`;
 };
 const needs=(c:FindingCause)=>c.proration?num(c.proration.amount)+prorated(c.proration):num(c.required);
