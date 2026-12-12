@@ -29,6 +29,19 @@ class ImporterV34Tests(unittest.TestCase):
         self.plan={'schema':1,'sha':'a'*40,'tree':'b'*40,'replicas':[1,2],'smoke':False}
         self.raw=json.dumps(self.plan).encode()
 
+    def test_delivery_documents_release_and_deploy_speed_targets(self):
+        delivery = (Path(__file__).resolve().parents[1] / "DELIVERY.md").read_text(encoding="utf-8")
+        releases = delivery.split("\n## Releases\n", 1)[1].split("\n## Deploys\n", 1)[0]
+        self.assertIn("| Interval | p95 target | Start → end | Evidence |", releases)
+        for interval, target in (
+            ("Eligible LKGR SHA to candidate handoff", "≤2 min"),
+            ("Version tag to qualified RC", "≤10 min"),
+            ("Owner approval to healthy production", "≤5 min"),
+            ("Production user downtime", "≤2 min without a migration, ≤4 min with a rehearsed migration"),
+        ):
+            with self.subTest(interval=interval):
+                self.assertIn(f"| {interval} | {target} |", releases)
+
     def test_merge_group_probe_only_stops_on_confirmed_supersession(self):
         ref = "refs/heads/gh-readonly-queue/main/pr-3-" + "a" * 40
         sha = "b" * 40
