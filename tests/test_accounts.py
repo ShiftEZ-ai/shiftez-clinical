@@ -12,6 +12,7 @@ from .conftest import TEST_PASSWORD
 from apps.api import models as m
 from apps.api.auth import keep_alive, digest, login_keys, SESSION_COOKIE_MAX_AGE_SECONDS
 from apps.api.db import transaction
+from apps.api.identity_store import HASHER, hash_password
 from apps.api.main import create_app
 from apps.api.settings import Settings
 from packages.contracts import schemas as s
@@ -83,6 +84,17 @@ def sign_in(h, username, password):
 
 def users_file(h):
     return json.loads(h.users.read_text(encoding="utf-8"))["users"]
+
+
+def send(h, role, kind, payload, target=None, revision=None):
+    """The raw command reply, so a race assertion can name the write, its status and its error code."""
+    return h.client(role).post("/api/commands", headers={"idempotency-key": str(uuid.uuid4())},
+                               json={"kind": kind, "payload": payload, "target_id": target, "expected_revision": revision})
+
+
+def outcome(write, order, response):
+    error = response.json().get("error") or {}
+    return f"{write} ({order} write) got HTTP {response.status_code} {error.get('code')}: {error.get('message')}"
 
 
 def race_account_writes(monkeypatch, first, second):
@@ -224,6 +236,26 @@ def test_invite_accept_and_sign_in(acc, monkeypatch):
         actions = [e.action for e in db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == identity))]
         assert "account.invite_accepted" in actions
         assert db.get(m.Identity, identity).last_sign_in_at is not None
+
+
+def test_link_acceptance_keeps_its_reply_local_to_the_route(acc, monkeypatch):
+    from apps.api import main
+
+    token = token_of(invite(acc))
+    write = main.liveness_write
+    results = []
+
+    def observe_write(*args, **kwargs):
+        result = write(*args, **kwargs)
+        if kwargs.get("context", {}).get("route") == "auth.account_link":
+            results.append(result)
+        return result
+
+    monkeypatch.setattr(main, "liveness_write", observe_write)
+    response = anonymous(acc).post(f"/api/account-links/{token}", json={"password": PASSWORD})
+    assert response.status_code == 200, outcome("link acceptance", "only", response)
+    assert response.json() == {"accepted": True, "sign_in": "/"}
+    assert results == [None], "the shared writer must not carry the account-link response"
 
 
 def test_links_expire_and_resend_or_revoke_replace_them(acc):
@@ -667,6 +699,117 @@ def test_large_session_expiry_stops_at_datetime_max(request, database, monkeypat
             assert aware(session.expires_at) == latest and aware(session.last_active_at) == moment
 
 
+BOTH_DATABASES = pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+
+
+def link_state(acc, token, identity_id):
+    with transaction(acc.app.state.engine) as db:
+        link = db.scalar(select(m.AccountLink).where(m.AccountLink.token_hash == digest(token)))
+        account = db.scalar(select(m.Account).where(m.Account.identity_id == identity_id))
+        accepted = db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "account.invite_accepted",
+                                                           m.AuditEvent.target_id == identity_id))
+        return link.used_at, link.revoked_at, account.accepted_at, account.password_changed_at, accepted
+
+
+@BOTH_DATABASES
+def test_access_change_during_the_link_password_hash_is_not_queued(acc, monkeypatch):
+    """Issue 3213: Argon2 runs before acceptance takes the account lock, so a role grant made meanwhile commits at
+    once instead of timing out behind it, and acceptance then sees the grant's revoked link."""
+    from apps.api import identity_store
+    result = invite(acc)
+    target, token = result["record"]["id"], token_of(result)
+    acc.client("operator")  # sign in before the hook runs inside the acceptance request
+    granted, real_hash = [], identity_store.hash_password
+
+    def hash_during_grant(password):
+        granted.append(send(acc, "operator", "role.grant",
+                            {"identity_id": target, "role": "operator", "starts_on": "2020-01-01",
+                             "reason": "Synthetic grant during password hashing"}))
+        return real_hash(password)
+
+    monkeypatch.setattr(identity_store, "hash_password", hash_during_grant)
+    acceptance = anonymous(acc).post(f"/api/account-links/{token}", json={"password": PASSWORD})
+    assert len(granted) == 1, "acceptance did not hash the password"
+    assert granted[0].status_code == 200, outcome("role grant", "first", granted[0])
+    assert acceptance.status_code == 404 and acceptance.json()["error"]["code"] == "LINK_INVALID", \
+        outcome("link acceptance", "second", acceptance)
+    used, revoked, accepted_at, changed, audited = link_state(acc, token, target)
+    assert used is None and revoked is not None and accepted_at is None and changed is None and audited is None
+    assert users_file(acc)["new.person"]["disabled"] is True
+
+
+@BOTH_DATABASES
+def test_failed_password_write_leaves_the_link_unused(acc):
+    """A failed users-file write rolls the whole acceptance back, and the link still works afterwards."""
+    result = invite(acc)
+    target, token = result["record"]["id"], token_of(result)
+    path = f"/api/account-links/{token}"
+    data = json.loads(acc.users.read_text(encoding="utf-8"))
+    entry = data["users"].pop("new.person")
+    acc.users.write_text(json.dumps(data), encoding="utf-8")
+    failed = anonymous(acc).post(path, json={"password": PASSWORD})
+    assert failed.status_code == 503 and failed.json()["error"]["code"] == "SIGN_IN_SERVICE_UNAVAILABLE", \
+        outcome("link acceptance", "only", failed)
+    assert link_state(acc, token, target) == (None, None, None, None, None)
+
+    data["users"]["new.person"] = entry
+    acc.users.write_text(json.dumps(data), encoding="utf-8")
+    retried = anonymous(acc).post(path, json={"password": PASSWORD})
+    assert retried.status_code == 200, outcome("link acceptance", "retried", retried)
+    used, revoked, accepted_at, changed, audited = link_state(acc, token, target)
+    assert used is not None and revoked is None and accepted_at is not None and changed is not None and audited
+    stored = users_file(acc)["new.person"]
+    assert stored["disabled"] is False and HASHER.verify(stored["password"], PASSWORD)
+
+
+@BOTH_DATABASES
+def test_late_acceptance_failure_leaves_the_users_file_untouched(acc, monkeypatch):
+    """The ready hash is written last: a failure after the database changes rolls them back and never reaches the
+    users file, so the person cannot sign in with a password whose link was never used."""
+    from apps.api.errors import Problem
+    from apps.api.services import accounts
+    result = invite(acc)
+    target, token = result["record"]["id"], token_of(result)
+    before = users_file(acc)["new.person"]
+
+    def fail_late(*args, **kwargs):
+        raise Problem(503, "SYNTHETIC_LATE_FAILURE", "Synthetic failure after the database changes")
+
+    monkeypatch.setattr(accounts, "end_sessions", fail_late)
+    failed = anonymous(acc).post(f"/api/account-links/{token}", json={"password": PASSWORD})
+    assert failed.status_code == 503 and failed.json()["error"]["code"] == "SYNTHETIC_LATE_FAILURE", \
+        outcome("link acceptance", "only", failed)
+    assert link_state(acc, token, target) == (None, None, None, None, None)
+    assert users_file(acc)["new.person"] == before
+
+
+@BOTH_DATABASES
+def test_link_acceptance_is_refused_when_password_work_is_saturated(acc):
+    """The new password is hashed within sign-in's password-work budget: when every permit is taken, acceptance is
+    refused like a busy sign-in, before any hash is made or stored, and the link stays usable."""
+    from apps.api import auth
+    result = invite(acc)
+    target, token = result["record"]["id"], token_of(result)
+    path = f"/api/account-links/{token}"
+    before = users_file(acc)["new.person"]
+    held = 0
+    try:
+        while auth.PASSWORD_VERIFICATIONS.acquire(blocking=False):
+            held += 1
+        assert held == 4, "the password-work budget is not four permits"
+        refused = anonymous(acc).post(path, json={"password": PASSWORD})
+    finally:
+        for _ in range(held):
+            auth.PASSWORD_VERIFICATIONS.release()
+    assert refused.status_code == 429 and refused.json()["error"]["code"] == "LOGIN_RATE_LIMIT", \
+        outcome("link acceptance", "only", refused)
+    assert refused.headers.get("retry-after") == "1"
+    assert link_state(acc, token, target) == (None, None, None, None, None)
+    assert users_file(acc)["new.person"] == before
+    accepted_later = anonymous(acc).post(path, json={"password": PASSWORD})
+    assert accepted_later.status_code == 200, outcome("link acceptance", "after the budget freed", accepted_later)
+
+
 def test_legacy_first_provider_sign_in_binds_an_old_accepted_invitation(acc):
     from apps.api import oidc
     from apps.api.services import accounts
@@ -691,7 +834,8 @@ def test_legacy_first_provider_sign_in_binds_an_old_accepted_invitation(acc):
         with pytest.raises(Exception):  # not accepted yet: no binding, no access
             oidc.finish_flow(db, acc.settings, {"sub": subject, "preferred_username": "provider.person"})
     with transaction(acc.app.state.engine, write=True) as db:
-        assert accounts.accept_link(db, token, PASSWORD, acc.settings, "test") == {"accepted": True, "sign_in": "/"}
+        assert accounts.accept_link(db, token, PASSWORD, acc.settings, "test", password_hash=hash_password(PASSWORD)) == \
+            {"accepted": True, "sign_in": "/"}
     with transaction(acc.app.state.engine, write=True) as db:
         with pytest.raises(Exception):  # only the invited username binds
             oidc.finish_flow(db, acc.settings, {"sub": subject, "preferred_username": "someone.else"})
