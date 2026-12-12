@@ -111,10 +111,16 @@ def _goals_inputs(db, actor, workspace_id):
     """The rota (or, unnamed, the organisation's local day that picks one), the dashboard revisions and the
     current publications, whose scores form the trend whichever rota is read."""
     inputs, workspace = _dashboard_inputs(db, actor, workspace_id, with_publications=True)
-    if workspace_id:
-        return inputs, workspace, None
-    today = _organisation_today(db, actor.department_id)
-    return (today.isoformat(), *inputs[1:], inputs[0]), None, today
+    today = None
+    if not workspace_id:
+        today = _organisation_today(db, actor.department_id)
+        inputs = (today.isoformat(), *inputs[1:], inputs[0])
+    if sees_everyone(actor):
+        # Planner responses include the saved score's current check status.
+        from .workspace_reads import fingerprint_environment
+        draft = workspace if workspace and workspace.status == 'draft' else None
+        inputs = (*inputs, fingerprint_environment(db, actor, draft))
+    return inputs, workspace, today
 
 
 def _goals_scope(actor):

@@ -18,6 +18,16 @@ class _CurrencyDB:
         self.gets = []
         self.revision_reads = 0
         self.catalogue_revision = 1
+        self.info = {}
+        self.event_reads = 0
+
+    def get_transaction(self):
+        return self
+
+    def scalars(self, query):
+        assert query.column_descriptions[0]['entity'] is m.Event
+        self.event_reads += 1
+        return []
 
     def get(self, cls, ident):
         self.gets.append((cls, ident))
@@ -90,6 +100,24 @@ def test_cheap_fingerprints_reuses_shared_currency_rows():
     db = _CurrencyDB(department, organisation)
     assert set(snapshots.cheap_fingerprints(db, workspaces, checks=checks)) == {w.id for w in workspaces}
     assert db.gets == [(m.Department, department_id)] and db.revision_reads == 1
+    assert db.event_reads == 1
+
+
+def test_review_fingerprint_cannot_renew_an_obsolete_published_change_check():
+    from apps.api.services.published_changes import PUBLISHED_CHECK_VERSION
+
+    reviewed = SimpleNamespace(id=str(uuid4()))
+    token = 'a' * 64
+    check = {'checked': True, 'validation': {'scope': 'published_changes'}, 'fingerprint': token,
+             'published_check_version': PUBLISHED_CHECK_VERSION}
+
+    def fresh():
+        return snapshots.collection_fresh_checks(None, [reviewed], {reviewed.id: check},
+                                                review_inputs={reviewed.id: token})
+
+    assert fresh() == {reviewed.id}
+    check['published_check_version'] -= 1
+    assert fresh() == set()
 
 
 def test_cause_summary_keeps_the_small_projection_free_of_session_rows():

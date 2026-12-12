@@ -186,21 +186,60 @@ def test_collection_reads_rebuild_only_rotas_under_review(backend, monkeypatch):
     assert client.get('/api/workspaces', headers={'If-None-Match': refreshed}).status_code == 304
 
 
-@pytest.mark.parametrize('change', ['expiry', 'expiry_matching_hint', 'quota_window', 'first_baseline', 'toolchain'])
-def test_collection_freshness_without_revision_changes(backend, monkeypatch, change):
-    from apps.api.services.read_projection_warming import warm_all
+def _projected_event(h):
     from tests.test_events import event as create_event, event_type, repeat
+
+    create_event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}), repeat=repeat())
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(m.EventOccurrence))
+
+
+def _warm_and_check_summary(engine, monkeypatch, wid, expected):
+    from apps.api.services.read_projection_warming import warm_all
+
+    observed, original = [], service.summary_check
+
+    def observe(db, workspace, *, current_fingerprint):
+        result = original(db, workspace, current_fingerprint=current_fingerprint)
+        observed.append((workspace.id, current_fingerprint, result[0], result[1]['fingerprint']))
+        return result
+
+    with monkeypatch.context() as guard:
+        guard.setattr(service, 'summary_check', observe)
+        assert warm_all(engine) == 1
+        assert warm_all(engine) == 0
+    assert observed == [(wid, expected, expected, expected)]
+
+
+def _check_direct_reads(client, wid, expected, previous=None):
+    tags = {}
+    for suffix in ('/summary', '/summary?view=causes', '/fix-list', '?view=compact', ''):
+        path = f'/api/workspaces/{wid}{suffix}'
+        response = client.get(path, headers={'If-None-Match': previous[path]} if previous else {})
+        assert response.status_code == 200, path
+        body = response.json()
+        assert body['fingerprint' if suffix.startswith('/') else 'current_fingerprint'] == expected, path
+        if suffix == '/summary':
+            assert body['fix_list']['fingerprint'] == expected
+        if suffix == '?view=compact':
+            assert body['health']['fresh'] is (previous is None)
+        tags[path] = response.headers['etag']
+        assert client.get(path, headers={'If-None-Match': tags[path]}).status_code == 304, path
+    return tags
+
+
+@pytest.mark.parametrize('change', ['expiry', 'expiry_matching_hint', 'quota_window', 'quota_matching_hint',
+                                    'first_baseline', 'toolchain'])
+def test_collection_freshness_without_revision_changes(backend, monkeypatch, change):
     from tests.test_lifecycle_read_stamp import legacy_draft
 
     h = backend
     engine = h.app.state.engine
     now = datetime(2026, 10, 11, 7, 59, 59, tzinfo=timezone.utc)
     freeze_clock(monkeypatch, lambda: now)
-    if change in ('expiry', 'expiry_matching_hint', 'quota_window'):
-        create_event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}), repeat=repeat())
-        with transaction(engine, write=True) as db:
-            db.execute(delete(m.EventOccurrence))
-    if change == 'quota_window':
+    if change.startswith(('expiry', 'quota')):
+        _projected_event(h)
+    if change.startswith('quota'):
         # The occurrence is outside the usual padding, inside the quota period.
         h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2027-02-01',
                   'comparison': 'maximum', 'amount': 10, 'metric': 'duties'}, {'person_id': h.seed['people'][0]})
@@ -213,10 +252,9 @@ def test_collection_freshness_without_revision_changes(backend, monkeypatch, cha
     h.lifecycle(draft, 'validate')
     with transaction(engine, write=True) as db:
         saved = db.get(m.Workspace, wid).validation['fingerprint']
-        if change != 'expiry_matching_hint':
+        if not change.endswith('matching_hint'):
             db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
-    assert warm_all(engine) == 1
-    assert warm_all(engine) == 0
+    _warm_and_check_summary(engine, monkeypatch, wid, saved)
     client = h.client('coordinator')
 
     def check(fresh, previous=None):
@@ -242,6 +280,7 @@ def test_collection_freshness_without_revision_changes(backend, monkeypatch, cha
             return tag
 
     warm = check(True)
+    direct = _check_direct_reads(client, wid, saved)
     if change == 'first_baseline':
         h.command('coordinator', 'workspace.baseline.capture', {'reason': 'Capture the first baseline'},
                   wid, draft['revision'], hydrate_validation=False)
@@ -250,14 +289,78 @@ def test_collection_freshness_without_revision_changes(backend, monkeypatch, cha
     else:
         now += timedelta(seconds=1)
     check(False, warm)
-    current = h.snapshot(draft)['fingerprint']
+    snapshot = h.snapshot(draft)
+    current = snapshot['fingerprint']
     assert current != saved
-    assert warm_all(engine) == 1
+    _warm_and_check_summary(engine, monkeypatch, wid, current)
     with transaction(engine) as db:
         row = db.get(m.Workspace, wid)
         assert row.revision == draft['revision'] and row.validation['fingerprint'] == saved
+        if change.endswith('matching_hint'):
+            assert row.validation['input_manifest']['dirty_hint'] == snapshot['input_manifest']['dirty_hint']
         assert snapshots.fingerprints(db, [row], rebuild=lambda _: False) == {wid: current}
     check(False)
+    _check_direct_reads(client, wid, current, direct)
+
+
+@pytest.mark.parametrize('status', ['submitted', 'approved'])
+def test_review_collection_health_expires_with_the_full_fingerprint(backend, monkeypatch, status):
+    h = backend
+    now = datetime(2026, 10, 11, 7, 59, 59, tzinfo=timezone.utc)
+    freeze_clock(monkeypatch, lambda: now)
+    _projected_event(h)
+    draft = h.workspace('Review a nonconflicting duty', start='2026-10-03', end='2026-10-25')
+    draft = h.shift(draft, '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00')['workspace']
+    rota = h.lifecycle(draft, 'submit')['workspace']
+    if status == 'approved':
+        rota = h.lifecycle(rota, 'approve', 'approver')['workspace']
+    wid = rota['id']
+    engine = h.app.state.engine
+    client = h.client('coordinator')
+    before = h.snapshot(rota)
+    _warm_and_check_summary(engine, monkeypatch, wid, before['fingerprint'])
+
+    def check(expired, previous=None):
+        built, original = [], snapshots._domain_snapshot
+
+        def count(db, workspace, *args, **kwargs):
+            built.append(workspace.id)
+            return original(db, workspace, *args, **kwargs)
+
+        with monkeypatch.context() as guard:
+            guard.setattr(snapshots, '_domain_snapshot', count)
+            response = client.get('/api/workspaces', headers={'If-None-Match': previous} if previous else {})
+            assert response.status_code == 200
+            strip = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')
+            for collection in (response.json(), strip):
+                row = next(w for w in collection['workspaces'] if w['id'] == wid)
+                assert row['status'] == status and row['outdated'] is expired
+                assert row['health']['checked'] and row['health']['fresh'] is (not expired)
+            home = h.get('coordinator', '/api/home')
+            if status == 'submitted':
+                assert next(w for w in home['review_rotas'] if w['id'] == wid)['outdated'] is expired
+            else:
+                assert any(item['key'] == 'to_publish' for item in home['attention']) is (not expired)
+            assert any(item['key'] == 'resubmit' and item['rota_id'] == wid for item in home['attention']) is expired
+            tag = response.headers['etag']
+            assert client.get('/api/workspaces', headers={'If-None-Match': tag}).status_code == 304
+            assert built == ([wid] if previous else [])
+            return tag
+
+    tag = check(False)
+    direct = _check_direct_reads(client, wid, before['fingerprint'])
+    now += timedelta(seconds=1)
+    after = h.snapshot(rota)
+    assert after['fingerprint'] != before['fingerprint']
+    assert after['input_manifest']['review_token'] != before['input_manifest']['review_token']
+    with transaction(engine) as db:
+        row = db.get(m.Workspace, wid)
+        assert row.validation['input_manifest']['dirty_hint'] == after['input_manifest']['dirty_hint']
+        assert row.revision == rota['revision'] and row.validation['fingerprint'] == before['fingerprint']
+    check(True, tag)
+    _warm_and_check_summary(engine, monkeypatch, wid, after['fingerprint'])
+    check(True)
+    _check_direct_reads(client, wid, after['fingerprint'], direct)
 
 
 def test_department_reads_reuse_current_work_without_snapshots_or_evaluation(backend, monkeypatch):

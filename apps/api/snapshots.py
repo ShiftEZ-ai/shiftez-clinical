@@ -689,6 +689,8 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
         checks = stored_checks(db, workspaces)
     from .services.read_projections import cached as cached_reads, fingerprint_stamp, CANONICAL_AUDIENCE
     kind = REVIEW_CURRENCY_PROJECTION if review else 'fingerprint'
+    if review and len(workspaces) > 1:
+        _seed_baseline_hints(db, workspaces)
     shared, result, pending, department_revisions = {}, {}, {}, {}
     context_hints = context_draft_hints(db, workspaces)
     current_toolchain = current_toolchain_digest()
@@ -760,10 +762,20 @@ def _stored_fingerprints(db, workspaces, kind, context_hints):
             if value is not None and stamp == fingerprint_stamp(db, workspaces[wid], context_hint=context_hints.get(wid, {}))}
 
 
-def collection_fresh_checks(db, workspaces, checks, *, confirm_catalogue_changes=False):
-    """A collection may confirm a saved draft check from the worker without rebuilding it."""
-    current = cheap_fingerprints(db, workspaces, checks=checks, include_stored=True,
+def _obsolete_published_check(check):
+    from .services.published_changes import PUBLISHED_CHECK_VERSION
+
+    scope = check.get('scope') or (check.get('validation') or {}).get('scope')
+    return scope == 'published_changes' and check.get('published_check_version') != PUBLISHED_CHECK_VERSION
+
+
+def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None, confirm_catalogue_changes=False):
+    """Use the full review fingerprints for health. Only the review gate uses review tokens."""
+    review_inputs = review_inputs or {}
+    others = [w for w in workspaces if w.id not in review_inputs]
+    current = cheap_fingerprints(db, others, checks=checks, include_stored=True,
                                  confirm_catalogue_changes=confirm_catalogue_changes)
+    current.update({wid: token for wid, token in review_inputs.items() if not _obsolete_published_check(checks[wid])})
     return {wid for wid, token in current.items() if checks[wid]['checked']
             and input_current(checks[wid]['fingerprint'], token)}
 
@@ -776,7 +788,6 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
     """
     from packages.domain.input_manifest import feasibility_token
     from .services.events import projection_expiry
-    from .services.published_changes import PUBLISHED_CHECK_VERSION
 
     current_toolchain = current_toolchain_digest()
     departments = {}
@@ -799,8 +810,7 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
         if workspace.id in result:
             continue
         check = (checks or {}).get(workspace.id) or {}
-        scope = check.get('scope') or (check.get('validation') or {}).get('scope')
-        if not feasibility and scope == 'published_changes' and check.get('published_check_version') != PUBLISHED_CHECK_VERSION:
+        if not feasibility and _obsolete_published_check(check):
             continue
         manifest = check.get('input_manifest') or {}
         if feasibility and ('format' not in manifest or not {'content', 'mandatory_inputs', 'toolchain'} <=
@@ -826,9 +836,10 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
                    'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace),
                    **context_hints.get(workspace.id, {})}
         # Manifest hints carry no proof of same-day recurring event expiry.
+        scope = check.get('scope') or (check.get('validation') or {}).get('scope')
         ordinary_draft = (include_stored and workspace.status == 'draft' and workspace.archived_at is None
                           and not workspace.base_publication_id and scope != 'published_changes')
-        clock_dependent = ordinary_draft and projection_expiry(db, organisation_id) is not None
+        clock_dependent = not feasibility and projection_expiry(db, organisation_id) is not None
         if not clock_dependent and currency_match(hint, current):
             result[workspace.id] = (feasibility_token({'input_manifest': manifest})
                                     if feasibility else manifest['token'])

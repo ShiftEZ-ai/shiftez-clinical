@@ -128,7 +128,8 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
                            lambda wid: tokens[wid], audience=CANONICAL_AUDIENCE)
                     cached(db, [workspace.id], 'fingerprint', {workspace.id: stamp}, lambda wid: tokens[wid][0])
                 stage = 'summary_check'
-                summary_check(db, workspace)
+                full = tokens[workspace.id][0] if under_review else tokens[workspace.id]
+                summary_check(db, workspace, current_fingerprint=full)
         except (SQLAlchemyError, DatabaseWriteDeferred, DatabaseWriteTimeout):
             raise  # Connection/transaction failures belong to the worker's database retry policy.
         except Exception as exc:

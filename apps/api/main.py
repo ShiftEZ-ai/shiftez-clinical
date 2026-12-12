@@ -2391,8 +2391,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.workspace_reads import stored_checks
             checks = stored_checks(db, rows)
             visible = [r for r in rows if r.ends_on > near_since and r.starts_on < near_until]
-            fresh = collection_fresh_checks(db, visible, checks)
-            _, outdated = reviews.read_input_status(db, rows, checks=checks)
+            review_inputs, outdated = reviews.read_input_status(db, rows, checks=checks)
+            fresh = collection_fresh_checks(db, visible, checks, review_inputs=review_inputs)
             # Competing rotas for the same days, and published rotas overlapped without a decision (schedule.flags).
             overlap = schedule.flags(db, actor.department_id, rows)
             publications = {wid: pid for wid, pid in db.execute(select(m.Publication.workspace_id, m.Publication.id).where(

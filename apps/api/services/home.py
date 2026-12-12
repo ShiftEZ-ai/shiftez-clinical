@@ -57,11 +57,11 @@ def _home_stamp(db, actor, now):
     today = now.astimezone(ZoneInfo(row.timezone)).date()
     content = m.DepartmentContent
     pending = _pending_acknowledgements(actor, today).with_only_columns(content.id, content.revision)
-    from .workspace_reads import draft_fingerprint_stamp
-    drafts = draft_fingerprint_stamp(db, actor) if actor.permits(
+    from .workspace_reads import collection_fingerprint_stamp
+    rotas = collection_fingerprint_stamp(db, actor) if actor.permits(
         'coordinator', 'approver', 'programme_lead', 'auditor') else literal(None)
-    latest_audit, acknowledgement_stamp, draft_stamp = db.execute(
-        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending), drafts)
+    latest_audit, acknowledgement_stamp, rota_stamp = db.execute(
+        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending), rotas)
         .where(m.AuditEvent.department_id == actor.department_id)).one()
     delegation_edge = review_refresh_at = None
     if actor.roles & reviews.REVIEW_ROLES:
@@ -77,7 +77,7 @@ def _home_stamp(db, actor, now):
         delegation_edge, review_refresh_at = db.execute(
             select(func.max(edge), func.min(future)).where(G.department_id == actor.department_id,
                 G.revoked.is_(False), or_(G.delegate_id == actor.identity_id, G.id.in_(used)))).one()
-    stamp = (*row, latest_audit, acknowledgement_stamp, draft_stamp, today, delegation_edge, review_refresh_at,
+    stamp = (*row, latest_audit, acknowledgement_stamp, rota_stamp, today, delegation_edge, review_refresh_at,
              validation_job_stamp(db, department_id=actor.department_id))
     return stamp, review_refresh_at, acknowledgement_stamp != EMPTY_ROW_REVISION_STAMP
 
@@ -100,8 +100,9 @@ def rota_strip(db, actor, start, end, limit, offset):
     proposal_by_workspace = proposals(db, actor, rows[:limit])
     from .workspace_reads import stored_checks
     checks = stored_checks(db, rows[:limit])
-    fresh = collection_fresh_checks(db, rows[:limit], checks, confirm_catalogue_changes=True)
-    _, outdated = reviews.read_input_status(db, rows[:limit], checks=checks)
+    review_inputs, outdated = reviews.read_input_status(db, rows[:limit], checks=checks)
+    fresh = collection_fresh_checks(db, rows[:limit], checks, review_inputs=review_inputs,
+                                    confirm_catalogue_changes=True)
     from .rota_summary import checking_workspaces
     checking = checking_workspaces(db, [row.id for row in rows[:limit]])
     names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in rows[:limit]})

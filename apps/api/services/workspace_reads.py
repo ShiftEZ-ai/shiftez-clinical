@@ -5,20 +5,25 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, inspect, literal, select, true, union_all
 from sqlalchemy.orm import object_session
 from apps.api import models as m
-from apps.api.snapshots import DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, context_draft_hint, draft_policy_hint
+from apps.api.snapshots import (DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, UNPUBLISHED_ROTA_STATES,
+                                context_draft_hint, current_toolchain_digest, draft_policy_hint)
 from packages.domain.input_manifest import digest
 from .planning import health
 from .conditional_reads import revision_etag, row_revision_stamp
 from .read_projections import _store, source_identity, CANONICAL_AUDIENCE
 
 
-def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_state=False):
-    """Build a draft-detail validator from bounded revision metadata.
+def fingerprint_environment(db, actor, workspace=None):
+    """Inputs that can change without moving a workspace or organisation revision."""
+    from apps.api.snapshots import _baseline_hint
+    from .events import projection_expiry
 
-    Draft detail is a large projection. Its mutable inputs all advance one of these
-    row revisions or the organisation input counters, so a conditional read can stop
-    before fingerprinting, wishes, review projections and session serialisation.
-    """
+    baseline = _baseline_hint(db, workspace) if workspace is not None else None
+    return digest([current_toolchain_digest(), projection_expiry(db, actor.organisation_id), baseline])
+
+
+def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_state=False):
+    """Validate detail and Fix list reads before acquiring a full scheduling snapshot."""
     department, organisation = m.Department, m.Organisation
     stored_check = select(m.WorkspaceReadProjection.stamp).where(
         m.WorkspaceReadProjection.workspace_id == workspace.id,
@@ -34,7 +39,8 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         # Legacy rows may lack the projection; use the writer's full validation stamp.
         validation_stamp = check_stamp(db, workspace)
     stamp = [REVIEW_CURRENCY_PROJECTION, workspace.revision, workspace.content_revision, workspace.status,
-             validation_stamp, *parent_revisions, *draft_policy_hint(workspace).values(),
+             validation_stamp, fingerprint_environment(db, actor, workspace), *parent_revisions,
+             *draft_policy_hint(workspace).values(),
              *context_draft_hint(db, workspace).values()]
     if workspace.base_publication_id:
         from packages.domain.validation import ENGINE_VERSION
@@ -72,12 +78,10 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
                         sorted(actor.roles), stamp)
 
 
-def draft_fingerprint_stamp(db, actor):
+def collection_fingerprint_stamp(db, actor):
     """Neither background checks nor the first baseline require a workspace revision."""
     from sqlalchemy.orm import aliased
-    from apps.api.snapshots import current_toolchain_digest
     from apps.api.workspace_baselines import latest_baseline_id
-    from .events import projection_expiry
 
     W, B = m.Workspace, m.WorkspaceBaseline
     check, fingerprint = aliased(m.WorkspaceReadProjection), aliased(m.WorkspaceReadProjection)
@@ -90,9 +94,9 @@ def draft_fingerprint_stamp(db, actor):
             .outerjoin(check, canonical(check, 'stored_check'))
             .outerjoin(fingerprint, canonical(fingerprint, 'fingerprint'))
             .outerjoin(B, B.id == latest_baseline_id())
-            .where(W.department_id == actor.department_id, W.status == 'draft', W.archived_at.is_(None)))
-    environment = digest([current_toolchain_digest(), projection_expiry(db, actor.organisation_id)])
-    return row_revision_stamp(db, rows).concat(environment)
+            .where(W.department_id == actor.department_id, W.status.in_(UNPUBLISHED_ROTA_STATES),
+                   W.archived_at.is_(None)))
+    return row_revision_stamp(db, rows).concat(fingerprint_environment(db, actor))
 
 
 def workspace_list_etag(db, actor, representation):
@@ -108,7 +112,7 @@ def workspace_list_etag(db, actor, representation):
         func.max(m.Workspace.revision), func.max(m.Workspace.content_revision),
         func.max(m.Workspace.created_at),
         func.max(m.Workspace.starts_on), func.max(m.Workspace.ends_on),
-        draft_fingerprint_stamp(db, actor)
+        collection_fingerprint_stamp(db, actor)
     ).where(m.Workspace.department_id == actor.department_id)).one()
     def stamp_rows(model):
         return select(func.count(model.id), func.coalesce(func.sum(model.revision), 0),
@@ -165,7 +169,7 @@ def summary_etag(db, actor, workspace, view, group_version_id):
         versions += (PUBLISHED_CHECK_VERSION, base_until)
     return revision_etag("workspace-summary-v2", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), view, group_version_id, tuple(row), tuple(periods), day, *versions,
-                         validation_job_stamp(db, workspace_id=workspace.id),
+                         fingerprint_environment(db, actor, workspace), validation_job_stamp(db, workspace_id=workspace.id),
                          worker_state(db, now)['worker_liveness'],
                          workspace.rule_adjustments or [], workspace.target_overrides or [],
                          workspace.accepted_issues or [], *draft_policy_hint(workspace).values(),
@@ -186,7 +190,8 @@ def rule_map_etag(db, actor, workspace):
         .where(m.Workspace.id == workspace.id)
     ).one()
     return revision_etag("workspace-rule-map-v3", workspace.id, actor.identity_id, actor.person_id,
-                         sorted(actor.roles), tuple(row), workspace.rule_adjustments or [],
+                         sorted(actor.roles), tuple(row), fingerprint_environment(db, actor, workspace),
+                         workspace.rule_adjustments or [],
                          workspace.target_overrides or [], _policy_stamp(db, workspace, 'proposed'),
                          *context_draft_hint(db, workspace).values())
 
