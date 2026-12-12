@@ -6,7 +6,8 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from .governance_support import identity
-from .test_accounts import PASSWORD, accepted, anonymous, invite, race_link_acceptance, token_of, with_users_file
+from .test_accounts import (PASSWORD, accepted, anonymous, invite, outcome, race_link_acceptance, send, token_of,
+                            with_users_file)
 
 
 REASON = {"reason": "Synthetic explicit-role restore after the dev merge"}
@@ -62,12 +63,15 @@ def revoked_binding(h, role, target=None):
     return h.command("operator", "role.revoke", REASON, row["id"], row["revision"])["record"]
 
 
-def restore(h, actor, row, bulk, status=200):
+def restore_command(row, bulk):
     if bulk:
-        return h.command(actor, "bulk.apply", {
-            "item_kind": "role.restore", "items": [{"target_id": row["id"],
-                "expected_revision": row["revision"], "payload": REASON}], **REASON}, status=status)
-    return h.command(actor, "role.restore", REASON, row["id"], row["revision"], status=status)
+        return "bulk.apply", {"item_kind": "role.restore", "items": [{"target_id": row["id"],
+            "expected_revision": row["revision"], "payload": REASON}], **REASON}, None, None
+    return "role.restore", REASON, row["id"], row["revision"]
+
+
+def restore(h, actor, row, bulk, status=200):
+    return h.command(actor, *restore_command(row, bulk), status=status)
 
 
 @pytest.mark.parametrize("role", sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE}))
@@ -134,17 +138,19 @@ def test_link_acceptance_serializes_with_privileged_access_changes(pg, tmp_path,
 
     def mutate():
         if change == "grant":
-            return h.command("operator", "role.grant",
+            return send(h, "operator", "role.grant",
                 {"identity_id": target, "role": "operator", "starts_on": "2020-01-01", **REASON})
         if change == "bulk restore":
-            return restore(h, "operator", binding, True)
-        return h.command("admin", "identity.disable", REASON, target, 1)
+            return send(h, "operator", *restore_command(binding, True))
+        return send(h, "admin", "identity.disable", REASON, target, 1)
 
     with anonymous(h) as client:
         accepted_link, changed = race_link_acceptance(monkeypatch, acceptance_first=acceptance_first,
             accept=lambda: client.post(path, json={"password": PASSWORD + " replacement"}), write=mutate)
-        changed.result()
-        assert accepted_link.result().status_code == (200 if acceptance_first else 404)
+        acceptance, access_change = accepted_link.result(), changed.result()
+    order = ("second", "first") if acceptance_first else ("first", "second")
+    assert access_change.status_code == 200, outcome(change, order[0], access_change)
+    assert acceptance.status_code == (200 if acceptance_first else 404), outcome("link acceptance", order[1], acceptance)
     with transaction(h.app.state.engine) as db:
         stored = db.get(m.AccountLink, link["link"]["id"])
         assert (stored.used_at is not None) == acceptance_first
