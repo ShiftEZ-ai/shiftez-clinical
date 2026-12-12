@@ -31,6 +31,30 @@ def command(page, kind, payload, target=None, revision=None):
     assert reply['status'] == 200, reply
 
 
+def pushed_before_its_reply(page, write, scope, *, kind=None, workspace_id=None):
+    """Run the stream merge while the real command response is still in flight."""
+    held, since = [], page.evaluate('window.livePulses.length')
+
+    def hold(route):
+        if kind and (route.request.method != 'POST' or route.request.post_data_json['kind'] != kind):
+            return route.continue_()
+        held.append((route, route_fetch(route)))  # committed, reply held
+
+    page.route('**/api/commands', hold)
+    write()
+    wait_held(page, held)
+    route, reply = held[0]
+    assert reply.ok, reply.status
+    key = route.request.headers['idempotency-key']
+    page.wait_for_function("""([since, key, scope, id]) => window.livePulses.slice(since)
+        .some(p => (p.changes || []).some(c => c.scope === scope && c.command === key && (id === null || c.id === id)))""",
+        arg=[since, key, scope, workspace_id], timeout=15000)
+    page.clock.run_for(1000)  # past the merge window: the pulse is applied while the write is still on its way
+    # Removing the last interceptor resumes held routes. Send the saved reply while this handler owns it.
+    route.fulfill(response=reply)
+    page.unroute('**/api/commands', hold)
+
+
 class Reads:
     """The reads a page starts (GET /api/…, the event stream aside), by route with its query."""
     def __init__(self, page):
@@ -54,12 +78,15 @@ class Reads:
         self.page.wait_for_function("""([since, scope]) => window.livePulses.slice(since)
             .some(p => (p.changes || []).some(c => c.scope === scope))""", arg=[since, scope], timeout=15000)
         self.page.clock.run_for(1000)
+        self.settle()
+        return Counter(self.seen)
+
+    def settle(self):
         for _ in range(1000):  # bounded: each round is two frames
             self.page.evaluate(SETTLE)
             if not self.pending:
                 break
         assert not self.pending, [r.url for r in self.pending]
-        return Counter(self.seen)
 
 
 def test_a_live_change_reads_only_on_the_pages_that_show_it(browser, live_server, h):
@@ -182,42 +209,18 @@ def test_your_own_acknowledge_and_undo_never_read_the_rules_again(browser, live_
         page.evaluate("() => Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'})")
         reads = Reads(page)
 
-        def pushed_before_its_reply(write):
-            held, since = [], page.evaluate('window.livePulses.length')
-
-            def hold(route):
-                held.append((route, route_fetch(route)))  # committed, reply held
-
-            page.route('**/api/commands', hold)
-            write()
-            wait_held(page, held)
-            route, reply = held[0]
-            assert reply.ok, reply.status
-            key = route.request.headers['idempotency-key']
-            page.wait_for_function("""([since, key]) => window.livePulses.slice(since)
-                .some(p => (p.changes || []).some(c => c.scope === 'rules' && c.command === key))""",
-                arg=[since, key], timeout=15000)
-            page.clock.run_for(1000)  # past the merge window: the pulse is applied while the write is still on its way
-            # Removing the last interceptor resumes held routes. Send the saved reply while this handler owns it.
-            route.fulfill(response=reply)
-            page.unroute('**/api/commands', hold)
-
         issue = rows.nth(11).get_attribute('data-issue')
 
         def acknowledge():
             rows.nth(11).get_by_role('button', name='Let it end · acknowledge…', exact=True).click()
             page.get_by_role('dialog', name='Acknowledge 1 issue', exact=True).get_by_role(
                 'button', name='Acknowledge', exact=True).click()
-        pushed_before_its_reply(acknowledge)
+        pushed_before_its_reply(page, acknowledge, 'rules')
         expect(page.locator(f'[data-issue="{issue}"]')).to_have_count(0)
-        pushed_before_its_reply(lambda: page.get_by_role('button', name='Undo', exact=True).click())
+        pushed_before_its_reply(page, lambda: page.get_by_role('button', name='Undo', exact=True).click(), 'rules')
         expect(page.locator(f'[data-issue="{issue}"]')).to_have_count(1)
         expect(rows).to_have_count(24)
-        for _ in range(1000):  # bounded: each round is two frames; the Undo's own reads finish
-            page.evaluate(SETTLE)
-            if not reads.pending:
-                break
-        assert not reads.pending, [r.url for r in reads.pending]
+        reads.settle()
         reads.seen.clear()
         page.evaluate("() => Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'visible'})")
         page.clock.run_for(11_000)  # the live tick: it replays an update kept for later, if any

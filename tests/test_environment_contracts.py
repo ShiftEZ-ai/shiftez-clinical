@@ -8,7 +8,10 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize('filename',['test_postgres.py','test_postgres_roles.py','test_browser_postgres.py','test_browser_staffing.py','test_browser_quotas.py','test_browser_operations.py'])
+@pytest.mark.parametrize('filename', [
+    'test_postgres_review.py', 'test_postgres_roles.py', 'test_browser_postgres_review_layouts.py',
+    'test_browser_staffing.py', 'test_browser_quotas.py', 'test_browser_operations.py',
+])
 def test_authored_environment_journeys_reference_existing_local_functions(filename):
     tree=ast.parse((Path(__file__).parent/filename).read_text())
     for node in ast.walk(tree):
