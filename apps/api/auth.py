@@ -884,7 +884,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             if not verification_reserved:
                 db.execute(delete(RateLimit).where(RateLimit.key_hash.in_(created_delays)))
                 login_event(db, keys, "LOGIN_RATE_LIMIT", correlation_id, window=window)
-                return password_work_busy()
+                return None  # Commit the refusal without reserving a verification slot.
         if progressive:
             failures = (prior.hits if prior and aware(prior.expires_at) > moment else 0) + 1
             # Keep a monotonic stamp through resets so an older success cannot erase a new failure.
@@ -912,6 +912,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
     try:
         try:
             reserved = liveness_write(engine, reserve, context={"route": "auth.login", "phase": "reserve"})
+            if reserved is None:
+                return password_work_busy()
             if isinstance(reserved, Problem):
                 return reserved
             account, identity = reserved

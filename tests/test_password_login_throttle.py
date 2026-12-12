@@ -316,18 +316,32 @@ def test_older_success_cannot_clear_new_account_failures_after_a_success_reset(t
 
 def test_busy_verifier_does_not_reserve_a_consecutive_failure(h, monkeypatch):
     from threading import BoundedSemaphore
+    write = auth.liveness_write
+    reservations = []
+
+    def observe_write(*args, **kwargs):
+        result = write(*args, **kwargs)
+        if kwargs.get("context", {}).get("phase") == "reserve":
+            reservations.append(result)
+        return result
+
+    monkeypatch.setattr(auth, "liveness_write", observe_write)
     semaphore = BoundedSemaphore(1)
     assert semaphore.acquire(blocking=False)
     monkeypatch.setattr(auth, "PASSWORD_VERIFICATIONS", semaphore)
     try:
         result = auth.password_login(h.app.state.engine, LoginInput(username="staff", password="wrong password"),
-                                     "busy-peer", h.settings)
+                                     "busy-peer", h.settings, correlation_id="busy-verifier")
         assert result.status == 429 and result.details["retry_after"] == 1
+        assert result.code == "LOGIN_RATE_LIMIT"
+        assert reservations == [None], "the shared writer must not carry the busy reply"
     finally:
         semaphore.release()
     with transaction(h.app.state.engine) as db:
         key = auth.login_account_bucket_keys("staff", h.settings)[0]
         assert db.get(m.RateLimit, key) is None
+        audit = select(m.AuthLoginEvent.outcome).where(m.AuthLoginEvent.correlation_id == "busy-verifier")
+        assert db.scalars(audit).one() == "LOGIN_RATE_LIMIT"
 
 
 def test_consecutive_account_delay_reaches_signin_retry_after_contract(h, monkeypatch):
