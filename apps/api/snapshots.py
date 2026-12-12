@@ -568,6 +568,12 @@ def fingerprint(db, workspace, *, content_revision=None) -> str:
     return manifest(data, content_revision=content_revision)['token']
 
 
+def remember_baseline_hint(db, workspace, baseline_id, payload_hash):
+    hint = [baseline_id, payload_hash]
+    db.info.setdefault('_baseline_hints', {})[workspace.id, workspace.revision] = hint
+    return hint
+
+
 def _baseline_hint(db, workspace):
     if not hasattr(db, 'scalar'):
         return [None, None]
@@ -578,19 +584,20 @@ def _baseline_hint(db, workspace):
         return memo[key]
     from .workspace_baselines import latest
     row = latest(db, workspace.id, include_payload=False)
-    hint = [row.id, row.payload_hash] if row is not None else [None, None]
-    memo[key] = hint
-    return hint
+    return remember_baseline_hint(db, workspace, row.id if row else None, row.payload_hash if row else None)
 
 
 def _seed_baseline_hints(db, workspaces):
     from .workspace_baselines import latest_many
 
-    baselines = latest_many(db, [workspace.id for workspace in workspaces])
     memo = db.info.setdefault('_baseline_hints', {})
-    for workspace in workspaces:
+    missing = [w for w in workspaces if (w.id, w.revision) not in memo]
+    if not missing:
+        return
+    baselines = latest_many(db, [workspace.id for workspace in missing])
+    for workspace in missing:
         row = baselines.get(workspace.id)
-        memo[workspace.id, workspace.revision] = [row.id, row.payload_hash] if row else [None, None]
+        remember_baseline_hint(db, workspace, row.id if row else None, row.payload_hash if row else None)
 
 
 def _verified_baseline(db, workspace):
@@ -781,15 +788,21 @@ def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None, confi
     from .services.rota_summary import current_amendments
 
     review_inputs = review_inputs or {}
-    others = [w for w in workspaces if w.id not in review_inputs]
-    drafts = {w.id for w in others if w.status == 'draft' and w.archived_at is None}
-    current = cheap_fingerprints(db, others, checks=checks, stored_ids=drafts,
+    # A review can remain actionable after publication invalidates the saved
+    # check's hint. As for drafts, require a matching hint or a current full
+    # projection before restoring health. Amendments prove their own revisions.
+    reviewed_amendments = {w.id: review_inputs[w.id] for w in workspaces if w.id in review_inputs and w.base_publication_id}
+    others = [w for w in workspaces if w.id not in reviewed_amendments]
+    stored = {w.id for w in others if w.archived_at is None and w.status in UNPUBLISHED_ROTA_STATES}
+    current = cheap_fingerprints(db, others, checks=checks, stored_ids=stored, review_inputs=review_inputs,
                                  confirm_catalogue_changes=confirm_catalogue_changes)
-    current.update(review_inputs)
+    current.update(reviewed_amendments)
     fresh, amendments = set(), {}
     for workspace in workspaces:
         wid = workspace.id
         check = checks[wid]
+        if wid in review_inputs and not input_current(current.get(wid), review_inputs[wid]):
+            continue
         if not check['checked'] or not input_current(check['fingerprint'], current.get(wid)):
             continue
         if workspace.base_publication_id:
@@ -804,7 +817,8 @@ def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None, confi
     return fresh | current_amendments(db, amendments, checks, current)
 
 
-def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False, stored_ids=None):
+def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False, stored_ids=None,
+                       review_inputs=None):
     """Use stored hints and verify canonical full projections for the requested workspace IDs.
 
     Callers can confirm checked drafts after a catalogue-only change through the
@@ -861,7 +875,9 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
                    **context_hints.get(workspace.id, {})}
         # Manifest hints carry no proof of same-day recurring event expiry.
         clock_dependent = not feasibility and projection_expiry(db, organisation_id) is not None
-        if not clock_dependent and currency_match(hint, current):
+        # The live full review token also resolves expiry for an otherwise matching hint.
+        confirmed = input_current(manifest['token'], (review_inputs or {}).get(workspace.id))
+        if (not clock_dependent or confirmed) and currency_match(hint, current):
             result[workspace.id] = (feasibility_token({'input_manifest': manifest})
                                     if feasibility else manifest['token'])
         elif (confirm_catalogue_changes and not clock_dependent and not feasibility and workspace.status == 'draft'

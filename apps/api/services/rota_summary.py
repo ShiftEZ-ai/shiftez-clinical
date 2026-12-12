@@ -165,7 +165,7 @@ def _whole_coverage(db, candidates, checks, current):
     """An unscoped amendment is a full check only while another workspace owns active changes."""
     from apps.api.workspace_baselines import seed_generation_defaults
     from packages.domain.input_manifest import digest
-    from .published_changes import change_list_ownership, publication_swap
+    from .published_changes import change_list_owners, has_active_changes, publication_swap
 
     W, P, D, O, L = m.Workspace, m.Publication, m.Department, m.Organisation, m.PublicationChangeList
     scopes = db.execute(select(W.id, P.id.label('base_id'), D.generation_defaults,
@@ -176,15 +176,16 @@ def _whole_coverage(db, candidates, checks, current):
     if not scopes:
         return {}
     # Read each list once, even for many amendments of one publication.
-    ownership = {row.publication_id: change_list_ownership(row) for row in db.execute(
+    ownership = {row.publication_id: set(change_list_owners(row)) for row in db.execute(
         select(L.publication_id, L.workspace_id, L.changes).join(P, (P.id == L.publication_id)
-            & (P.department_id == L.department_id)).where(P.id.in_({row.base_id for row in scopes})))}
+            & (P.department_id == L.department_id)).where(P.id.in_({row.base_id for row in scopes})))
+        if all(c.get('status') for c in row.changes) and has_active_changes(row)}
     seed_generation_defaults(db, [candidates[row.id] for row in scopes])
     covered = {}
     for row in scopes:
         proof = checks[row.id]['whole_amendment']
-        owners, active = ownership.get(row.base_id, ((), False))
-        if (not active or row.id in owners or proof['token'] != current[row.id]
+        owners = ownership.get(row.base_id)
+        if (not owners or row.id in owners or proof['token'] != current[row.id]
                 or proof['input'] != row.input_revision or proof['availability'] != row.availability_revision):
             continue
         options = workspace_generation_defaults(db, candidates[row.id], row)

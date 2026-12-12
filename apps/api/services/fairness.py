@@ -69,18 +69,24 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False):
     if workspace_id:
         options = (defer(W.validation), defer(W.review_snapshot))
         planner_goals = with_publications and sees_everyone(actor)
-        if planner_goals:
-            from .workspace_reads import check_stamp, stored_check_stamp
-            query = query.add_columns(stored_check_stamp(W.id).label('validation_stamp'))
         # Keep the fetched workspace alive for scoped() to run its usual visibility checks.
-        revisions = db.execute(query.add_columns(W).outerjoin(
-            W, and_(W.id == workspace_id, W.department_id == D.id)).options(*options)).one()
+        query = query.add_columns(W).outerjoin(
+            W, and_(W.id == workspace_id, W.department_id == D.id)).options(*options)
+        if planner_goals:
+            from apps.api.workspace_baselines import latest_baseline_id
+            from .workspace_reads import check_stamp, stored_check_stamp
+            B = m.WorkspaceBaseline
+            query = query.outerjoin(B, B.id == latest_baseline_id()).add_columns(
+                stored_check_stamp(W.id).label('validation_stamp'), B.id.label('baseline_id'), B.payload_hash)
+        revisions = db.execute(query).one()
         workspace = scoped(db, W, workspace_id, actor, options=options)
         target = (workspace.id, workspace.revision, workspace.content_revision)
         # Automatic checks replace the score without advancing either revision.
         # Published rotas cannot be rechecked and share the unnamed planner body.
         if planner_goals and workspace.status in UNPUBLISHED_ROTA_STATES:
-            target = (*target, revisions.validation_stamp or check_stamp(db, workspace))
+            from apps.api.snapshots import remember_baseline_hint
+            baseline = remember_baseline_hint(db, workspace, revisions.baseline_id, revisions.payload_hash)
+            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline)
     else:
         workspace = None
         revisions = db.execute(query).one()
@@ -127,8 +133,7 @@ def _goals_inputs(db, actor, workspace_id):
         # Planner responses include the saved score's current check status.
         from .workspace_reads import fingerprint_environment
         from .rota_summary import display_contract
-        draft = workspace if workspace and workspace.status in UNPUBLISHED_ROTA_STATES else None
-        inputs = (*inputs, fingerprint_environment(db, actor, draft), display_contract())
+        inputs = (*inputs, fingerprint_environment(db, actor), display_contract())
     return inputs, workspace, today
 
 
