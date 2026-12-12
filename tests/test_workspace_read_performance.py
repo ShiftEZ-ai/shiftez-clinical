@@ -380,6 +380,62 @@ def test_warmed_list_rolls_over_only_at_organisation_midnight(backend, monkeypat
         assert page(order, leaving, fifth) == (after, body)
 
 
+def test_collection_stamps_follow_private_and_shared_workspace_visibility(backend, monkeypatch):
+    from apps.api.services.read_projection_warming import warm_all
+    from apps.api.services.read_projections import CANONICAL_AUDIENCE
+
+    h = backend
+    engine = h.app.state.engine
+    freeze_clock(monkeypatch, datetime(2026, 10, 5, tzinfo=timezone.utc))
+    shared = h.shift(h.workspace('Shared draft'))['workspace']['id']
+    private = h.command('coordinator', 'workspace.create', {
+        'name': 'Private draft', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+        'visibility': 'private', 'purpose': 'sandbox'})['workspace']
+    private = h.shift(private)['workspace']['id']
+    owner, reader = h.client('coordinator'), h.client('approver')
+    with transaction(engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    assert warm_all(engine) == 2
+
+    def no_build(*args, **kwargs):
+        pytest.fail('A collection rebuilt a draft while resolving its visibility')
+
+    monkeypatch.setattr(snapshots, '_domain_snapshot', no_build)
+    path = '/api/workspaces'
+    C = m.WorkspaceReadProjection
+
+    def listed(client, expected, previous=None):
+        response = client.get(path, headers={'If-None-Match': previous} if previous else {})
+        assert response.status_code == 200 and response.headers['etag'] != previous
+        assert {w['id']: w['health']['fresh'] for w in response.json()['workspaces']} == expected
+        return response.headers['etag']
+
+    def home(unchecked):
+        body = h.get('coordinator', '/api/home')
+        assert body['rotas'] == 1 and private not in str(body)
+        assert {item['rota_id'] for item in body['attention'] if item['key'] == 'unchecked'} == unchecked
+        with transaction(engine) as db:
+            return db.scalars(select(C.stamp).where(C.kind == 'home')).one()
+
+    owner_tag = listed(owner, {shared: True, private: True})
+    reader_tag = listed(reader, {shared: True})
+    shared_stamp = home(set())
+    # Losing a private projection changes only the owner's menu, never shared Home.
+    with transaction(engine, write=True) as db:
+        db.delete(db.get(C, (private, CANONICAL_AUDIENCE, 'fingerprint')))
+    owner_tag = listed(owner, {shared: True, private: False}, owner_tag)
+    assert reader.get(path, headers={'If-None-Match': reader_tag}).status_code == 304
+    assert home(set()) == shared_stamp
+
+    # A shared draft must remain visible even when both optional projections are absent.
+    with transaction(engine, write=True) as db:
+        for kind in ('stored_check', 'fingerprint'):
+            db.delete(db.get(C, (shared, CANONICAL_AUDIENCE, kind)))
+    assert home({shared}) != shared_stamp
+    listed(reader, {shared: False}, reader_tag)
+    listed(owner, {shared: False, private: False}, owner_tag)
+
+
 def test_warm_review_collections_batch_baseline_settings(backend, monkeypatch):
     from apps.api.services.read_projection_warming import warm_all
     from apps.api.workspace_baselines import latest_many

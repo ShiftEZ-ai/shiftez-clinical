@@ -82,21 +82,19 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
 
 def collection_fingerprint_stamp(db, actor):
     """Neither background checks nor the first baseline require a workspace revision."""
-    from sqlalchemy.orm import aliased
     from apps.api.workspace_baselines import latest_baseline_id
     from .rota_summary import display_contract
 
     W, B, P = m.Workspace, m.WorkspaceBaseline, m.Publication
-    check, fingerprint = aliased(m.WorkspaceReadProjection), aliased(m.WorkspaceReadProjection)
-    def canonical(row, kind):
-        return (row.workspace_id == W.id) & (row.audience == CANONICAL_AUDIENCE) & (row.kind == kind)
-
-    revision = (func.coalesce(check.stamp, '') + '|' + func.coalesce(fingerprint.stamp, '') + '|'
+    C = m.WorkspaceReadProjection
+    # As in the rule map, give each projection its own SELECT scope. The workspace
+    # visibility predicate refers to the mapped table, which an aliased join hides.
+    revision = (func.coalesce(stored_check_stamp(W.id), '') + '|' + func.coalesce(C.stamp, '') + '|'
                 + func.coalesce(B.id, '') + '|' + func.coalesce(B.payload_hash, '') + '|'
                 + func.coalesce(P.id, '') + '|' + func.coalesce(P.effective_until.cast(String), ''))
     rows = (select(W.id, revision.label('revision')).select_from(W)
-            .outerjoin(check, canonical(check, 'stored_check'))
-            .outerjoin(fingerprint, canonical(fingerprint, 'fingerprint'))
+            .outerjoin(C, (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE)
+                       & (C.kind == 'fingerprint'))
             .outerjoin(B, B.id == latest_baseline_id())
             .outerjoin(P, (P.id == W.base_publication_id) & (P.department_id == W.department_id))
             .where(W.department_id == actor.department_id, W.status.in_(UNPUBLISHED_ROTA_STATES),
