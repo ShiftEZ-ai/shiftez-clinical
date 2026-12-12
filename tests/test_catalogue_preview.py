@@ -430,12 +430,17 @@ def test_clinic_lifecycle_previews_only_newly_lost_cover(h, action):
     with transaction(h.app.state.engine, write=True) as db:
         shift = db.get(m.Shift, placed['shift_id'])
         db.add(m.Assignment(shift_id=shift.id, person_id=h.seed['people'][0], start=shift.start, end=shift.end))
+    retained = None
+    if action != 'withdraw':  # a covered duty of the same person and clinic inside the shortened dates keeps its cover
+        kept = h.workspace('Synthetic retained cover', '2026-10-04', '2026-10-11')
+        retained = h.shift(kept, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00')['shift_id']
     cmd = lifecycle_preview_command('eligibility.' + action, credential,
         **({'ends_on': '2026-10-05'} if action != 'withdraw' else {}))
     h.client('credentialer')  # Keep the first sign-in audit outside the preview's state comparison.
     before = state(h)
     result = preview(h, cmd, role='credentialer')
     assert_lifecycle_duties(result, duties)
+    assert retained not in {row['shift_id'] for kind in duties for row in result[f'{kind}_impact']['sessions']}
     assert state(h) == before
     changed = {**cmd, 'payload': {**cmd['payload'], 'reason': 'Different reviewed content'}}
     assert lifecycle_preview_apply(h, changed, result, 'credentialer', 409)['error']['code'] == 'STALE_PREVIEW'

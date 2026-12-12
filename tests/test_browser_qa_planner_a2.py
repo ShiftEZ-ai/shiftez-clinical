@@ -6,8 +6,10 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import auto_setup, wait_run_created, browser, live_server, sign_in, navigate, pick_view, planner_tool, open_scheduling  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, auto_setup, wait_run_created, browser, live_server, sign_in, navigate, pick_view, planner_tool, open_scheduling  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401 (one fixture: server and in-test worker both on CP-SAT)
+from .test_browser_draft_window import assert_window_reads, record_reads
+from .test_browser_live_scopes import RECORD_PULSES, Reads, pushed_before_its_reply
 
 pytestmark = pytest.mark.browser
 
@@ -58,25 +60,35 @@ def test_the_approvers_return_reason_stays_on_the_draft(browser, live_server, h)
 
 def test_own_save_is_not_refreshed_twice_by_the_live_pulse(browser, live_server, h):
     w = h.shift(h.workspace('Pulse rota'))['workspace']
-    h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        # The live stream opens on the first periodic tick; its first pulse records the starting point.
-        with page.expect_request(re.compile(r'/api/events'), timeout=30000):
-            navigate(page, 'planner'); settled(page)
-        page.wait_for_timeout(1000)
-        lists, sent = [], []
-        page.on('request', lambda r: lists.append(r.url) if '/api/workspaces?limit=50' in r.url else None)
-        page.on('request', lambda r: sent.append(r.url.split('/api/')[1]) if '/api/' in r.url and not re.search(r'/api/(pulse|events)', r.url) else None)
-        page.locator('.planner-bar').get_by_role('button', name='Undo last edit').click()  # Undo lives in the top bar (S-05)
+        # The signed-in app opens its stream at boot, before navigation to the planner.
+        context.add_init_script(RECORD_PULSES)
+        page.reload()
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        navigate(page, f"schedule/week/{w['starts_on']}?edit={w['id']}")
+        settled(page)
+        expect(page.locator('#schedule-view:not([data-reading])')).to_be_visible()
+        page.wait_for_function('() => window.livePulses.length > 0', timeout=PAGE_LOAD_MS)
+
+        reads = Reads(page)
+        window = record_reads(page, w)
+        undo = page.locator('.planner-bar').get_by_role('button', name='Undo last edit')
+        pushed_before_its_reply(page, undo.click, 'workspace', kind='workspace.undo', workspace_id=w['id'])
         expect(page.locator('.toast').last).to_contain_text('Undone')
-        page.wait_for_timeout(2500)  # long enough for the live pulse of this change to arrive and be handled
-        assert lists == [], lists  # its own pulse reads nothing
-        # Undo applies in place: from the reply's delta (edit_delta.ts; the draft read again only when the reply has none),
-        # never the session, the lists in memory or the rota list.
-        detail = 'workspaces/' + w['id']
-        reads = sum(u in (detail, detail + '?view=schedule') for u in sent)
-        assert reads <= 1 and not [u for u in sent if u == 'me' or u.startswith(('catalogues', 'workspaces?'))], sent
+        reads.settle()
+        # An event that overtook the save can be replayed on the next 10 s live tick.
+        page.clock.run_for(11_000)
+        reads.settle()
+
+        # Only Undo itself reads the changed week. A replay must not read any page again.
+        assert_window_reads(window, w, w['starts_on'], w['ends_on'])
+        detail = '/api/workspaces/' + w['id']
+        assert sum(u in (detail, detail + '?view=schedule') for u in reads.seen) <= 1, reads.seen
+        assert not [u for u in reads.seen if u.partition('?')[0] in ('/api/me', '/api/workspaces')
+                    or u.startswith('/api/catalogues')], reads.seen
     finally:
         context.close()
 

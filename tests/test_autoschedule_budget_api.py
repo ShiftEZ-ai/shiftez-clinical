@@ -656,20 +656,34 @@ def test_expired_continue_keeps_inputs_but_does_not_retain_old_model_or_hint(bud
     h = budget_h
     _, job = start(h)
     exhausted(h, job, {'encoding': 'gzip', 'data': 'expired model', 'key': 'expired'})
+    original = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    fingerprint = original['input_fingerprint']
+    assert fingerprint and fingerprint == job['input_fingerprint']
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
+        assert row.input_fingerprint == row.input_snapshot['fingerprint'] == fingerprint
         row.completed_at = m.now() - timedelta(days=h.settings.generation_resume_days + 1)
         snapshot, result = deepcopy(row.input_snapshot), deepcopy(row.result)
     reply = h.command('coordinator', 'job.continue', {'minutes': 5, 'reason': 'Rebuild saved inputs after cache expiry'}, job['id'])
     assert reply['preparation_expired'] is True
+    assert reply['job']['id'] != job['id']
+    assert reply['job']['input_fingerprint'] == fingerprint
     with transaction(h.app.state.engine) as db:
         previous, current = db.get(m.Job, job['id']), db.get(m.Job, reply['job']['id'])
         assert previous.input_snapshot == snapshot and previous.result == result
         assert previous.resume_state is None and previous.resume_checkpoint is None
         assert current.resume_state is None and current.resume_checkpoint is None
-        assert current.input_fingerprint == previous.input_fingerprint
+        assert current.input_fingerprint == previous.input_fingerprint == fingerprint
         assert set(db.scalars(select(m.Job.id).where(m.Job.id.in_([previous.id, current.id]),
             m.Job.resume_state.is_(None), m.Job.resume_checkpoint.is_(None)))) == {previous.id, current.id}
+
+    assert process_one(h.app.state.engine)
+    with transaction(h.app.state.engine) as db:
+        current = db.get(m.Job, reply['job']['id'])
+        assert current.status == 'succeeded'
+        assert current.result['preparation_reused'] is False
+        assert current.input_snapshot['fingerprint'] == fingerprint
+        assert current.result['input_fingerprint'] == current.input_fingerprint == fingerprint
 
 
 def test_resume_retention_setting_is_configurable_and_validated(monkeypatch):
