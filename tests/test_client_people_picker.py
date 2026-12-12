@@ -48,3 +48,13 @@ def test_a_saved_person_found_by_search_stays_choosable_after_picking_someone_el
     assert result == {'saved': [['saved', False], ['twin', True], ['saved-twin', True]],
                       'savedTwin': [['saved', False], ['twin', True], ['saved-twin', False]],
                       'none': [['saved', False], ['twin', True], ['saved-twin', True]]}
+
+
+def test_the_people_list_retry_is_named_for_the_people_list(client_modules):
+    """Several reads can fail on one form, so the picker's Retry names its read the way other read-failure notes do."""
+    result = node(client_modules, 'people_picker.js', FAKE_DOM + CLICKS + NOTE_DOM + (
+        "globalThis.fetch=()=>Promise.reject(new TypeError('offline'));"
+        "const scope=m.peoplePickerScope('workspace');await scope.load('2026-10-06');"
+        "const retry=scope.status.querySelector('.read-failed').kids.find(k=>k.tag==='button');"
+        "console.log(JSON.stringify({text:retry.textContent,name:retry.getAttribute('aria-label')}));process.exit(0);"))
+    assert result == {'text': 'Retry', 'name': 'Retry loading the people list'}

@@ -104,7 +104,7 @@ def test_tab_alert_and_app_badge_follow_push_switches(client_modules):
         f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
         r"""
 const {freshInboxAlerts,beginInboxRise,takeInboxArrivals,failInboxRise}=n;
-let inboxAlerts=freshInboxAlerts(),seenUnread=null,tabPushEnabled=false,wanted=true,pushOnDevice=false,release,reads=0;
+let inboxAlerts=freshInboxAlerts(),seenUnread=null,tabPushEnabled=false,wanted=true,pushOnDevice=false,release,reads=0,unreadShown=0;
 let session=0;const sessionKey=()=>session;
 const navBadges={},unreadCount=n=>n,applyNavBadges=()=>{},badges=[],alerts=[],view='inbox';
 const document={hidden:true},Notification={permission:'granted'},window={Notification};
@@ -520,7 +520,8 @@ console.log(JSON.stringify([await read(),await read('selected'),await read('',tr
 def test_the_auto_schedule_panel_starts_from_the_settings_captured_with_the_rota(client_modules):
     """The set-up panel's defaults are the ones the rota's job list returns (captured with the draft), over the
     engine's; only a reply without them falls back to the department's current values. A baseline capture or refresh,
-    or a department settings save, drops the jobs read. Apply updates the run already held."""
+    or a department settings save, drops the jobs read. Apply updates the run already held. Undo or Redo drops it and
+    counts an epoch, so a jobs read begun before it (one that still says the run is applied) is never drawn after it."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     defaults = cut(source, r'\n\s*(const defaults = \{ \.\.\.capability\.default_options, .*?\};)\n')
     patch_jobs = cut(source, r"\n\s*(if \(kind === 'generation\.apply'\).*?)\n\s*const id = r\?")
@@ -539,12 +540,14 @@ console.log(JSON.stringify({
   none:panel({generation_defaults:{}}),
   older:panel({jobs:[]}),
   drops:['workspace.baseline.capture','workspace.baseline.refresh.apply','department.settings','generation.apply','shift.update'].map(kind=>patched(kind)===null),
-  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).outcome.data.jobs[0].status}));""")
+  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).outcome.data.jobs[0].status,
+  undone:['workspace.undo','workspace.redo'].map(kind=>{const before=generationApplyEpoch;return [patched(kind)===null,generationApplyEpoch-before];})}));""")
     assert got['captured'] == {'search_minutes': 4, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['none'] == {'search_minutes': 5, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['older'] == {'search_minutes': 6, 'max_search_minutes': 30, 'mode': 'fill_gaps'}
     assert got['drops'] == [True, True, True, True, False]
     assert got['applied'] == 'applied'
+    assert got['undone'] == [[True, 1], [True, 1]]
 
 
 def test_a_failed_refresh_toasts_only_when_the_page_shows_nothing_of_its_own(client_modules):
@@ -621,7 +624,7 @@ def test_requests_badge_requires_a_person_link_for_staff_only(client_modules):
         f"const {{CAPABILITY,hasAccess}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         f"const cases={json.dumps([[name, roles, pid] for name, roles, pid, _ in cases])};\n"
         + r"""
-let me=null,navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,rotaTotal=0,applied=0;
+let me=null,navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,rotaTotal=0,applied=0,unreadShown=0;
 const view='people',seenUnread=null,urls=[];
 const scheduleBadge=()=>undefined,setScheduleReviews=()=>{},reviewAttention=()=>null,
   unreadCount=n=>({text:String(n),label:`${n} unread`}),
@@ -728,8 +731,7 @@ def test_rule_effects_draft_selection_prefers_open_schedule_draft_ahead_of_soone
     current_drafts = cut(source, r'\n(let draftChoice = null;\nconst currentDrafts = .*?Promise\.resolve\(null\)\);)\n')
     got = node(r"""
 const CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver'};
-const toLocal=()=> '2026-10-03T09:00:00';
-const zone=()=> 'UTC';
+const departmentToday=()=> '2026-10-03';
 let workspaceId='',allowed=true,workspaces=[],reads=[];
 const permits=()=>allowed;
 const get=async path=>{reads.push(path);return {workspaces};};
@@ -962,3 +964,139 @@ console.log(JSON.stringify({sentWhilePending, toasts, shownCounts, seenUnread}))
         'shownCounts': [1, 2],
         'seenUnread': 2,
     }, got
+
+
+def test_the_start_up_pulse_read_is_the_live_check_while_the_stream_is_up(client_modules):
+    """Issue 3230: the pulse the app reads as it starts is the minute's fallback check. With the stream live, the 10 s
+    timer's first tick reads nothing (it used to read the pulse again and, racing a change the stream had not named yet,
+    reload the account and every list); a minute after the start-up read it checks once, and once the stream has gone
+    quiet it checks every 10 s again. boot's pulse handler and the tick are the compiled app's own."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    started = cut(source, r"background\('/api/pulse'\)\.then\((p => \{ if \(stale\(\)\).*?\} \}), \(\) => \{ \}\)\]\);")
+    tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
+    got = node(r"""
+let now=1_000_000;const Date={now:()=>now};
+let me={identity_id:'i'},seenActivity=null,deferredPulse=null,stream={},streamResume=0,streamSeen=0,lastPoll=0;
+const view='schedule',routeParts=[],opsBusy=false,document={visibilityState:'visible'};
+const nothing=()=>{},stale=()=>false,resuming=()=>false,noticeNewVersion=nothing,setUnreadBaseline=nothing,showUnread=nothing,listen=nothing;
+const reads=[],onPulse=()=>{reads.push(now);};
+let liveTick;const window={setInterval:fn=>{liveTick=fn;}};
+""" + tick + r"""
+const handled=""" + started + r""";
+handled({activity:7,build:'b',unread:0});  // the start-up read
+const at=(s)=>{now=1_000_000+s*1000;};
+at(1);streamSeen=now;                      // the stream's first pulse: live
+at(10);liveTick();const first=reads.length;
+at(30);streamSeen=now;liveTick();          // a ping keeps it live
+at(50);streamSeen=now;liveTick();const beforeMinute=reads.length;
+at(60);liveTick();const atMinute=reads.length;
+at(110);liveTick();const quiet=reads.length; // nothing heard for 60 s: no longer live
+at(120);liveTick();
+console.log(JSON.stringify({seenActivity,first,beforeMinute,atMinute,quiet,after:reads.length}));""")
+    assert got['seenActivity'] == 7, got
+    assert (got['first'], got['beforeMinute']) == (0, 0), got  # no fallback read while the stream is live
+    assert got['atMinute'] == 1, got                           # the minute's check, counted from the start-up read
+    assert (got['quiet'], got['after']) == (2, 3), got          # stream quiet: every 10 s
+
+
+def test_a_pending_check_on_the_fix_list_or_all_checks_is_joined_until_it_lands(client_modules):
+    """Issue 3334: the Fix list and All checks hand the rota they show to one rule. A coordinator's own draft whose
+    complete check is still pending on the server joins that check as the footer's does (autoCheck: it waits on the job,
+    which the stream's job notice wakes, then draws the page again from the checked rota); a current check settles any
+    held; a published, archived or read-only rota joins nothing. The rule is the compiled app's own."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    follow = cut(source, r'\n(function followCheck\(id, data\) \{.*?\n\})\n')
+    got = node(r"""
+const CAPABILITY={COORDINATOR:'coordinator'};let roles=['coordinator'],workspaceId='',calls=[];
+const me={identity_id:'i'},permits=k=>roles.includes(k),editableDraft=w=>w.owner!=='other';
+const serverChecking=v=>v?.scope==='command_changes';
+const autoCheck=data=>calls.push(['join',data.workspace.id,workspaceId]);
+const clearSettledCheck=(id,revision)=>calls.push(['settle',id,revision]);
+""" + follow + r"""
+const pending={scope:'command_changes'},rota=(o)=>({workspace:{id:'r1',status:'draft',revision:4,validation:pending,...o}});
+followCheck('r1',rota({}));
+followCheck('r1',rota({validation:{fingerprint:'f'},validation_current:true}));
+followCheck('r1',rota({status:'published'}));
+followCheck('r1',rota({archived_at:'2026-10-01'}));
+followCheck('r1',rota({owner:'other'}));
+roles=['auditor'];followCheck('r1',rota({}));
+console.log(JSON.stringify(calls));""")
+    assert got == [['join', 'r1', 'r1'], ['settle', 'r1', 4]], got
+
+
+def test_only_the_newest_draw_or_the_page_shown_sets_the_unsaved_changes_guard(client_modules):
+    """setLeaveCheck: a page draw sets the leave guard only while it is the draw shown; the newest draw not yet shown
+    holds its guard until drawPage shows it (drawnGuard). After a newer quiet redraw gave way (drawPage), the page still
+    shown sets and clears its own guard (a rule's "← Rules" clears it); a draw overtaken before it was shown, or replaced
+    on screen, never takes the guard from the page shown."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    helper = cut(source, r'\n(function setLeaveCheck\(mySerial, check\) \{.*?\})\n')
+    got = node(r"""
+let leaveCheck=null,pendingLeave=null,renderSerial=0,renderedSerial=0;const seen=[],now=()=>seen.push(leaveCheck);
+""" + helper + r"""
+renderSerial=renderedSerial=1;setLeaveCheck(1,'one');now();          // draw 1 shown, its guard set
+renderSerial=2;leaveCheck=null;                                     // draw 2 starts (a live redraw)
+setLeaveCheck(1,null);now();                                        // the page shown clears its guard meanwhile
+setLeaveCheck(2,'two');now();                                       // the newest draw holds its own until shown
+leaveCheck='one';setLeaveCheck(1,'one again');now();                // draw 2 gave way: page 1 is still the one shown
+renderSerial=3;renderSerial=4;setLeaveCheck(3,'three');now();       // draw 3 overtaken by draw 4 before it was shown
+renderedSerial=4;setLeaveCheck(4,'four');now();                     // draw 4 shown
+setLeaveCheck(1,'stale');setLeaveCheck(3,'stale');now();            // page 1 replaced on screen; draw 3 never shown
+console.log(JSON.stringify(seen));""")
+    assert got == ['one', None, None, 'one again', 'one again', 'four', 'four']
+
+
+def test_a_redraw_that_gives_way_leaves_the_page_shown_its_latest_guard(client_modules):
+    """setLeaveCheck and drawnGuard: while a quiet redraw reads, the page shown keeps and changes its own guard; the
+    redraw's guard waits until that draw is shown. A redraw that gives way drops its guard, and the page shown keeps
+    the guard it set last, not the one it had when the redraw began."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    setter = cut(source, r'\n(function setLeaveCheck\(mySerial, check\) \{.*?\})\n')
+    drawn = cut(source, r'\n(function drawnGuard\(serial, shown\) \{.*?\})\n')
+    got = node(r"""
+let leaveCheck=null,pendingLeave=null,renderSerial=0,renderedSerial=0;const seen=[],now=()=>seen.push(leaveCheck);
+""" + setter + "\n" + drawn + r"""
+renderSerial=1;setLeaveCheck(1,'one');now();                         // draw 1 builds: nothing shown takes its guard yet
+renderedSerial=1;drawnGuard(1,true);now();                           // draw 1 shown: its guard takes over
+renderSerial=2;setLeaveCheck(2,'two');now();                         // a quiet redraw builds: page 1 keeps its guard
+setLeaveCheck(1,'one edited');now();                                 // page 1 changes its guard meanwhile
+drawnGuard(2,false);now();                                           // draw 2 gives way: page 1's latest guard stays
+renderSerial=3;setLeaveCheck(3,'three');renderedSerial=3;drawnGuard(3,true);now();  // draw 3 shown: its guard
+renderSerial=5;setLeaveCheck(4,'four');now();                        // draw 4, overtaken by draw 5, sets nothing
+console.log(JSON.stringify(seen));""")
+    assert got == [None, 'one', 'one', 'one edited', 'one edited', 'three', 'three'], got
+
+
+def test_a_badge_load_keeps_an_unread_count_a_pulse_showed_while_it_ran(client_modules):
+    """Issue 3372: the start-up badge load takes the unread count it knows (1), then waits on its other reads. A
+    notification arrives and the live pulse shows 2 on the bell meanwhile. The load's end keeps the newer 2, never puts
+    the 1 it read before back. loadNavBadges and showUnread are the compiled app's own."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    permits_fn = cut(source, r'\n(const permits = .*?;)\n')
+    badge_sources = cut(source, r'\n(const ROTA_KINDS = .*?;\s*const BADGE_SOURCES = \{.*?\};)\n')
+    load_badges = cut(source, r'\n(async function loadNavBadges\(force.*?\n\})\n')
+    show_unread = cut(source, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
+    got = node(
+        f"const {{CAPABILITY,hasAccess}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
+        + r"""
+let me={roles:['coordinator'],person_id:null},navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,
+  rotaTotal=0,unreadShown=0,seenUnread=1,tabPushEnabled=false,listed;
+const view='people',shown=[];
+const scheduleBadge=()=>undefined,setScheduleReviews=()=>{},reviewAttention=()=>null,setBadge=()=>{},
+  unreadCount=n=>({text:String(n),label:`${n} unread`}),
+  setupCounts=async()=>null,ctx=()=>({}),requiredSteps=()=>[],stepDone=()=>true,
+  applyNavBadges=()=>{shown.push(navBadges.inbox?.text??null);};
+const background=path=>path.startsWith('/api/workspaces')?new Promise(r=>{listed=r;}):Promise.resolve({counts:{to_decide:0}});
+""" + permits_fn + "\n" + badge_sources + "\n" + load_badges + "\n" + show_unread + r"""
+showUnread(1);                                  // the start-up pulse: 1 unread
+const loading=loadNavBadges(true);              // takes that 1, then waits on the rota list
+await new Promise(r=>setTimeout(r,0));
+showUnread(2);                                  // the live pulse: a notification arrived
+listed({total:0,workspaces:[]});await loading;  // the badge load ends
+const overtaken=navBadges.inbox?.text??null;
+const again=loadNavBadges(true);                // a later load with no pulse meanwhile applies the count it read
+listed({total:0,workspaces:[]});await again;
+console.log(JSON.stringify({overtaken,shown,later:navBadges.inbox?.text??null}));""")
+    assert got['overtaken'] == '2', got
+    assert got['shown'] == ['1', '2', '2', '1'], got
+    assert got['later'] == '1', got

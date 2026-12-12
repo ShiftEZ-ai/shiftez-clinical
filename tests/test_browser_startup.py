@@ -1,6 +1,7 @@
 """A failed module must offer recovery without changing normal load initialization."""
 import json
 import re
+from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -59,6 +60,40 @@ def test_failed_import_offers_keyboard_reload_and_recovers(browser, live_server,
     finally:
         context.close()
 
+
+def test_a_burst_of_failed_requests_from_the_first_module_still_offers_reload(browser, live_server):
+    """Issue 3273: under load, every request from some point of the start-up on can fail before it reaches the server
+    (nothing pending, nothing logged). The browser asks in document order; the start-up script, asked for after the
+    module preloads and the app module, failed with them, and the page stayed on "Connecting to the shared rota
+    service…" with no account read, no error and no Retry. Here every request from the first module on fails: the
+    start-up script, asked for before the module graph, offers Reload, and the reloaded app reads the account."""
+    context = browser.new_context()
+    page = context.new_page()
+    failed = []
+
+    def burst(route):
+        name = urlsplit(route.request.url).path.rsplit("/", 1)[-1]
+        if failed or (name.endswith(".js") and name != "startup.js"):
+            failed.append(name)
+            route.abort("failed")
+        else:
+            route.continue_()
+
+    try:
+        page.route(bundle_file("**"), burst)
+        page.goto(live_server)
+        expect(page.get_by_role("heading", name="Rota can’t be reached", exact=True)).to_be_visible()
+        expect(page.get_by_role("alert")).to_have_text(BOOT_FAILURE)
+        reload = page.get_by_role("button", name="Reload", exact=True)
+        expect(reload).to_be_focused()
+        assert "startup.js" not in failed and failed, failed
+        page.unroute(bundle_file("**"), burst)
+        with page.expect_request(re.compile(r"/api/me(\?|$)")):
+            reload.press("Enter")
+        expect(page.get_by_label("Username or email", exact=True)).to_be_visible()
+        expect(page.get_by_role("alert")).to_have_count(0)
+    finally:
+        context.close()
 
 @pytest.mark.parametrize("fault", ["invalid-preferences", "blocked-theme", "malformed-theme"])
 def test_theme_failure_keeps_system_styling_and_keyboard_recovery(browser, live_server, fault):

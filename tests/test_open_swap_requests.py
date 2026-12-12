@@ -229,3 +229,19 @@ def test_different_recipient_after_open_undo_cannot_read_previous_recipient_hist
         history = read(h, who, id=again["id"])["history"]
         assert {"Previous recipient private response", "Previous recipient private undo"} <= {
             event["reason"] for event in history}
+
+
+@pytest.mark.parametrize("kind", ["exchange", "give"])
+def test_home_summary_marks_an_open_offer_as_requests_does_without_a_recipient_id(both, kind):
+    h = both
+    pid, first, second, _ = source_pair(h, third=True)
+    row = offer(h, pid, first, kind)
+    listed = next(item for item in read(h)["items"] if item["id"] == row["id"])
+    for role in ("staff", "staff_three"):
+        summary = next(item for item in h.get(role, "/api/home")["my_requests"] if item["id"] == row["id"])
+        assert summary["open_offer"] is listed["open_offer"] is True
+        assert summary["recipient_name"] is None and "recipient_person_id" not in summary
+    transition(h, row, "accept" if kind == "give" else "counteroffer", "staff_two",
+               None if kind == "give" else {"assignment_id": second, "reason": "Synthetic return duty"})
+    taken = next(item for item in h.get("staff", "/api/home")["my_requests"] if item["id"] == row["id"])
+    assert taken["open_offer"] is True and taken["recipient_name"] and "recipient_person_id" not in taken

@@ -3,13 +3,14 @@ import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
 import {get,keptRead,ApiError,sessionChanged,type KeptReadOptions} from './api.js';
 import {CHECK_AGAIN,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
-import {addDays,isClosed} from './planner_logic.js';
+import {isClosed} from './planner_logic.js';
 import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,readViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
 import {treeMatches,lineMatches} from './conditions.js';
 import type {Row} from './types.js';
 import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListDetail,FixListLean,FixListSummary,RotaReviewItem,RotaItemDecision} from './generated.js';
 import {FIX_ACTION_LABELS} from './generated.js';
+import {lastIncludedDate} from './date_picker.js';
 
 /** The Fix list (owner decision D9): ONE server object (packages/domain/rota_summary.py, GET /api/workspaces/{id}/fix-list,
  *  also attached as `fix_list` to rota summaries, lifecycle replies and Home items) drawn on its page, the footer, Home,
@@ -560,7 +561,7 @@ export function reviewedWithRota(items:ReviewItem[],causes:FixCause[],h:FixHooks
     const q=why?el('blockquote',{class:'fix-quote'},`“${why}”`):el('p',{class:'fix-quote muted'},'No justification recorded');
     return by&&why?el('figure',{class:'fix-quoted'},q,el('figcaption',{},[by,at?formatDate(at,departmentTimeZone()):''].filter(Boolean).join(' · '))):q;};
   // Adjustment dates are stored with an exclusive end (maintenance); said as the last day included.
-  const zone=departmentTimeZone(),dates=(x:Row)=>{if(!x.starts_on)return '';const last=x.ends_on?addDays(String(x.ends_on).slice(0,10),-1):x.starts_on;
+  const zone=departmentTimeZone(),dates=(x:Row)=>{if(!x.starts_on)return '';const last=x.ends_on?lastIncludedDate(String(x.ends_on)):x.starts_on;
     return last>x.starts_on?`${formatDate(x.starts_on,zone)} – ${formatDate(last,zone)}`:formatDate(x.starts_on,zone);};
   const NUMBER_WORDS:Record<string,string>={max:'At most',min:'At least',target:'Target'};
   const decide=(i:ReviewItem,what:string,li:HTMLElement,section:number)=>{if(!o.decide)return '';

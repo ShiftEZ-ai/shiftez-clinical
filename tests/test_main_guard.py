@@ -178,7 +178,9 @@ def test_main_guard_parts_collect_every_selected_test_exactly_once():
     for run in runs:
         output, _ = run.communicate(timeout=300)
         assert run.returncode == 0, output
-        selections.append([line for line in output.splitlines() if "::" in line])
+        # Only the node listing before the first blank line; summary sections (expired quarantine) also name nodes.
+        listing, _, _ = output.partition("\n\n")
+        selections.append([line for line in listing.splitlines() if "::" in line])
     everything, *jobs = selections
     assert all(jobs) and len(everything) == len(set(everything))
     assert sorted(node for job in jobs for node in job) == sorted(everything)

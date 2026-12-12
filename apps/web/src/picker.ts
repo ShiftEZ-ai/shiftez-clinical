@@ -19,7 +19,7 @@
  * Every native <select> in the app opens through `enhanceSelects()` below, so the <select> stays the single
  * holder of the value (forms, tests and screen readers keep working) while people get the searchable list.
  */
-import {alive, distinct, el, icon, openerOf, phoneQuery, placeNear, returnFocus, type Choice} from './dom.js';
+import {alive, distinct, el, icon, openerOf, opens, phoneQuery, placeNear, returnFocus, type Choice} from './dom.js';
 
 export type PickerConfig = {
   label: string;
@@ -78,6 +78,15 @@ let current: {
   adopt: (anchor: HTMLElement | null, next?: PickerAdoption) => void;
 } | null = null;
 let pendingAdopt: {key: string; anchor: HTMLElement; next?: PickerAdoption} | null = null;
+/** A field that opens the picker says it opens a dialog (APG combobox: aria-haspopup is the popup's role), as the date
+ *  picker's openers do; a field that already names its popup (a menu button the picker opens from) keeps it. */
+const opensPicker = (field: HTMLElement) => { if (!field.hasAttribute('aria-haspopup')) opens(field, 'dialog'); };
+/** Takes the picker's marks off a copy of a field (open state, the dialog it opens and controls), so markup compared
+ *  across a repaint (rule_catalogue.ts keepSame) reads the same whether or not the picker opened from it. */
+export function withoutPickerMarks(field: Element) {
+  field.setAttribute('aria-expanded', 'false'); field.removeAttribute('aria-controls'); field.classList.remove('is-open');
+  if (field.getAttribute('aria-haspopup') === 'dialog') field.removeAttribute('aria-haspopup');
+}
 let awaited: {key: string} | null = null;
 let sequence = 0;
 
@@ -238,7 +247,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   const actions = el('div', {class: 'picker-actions'});
   // A phone (the one phone breakpoint) gets a bottom sheet with a head naming the field and a Close.
   const sheet = phoneQuery.matches, head = sheet ? sheetHead(cfg.label, () => close(true)) : null;
-  const panel = el('div', {class: 'picker' + (sheet ? ' sheet' : ''), role: 'dialog', 'aria-label': cfg.label, ...(head ? {'aria-labelledby': head.firstElementChild!.id} : {})},  // the heading names a sheet; the label still finds it (app.ts Drafts)
+  const panel = el('div', {id, class: 'picker' + (sheet ? ' sheet' : ''), role: 'dialog', 'aria-label': cfg.label, ...(head ? {'aria-labelledby': head.firstElementChild!.id} : {})},  // the heading names a sheet; the label still finds it (app.ts Drafts)
     // Keyboard order: the search, then the actions, then the list.
     ...(head ? [head] : []), search, ...(long && groupNames.length > 1 ? [chips] : []), ...(cfg.multiple ? [actions] : []), list,
     ...(cfg.extra ? [cfg.extra] : []), ...(cfg.footer ? [el('p', {class: 'picker-foot hint'}, cfg.footer)] : []), ...(!cfg.multiple && cfg.onClear ? [actions] : []), status);
@@ -450,7 +459,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     window.removeEventListener('keydown', onEscape, true); document.removeEventListener('pointerdown', onDown, true);
     window.removeEventListener('scroll', reposition, true);
     dialog?.removeEventListener('cancel', keepDialog);
-    anchor.setAttribute('aria-expanded', 'false'); anchor.classList.remove('is-open'); placer?.dispose();
+    anchor.setAttribute('aria-expanded', 'false'); anchor.removeAttribute('aria-controls'); anchor.classList.remove('is-open'); placer?.dispose();
     try { (panel as HTMLElement & {hidePopover?: () => void}).hidePopover?.(); } catch { /* already hidden */ }
     panel.remove();
     if (refocus) {
@@ -485,7 +494,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     const activeEl = document.activeElement as HTMLElement | null;
     const hadFocus = panel.contains(activeEl);
     const caret = activeEl === search ? [search.selectionStart, search.selectionEnd] as const : null;
-    anchor.setAttribute('aria-expanded', 'false'); anchor.classList.remove('is-open');
+    anchor.setAttribute('aria-expanded', 'false'); anchor.removeAttribute('aria-controls'); anchor.classList.remove('is-open');
     state.anchor = anchor = next;
     trigger = openerOf(next);
     if (panel.parentElement !== targetHost || !panel.isConnected) {
@@ -511,7 +520,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
         adopting = false;
       }
     }
-    next.setAttribute('aria-expanded', 'true'); place();
+    opensPicker(next); next.setAttribute('aria-expanded', 'true'); next.setAttribute('aria-controls', id); place();
   }};
   // Tab moves through the search, the action buttons and out; leaving the panel closes it (no focus trap).
   const onLeave = (e: FocusEvent) => { if (adopting) return; const to = e.relatedTarget as Node | null; if (to && !panel.contains(to) && to !== anchor) close(false); };
@@ -553,7 +562,8 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     }
     return true;
   }); draw();
-  anchor.setAttribute('aria-expanded', 'true');
+  // While open the field names the dialog it controls; the panel leaves the page on close, so the reference does too.
+  opensPicker(anchor); anchor.setAttribute('aria-expanded', 'true'); anchor.setAttribute('aria-controls', id);
   window.addEventListener('keydown', onEscape, true); document.addEventListener('pointerdown', onDown, true);
   window.addEventListener('scroll', reposition, true);
   dialog?.addEventListener('cancel', keepDialog);
@@ -636,6 +646,13 @@ let installed = false;
 export function enhanceSelects() {
   if (installed) return; installed = true;
   for (const type of ['pointerover', 'focusin', 'change']) document.addEventListener(type, tipIfClipped, true);
+  // A select that opens the picker says so when it is reached, before it is used; one left to the system's list does not.
+  document.addEventListener('focusin', e => {
+    const s = e.target;
+    if (!(s instanceof HTMLSelectElement) || s.multiple) return;
+    if (!nativeHere(s)) opensPicker(s);
+    else if (s.getAttribute('aria-haspopup') === 'dialog') s.removeAttribute('aria-haspopup');
+  }, true);
   let touchTap: {x: number; y: number; moved: boolean} | null = null;
   document.addEventListener('touchstart', e => {
     const t = e.touches.length === 1 ? e.touches[0] : null;

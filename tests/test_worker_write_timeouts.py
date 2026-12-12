@@ -263,6 +263,36 @@ def test_worker_loop_survives_transient_database_recovery(monkeypatch, caplog):
     assert any(record.message == 'worker_pass_database_error' for record in caplog.records)
 
 
+def test_worker_loop_survives_read_statement_timeout(monkeypatch, caplog):
+    monkeypatch.setenv('ROTA_ENV', 'test')
+    monkeypatch.setattr(sys, 'argv', ['worker'])
+    monkeypatch.setattr(worker, 'configure_logging', lambda: None)
+    engine = object()
+    monkeypatch.setattr(worker, 'make_engine', lambda *args, **kwargs: engine)
+    attempts, sleeps = [], []
+
+    def process(actual, **kwargs):
+        assert actual is engine
+        attempts.append(actual)
+        if len(attempts) == 1:
+            from sqlalchemy.exc import OperationalError
+            # A read cancelled by the read statement timeout is not transient, but the next pass may succeed.
+            raise OperationalError('SELECT 1', {}, SimpleNamespace(sqlstate='57014'))
+
+    def pause(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            raise SystemExit('test finished after recovery')
+
+    monkeypatch.setattr(worker, 'process_one', process)
+    monkeypatch.setattr(worker.time, 'sleep', pause)
+    with caplog.at_level(logging.WARNING), pytest.raises(SystemExit, match='after recovery'):
+        worker.main()
+    assert len(attempts) == 2 and sleeps == [2, 4]
+    assert any(record.message == 'worker_pass_database_error' and record.error_code == '57014'
+               for record in caplog.records)
+
+
 def test_worker_loop_does_not_swallow_nontransient_database_errors(monkeypatch):
     monkeypatch.setenv('ROTA_ENV', 'test')
     monkeypatch.setattr(sys, 'argv', ['worker', '--once'])

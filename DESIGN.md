@@ -291,7 +291,10 @@ and a desktop window narrowed below it gets the same rule at once.
   Configuration, Access & approvals, System): it shows "Best on a desktop", one line naming the page ("Rules is built
   for a larger screen."; one builder, `desktopNotice(page)` in `dom.ts`, also the Bulk editor's and Sheet view's), **Back to Home**
   (primary) and a quiet **Continue anyway**, which opens the page as it is on a phone, remembered for that page for the
-  browser session, under a slim dismissible "Not optimised for phones." line. Deep links land there and never break.
+  browser session, under a slim dismissible "Not optimised for phones." line. Schedule planning (a draft, opened to
+  edit or read-only) adds a quiet **Open the published schedule** between them for whoever the Schedule's `phone` test
+  lets read the published Schedule on a phone: it opens the phone menu's Schedule with no draft, and Back returns to
+  the notice. Deep links land there and never break.
   The phone navigation and search list only the phone pages.
 - **One switch, easy to lift:** each page's `phone` test in `paths` (`app.ts`) and `PHONE_DESKTOP_NOTICE`. Setting it to
   `false` restores every page on phones as before, with no other change. The operator screens' phone layouts are kept

@@ -64,8 +64,8 @@ def test_idle_planner_poll_preserves_input_and_detects_real_changes(browser,live
         expect(search).to_be_focused()
         main=page.locator('#main .planner-main').element_handle()
         with page.expect_response(lambda r: '/api/pulse' in r.url,timeout=20000):
-            # A live update check arrives while the search box has focus: the app's 10 s timer reads the pulse once a minute
-            # with the stream live, and its first tick may already have run in real time, so step past the next minute's check.
+            # A live update check arrives while the search box has focus: with the stream live the app's 10 s timer reads the
+            # pulse once a minute, counted from the start-up read, so step past the next minute's check.
             page.clock.run_for(71_000)
         assert main.evaluate('(el) => el.isConnected')
         expect(search).to_have_value('Unsubmitted search')
@@ -281,7 +281,8 @@ def test_week_selection_target_is_24px_and_visible_at_rest(browser, live_server,
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         hit = page.locator('.wk-grid .wk-check-hit').first
         box = hit.bounding_box()
-        assert box['width'] >= 24 and box['height'] >= 24, box
+        # Chromium lays boxes out in 1/64 px units, so a 24 px box at a fractional offset can measure a hair short.
+        assert box['width'] >= 24 - 1 / 64 and box['height'] >= 24 - 1 / 64, box
         assert float(page.locator('.wk-grid .wk-check').first.evaluate('b => getComputedStyle(b).opacity')) > 0
         chip = page.locator('.wk-grid button.pchip').first.bounding_box()
         assert chip['x'] + chip['width'] <= box['x'] + 0.5, (chip, box)  # beside the name, not over it

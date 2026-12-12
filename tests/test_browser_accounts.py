@@ -43,7 +43,9 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         form.get_by_label("Name shown in the app", exact=True).fill("Invited Person (test)")
         form.get_by_label("Email", exact=True).fill("invited.person@example.test")
         expect(form.get_by_label("Sign-in name", exact=True)).to_have_value("invited.person")
-        profile = form.get_by_label("Their staff profile", exact=True)
+        # The open picker's dialog and listbox share the field's name (WAI-ARIA APG select-only combobox), so the
+        # field is found by its role.
+        profile = form.get_by_role("combobox", name="Their staff profile", exact=True)
         expect(profile.locator(f'option[value="{h.seed["people"][0]}"]')).to_have_count(1)
         expect(profile.locator(f'option[value="{shared}"]')).to_have_count(0)
         profile.click()
