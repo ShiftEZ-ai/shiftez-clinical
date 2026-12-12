@@ -1,0 +1,59 @@
+"""The CI settings reader refuses missing, unknown or ill-typed keys."""
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
+from ci_settings import ROOT, load_ci_settings
+import job_pool
+
+VALID = {"pool": 57, "lanes": ["qa", "design"], "pr_cap_per_lane": 3, "unit_wave": 12, "slow_by_nature": []}
+
+
+def write(root, data):
+    (root / ".github").mkdir(exist_ok=True)
+    (root / ".github/ci-settings.json").write_text(json.dumps(data), encoding="utf-8")
+    return root
+
+
+def test_the_repository_settings_are_valid_and_their_consumers_read_them():
+    settings = load_ci_settings()
+    assert settings == json.loads((ROOT / ".github/ci-settings.json").read_text(encoding="utf-8"))
+    assert job_pool.pool() == settings["pool"]
+
+
+def test_valid_settings_load_from_any_root(tmp_path):
+    assert load_ci_settings(write(tmp_path, VALID)) == VALID
+
+
+@pytest.mark.parametrize("key", sorted(VALID))
+def test_a_missing_key_is_refused(tmp_path, key):
+    with pytest.raises(ValueError, match="must hold exactly"):
+        load_ci_settings(write(tmp_path, {name: value for name, value in VALID.items() if name != key}))
+
+
+def test_an_unknown_key_or_a_non_object_is_refused(tmp_path):
+    for data in (VALID | {"pools": 57}, [57]):
+        with pytest.raises(ValueError, match="must hold exactly"):
+            load_ci_settings(write(tmp_path, data))
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"pool": 0}, "positive whole"), ({"pool": True}, "positive whole"), ({"pool": "57"}, "positive whole"),
+    ({"pr_cap_per_lane": "3"}, "positive whole"), ({"unit_wave": 0}, "positive whole"),
+    ({"lanes": []}, "at least one lane"), ({"lanes": ["qa", "qa"]}, "distinct names"),
+    ({"lanes": "qa"}, "distinct names"),
+    ({"slow_by_nature": [""]}, "distinct names"), ({"slow_by_nature": None}, "distinct names"),
+])
+def test_an_ill_typed_value_is_refused(tmp_path, changes, message):
+    with pytest.raises(ValueError, match=message):
+        load_ci_settings(write(tmp_path, VALID | changes))
+
+
+def test_a_duplicate_key_is_refused(tmp_path):
+    write(tmp_path, {})
+    (tmp_path / ".github/ci-settings.json").write_text('{"pool": false, "pool": 57}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate settings key"):
+        load_ci_settings(tmp_path)

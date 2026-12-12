@@ -252,7 +252,7 @@ def test_a_rank_that_has_not_started_is_withdrawn_and_its_end_defaults_to_its_st
         row.get_by_role('button', name=f'More for {rank_name}', exact=True).click()
         page.get_by_role('menuitem', name='Withdraw', exact=True).click()
         dialog = page.get_by_role('dialog', name=f'Withdraw {rank_name}?', exact=True)
-        expect(dialog).to_contain_text("It won't apply. Published rotas keep it.")
+        expect(dialog).to_contain_text('The rank will no longer apply. Published duties stay in place.')
         explanation = dialog.get_by_label('Reason', exact=True)
         expect(explanation).to_have_attribute('required', '')
         expect(explanation).to_have_attribute('minlength', '3')
@@ -263,7 +263,7 @@ def test_a_rank_that_has_not_started_is_withdrawn_and_its_end_defaults_to_its_st
         expect(explanation).to_be_focused()
         expect(dialog).to_be_visible()
         explanation.fill(reason)
-        # D1: withdraw of an upcoming record is one press + Undo (Design Lead review on #768)
+        # This fixture has no affected duties, so the impact check permits the first save and offers Undo.
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
                                   and r.request.post_data_json.get('kind') == 'membership.withdraw') as withdrawn:
             submit.click()
