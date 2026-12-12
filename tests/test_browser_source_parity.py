@@ -157,8 +157,12 @@ def test_line_settings_same_as_rule_none_or_own_round_trip(browser, live_server,
     context, page = themed(browser, live_server, 'coordinator', 1440, theme)
 
     def open_settings(while_open=False):
-        if while_open:  # proposing leaves the line's panel open: the link below is followed from it
+        if while_open:
+            # We closed the panel before proposing. Load the approved rule and open its line from the table.
+            restart_app(page)
+            page.locator(f'[data-table=rule-line-db] [data-line="{line_id}"] [data-col=who]').click()
             expect(page.locator('.rc-line-panel')).to_be_visible()
+            expect(page).to_have_url(re.compile(r'#rules/people_per_session$'))
         navigate(page, f'rules/people_per_session/{line_id}')
         # The link keeps its line and opens it, also when followed from an open panel of the same rule.
         expect(page).to_have_url(re.compile(rf'#rules/people_per_session/{line_id}$'))
