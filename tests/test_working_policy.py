@@ -1,6 +1,7 @@
 """Synthetic policy regressions, reusable as tests/test_working_policy.py in PR #1."""
 import contextlib
 import copy
+from datetime import timedelta
 from fnmatch import fnmatchcase
 import hashlib
 import io
@@ -34,6 +35,30 @@ import xml.etree.ElementTree as ET
 LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 
 import pytest
+
+
+def test_test_budget_additions_need_a_labelled_pr_and_a_live_expiry():
+    from tests.test_runner_budgets import TODAY, sample_registry
+
+    before = sample_registry()
+    expiry = TODAY + timedelta(days=2)
+    after = sample_registry(["tests/test_example.py::test_one", "unit", 2, 2, 3, expiry.isoformat()])
+    labelled = {"pull_request": {"labels": [{"name": policy.BUDGET_INCREASE_LABEL}]}}
+    assert not policy.test_budget_change(before, after, TODAY, {}, "pull_request")
+    assert not policy.test_budget_change(before, after, TODAY, labelled, "push")
+    assert policy.test_budget_change(before, after, TODAY, labelled, "pull_request")
+    assert not policy.test_budget_change(before, after, expiry, labelled, "pull_request")
+
+
+def test_runner_module_body_change_triggers_full_test_selection():
+    from trusted_ci import pr_test_controls
+
+    path = "tests/budgets.py"
+    before = b"def assign(timeout):\n    return max(timeout, 1)\n"
+    after = b"def assign(timeout):\n    return min(timeout, 1)\n"
+    with patch.object(policy, "git", return_value=(path + "\0").encode()), patch.object(
+            policy, "read_file", side_effect=lambda revision, _: before if revision == "base" else after):
+        assert pr_test_controls({path}, "base", "candidate").startswith(path + " (")
 
 
 @pytest.mark.parametrize("title", [
@@ -1693,6 +1718,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if revision == "9"*40:
                 raise AssertionError("Old main has no lists; it must never be read")
             reads.append((revision, name))
+            if name == policy.BUDGET_PATH:
+                return None
             if name == policy.KNOWN:
                 if old_base_pr and revision == head:
                     return stale
@@ -1759,7 +1786,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if quarantine_node_disappears:
                 del observed["tests/test_a.py::test_a"]
 
-            def collect(*a, evidence=None, **kw):
+            def collect(*a, budget_active, evidence=None, **kw):
+                self.assertIs(budget_active, False)
                 if recovered and evidence is not None:
                     evidence.recovered.update(recovered)
                 return [observed | (recovered or {})]
@@ -1782,7 +1810,9 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             summaries = []
             maker.write_summary = lambda: summaries.append(True)
             expected_release = release
-            def compare(*, runs, evidence, product_errors, quarantine, release, quarantine_registry, **stale_options):
+            def compare(*, runs, evidence, product_errors, quarantine, release, quarantine_registry,
+                        budget_active, **stale_options):
+                self.assertIs(budget_active, False)
                 self.assertEqual(quarantine, {row["nodeid"]: row for row in quarantine_rows})
                 self.assertEqual(quarantine_registry, quarantine)
                 self.assertEqual(release, expected_release)
@@ -1859,7 +1889,9 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             for path in quarantine_paths:
                 self.assertEqual({revision for revision, name in reads if name == path},
                                  {base} if release else {base, candidate})
-            source_reads = [(revision, name) for revision, name in reads if name not in policy.LISTS]
+            self.assertEqual({revision for revision, name in reads if name == policy.BUDGET_PATH}, {base, candidate})
+            source_reads = [(revision, name) for revision, name in reads
+                            if name not in policy.LISTS and name != policy.BUDGET_PATH]
             self.assertEqual(source_reads, [(base, "tests/test_a.py"), (candidate, "tests/test_a.py")]
                              if census_sources and census_enabled else [])
             self.assertTrue(all(revision == base for revision, name in reads

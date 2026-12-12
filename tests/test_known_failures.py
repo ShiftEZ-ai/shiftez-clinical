@@ -146,7 +146,8 @@ def test_empty_quarantine_verdict_matches_pre_quarantine_dev(monkeypatch, tmp_pa
     Path("plan.json").write_text(json.dumps(plan), encoding="utf-8")
     quarantine = decode_registry(b"[]", TODAY)
 
-    def collect_reports(*_, evidence, first_attempt):
+    def collect_reports(*_, evidence, first_attempt, budget_active=False):
+        assert budget_active is False
         evidence.recovered[RED] = "failed"
         evidence.reruns[RED] = 1
         return [runs[0] | {RED: "failed"}] if first_attempt else runs
@@ -393,7 +394,8 @@ def test_invalid_known_file_is_refused(fault):
 
 
 def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_node=RED,
-            unit_outcome=None, unit_retry=None, base_sha=None, run_id="fixture", browser_shards=1):
+            unit_outcome=None, unit_retry=None, base_sha=None, run_id="fixture", browser_shards=1,
+            seconds=None, seal_timing=True):
     browser_files = ["tests/test_browser_sample.py"]
     browser_files.extend(f"tests/test_browser_sample_{index}.py" for index in range(1, browser_shards))
     plan = {"sha": "b" * 40, "tree": TREE, "replicas": list(replicas), "suites": {
@@ -403,13 +405,13 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
     if base_sha is not None:
         plan.update(base_sha=base_sha, smoke=False)
 
-    def invocation(report, node, outcome):
+    def invocation(report, node, outcome, suite):
         if isinstance(outcome, Path):
             shutil.copyfile(outcome, report)
             red = any(case.find("failure") is not None or case.find("error") is not None
                       for case in ET.parse(report).getroot().iter("testcase"))
         else:
-            red = outcome in ("failed", "error")
+            red = outcome in ("failed", "error", "crashed")
             file, name = node.split("::")
             xml = ET.Element("testsuite")
             case = ET.SubElement(xml, "testcase", classname=file[:-3].replace("/", "."), name=name)
@@ -417,6 +419,8 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
                 ET.SubElement(case, "failure")
             elif outcome == "error":
                 ET.SubElement(case, "error", message="ValueError").text = file + ":1"
+            elif outcome == "crashed":
+                ET.SubElement(case, "error").text = f"worker 'gw0' crashed while running {node!r}"
             elif outcome == "skipped":
                 ET.SubElement(case, "skipped", type="pytest.skip", message="QUARANTINED (fixture)")
             elif outcome in ("quarantine-xfail", "ordinary-xfail"):
@@ -428,9 +432,22 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
         deselected = report.with_suffix(".deselected.json")
         selected.write_text(json.dumps([node]))
         deselected.write_text("[]")
+        files = [report, selected, deselected]
+        if seconds is not None:
+            from ci.test_budgets import LAYER_PROPERTY
+
+            tree = ET.parse(report)
+            if outcome != "crashed":
+                for case in tree.iter("testcase"):
+                    case.set("time", str(seconds))
+                    ET.SubElement(ET.SubElement(case, "properties"), "property", name=LAYER_PROPERTY, value=suite)
+            tree.write(report)
+            if seal_timing:
+                sidecar = report.with_suffix(".collection.layers.json")
+                sidecar.write_text(json.dumps({ratchet.canonical_node(node): suite}), encoding="utf-8")
+                files.append(sidecar)
         return {"file": report.name, "exit_code": int(red),
-                "sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest()
-                           for file in (report, selected, deselected)}}
+                "sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in files}}
 
     for suite, layout in plan["suites"].items():
         outcome = unit_outcome if suite == "unit" and unit_outcome else ("failed" if suite in red_suites else "passed")
@@ -439,9 +456,9 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
             for replica in plan["replicas"]:
                 folder = tmp_path / f"ci-test-1-{suite}-{shard}-{replica}"
                 folder.mkdir(parents=True)
-                evidence = invocation(folder / "junit.xml", node, outcome)
+                evidence = invocation(folder / "junit.xml", node, outcome, suite)
                 if suite == "unit" and unit_retry is not None:
-                    evidence["retry"] = invocation(folder / "junit-retry.xml", node, unit_retry)
+                    evidence["retry"] = invocation(folder / "junit-retry.xml", node, unit_retry, suite)
                 receipt = {"schema": 1, "sha": plan["sha"], "tree": TREE, "plan_sha256": ratchet.digest(plan),
                            "suite": suite, "shard": shard, "replica": replica, "run_id": run_id, "run_attempt": "1",
                            "reports": [evidence]}
@@ -466,14 +483,21 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             base_kind=None, candidate_kind=None, base_registry=(), candidate_registry=None, reviewed_skip=False,
             base_retired=(), candidate_retired=(), base_legacy=False, candidate_legacy=False,
             browser_shards=1, merge_group_shards=None, default="dev", replicas=None, missing_browser=False,
-            plan_base=None, event_base=None, changed_files=(), main_tip=None, main_changed=()):
+            plan_base=None, event_base=None, changed_files=(), main_tip=None, main_changed=(),
+            base_budget=None, candidate_budget=None, seconds=None, later_seconds=None, seal_timing=True,
+            canaries=False, prepare_first=None):
+        from ci.test_budgets import BUDGET_PATH
+
         sources = historical_verdict_sources
         folder = tmp_path / label
         base, head = "a" * 40, "c" * 40
         if replicas is None:
             replicas = (1, 2) if event == "push" and (old or branch != default) else (1,)
         plan = reports(folder / "reports", replicas=replicas, red_suites=(), unit_node=node, unit_outcome=outcome,
-                       unit_retry=retry, base_sha=plan_base or base, run_id="1", browser_shards=browser_shards)
+                       unit_retry=retry, base_sha=plan_base or base, run_id="1", browser_shards=browser_shards,
+                       seconds=seconds, seal_timing=seal_timing)
+        if prepare_first is not None:
+            prepare_first(folder / "reports")
         attempt = "1"
         if later is not None:
             from latest_reports import keep_latest
@@ -481,7 +505,7 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             attempt = "2"
             newer = folder / "newer"
             reports(newer, replicas=replicas, red_suites=(), unit_node=node, unit_outcome=later,
-                    base_sha=plan_base or base, run_id="1", browser_shards=browser_shards)
+                    base_sha=plan_base or base, run_id="1", browser_shards=browser_shards, seconds=later_seconds)
             for artifact in newer.iterdir():
                 receipt = artifact / "shard-receipt.json"
                 data = json.loads(receipt.read_bytes())
@@ -525,6 +549,8 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             skip_list["skips"].sort(key=lambda row: row["node"])
 
         def read_file(revision, name):
+            if name == BUDGET_PATH:
+                return {base: base_budget, candidate: candidate_budget}[revision]
             if reviewed_skip and name == "ci/known-skips.json":
                 return json.dumps(skip_list).encode()
             if name == ratchet.KNOWN:
@@ -611,6 +637,8 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
                 patch.setattr(reader, "datetime", PolicyClock)
             patch.setattr(ratchet, "utc_today", lambda: TODAY)
             patch.setattr(trusted_ci, "utc_today", lambda: date(2026, 11, 19))
+            if candidate_budget is not None or base_budget is not None:
+                patch.setattr(target, "utc_today", lambda: TODAY)
             patch.setattr(trusted_ci, "TRUSTED", folder)
             patch.setattr(target, "git", git)
             patch.setattr(target.policy, "git", git)
@@ -620,7 +648,9 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             patch.setattr(target.policy, "read_file", read_file)
             # The current-base guard classifies default-branch pull requests with the real control classifier.
             patch.setattr(target.hardening, "load",
-                          lambda: {"canaries": False, "node_census": False, "content_classifier": True})
+                          lambda: {"canaries": canaries, "node_census": False, "content_classifier": True})
+            if canaries:
+                patch.setattr(target, "verify_canaries", lambda *_args, **_options: None)
             settings = {"unit_shards": 1, "browser_shards": 1, "unit_workers": 1, "browser_workers": 1,
                         "unstable_limit": 80, "unstable_issue": 1, "unstable_expires_on": "2026-12-19", "cleanup_issue": 1}
             if merge_group_shards is None:
@@ -687,6 +717,129 @@ def test_release_verdict_requires_its_base_and_all_shard_evidence(trusted_result
     assert error == "Evidence is not bound to the independently resolved candidate/target" and verdict is None
     (error, verdict), _ = trusted_result("incomplete", **options, missing_browser=True)
     assert "Missing or unexpected shard artifacts: browser-1-1" in error and verdict is None
+
+
+def test_main_budget_requires_sealed_timing_evidence(trusted_result):
+    from tests.test_runner_budgets import sample_registry
+
+    raw = sample_registry()
+    (error, verdict), _ = trusted_result("no-timing", branch="main", default="main", event="push",
+                                         outcome="passed", base_budget=raw, candidate_budget=raw,
+                                         seconds=0.1, seal_timing=False)
+    assert error == "Trusted known-failure comparison refused the evidence"
+    assert verdict == {"passed": False, "reason": "Invalid test-budget evidence: Missing trusted timing layers"}
+
+
+def test_main_budget_checks_first_attempt_even_after_a_faster_rerun(trusted_result):
+    from tests.test_runner_budgets import sample_registry
+
+    expiry = (TODAY + timedelta(days=30)).isoformat()
+    raw = sample_registry([RED, "unit", 0.6, 2, 0.8, expiry])
+    options = {"branch": "main", "default": "main", "event": "push", "outcome": "passed",
+               "base_budget": raw, "candidate_budget": raw}
+    (error, verdict), (_, summary, artifacts) = trusted_result("within", seconds=0.8, **options)
+    assert error is None and verdict["passed"] is True
+    assert b"Slowest 2 tests" in summary
+    weekly = json.loads(artifacts["weekly-test-timings.json"])
+    assert weekly["samples"] == {RED: ["unit", 0.8, "passed"]}
+    (error, verdict), (_, summary, _) = trusted_result("beyond", seconds=0.9, later="passed", later_seconds=0.1,
+                                                       **options)
+    assert error == "Trusted known-failure comparison refused the evidence"
+    assert verdict == {"passed": False, "reason": "Test duration budget exceeded"}
+    assert (RED + " (0.9 s > 0.8 s, unit)").encode() in summary
+
+
+def test_initial_budget_pr_requires_complete_first_attempt_collection(trusted_result):
+    from tests.test_runner_budgets import sample_registry
+
+    expiry = (TODAY + timedelta(days=30)).isoformat()
+    raw = sample_registry([RED, "unit", 0.6, 2, 1.0, expiry])
+    options = {"outcome": "passed", "candidate_budget": raw, "seconds": 0.8}
+    (error, verdict), (_, summary, _) = trusted_result("seed", canaries=True, **options)
+    assert error is None and verdict["passed"] is True
+    assert b"matched protected collection across all 2 first-attempt shards" in summary
+    (error, verdict), _ = trusted_result("missing-shard", canaries=True, missing_browser=True, **options)
+    assert error == "Missing or unexpected shard artifacts: browser-1-1" and verdict is None
+    (error, verdict), _ = trusted_result("unprotected-seed", **options)
+    assert error == "The initial test budget requires full protected first-attempt collection" and verdict is None
+    (error, verdict), _ = trusted_result("admitted-seed-push", branch="main", default="main", event="push", **options)
+    assert error is None and verdict["passed"] is True
+
+
+def test_test_budget_qualifies_the_same_replica_sets_it_compares(trusted_result):
+    from tests.test_runner_budgets import sample_registry
+
+    def add_first_test(reports, replica):
+        folder = reports / f"ci-test-1-unit-1-{replica}"
+        junit = folder / "junit.xml"
+        selection = junit.with_suffix(".selection.json")
+        layers = junit.with_suffix(".collection.layers.json")
+        xml = ET.parse(junit)
+        extra = deepcopy(xml.find("testcase"))
+        extra.set("name", "test_green")
+        xml.getroot().append(extra)
+        xml.write(junit)
+        selection.write_text(json.dumps([RED, GREEN]), encoding="utf-8")
+        layers.write_text(json.dumps(dict.fromkeys((RED, GREEN), "unit")), encoding="utf-8")
+        receipt = folder / "shard-receipt.json"
+        payload = json.loads(receipt.read_bytes())
+        payload["reports"][0]["sha256"].update(
+            {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (junit, selection, layers)})
+        receipt.write_text(json.dumps(payload), encoding="utf-8")
+
+    raw = sample_registry()
+    options = {"branch": "release/v1.2.3", "default": "main", "event": "push", "replicas": (1, 2),
+               "outcome": "passed", "later": "passed", "base_budget": raw, "candidate_budget": raw,
+               "seconds": 0.1, "later_seconds": 0.1}
+    (error, verdict), _ = trusted_result("same-first", **options)
+    assert error is None and verdict["passed"] is True
+    for replica in (2, 1):
+        result, _ = trusted_result(f"different-first-{replica}", **options,
+                                   prepare_first=partial(add_first_test, replica=replica))
+        assert result == ("First-attempt replicas collected different node sets", None)
+
+
+def test_weekly_budget_does_not_sample_a_reviewed_skip(trusted_result):
+    from ci_budget_evidence import checked_budget_samples
+    from ci.test_budgets import tighten_budgets
+    from tests.test_runner_budgets import sample_registry
+
+    expiry = (TODAY + timedelta(days=30)).isoformat()
+    raw = sample_registry([RED, "unit", 2, 2, 3, expiry])
+    (error, verdict), (_, _, artifacts) = trusted_result(
+        "weekly-skip", branch="main", default="main", event="push", outcome="skipped",
+        reviewed_skip=True, base_budget=raw, candidate_budget=raw, seconds=0.1)
+    assert error is None and verdict["passed"] is True
+    weekly = json.loads(artifacts["weekly-test-timings.json"])
+    samples, breaches = checked_budget_samples(weekly, 1)
+    assert RED not in samples and not breaches
+    assert all(row["test"] != RED for row in weekly["tests"])
+    durations = [samples[RED][1] for _ in range(5) if RED in samples]
+    assert tighten_budgets(raw, {RED: durations}, TODAY)["slow"][0][4] == 3
+    weekly["samples"][RED] = ["unit", 0.1, "skipped"]
+    with pytest.raises(ValueError, match="Invalid weekly per-case test timings"):
+        checked_budget_samples(weekly, 1)
+    (error, verdict), (_, _, artifacts) = trusted_result(
+        "weekly-setup-error", branch="main", default="main", event="push", outcome="error",
+        base_budget=raw, candidate_budget=raw, seconds=3.1)
+    assert error and verdict["passed"] is False
+    samples, breaches = checked_budget_samples(json.loads(artifacts["weekly-test-timings.json"]), 1)
+    assert RED not in samples
+    assert [RED, "(3.1 s > 3 s, unit)"] in breaches
+
+
+def test_weekly_budget_keeps_the_named_first_attempt_worker_crash(trusted_result):
+    from ci_budget_evidence import checked_budget_samples
+    from tests.test_runner_budgets import sample_registry
+
+    raw = sample_registry()
+    (error, _), (_, _, artifacts) = trusted_result(
+        "weekly-crash", branch="main", default="main", event="push", outcome="crashed",
+        base_budget=raw, candidate_budget=raw, seconds=0.1)
+    assert error == "Unclassified test error needs review: " + RED
+    samples, breaches = checked_budget_samples(json.loads(artifacts["weekly-test-timings.json"]), 1)
+    assert RED not in samples
+    assert [RED, "(worker crashed, unit)"] in breaches
 
 
 def test_two_replica_push_refuses_recovered_known_skip(trusted_result):
@@ -1626,7 +1779,8 @@ def test_bootstrap_cli_produces_then_accepts_the_exact_add_only_file(tmp_path):
     repo.mkdir()
     for name in (".github/scripts/hosted_ci.py", "ci/make_known_failures.py", ".github/scripts/canary_evidence.py",
                  ".github/scripts/node_census.py", ".github/scripts/latest_reports.py",
-                 "ci/quarantine_registry.py", "ci/hosted-env-exceptions.json", "ci/removed-tests.json"):
+                 "ci/quarantine_registry.py", "ci/test_budgets.py", "ci/hosted-env-exceptions.json",
+                 "ci/removed-tests.json"):
         destination = repo / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, destination)
