@@ -17,22 +17,32 @@
       }
     },
     "checks": {
-      "p95_minutes": 4.833333,
+      "measured_at": "2026-12-11",
+      "p95_minutes": 1.116667,
+      "method": "First-attempt runner durations replayed without browser preparation or obsolete archive steps.",
       "events": {
-        "pull_request": {"runs": 147, "first_run": 45584092024, "last_run": 45954233391, "p95_seconds": 242, "max_seconds": 399, "max_run": 45881229151, "max_job": 140120773947},
-        "merge_group": {"runs": 30, "first_run": 45919547259, "last_run": 45954850180, "p95_seconds": 290, "max_seconds": 391, "max_run": 45939273958, "max_job": 140309587881},
-        "push:main": {"runs": 30, "first_run": 45909058212, "last_run": 45955814949, "p95_seconds": 260, "max_seconds": 264, "max_run": 45939825770, "max_job": 140311325795},
-        "schedule": {"runs": 8, "first_run": 44497982877, "last_run": 45798519858, "p95_seconds": 150, "max_seconds": 150, "max_run": 45798519858, "max_job": 139835463464},
-        "workflow_dispatch": {"runs": 5, "first_run": 44145579808, "last_run": 44410556106, "p95_seconds": 91, "max_seconds": 91, "max_run": 44381430181, "max_job": 135074406988}
+        "pull_request": {"runs": 150, "first_run": 48026688998, "last_run": 48863095349, "p50_seconds": 40, "p90_seconds": 61, "p95_seconds": 67, "max_seconds": 92, "max_run": 48530018440, "max_job": 149094688328},
+        "schedule": {"runs": 1, "first_run": 48834571562, "last_run": 48834571562, "p95_seconds": 53, "max_seconds": 53, "max_run": 48834571562, "max_job": 150157889187},
+        "workflow_dispatch": {"runs": 7, "first_run": 48777284460, "last_run": 48849176707, "p50_seconds": 44, "p90_seconds": 56, "p95_seconds": 56, "max_seconds": 56, "max_run": 48777284460, "max_job": 149956326586}
+      }
+    },
+    "browser-bundle": {
+      "measured_at": "2026-12-10",
+      "p95_minutes": 2.7,
+      "method": "Replay from five first-attempt Checks jobs with cold, warm and stalled browser setup. Run and job IDs are the source measurements. Hosted cache and job transfer overhead for the separate producer is pending.",
+      "events": {
+        "pull_request": {"runs": 1, "first_run": 45881229151, "last_run": 45881229151, "p95_seconds": 162, "max_seconds": 162, "max_run": 45881229151, "max_job": 140120773947},
+        "schedule": {"runs": 3, "first_run": 46402735017, "last_run": 48317047736, "p50_seconds": 74, "p95_seconds": 114, "max_seconds": 114, "max_run": 46402735017, "max_job": 141793349425},
+        "workflow_dispatch": {"runs": 1, "first_run": 47945386873, "last_run": 47945386873, "p95_seconds": 54, "max_seconds": 54, "max_run": 47945386873, "max_job": 147069420280}
       }
     },
     "ci-gate": {
-      "p95_minutes": 0.45,
+      "measured_at": "2026-12-11",
+      "p95_minutes": 1.483333,
       "events": {
-        "pull_request": {"runs": 108, "first_run": 45584092024, "last_run": 45954233391, "p95_seconds": 27, "max_seconds": 30, "max_run": 45718137426, "max_job": 139580221666},
-        "merge_group": {"runs": 30, "first_run": 45919547259, "last_run": 45954850180, "p95_seconds": 18, "max_seconds": 18, "max_run": 45954850180, "max_job": 140363458954},
-        "push:main": {"runs": 30, "first_run": 45909058212, "last_run": 45955814949, "p95_seconds": 18, "max_seconds": 19, "max_run": 45955814949, "max_job": 140362747759},
-        "schedule": {"runs": 3, "first_run": 45386831423, "last_run": 45798519858, "p95_seconds": 18, "max_seconds": 18, "max_run": 45798519858, "max_job": 139879362748}
+        "pull_request": {"runs": 150, "first_run": 48026688998, "last_run": 48863095349, "p50_seconds": 57.5, "p90_seconds": 78, "p95_seconds": 89, "max_seconds": 109, "max_run": 48094472245, "max_job": 147594462724},
+        "schedule": {"runs": 1, "first_run": 48834571562, "last_run": 48834571562, "p95_seconds": 40, "max_seconds": 40, "max_run": 48834571562, "max_job": 150169862900},
+        "workflow_dispatch": {"runs": 7, "first_run": 48777284460, "last_run": 48849176707, "p50_seconds": 51, "p90_seconds": 55, "p95_seconds": 55, "max_seconds": 55, "max_run": 48838686007, "max_job": 150184471977}
       }
     },
     "nightly-budget": {
@@ -82,14 +92,16 @@
     },
     {
       "workflow": ".github/workflows/image.yml",
-      "runs": 3,
-      "first_run": 45957540552,
-      "last_run": 45959336727,
+      "measured_at": "2026-12-11",
+      "runs": 37,
+      "first_run": 46198136297,
+      "last_run": 48877406314,
       "jobs": {
         "publish": {
-          "p95_minutes": 1.9,
+          "p95_minutes": 3,
           "events": {
-            "push:main": {"runs": 3, "first_run": 45957540552, "last_run": 45959336727, "p95_seconds": 114, "max_seconds": 114, "max_run": 45959336727, "max_job": 140373164280}
+            "push:main": {"runs": 28, "first_run": 48491172350, "last_run": 48877406314, "p50_seconds": 121.5, "p90_seconds": 137, "p95_seconds": 142, "max_seconds": 169, "max_run": 48877406314, "max_job": 150309651368},
+            "push:tag": {"runs": 9, "first_run": 46198136297, "last_run": 48842641016, "p50_seconds": 105, "p90_seconds": 180, "p95_seconds": 180, "max_seconds": 180, "max_run": 48842641016, "max_job": 150186463706}
           }
         }
       }

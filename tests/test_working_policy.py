@@ -720,8 +720,13 @@ def pytest_runtest_makereport(item, call):
             if step.get("id") == "plan" or step.get("uses", "").startswith("actions/upload-artifact@"):
                 self.assertLess(steps.index(guard), i)
         for job in ("unit", "browser", "static"):
-            self.assertEqual(jobs[job]["needs"], "checks")
+            expected = ["checks", "browser-bundle"] if job == "browser" else "checks"
+            self.assertEqual(jobs[job]["needs"], expected)
             self.assertIn("needs.checks.result == 'success'", jobs[job]["if"])
+        bundle = jobs["browser-bundle"]
+        self.assertEqual(bundle["needs"], "checks")
+        self.assertIn("needs.checks.result == 'success'", bundle["if"])
+        self.assertIn("needs.browser-bundle.result == 'success'", jobs["browser"]["if"])
         standalone = yaml.load((workflows / "working-policy.yml").read_bytes(), Loader=yaml.BaseLoader)
         standalone_steps = standalone["jobs"]["policy"]["steps"]
         standalone_guard = next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")

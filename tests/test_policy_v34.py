@@ -326,18 +326,21 @@ class ImporterV34Tests(unittest.TestCase):
     def test_ci_jobs_run_by_event_with_skipped_budget(self):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         jobs = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
-        full = {'checks', 'static', 'unit', 'browser', 'ci-gate'}
+        full = {'checks', 'static', 'unit', 'browser', 'browser-bundle', 'ci-gate'}
+        without_browser = full - {'browser', 'browser-bundle'}
         cases = (
             ('pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full),
             ('single unit pull request', 'pull_request', 'refs/pull/1/merge', True, {},
-             (full - {'unit', 'browser'}) | {'pr-unit'}),
-            ('full unit pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
-            ('no affected browsers', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
+             (without_browser - {'unit'}) | {'pr-unit'}),
+            ('full unit pull request', 'pull_request', 'refs/pull/1/merge', True, {}, without_browser),
+            ('no affected browsers', 'pull_request', 'refs/pull/1/merge', True, {}, without_browser),
             ('no affected units', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'unit'}),
             ('release branch push', 'push', 'refs/heads/release/v1.2.3', True, {}, full),
             ('failed browser', 'workflow_dispatch', 'refs/heads/dev', True, {'browser': 'failure'}, full),
             ('skipped browser', 'workflow_dispatch', 'refs/heads/dev', True,
              {'browser': 'skipped'}, full - {'browser'}),
+            ('failed browser bundle', 'workflow_dispatch', 'refs/heads/dev', True,
+             {'browser-bundle': 'failure'}, full - {'browser'}),
             ('dispatch on default', 'workflow_dispatch', 'refs/heads/dev', True, {}, full),
             ('dispatch on release', 'workflow_dispatch', 'refs/heads/release/v1.2.3', True, {}, full),
             ('schedule on default', 'schedule', 'refs/heads/dev', True, {}, full | {'nightly-budget'}),
@@ -386,6 +389,7 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs['nightly-budget'].outputs.admitted == 'true'": admitted,
                         "needs.checks.result == 'success'": results.get('checks') == 'success',
                         "needs.browser.result == 'success'": results.get('browser') == 'success',
+                        "needs.browser-bundle.result == 'success'": results.get('browser-bundle') == 'success',
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
                         "needs.checks.outputs.pr_unit_only == 'true'": unit_only,
                         "needs.checks.outputs.pr_unit_only != 'true'": not unit_only,
@@ -463,7 +467,7 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(gate['name'], 'ci-gate')
         self.assertEqual(gate['if'], 'always()')
         producers = ('checks', 'static', 'unit', 'browser')
-        self.assertCountEqual(gate['needs'], ('nightly-budget', 'pr-unit', *producers))
+        self.assertCountEqual(gate['needs'], ('nightly-budget', 'pr-unit', 'browser-bundle', *producers))
         step = next(step for step in gate['steps'] if step.get('id') == 'producers')
         self.assertNotIn('if', step)
         self.assertEqual(step['shell'], 'python')
@@ -533,11 +537,16 @@ class ImporterV34Tests(unittest.TestCase):
             ('schedule', 'skipped', None, skipped, False, False),
             ('push', 'skipped', None, skipped, False, False),
             ('pull_request', 'skipped', None, dict(success, unit='failure'), False, False),
+            ('pull_request', 'skipped', None, dict(success, **{'browser-bundle': 'skipped'}), False, False),
+            ('pull_request', 'skipped', None, dict(success, **{'browser-bundle': 'failure'}), False, False),
+            ('pull_request', 'skipped', None, dict(success, **{'browser-bundle': 'cancelled'}), False, False),
             ('workflow_dispatch', 'skipped', None, dict(success, browser='cancelled'), False, False),
             ('push', 'skipped', None, dict(success, static='skipped'), False, False),
             ('push', 'skipped', None, dict(success, unit='failure'), False, False),
             ('push', 'skipped', None, {'checks': 'success'}, False, False),
             ('pull_request', 'skipped', None, affected_results, False, False, scope, True),
+            ('pull_request', 'skipped', None, dict(affected_results, **{'browser-bundle': 'success'}),
+             False, False, scope, False),
             ('pull_request', 'skipped', None, affected_results, False, False, scope, False, 'b' * 40),
             ('pull_request', 'skipped', None, affected_results, False, False, '', False),
             ('pull_request', 'skipped', None, affected_results, False, False, 'unknown', False),
@@ -578,6 +587,8 @@ class ImporterV34Tests(unittest.TestCase):
                 all_needs = dict(needs, **{
                     'nightly-budget': {'result': budget, 'outputs': budget_outputs}, 'pr-unit': {'result': 'skipped'},
                 })
+                if 'browser' in needs:
+                    all_needs.setdefault('browser-bundle', needs['browser'])
                 env, output, summary = (Path(directory) / name for name in ('env', 'output', 'summary'))
                 result = subprocess.run(
                     [sys.executable, '-I', '-c', step['run']],
@@ -610,6 +621,7 @@ class ImporterV34Tests(unittest.TestCase):
             'unit': {'result': 'skipped'},
             'pr-unit': {'result': 'success'},
             'browser': {'result': 'skipped'},
+            'browser-bundle': {'result': 'skipped'},
         }
         matrix = {
             'checks': {'result': 'success', 'outputs': {'pr_unit_only': 'true', 'unit_count': '3', 'browser_count': '0'}},
@@ -628,6 +640,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('pull_request', 'main', {'pr-unit': {'result': 'skipped'}}, False),
             ('pull_request', 'main', {'pr-unit': {'result': 'cancelled'}}, False),
             ('pull_request', 'main', {'browser': {'result': 'failure'}}, False),
+            ('pull_request', 'main', {'browser-bundle': {'result': 'success'}}, False),
             ('pull_request', 'main', {'unit': {'result': 'success'}}, False),
             ('pull_request', 'main', {'static': {'result': 'skipped'}}, False),
         )
@@ -665,6 +678,7 @@ class ImporterV34Tests(unittest.TestCase):
             'unit': {'result': 'skipped'},
             'pr-unit': {'result': 'skipped'},
             'browser': {'result': 'success'},
+            'browser-bundle': {'result': 'success'},
         }
         full = {'checks': {'result': 'success', 'outputs': plan | {'browser_sweep': 'false', 'unit_count': '34'}}}
         sweep_error = 'Main browser sweep plan differs from a default-branch push'
@@ -736,7 +750,7 @@ class ImporterV34Tests(unittest.TestCase):
         )
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         expected_jobs = {
-            'ci.yml': {'checks', 'static', 'ci-gate'},
+            'ci.yml': {'checks', 'browser-bundle', 'static', 'ci-gate'},
             'ci-tests.yml': {'tests'},
             'working-policy.yml': {'policy'},
         }
@@ -897,9 +911,6 @@ class ImporterV34Tests(unittest.TestCase):
                         # The observed browser tail still needs the original cap. See DELIVERY.md.
                         self.assertEqual(job.get('timeout-minutes'),
                                          "${{ inputs.suite == 'unit' && " + str(unit_limit) + " || 60 }}")
-                    elif name == 'ci.yml' and job_id == 'ci-gate':
-                        # Its artifact downloads share the browser stall (issue 856). See DELIVERY.md.
-                        self.assertEqual(job.get('timeout-minutes'), '10')
                     elif job_id not in measured.get(name, {}):
                         # A new job keeps the default cap until the timing sample measures it.
                         self.assertEqual(job.get('timeout-minutes'), '10',
@@ -911,6 +922,10 @@ class ImporterV34Tests(unittest.TestCase):
                         self.assertEqual(job.get('timeout-minutes'), str(limit))
                     for step in job.get('steps', []):
                         self.assertNotIn('timeout-minutes', step)
+        image = yaml.load((root/'image.yml').read_text(), Loader=yaml.BaseLoader)
+        image_limit, image_max = job_limit('image.yml', 'publish')
+        self.assertLess(image_max, image_limit * 60)
+        self.assertEqual(image['jobs']['publish']['timeout-minutes'], str(image_limit))
         trusted_ci = (HELPERS/'trusted_ci.py').read_text()
         for option in ('--timeout=600', '--timeout-method=signal', 'faulthandler_timeout=540'):
             self.assertIn(option, trusted_ci)

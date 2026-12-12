@@ -155,6 +155,8 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         ARTIFACT_ATTEMPT: ${{ inputs.artifact_attempt }}
+        BROWSER_BUNDLE: ${{ inputs.browser_bundle }}
+        CANDIDATE_SHA: ${{ steps.event-candidate.outputs.candidate }}
         SHARD_PLAN: ${{ inputs.shard_plan }}
         INCLUDE_PLAN: ${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' && (inputs.suite != 'unit' || inputs.shard != 1 || inputs.pr_unit_only) }}
       run: |
@@ -164,7 +166,7 @@ jobs:
           inputs+=(--artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
         fi
         if [ "$SUITE" = browser ]; then
-          inputs+=(--artifact "ci-browser-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-shared")
+          inputs+=(--browser-bundle "$RUNNER_TEMP/hosted-shared")
         fi
         if [ "$INCLUDE_PLAN" = true ]; then
           if [ "$SHARD_LOCAL_WEB" = true ]; then
@@ -400,6 +402,13 @@ jobs:
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       run: |
         python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
+    - name: Retain the verified browser bundle identity
+      if: always() && inputs.suite == 'browser' && steps.shard-inputs.outputs.browser_bundle != ''
+      env:
+        BROWSER_BUNDLE: ${{ steps.shard-inputs.outputs.browser_bundle }}
+      run: |
+        mkdir -p .run/reports
+        printf '%s\n' "$BROWSER_BUNDLE" > .run/reports/browser-bundle.json
     - name: Retain first-attempt reports and failure evidence
       id: evidence
       if: always()
@@ -448,6 +457,9 @@ jobs:
       artifact_attempt:
         type: string
         required: true
+      browser_bundle:
+        type: string
+        required: false
       suite:
         type: string
         required: true

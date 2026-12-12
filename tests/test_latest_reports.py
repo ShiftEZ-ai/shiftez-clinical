@@ -336,6 +336,19 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         assert ci[job]["with"]["artifact_attempt"] == source
         assert ci[job]["with"]["shard_plan"] == "${{ needs.checks.outputs.shard_plan }}"
     assert ci["checks"]["outputs"]["shard_plan"] == "${{ steps.shard-plan.outputs.encoded }}"
+    bundle = ci["browser-bundle"]
+    assert bundle["outputs"]["artifact_attempt"] == "${{ github.run_attempt }}"
+    assert bundle["outputs"]["artifact_id"] == "${{ steps.bundle.outputs.artifact-id }}"
+    assert bundle["outputs"]["artifact_digest"] == "${{ steps.bundle.outputs.artifact-digest }}"
+    assert bundle["outputs"]["candidate_sha"] == "${{ steps.browser-candidate.outputs.commit }}"
+    assert bundle["outputs"]["plan_sha256"] == "${{ needs.checks.outputs.plan_sha256 }}"
+    assert ci["browser"]["with"]["browser_bundle"] == "${{ toJSON(needs.browser-bundle.outputs) }}"
+    revisions = {step["with"]["path"]: step["with"]["ref"] for step in bundle["steps"]
+                 if step.get("uses", "").startswith("actions/checkout@")}
+    assert revisions == {".trusted-controls": "refs/heads/${{ github.event.repository.default_branch }}"}
+    binding, = (step for step in bundle["steps"] if step.get("id") == "browser-candidate")
+    assert binding["env"]["TRUSTED_SHA"] == "${{ needs.checks.outputs.trusted_sha }}"
+    assert binding["env"]["CANDIDATE_SHA"] == "${{ needs.checks.outputs.candidate_sha }}"
     local_web = ("github.event_name == 'pull_request' && "
                  "github.event.pull_request.base.ref == github.event.repository.default_branch")
     checks_steps = ci["checks"]["steps"]
@@ -346,7 +359,11 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     assert shards["env"]["SHARD_LOCAL_WEB"] == "${{ " + local_web + " }}"
     shard_inputs = next(step for step in shards["steps"] if step.get("id") == "shard-inputs")
     assert shard_inputs["env"]["ARTIFACT_ATTEMPT"] == "${{ inputs.artifact_attempt }}"
-    for name in ("ci-web-", "ci-browser-", "ci-plan-"):
+    assert shard_inputs["env"]["BROWSER_BUNDLE"] == "${{ inputs.browser_bundle }}"
+    assert '--browser-bundle "$RUNNER_TEMP/hosted-shared"' in shard_inputs["run"]
+    bundle_receipt = next(step for step in shards["steps"] if step.get("name") == "Retain the verified browser bundle identity")
+    assert bundle_receipt["env"]["BROWSER_BUNDLE"] == "${{ steps.shard-inputs.outputs.browser_bundle }}"
+    for name in ("ci-web-", "ci-plan-"):
         assert name + "$ARTIFACT_ATTEMPT" in shard_inputs["run"]
     shard_run = next(step for step in shards["steps"] if step.get("name") == "Run the exact planned shard once")
     assert shard_run["env"]["CI_CHECKS_PLAN"] == "${{ steps.shard-inputs.outputs.plan }}"
@@ -394,6 +411,12 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     assert transport["if"] == plan_artifact["if"] == run_verdict
     assert plan_artifact["env"]["ARTIFACT_ATTEMPT"] == source
     assert download["if"] == verify["if"] == run_verdict
+    assert download["env"]["BROWSER_BUNDLE"] == ci["browser"]["with"]["browser_bundle"]
+    assert download["env"]["BROWSER_SELECTED"] == "${{ needs.browser.result == 'success' }}"
+    assert download["env"]["ARTIFACT_ATTEMPT"] == source
+    assert download["env"]["PLAN_SHA256"] == "${{ needs.checks.outputs.plan_sha256 }}"
+    assert download["env"]["CANDIDATE_SHA"] == "${{ needs.checks.outputs.candidate_sha }}"
+    assert 'if [ "$BROWSER_SELECTED" = true ]; then verify+=(--verify-browser-bundle); fi' in download["run"]
     assert verify["env"]["EXPECTED_NAMES"] == "${{ steps.reports.outputs.names }}"
     seal = next(step for step in steps if "Plan seal differs" in step.get("run", ""))
     verdict = next(step for step in steps if "trusted_verdict.py" in step.get("run", ""))
@@ -461,7 +484,7 @@ def test_unit_only_first_shard_receives_the_sealed_checks_plan():
 
 @pytest.mark.parametrize(("suite", "local_web", "include_plan", "expected"), [
     ("unit", "true", "false", []),
-    ("browser", "true", "false", ["ci-browser-1"]),
+    ("browser", "true", "false", ["--browser-bundle"]),
     ("unit", "false", "true", ["ci-web-1", "ci-plan-1"]),
 ])
 def test_shard_transport_downloads_only_the_requested_inputs(tmp_path, suite, local_web, include_plan, expected):
@@ -469,7 +492,15 @@ def test_shard_transport_downloads_only_the_requested_inputs(tmp_path, suite, lo
     step = next(step for step in workflow["jobs"]["tests"]["steps"] if step.get("id") == "shard-inputs")
     transport = tmp_path / ".artifact-transport/.github/scripts/ci_artifacts.py"
     transport.parent.mkdir(parents=True)
-    transport.write_text("import sys\nprint('\\n'.join(sys.argv[4::3]))\n", encoding="utf-8")
+    transport.write_text(
+        "import sys\n"
+        "args = sys.argv[3:]\n"
+        "if args[0] == '--browser-bundle':\n"
+        "    assert args[1].endswith('/hosted-shared')\n"
+        "    print(args[0])\n"
+        "else:\n"
+        "    print('\\n'.join(args[1::3]))\n", encoding="utf-8",
+    )
     env = {**os.environ, "SHARD_LOCAL_WEB": local_web, "INCLUDE_PLAN": include_plan,
            "SUITE": suite, "ARTIFACT_ATTEMPT": "1", "RUNNER_TEMP": str(tmp_path),
            "GITHUB_OUTPUT": str(tmp_path / "outputs")}
@@ -510,7 +541,7 @@ def download_steps(tmp_path, monkeypatch, github_api_env):
     archives = Mock()
 
     def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None,
-              report_suite=None, sizes=None, limits=None, api_error=None):
+              report_suite=None, sizes=None, limits=None, api_error=None, browser_bundle=None, metadata=None):
         sizes, limits = sizes or {}, limits or {}
         payloads, artifacts = {}, []
         for artifact_id, name in enumerate(names, 1):
@@ -530,7 +561,7 @@ def download_steps(tmp_path, monkeypatch, github_api_env):
                 row["digest"] = "sha256:" + digest
             if size is not None:
                 row["size_in_bytes"] = size
-            artifacts.append(row)
+            artifacts.append(row | (metadata or {}).get(name, {}))
 
         listing = "https://api.github.com/repos/example/project/actions/runs/10/artifacts?per_page=100"
         next_page = "https://api.github.com/repositories/42/actions/runs/10/artifacts?per_page=100&page=2"
@@ -572,11 +603,91 @@ def download_steps(tmp_path, monkeypatch, github_api_env):
         scratch.mkdir()
         root = None if destinations else tmp_path / ".candidate-evidence/test-results"
         downloaded = ci_artifacts.download("example/project", "10", destinations or {}, root, report_attempt, scratch,
-                                           unpack, report_suite=report_suite)
+                                           unpack, report_suite=report_suite, browser_bundle=browser_bundle)
         monkeypatch.setenv("EXPECTED_NAMES", ",".join(downloaded))
         return downloaded
 
     return fetch, verify, archives
+
+
+def test_browser_bundle_is_bound_to_the_run_plan_head_and_producing_attempt():
+    bundle = {"run_id": "10", "artifact_attempt": "2", "artifact_id": "31",
+              "candidate_sha": "a" * 40, "plan_sha256": "b" * 64, "artifact_digest": "c" * 64}
+    context = {"run": "10", "attempt": "3", "plan_attempt": "1", "candidate": "a" * 40, "seal": "b" * 64}
+    assert ci_artifacts.read_browser_bundle(json.dumps(bundle), **context) == bundle
+    for change in ({"run_id": "11"}, {"candidate_sha": "d" * 40}, {"plan_sha256": "d" * 64},
+                   {"artifact_attempt": "4"}, {"artifact_attempt": "0"}, {"artifact_id": ""}):
+        with pytest.raises(ValueError, match="Browser bundle identity"):
+            ci_artifacts.read_browser_bundle(json.dumps(bundle | change), **context)
+    with pytest.raises(ValueError, match="Browser bundle identity"):
+        ci_artifacts.read_browser_bundle(json.dumps(bundle), **(context | {"plan_attempt": "3"}))
+
+
+def test_gate_requests_browser_bundle_evidence_only_for_a_selected_browser(tmp_path):
+    jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]
+    step = next(step for step in jobs["ci-gate"]["steps"] if step.get("id") == "reports")
+    transport = tmp_path / ".artifact-transport/.github/scripts/ci_artifacts.py"
+    transport.parent.mkdir(parents=True)
+    transport.write_text("import sys\nprint('--verify-browser-bundle' in sys.argv)\n", encoding="utf-8")
+    for selected, expected in (("true", "True"), ("false", "False")):
+        result = subprocess.run(
+            ["bash", "-e", "-c", step["run"]], cwd=tmp_path, env={**os.environ, "BROWSER_SELECTED": selected},
+            capture_output=True, text=True, check=True,
+        )
+        assert result.stdout.strip() == expected
+
+
+@pytest.mark.parametrize("fault, error", [
+    ("none", None),
+    ("missing", "Missing or duplicate browser bundle artifact"),
+    ("other-attempt", "Missing or duplicate browser bundle artifact"),
+    ("expired", "Browser bundle artifact is expired"),
+    ("digest", "Browser bundle artifact is expired or differs"),
+    ("artifact-id", "Browser bundle artifact is expired or differs"),
+    ("missing-receipt", "Browser shard receipt lacks its bundle identity"),
+    ("shard-attempt", "Browser shard used a different producing attempt or bundle"),
+])
+def test_browser_gate_requires_the_uploaded_bundle_and_matching_shard_evidence(download_steps, fault, error):
+    fetch, _, archives = download_steps
+    bundle = {"run_id": "10", "artifact_attempt": "2", "artifact_id": "1",
+              "candidate_sha": "a" * 40, "plan_sha256": "b" * 64, "artifact_digest": "c" * 64}
+    artifact = "ci-browser-1" if fault == "other-attempt" else "ci-browser-2"
+    shard = "ci-test-3-browser-1-1"
+    artifact_digest = "d" * 64 if fault == "digest" else bundle["artifact_digest"]
+    metadata = {artifact: {"digest": "sha256:" + artifact_digest, "expired": fault == "expired",
+                           "id": 9 if fault == "artifact-id" else 1}}
+    names = [shard] if fault == "missing" else [artifact, shard]
+    reports = {"reports/shard-receipt.json": json.dumps({"plan_sha256": bundle["plan_sha256"]}).encode()}
+    if fault != "missing-receipt":
+        receipt = bundle | {"artifact_attempt": "1"} if fault == "shard-attempt" else bundle
+        reports["reports/browser-bundle.json"] = json.dumps(receipt).encode()
+    options = {"browser_bundle": bundle, "metadata": metadata, "report_attempt": None}
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            fetch(names, {shard: reports}, **options)
+    else:
+        assert fetch(names, {shard: reports}, **options) == [shard]
+        archives.assert_called_once()  # The verdict checks the immutable archive metadata without fetching the bundle again.
+
+
+def test_browser_gate_checks_earlier_reports_against_their_own_bundle(download_steps):
+    fetch, _, archives = download_steps
+    bundle = {"run_id": "10", "artifact_attempt": "2", "artifact_id": "1",
+              "candidate_sha": "a" * 40, "plan_sha256": "b" * 64, "artifact_digest": "c" * 64}
+    earlier = bundle | {"artifact_attempt": "1", "artifact_id": "2", "artifact_digest": "d" * 64}
+    latest_report, earlier_report = "ci-test-3-browser-1-1", "ci-test-1-browser-1-1"
+    names = ["ci-browser-2", "ci-browser-1", latest_report, earlier_report]
+    files = {
+        name: {"reports/shard-receipt.json": json.dumps({"plan_sha256": identity["plan_sha256"]}).encode(),
+               "reports/browser-bundle.json": json.dumps(identity).encode()}
+        for name, identity in ((latest_report, bundle), (earlier_report, earlier))
+    }
+    metadata = {"ci-browser-2": {"digest": "sha256:" + bundle["artifact_digest"]},
+                "ci-browser-1": {"digest": "sha256:" + earlier["artifact_digest"]}}
+    assert fetch(names, files, report_attempt=None, browser_bundle=bundle, metadata=metadata) == [
+        latest_report, earlier_report,
+    ]
+    assert archives.call_count == 2
 
 
 @pytest.mark.parametrize("red", [False, True])
