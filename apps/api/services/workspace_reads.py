@@ -22,15 +22,18 @@ def fingerprint_environment(db, actor, workspace=None):
     return digest([current_toolchain_digest(), projection_expiry(db, actor.organisation_id), baseline])
 
 
+def stored_check_stamp(workspace_id):
+    return select(m.WorkspaceReadProjection.stamp).where(
+        m.WorkspaceReadProjection.workspace_id == workspace_id,
+        m.WorkspaceReadProjection.audience == CANONICAL_AUDIENCE,
+        m.WorkspaceReadProjection.kind == 'stored_check').scalar_subquery()
+
+
 def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_state=False):
     """Validate detail and Fix list reads before acquiring a full scheduling snapshot."""
     department, organisation = m.Department, m.Organisation
-    stored_check = select(m.WorkspaceReadProjection.stamp).where(
-        m.WorkspaceReadProjection.workspace_id == workspace.id,
-        m.WorkspaceReadProjection.audience == CANONICAL_AUDIENCE,
-        m.WorkspaceReadProjection.kind == 'stored_check').scalar_subquery()
     parent_inputs = db.execute(select(
-        stored_check, department.revision, department.catalogue_revision, department.leave_reason_display,
+        stored_check_stamp(workspace.id), department.revision, department.catalogue_revision, department.leave_reason_display,
         organisation.revision, organisation.input_revision, organisation.availability_revision,
     ).select_from(department).join(organisation, organisation.id == department.organisation_id)
         .where(department.id == workspace.department_id)).one()

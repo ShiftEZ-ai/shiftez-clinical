@@ -90,7 +90,6 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
             db.execute(insert(Cursor).values(key=cursor_key).on_conflict_do_nothing(index_elements=['key']))
         if db.scalar(select(Cursor).where(Cursor.key == cursor_key).with_for_update(skip_locked=not blocking)) is None:
             return False
-        stamp = fingerprint_stamp(db, workspace)
         baseline_id, baseline_hash = _baseline_hint(db, workspace)
         department = db.get(D, workspace.department_id)
         organisation = db.get(O, department.organisation_id)
@@ -100,12 +99,13 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
             'review_fingerprint': 2 if under_review else None,
             'fingerprint_version': FINGERPRINT_VERSION,
             'baseline_id': baseline_id, 'baseline_hash': baseline_hash,
-            'events_until': projection_expiry(db, organisation.id),
             'source': source, 'toolchain': compiler}
         previous = db.scalar(select(C.value).where(C.workspace_id == workspace.id,
             C.audience == CANONICAL_AUDIENCE, C.kind == 'warm')) or {}
-        previous_failure = (previous.get('failure') or {}) if all(
-            previous.get(key) == value for key, value in revisions.items()) else {}
+        expiry = previous.get('events_until')
+        previous_failure = (previous.get('failure') or {}) if (
+            (expiry is None or expiry > m.now().timestamp())
+            and all(previous.get(key) == value for key, value in revisions.items())) else {}
         if blocking and previous_failure.get('retry_at', 0) > m.now().timestamp():
             raise RuntimeError(f"Read projection warming failed for {workspace.id} "
                                f"({previous_failure['projection_kind']}: {previous_failure['error_code']}); retry pending")
@@ -118,6 +118,9 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
             with db.begin_nested():
                 if source is None:
                     raise RuntimeError('Source changed since startup; restart before warming projections')
+                stage = 'fingerprint_stamp'
+                revisions['events_until'] = projection_expiry(db, organisation.id)
+                stamp = fingerprint_stamp(db, workspace)
                 stage = 'stored_check'
                 check = stored_checks(db, [workspace])
                 stage = 'fingerprint'
@@ -133,6 +136,7 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
         except (SQLAlchemyError, DatabaseWriteDeferred, DatabaseWriteTimeout):
             raise  # Connection/transaction failures belong to the worker's database retry policy.
         except Exception as exc:
+            stamp = digest(revisions)
             failed = (type(exc), exc, exc.__traceback__)
             origin = exc.__traceback__
             while origin.tb_next is not None:

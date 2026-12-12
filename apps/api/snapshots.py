@@ -722,6 +722,10 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
         result.update(_stored_fingerprints(db, skipped, kind, context_hints))
         for wid in skipped:
             del pending[wid]
+    if len(pending) > 1:
+        from .workspace_baselines import seed_generation_defaults
+        seed_generation_defaults(db, list(pending.values()))
+
     def build(wid):
         workspace = pending[wid]
         if review and (existing := db.info.get('read_snapshots', {}).get(wid)) is not None:

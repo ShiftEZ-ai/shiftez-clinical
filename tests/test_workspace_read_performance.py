@@ -177,6 +177,9 @@ def test_collection_reads_rebuild_only_rotas_under_review(backend, monkeypatch):
     assert rebuilt == []
 
     # Automatic validation changes the saved check alone, without an audit event or job.
+    goals = '/api/fairness/goals?workspace_id=' + draft['id']
+    prior = client.get(goals)
+    assert prior.status_code == 200 and prior.json()['schedule']['fresh'] is False
     checked = h.command('coordinator', 'workspace.validate', {'automatic': True, 'reason': 'Automatic rota check'},
                         draft['id'], draft['revision'], hydrate_validation=False)
     assert checked['workspace']['revision'] == draft['revision']
@@ -184,6 +187,21 @@ def test_collection_reads_rebuild_only_rotas_under_review(backend, monkeypatch):
     assert unchecked() & draft_ids == {other['id']}
     assert rebuilt == []
     assert client.get('/api/workspaces', headers={'If-None-Match': refreshed}).status_code == 304
+    changed = client.get(goals, headers={'If-None-Match': prior.headers['etag']})
+    assert changed.status_code == 200 and changed.headers['etag'] != prior.headers['etag']
+    with transaction(engine) as db:
+        score = db.get(m.Workspace, draft['id']).validation['score']
+    expected = {key: score.get(key) for key in ('score', 'publishable', 'gate', 'components', 'why')}
+    assert changed.json()['schedule'] == {**expected, 'fresh': True}
+    assert h.get('coordinator', goals) == changed.json()
+    headers = {'If-None-Match': changed.headers['etag']}
+    assert client.get(goals, headers=headers).status_code == 304
+    # A legacy row without the compact projection still has the same saved check.
+    with transaction(engine, write=True) as db:
+        C = m.WorkspaceReadProjection
+        db.execute(delete(C).where(C.workspace_id == draft['id'], C.kind == 'stored_check'))
+    assert client.get(goals, headers=headers).status_code == 304
+    assert client.get(goals, headers={'If-None-Match': prior.headers['etag']}).json() == changed.json()
 
 
 def _projected_event(h):
@@ -192,6 +210,131 @@ def _projected_event(h):
     create_event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}), repeat=repeat())
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(delete(m.EventOccurrence))
+
+
+@pytest.mark.parametrize('instant,start,end', [
+    ('2027-03-14T05:30:00+00:00', '02:30', '03:30'),  # Missing start
+    ('2026-11-01T04:30:00+00:00', '00:15', '01:30'),  # Ambiguous end
+])
+def test_clock_change_only_blocks_the_affected_snapshot(backend, monkeypatch, instant, start, end):
+    from apps.api.services.read_projection_warming import warm_one
+    from tests.test_event_horizon import horizon
+    from tests.test_events import event as create_event, event_type, repeat
+    from tests.test_lifecycle_read_stamp import legacy_draft
+
+    h = backend
+    engine = h.app.state.engine
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, tzinfo=timezone.utc))
+    horizon(h, 7)
+    transition = datetime.fromisoformat(instant)
+    # The worker orders by id. Give the first draft the invalid Sunday and
+    # keep the second window clear of the transition, including its padding.
+    affected, other = sorted([legacy_draft(h), legacy_draft(h)], key=lambda w: w['id'])
+    with transaction(engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = 'America/New_York'
+        for draft, days in ((affected, 0), (other, 63)):
+            row = db.get(m.Workspace, draft['id'])
+            row.starts_on = transition.date() + timedelta(days=days)
+            row.ends_on = row.starts_on + timedelta(days=7)
+    h.lifecycle(affected, 'validate')
+    create_event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}),
+        start=f'2026-10-04T{start}:00-04:00', end=f'2026-10-04T{end}:00-04:00',
+        repeat=repeat(timezone='America/New_York', days=[{'weekday': 6, 'start_time': start, 'end_time': end},
+            {'weekday': 2, 'start_time': '23:00', 'end_time': '01:00'}]))
+    h.clients.pop('coordinator').close()
+    freeze_clock(monkeypatch, transition)
+    client = h.client('coordinator')
+    with pytest.raises(ValueError, match='Ambiguous or nonexistent local wall time'):
+        h.snapshot(affected)
+    valid = h.snapshot(other)
+    assert any(fact.get('event_occurrence_id') for fact in valid['scheduling_facts'])
+    assert not warm_one(engine)
+    assert warm_one(engine)
+    assert not warm_one(engine)
+    with transaction(engine) as db:
+        C = m.WorkspaceReadProjection
+        receipts = dict(db.execute(select(C.workspace_id, C.value).where(C.kind == 'warm')).all())
+        failure = receipts[affected['id']]['failure']
+        assert (failure['projection_kind'], failure['error_code']) == ('fingerprint', 'ValueError')
+        assert 'failure' not in receipts[other['id']]
+        rows = [db.get(m.Workspace, draft['id']) for draft in (affected, other)]
+        assert snapshots.fingerprints(db, rows, rebuild=lambda _: False) == {other['id']: valid['fingerprint']}
+
+    response = client.get('/api/workspaces')
+    assert response.status_code == 200
+    listed = {row['id']: row for row in response.json()['workspaces']}
+    assert listed.keys() == {affected['id'], other['id']}
+    assert listed[affected['id']]['health']['fresh'] is False
+    assert client.get('/api/workspaces', headers={'If-None-Match': response.headers['etag']}).status_code == 304
+    home = h.get('coordinator', '/api/home')
+    assert affected['id'] in {item['rota_id'] for item in home['attention'] if item['key'] == 'unchecked'}
+    assert h.detail(other)['current_fingerprint'] == valid['fingerprint']
+    assert h.get('coordinator', '/api/fairness/goals?workspace_id=' + other['id'])['workspace']['id'] == other['id']
+    if end == '01:30':
+        from apps.api.services.events import projection_expiry
+        first_end = transition + timedelta(hours=1)
+        assert receipts[other['id']]['events_until'] == first_end.timestamp()
+        freeze_clock(monkeypatch, first_end)
+        with transaction(engine) as db:
+            assert projection_expiry(db, h.seed['organisation_id']) == (first_end + timedelta(hours=1)).timestamp()
+            row = db.get(m.Workspace, other['id'])
+            assert snapshots.fingerprints(db, [row], rebuild=lambda _: False) == {}
+
+
+def test_warm_review_collections_batch_baseline_settings(backend, monkeypatch):
+    from apps.api.services.read_projection_warming import warm_all
+    from apps.api.workspace_baselines import latest_many
+
+    h = backend
+    engine = h.app.state.engine
+    freeze_clock(monkeypatch, datetime(2026, 10, 11, 7, 59, 59, tzinfo=timezone.utc))
+    _projected_event(h)
+    submitted, approved = set(), set()
+    for index in range(6):
+        day = f'2026-10-{12 + index}'
+        draft = h.workspace(f'Review {index}', start=day, end=f'2026-10-{13 + index}')
+        draft = h.shift(draft, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00')['workspace']
+        review = h.lifecycle(draft, 'submit')['workspace']
+        if index % 2:
+            h.lifecycle(review, 'approve', 'approver')
+            approved.add(review['id'])
+        else:
+            submitted.add(review['id'])
+    ids = submitted | approved
+    with transaction(engine) as db:
+        assert len({row.id for row in latest_many(db, ids).values()}) == len(ids)
+    assert warm_all(engine) == len(ids)
+    assert warm_all(engine) == 0
+    builds, reads = [], []
+    original = snapshots._domain_snapshot
+
+    def count_build(db, workspace, *args, **kwargs):
+        builds.append(workspace.id)
+        return original(db, workspace, *args, **kwargs)
+
+    def count_settings(_conn, _cursor, statement, params, _context, _many):
+        if statement.lstrip().startswith('SELECT') and 'workspace_read_projections' in statement:
+            if 'generation_defaults' in (params.values() if isinstance(params, dict) else params):
+                reads.append(statement)
+
+    monkeypatch.setattr(snapshots, '_domain_snapshot', count_build)
+    event.listen(engine, 'before_cursor_execute', count_settings)
+    try:
+        for path in ('/api/workspaces', '/api/home/rotas?start=2026-10-01&end=2026-11-01', '/api/home'):
+            reads.clear()
+            body = h.get('coordinator', path)
+            assert len(reads) == 1, (path, len(reads))
+            assert builds == [], path
+            if path == '/api/home':
+                assert {w['id'] for w in body['review_rotas']} == submitted
+                assert all(not w['outdated'] for w in body['review_rotas'])
+                assert any(item['key'] == 'to_publish' and item['count'] == len(approved)
+                           for item in body['attention'])
+            else:
+                assert {w['id'] for w in body['workspaces']} == ids
+                assert all(w['health']['fresh'] and not w['outdated'] for w in body['workspaces'])
+    finally:
+        event.remove(engine, 'before_cursor_execute', count_settings)
 
 
 def _warm_and_check_summary(engine, monkeypatch, wid, expected):

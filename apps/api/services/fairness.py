@@ -31,7 +31,7 @@ from packages.domain.conditions import PERSON_SCOPE_KEYS, SESSION_FIELDS, condit
 from packages.domain.rota_summary import normalized_check
 from packages.domain.rule_lines import bound_policies
 from packages.domain.time import aware, local_midnight
-from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHEDULING_ORDER, DomainSnapshot,
+from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHEDULING_ORDER, UNPUBLISHED_ROTA_STATES, DomainSnapshot,
                                 _snapshot_policy_where, scheduling_inputs, scheduling_sources, tag_data)
 from .common import scoped
 from .date_sets import data as date_set_data
@@ -68,11 +68,19 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False):
              .where(D.id == actor.department_id))
     if workspace_id:
         options = (defer(W.validation), defer(W.review_snapshot))
+        planner_goals = with_publications and sees_everyone(actor)
+        if planner_goals:
+            from .workspace_reads import check_stamp, stored_check_stamp
+            query = query.add_columns(stored_check_stamp(W.id).label('validation_stamp'))
         # Keep the fetched workspace alive for scoped() to run its usual visibility checks.
         revisions = db.execute(query.add_columns(W).outerjoin(
             W, and_(W.id == workspace_id, W.department_id == D.id)).options(*options)).one()
         workspace = scoped(db, W, workspace_id, actor, options=options)
         target = (workspace.id, workspace.revision, workspace.content_revision)
+        # Automatic checks replace the score without advancing either revision.
+        # Published rotas cannot be rechecked and share the unnamed planner body.
+        if planner_goals and workspace.status in UNPUBLISHED_ROTA_STATES:
+            target = (*target, revisions.validation_stamp or check_stamp(db, workspace))
     else:
         workspace = None
         revisions = db.execute(query).one()
