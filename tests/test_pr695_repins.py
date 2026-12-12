@@ -2,8 +2,6 @@
 import json
 from pathlib import Path
 
-import pytest
-
 from apps.api.commands import command_roles
 from packages.contracts import schemas as s
 
@@ -32,9 +30,3 @@ def test_bulk_editable_kinds_match_single_edit_roles_for_every_role():
         actual = sorted(generated[kind]['actions'][action]['roles'])
         assert actual == roles, kind
         assert {role: role in actual for role in s.ROLE_NAMES} == {role: role in roles for role in s.ROLE_NAMES}
-
-
-@pytest.mark.skip(reason='NOT_RUN on PC: coverPreview is a browser-bound closure; run this Change dates spec in CI browser')
-def test_change_dates_arms_only_for_removed_days_and_counts_only_removed_window():
-    """Browser spec: lengthening is one-click and unarmed; shortening arms only for cover in removed days."""
-    pass
