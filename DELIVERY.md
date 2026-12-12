@@ -377,6 +377,18 @@ rules and sessions before increasing slot limits or running larger rotas.
 - Release evidence is the tag, its build provenance and the verdict lines of its pull requests at their exact heads.
   Add a dated correction and disclose any change after approval the same day.
 
+### Release and deploy speed targets
+
+Measure elapsed wall time and report downtime by migration class. Promotion of the single attested candidate
+digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1917).
+
+| Interval | p95 target | Start → end | Evidence |
+| --- | --- | --- | --- |
+| Eligible LKGR SHA to candidate handoff | ≤2 min | Exact SHA passes full CI and code-scanning gates → handoff published | CI and code-scanning timestamps and prerelease publication time |
+| Version tag to qualified RC | ≤10 min | Candidate tag created → checks, rollback rehearsal and healthy redeploy recorded | Tag and candidate deploy audit |
+| Owner approval to healthy production | ≤5 min | Owner approves the exact digest → production readiness, version and digest verified | Owner decision and production deploy audit |
+| Production user downtime | ≤2 min without a migration, ≤4 min with a rehearsed migration | First user-facing outage or write lock → user access restored and readiness verified | Production deploy audit |
+
 ## Deploys
 
 - `image.yml` publishes each scanned `main` or `v*` tag build to the primary and public packages and attests the
@@ -405,6 +417,7 @@ rules and sessions before increasing slot limits or running larger rotas.
 - **One department per organisation (v0.1.1).** The staff directory reads the whole organisation until issue 1392
   ships. Before each production deploy, the operator confirms that every organisation holding real data has exactly
   one department and records it in the deploy item. Department creation stays operator-only.
+- Pre-pull the qualified image before requesting production approval.
 - Before production, retain the previous image by digest until the new release is
   healthy. Check `/health/ready` after deployment. On failure, run the approved deploy command from the private
   runbook with the recorded previous digest. Check readiness again and append the outcome to the deploy record.
@@ -416,6 +429,9 @@ rules and sessions before increasing slot limits or running larger rotas.
   owner confirms on production.
   A new entry needs the Master Lead's decision. Approval for a production deploy and approval for destructive
   real-data work are separate decisions under the project rules.
+- Before a production migration, stop writes under the deploy lock and verify a recovery point through the
+  last committed write. If the online backup cannot recover through that point, take and verify a snapshot
+  with writes stopped. Record the verified recovery point in the deploy audit before migrating.
 - **Non-production migration rule.** Non-production candidate and dev deploys require image provenance and the
   reviewed-destructive list. The list check covers only destructive migrations above the install's current schema
   revision. Revisions it has already applied never hold a deploy. A dedicated install holding the pseudonymised
@@ -424,6 +440,7 @@ rules and sessions before increasing slot limits or running larger rotas.
 
 ## Backup and restore
 
+- For upgrades, take and verify the release snapshot online before requesting production approval.
 - Production alpha (owner decision, 1 Dec 2026): no scheduled backup. The deploy step takes a full database snapshot
   before each release and stops the deploy if the snapshot fails. It keeps the last 3 on the production host
   (owner decision, 4 Dec 2026; see the backup-host deviation). On the first install, the snapshot is taken right
@@ -478,6 +495,7 @@ rules and sessions before increasing slot limits or running larger rotas.
 | Formatter and pre-commit coverage | Hosted static checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks and a staged-file pre-commit hook are pending. | 2026-12-23 |
 | Dependency update groups and PR review | The dependency graph submits the locked dependencies for alerts. Weekly grouped update configuration and a PR dependency-review workflow are absent. | 2026-12-23 |
 | Code-scanning alert dismissal | Until the project App has security-events write, Delivery uses the authorised operator session for a reviewed dismissal and reads the outcome back. | 2026-12-23 |
+| Release and deploy speed targets | Timing evidence is incomplete, and recorded candidate qualification and production deploys exceeded their targets. The Delivery Lead clears the gap when recorded p95 meets each target. | 2026-12-18 |
 
 ## Hotfixes
 - Track a hotfix on its own item. For an urgent fix to a shipped version, use the temporary release-branch
