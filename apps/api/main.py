@@ -2401,8 +2401,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .snapshots import collection_fresh_checks
             from .services.workspace_reads import stored_checks
             checks = stored_checks(db, rows)
-            visible = [r for r in rows if r.ends_on > near_since and r.starts_on < near_until]
             review_inputs, outdated = reviews.read_input_status(db, rows, checks=checks)
+            visible = [r for r in rows if r.id in review_inputs or (r.ends_on > near_since and r.starts_on < near_until)]
             fresh = collection_fresh_checks(db, visible, checks, review_inputs=review_inputs)
             # Competing rotas for the same days, and published rotas overlapped without a decision (schedule.flags).
             overlap = schedule.flags(db, actor.department_id, rows)
@@ -2653,7 +2653,8 @@ def create_app(settings: Settings | None = None, engine=None):
             shift = next((s for s in data["shifts"] if s["id"] == shift_id), None)
             require(shift is not None, "NOT_FOUND", "Session not found in this rota", 404)
             validation = workspace.validation or {}
-            fresh = bool(validation) and validation.get("fingerprint") == data["fingerprint"]
+            from .services.rota_summary import saved_check_fresh
+            fresh = saved_check_fresh(db, workspace, data["fingerprint"])
             # A Balance goal's findings are per person over the period (no session): they count on each of that person's sessions.
             findings = [f for f in validation.get("findings", []) if f.get("rule_id") and (
                 f.get("shift_id") == shift_id or not f.get("shift_id") and f.get("code") in GOAL_FINDINGS)]
@@ -2696,7 +2697,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     if any(r["id"] == policy["id"] and (r["own_line"] or {}).get("id") == line for r in rows) or not applies(policy, person_id, start, end):
                         continue
                     hits = [f for f in findings if f["rule_id"] == policy["id"] and f.get("person_id") in (person_id, None)]
-                    status = ("broken" if any(f["severity"] == "error" for f in hits) else "warning" if hits
+                    status = ("unchecked" if workspace.base_publication_id and not fresh else
+                              "broken" if any(f["severity"] == "error" for f in hits) else "warning" if hits
                               else "passes" if fresh else "unchecked")
                     rows.append(row(policy, person_id, start, end, status, hits))
                 # Rules that would apply here but another rule replaces for this person.
@@ -2770,7 +2772,8 @@ def create_app(settings: Settings | None = None, engine=None):
             validation = normalized_check(workspace.validation) or {}
             # The map omits scheduling inputs. Label it from a proven hint or the
             # full warmed fingerprint without building a second snapshot or Fix list.
-            from .snapshots import cheap_fingerprints, input_current
+            from .snapshots import cheap_fingerprints
+            from .services.rota_summary import saved_check_fresh
             checks = {workspace.id: workspace.validation}
             current = (cheap_fingerprints(db, [workspace], checks=checks, stored_ids={workspace.id}).get(workspace.id)
                        if validation else None)
@@ -2796,7 +2799,7 @@ def create_app(settings: Settings | None = None, engine=None):
             # this avoids loading the full snapshot altogether.
             data = prepared.get('data') or {'workspace': {'starts_on': workspace.starts_on},
                                             'organisation': {'timezone': db.get(m.Organisation, actor.organisation_id).timezone}}
-            fresh = input_current(validation.get("fingerprint"), current) is True
+            fresh = saved_check_fresh(db, workspace, current)
             aliases = {source_id: rule['id'] for rule in result['rules']
                        for source_id in rule.pop('_display_source_ids', [])}
             findings = [{**finding, 'rule_id': aliases.get(finding.get('rule_id'), finding.get('rule_id'))}

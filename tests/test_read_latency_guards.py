@@ -106,13 +106,21 @@ def test_cheap_fingerprints_reuses_shared_currency_rows():
 def test_review_fingerprint_cannot_renew_an_obsolete_published_change_check():
     from apps.api.services.published_changes import PUBLISHED_CHECK_VERSION
 
-    reviewed = SimpleNamespace(id=str(uuid4()))
+    from apps.api.services.rota_summary import amendment_contract
+
+    reviewed = SimpleNamespace(id=str(uuid4()), base_publication_id=str(uuid4()))
     token = 'a' * 64
+    scope = SimpleNamespace(id=reviewed.id, base_id=reviewed.base_publication_id, effective_until=None,
+                            input_revision=3, availability_revision=4)
     check = {'checked': True, 'validation': {'scope': 'published_changes'}, 'fingerprint': token,
-             'published_check_version': PUBLISHED_CHECK_VERSION}
+             'published_check_version': PUBLISHED_CHECK_VERSION,
+             'amendment': {'base': scope.base_id, 'until': None, 'input': 3, 'availability': 4,
+                           'contract': amendment_contract(), 'token': token, 'covered': []}}
 
     def fresh():
-        return snapshots.collection_fresh_checks(None, [reviewed], {reviewed.id: check},
+        reads = iter([SimpleNamespace(all=lambda: [scope]), []])
+        db = SimpleNamespace(execute=lambda query: next(reads))
+        return snapshots.collection_fresh_checks(db, [reviewed], {reviewed.id: check},
                                                 review_inputs={reviewed.id: token})
 
     assert fresh() == {reviewed.id}

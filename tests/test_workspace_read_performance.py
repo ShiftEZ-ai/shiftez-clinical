@@ -672,6 +672,194 @@ def test_causes_summary_does_not_require_shift_rows(h):
                                     'repair_tasks', 'cause_groups'}
 
 
+@pytest.mark.parametrize('status', ['draft', 'submitted', 'approved'])
+def test_amendment_health_needs_current_ownership_even_with_an_equal_token(backend, monkeypatch, status):
+    from apps.api.services.read_projection_warming import warm_all
+    from tests.test_events import event as create_event, event_type, repeat
+    from tests.test_published_operational import issue
+
+    h = backend
+    engine = h.app.state.engine
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, tzinfo=timezone.utc))
+    rule = h.policy({'kind': 'min_rest', 'hours': 12})
+    create_event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}),
+                 start='2026-12-06T09:00:00+02:00', end='2026-12-06T10:00:00+02:00',
+                 repeat=repeat(anchor='2026-12-06'))
+    _, publication, [issued_shift] = issue(h, days=(4,))
+    amendment = h.workspace(base=publication)
+    if status != 'draft':
+        amendment = h.lifecycle(amendment, 'submit')['workspace']
+    if status == 'approved':
+        amendment = h.lifecycle(amendment, 'approve', 'approver')['workspace']
+    wid = amendment['id']
+    h.command('coordinator', 'workspace.validate', {'automatic': True, 'reason': 'Check amendment'},
+              wid, amendment['revision'], hydrate_validation=False)
+    before = h.detail(amendment)
+    assert before['workspace']['validation_current']
+    token = before['current_fingerprint']
+    with transaction(engine, write=True) as db:
+        saved = db.get(m.Workspace, wid).validation
+        assert saved['scope'] == 'published_changes' and saved['fingerprint'] == token
+        C = m.WorkspaceReadProjection
+        db.execute(delete(C).where(C.workspace_id == wid, C.kind.in_(
+            ['fingerprint', snapshots.REVIEW_CURRENCY_PROJECTION, 'warm', 'rule_map'])))
+    client = h.client('coordinator')
+    paths = ('/api/workspaces', f'/api/workspaces/{wid}/rule-map')
+    original = snapshots._domain_snapshot
+
+    def read(current, *, previous=None, cold=False, rebuild_map=False):
+        builds, tags = [], {}
+        def count(db, workspace, *args, **kwargs):
+            builds.append((workspace.id, bool(kwargs.get('rule_map_bindings'))))
+            return original(db, workspace, *args, **kwargs)
+
+        with monkeypatch.context() as guard:
+            guard.setattr(snapshots, '_domain_snapshot', count)
+            bodies = []
+            for path in paths:
+                response = client.get(path, headers={'If-None-Match': previous[path]} if previous else {})
+                assert response.status_code == 200
+                tags[path] = response.headers['etag']
+                assert not previous or tags[path] != previous[path]
+                bodies.append(response.json())
+                stable = client.get(path, headers={'If-None-Match': tags[path]})
+                assert stable.status_code == 304 and stable.headers['etag'] == tags[path]
+            listed, mapped = bodies
+            strip = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')
+            for collection in (listed, strip):
+                row = next(row for row in collection['workspaces'] if row['id'] == wid)
+                assert row['status'] == status and not row['outdated']
+                assert row['health']['checked'] and row['health']['fresh'] is current
+            # Cold reviews resolve a separate review projection. The map needs its own full token.
+            confirmed = current and not cold
+            assert mapped['checked'] and mapped['fresh'] is confirmed
+            states = {r['id']: r['status']['state'] for r in mapped['rules']}
+            assert states[rule['id']] == ('met' if confirmed else 'unchecked')
+            home = h.get('coordinator', '/api/home')
+            if status == 'draft':
+                unchecked = {item['rota_id'] for item in home['attention'] if item['key'] == 'unchecked'}
+                assert (wid in unchecked) is (not current)
+            elif status == 'submitted':
+                assert not next(row for row in home['review_rotas'] if row['id'] == wid)['outdated']
+            else:
+                assert any(item['key'] == 'to_publish' for item in home['attention'])
+            expected = [(wid, False)] if cold and status != 'draft' else []
+            assert builds == expected + ([(wid, True)] if rebuild_map else [])
+        return tags
+
+    cold = read(status != 'draft', cold=True, rebuild_map=True)
+    assert warm_all(engine) > 0
+    warm = read(True, previous=cold)
+    assert read(True) == warm
+    h.command('coordinator', 'publication.change', {'kind': 'cancel', 'shift_id': issued_shift,
+              'reason': 'Cancel the issued session'}, target=publication, hydrate_validation=False)
+    assert warm_all(engine) > 0
+    changed = read(False, previous=warm, rebuild_map=True)
+    assert read(False) == changed
+    after = h.detail(amendment)
+    assert after['current_fingerprint'] == token
+    assert not after['workspace']['validation_current']
+    assert after['workspace']['validation'].get('scope') != 'published_changes'
+    shift = before['shifts'][0]['id']
+    session = h.get('coordinator', f'/api/workspaces/{wid}/shifts/{shift}/rules')
+    assert session['checked'] and not session['fresh']
+    assert next(r for r in session['people'][0]['rules'] if r['id'] == rule['id'])['status'] == 'unchecked'
+    with transaction(engine) as db:
+        row = db.get(m.Workspace, wid)
+        assert row.validation == saved and row.revision == amendment['revision']
+        assert snapshots.fingerprints(db, [row], rebuild=lambda _: False) == {wid: token}
+        assert not service.current_check(db, row, token)
+
+
+def test_home_expires_amendments_on_check_version_alone(backend, monkeypatch):
+    from apps.api.services import published_changes
+    from tests.test_published_operational import issue
+
+    h = backend
+    engine = h.app.state.engine
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, tzinfo=timezone.utc))
+    _, publication, _ = issue(h, days=(4,))
+    amendment = h.workspace(base=publication)
+    wid = amendment['id']
+    h.lifecycle(amendment, 'validate')
+    with transaction(engine) as db:
+        row = db.get(m.Workspace, wid)
+        saved = row.validation
+        assert snapshots.cheap_fingerprints(db, [row], checks={wid: saved}) == {wid: saved['fingerprint']}
+        assert service.current_check(db, row, saved['fingerprint'])
+
+    def home(unchecked):
+        body = h.get('coordinator', '/api/home')
+        assert any(item['key'] == 'unchecked' and item['rota_id'] == wid for item in body['attention']) is unchecked
+        return body
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('Checking an amendment version rebuilt scheduling inputs')
+
+    monkeypatch.setattr(snapshots, '_domain_snapshot', forbidden)
+    assert home(False) == home(False)
+    C = m.WorkspaceReadProjection
+    with transaction(engine) as db:
+        assert db.scalar(select(C.stamp).where(C.kind == 'home'))
+    monkeypatch.setattr(published_changes, 'PUBLISHED_CHECK_VERSION', published_changes.PUBLISHED_CHECK_VERSION + 1)
+    refreshed = home(True)
+    with transaction(engine, write=True) as db:
+        assert db.get(m.Workspace, wid).validation == saved
+        db.execute(delete(C).where(C.kind == 'home'))
+    assert home(True) == refreshed
+
+
+def test_amendment_scope_reads_are_batched_and_legacy_proofs_are_recovered(backend, monkeypatch):
+    from apps.api.services.read_projection_warming import warm_all
+    from apps.api.services.workspace_reads import stored_checks
+    from tests.test_published_operational import issue
+
+    h = backend
+    engine = h.app.state.engine
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, tzinfo=timezone.utc))
+    _, publication, _ = issue(h, days=(4,))
+    drafts = [h.workspace(f'Amendment {i}', base=publication) for i in range(6)]
+    ids = [w['id'] for w in drafts]
+    for w in drafts:
+        h.lifecycle(w, 'validate')
+    assert warm_all(engine) > 0
+    C = m.WorkspaceReadProjection
+    with transaction(engine, write=True) as db:
+        for row in db.scalars(select(C).where(C.workspace_id.in_(ids), C.kind == 'stored_check')):
+            assert row.value['amendment']['covered']
+            row.value = {k: v for k, v in row.value.items() if k != 'amendment'}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('An amendment collection rebuilt a scheduling snapshot')
+
+    monkeypatch.setattr(snapshots, '_domain_snapshot', forbidden)
+    def read(batch):
+        with transaction(engine) as db:
+            rows = list(db.scalars(select(m.Workspace).options(defer(m.Workspace.validation))
+                                   .where(m.Workspace.id.in_(batch))))
+            checks = stored_checks(db, rows)
+            assert snapshots.collection_fresh_checks(db, rows, checks) == set(batch)
+            assert all('validation' not in row.__dict__ for row in rows)
+
+    read(ids)
+    with transaction(engine) as db:
+        values = list(db.scalars(select(C.value).where(C.workspace_id.in_(ids), C.kind == 'stored_check')))
+        assert len(values) == len(ids) and all(value['amendment']['covered'] for value in values)
+    _, pair = measure(h, 'amendment_pair', lambda: read(ids[:2]))
+    _, batch = measure(h, 'amendment_batch', lambda: read(ids))
+    assert batch['sql']['SELECT'] == pair['sql']['SELECT']
+
+    # Even a matching full token cannot establish a check with incomplete evidence.
+    with transaction(engine) as db:
+        rows = list(db.scalars(select(m.Workspace).where(m.Workspace.id.in_(ids))))
+        checks = stored_checks(db, rows)
+        for row, change in zip(rows, [{'base': None}, {'until': '2026-10-06'}, {'covered': []},
+                                      {'contract': []}, {'input': None}, {'availability': None}], strict=True):
+            check = checks[row.id]
+            checks[row.id] = {**check, 'amendment': {**check['amendment'], **change}}
+        assert snapshots.collection_fresh_checks(db, rows, checks) == set()
+
+
 def test_rule_map_reuses_warmed_check_and_expires_protected_time(backend, monkeypatch):
     from apps.api.services.published_changes import PUBLISHED_CHECK_VERSION
     from apps.api.services.read_projection_warming import warm_all

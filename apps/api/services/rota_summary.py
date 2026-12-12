@@ -81,47 +81,105 @@ def reusable_check(check, current_fingerprint, options):
     return score.version == SCORE_VERSION and score.settings == settings_of(options)
 
 
+def amendment_contract():
+    from packages.domain.input_manifest import FORMAT
+    from packages.domain.validation import ENGINE_VERSION, check_contracts
+    from .published_changes import PUBLISHED_CHECK_VERSION
+    return [PUBLISHED_CHECK_VERSION, ENGINE_VERSION, check_contracts(), FORMAT]
+
+
+def amendment_evidence(check):
+    """Keep the scope proof and covered IDs, without copying findings or duty details into lists."""
+    if not check or check.get('scope') != 'published_changes':
+        return None
+    manifest = check.get('input_manifest') or {}
+    components = manifest.get('components') or {}
+    quota = check.get('quota_report') or {}
+    if not ('base_effective_until' in check and check.get('evaluated_at')
+            and isinstance(check.get('findings'), list) and isinstance(check.get('coverage'), list)
+            and all(isinstance(row, dict) and isinstance(row.get('shift_id'), str) for row in check['coverage'])
+            and all(isinstance(components.get(key), str)
+                    for key in ('content', 'mandatory_inputs', 'objective_inputs', 'toolchain'))
+            and quota.get('context_complete', quota.get('complete', True))
+            and manifest.get('token') and manifest['token'] == check.get('fingerprint')):
+        return None
+    hint = manifest.get('dirty_hint') or {}
+    return {'base': check.get('base_publication_id'), 'until': check['base_effective_until'],
+            'input': hint.get('input_revision'), 'availability': hint.get('availability_revision'),
+            'contract': [check.get('published_check_version'), check.get('engine_version'),
+                         check.get('contracts'), manifest.get('format')],
+            'token': manifest['token'], 'covered': [row['shift_id'] for row in check['coverage']]}
+
+
+def amendment_coverage(proof, current, base_id, until, organisation):
+    # Change-list ownership can move the availability revision without changing the full token.
+    # Surrounding duties of affected people may also appear in the amendment check.
+    if (proof and current and proof['token'] == current and proof['contract'] == amendment_contract()
+            and proof['base'] == base_id and proof['until'] == (until.isoformat() if until else None)
+            and proof['input'] == organisation.input_revision
+            and proof['availability'] == organisation.availability_revision):
+        return set(proof['covered'])
+    return None
+
+
+def current_amendments(db, candidates, checks, current):
+    """Batch the same scoped evidence as current_check for visible collection rows."""
+    if not candidates:
+        return set()
+    W, P, D, O = m.Workspace, m.Publication, m.Department, m.Organisation
+    scopes = db.execute(select(W.id, P.id.label('base_id'), P.effective_until,
+                               O.input_revision, O.availability_revision)
+        .select_from(W).join(P, (P.id == W.base_publication_id) & (P.department_id == W.department_id))
+        .join(D, D.id == W.department_id).join(O, O.id == D.organisation_id)
+        .where(W.id.in_(candidates))).all()
+    covered = {}
+    for row in scopes:
+        ids = amendment_coverage(checks[row.id].get('amendment'), current[row.id],
+                                 row.base_id, row.effective_until, row)
+        if ids is not None:
+            covered[row.id] = ids
+    fresh = set(covered)
+    if covered:
+        for wid, shift in db.execute(select(m.Shift.workspace_id, m.Shift.id)
+                                     .where(m.Shift.workspace_id.in_(covered))):
+            if shift not in covered[wid]:
+                fresh.discard(wid)
+    return fresh
+
+
+def saved_check_fresh(db, workspace, current):
+    """Label stored evidence only after proving input currency and any amendment scope."""
+    check = workspace.validation or {}
+    if not current or check.get('fingerprint') != current:
+        return False
+    if workspace.base_publication_id:
+        return current_check(db, workspace, current)
+    return check.get('scope') != 'published_changes'
+
+
 def current_check(db, workspace, current_fingerprint=None):
     """Stored evidence must match both current inputs and the evaluator contract."""
     check = workspace.validation
     current = current_fingerprint or fingerprints(db, [workspace])[workspace.id]
     department = db.get(m.Department, workspace.department_id)
     if workspace.base_publication_id:
-        from packages.domain.validation import ENGINE_VERSION, check_contracts
-        from packages.domain.input_manifest import FORMAT as MANIFEST_FORMAT
-        from .published_changes import PUBLISHED_CHECK_VERSION
-        input_manifest = (check or {}).get('input_manifest') or {}
-        components = input_manifest.get('components') or {}
-        hint = input_manifest.get('dirty_hint') or {}
+        proof = amendment_evidence(check)
+        if not proof:
+            return False
         organisation = db.get(m.Organisation, department.organisation_id)
         base = db.execute(select(m.Publication.effective_until).where(
             m.Publication.id == workspace.base_publication_id,
             m.Publication.department_id == workspace.department_id)).one_or_none()
-        base_until = base.effective_until if base is not None else None
-        # The amendment scope also depends on input drift from the issued check and change-list ownership.
-        reuse = bool(check and check.get('scope') == 'published_changes'
-            and check.get('published_check_version') == PUBLISHED_CHECK_VERSION
-            and check.get('base_publication_id') == workspace.base_publication_id
-            and base is not None and 'base_effective_until' in check
-            and check['base_effective_until'] == (base_until.isoformat() if base_until else None)
-            and hint.get('input_revision') == organisation.input_revision
-            and hint.get('availability_revision') == organisation.availability_revision
-            and check.get('fingerprint') == current and check.get('engine_version') == ENGINE_VERSION
-            and check.get('contracts') == check_contracts() and check.get('evaluated_at')
-            and isinstance(check.get('findings'), list) and isinstance(check.get('coverage'), list)
-            and input_manifest.get('format') == MANIFEST_FORMAT
-            and input_manifest.get('token') == current
-            and all(isinstance(components.get(key), str)
-                    for key in ('content', 'mandatory_inputs', 'objective_inputs', 'toolchain'))
-            and (check.get('quota_report') or {}).get('context_complete',
-                (check.get('quota_report') or {}).get('complete', True)))
+        if base is None:
+            return False
+        covered = amendment_coverage(proof, current, workspace.base_publication_id, base.effective_until, organisation)
+        if covered is None:
+            return False
     else:
-        reuse = reusable_check(check, current, workspace_generation_defaults(db, workspace, department))
-    if not reuse:
-        return False
-    covered = {row['shift_id'] for row in check['coverage']}
+        if not reusable_check(check, current, workspace_generation_defaults(db, workspace, department)):
+            return False
+        covered = {row['shift_id'] for row in check['coverage']}
     owned = set(db.scalars(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id)))
-    # The amendment check can also cover inactive duties of affected people in the surrounding rota context.
     return owned <= covered if workspace.base_publication_id else owned == covered
 
 
@@ -167,7 +225,6 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
         checked_at = validation.get('evaluated_at')
     else:
         from .read_projections import cached
-        from .published_changes import PUBLISHED_CHECK_VERSION
         from packages.domain.input_manifest import digest
         # Scoped checks also compare against the base's mutable in-force window, outside the draft manifest.
         base_until = db.scalar(select(m.Publication.effective_until).where(
@@ -198,7 +255,7 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
                  workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
                  base_until.isoformat() if base_until else None]
         if workspace.base_publication_id:
-            stamp.extend((PUBLISHED_CHECK_VERSION, organisation.input_revision, organisation.availability_revision))
+            stamp.extend((amendment_contract(), organisation.input_revision, organisation.availability_revision))
         value = cached(db, {workspace.id: workspace}, 'summary_check', {workspace.id: digest(stamp)}, build)[workspace.id]
         validation, shifts = value['validation'], value['shifts']
         checked_at = validation['evaluated_at']

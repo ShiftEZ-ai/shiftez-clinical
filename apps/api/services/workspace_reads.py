@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, inspect, literal, select, true, union_all
+from sqlalchemy import String, func, inspect, literal, select, true, union_all
 from sqlalchemy.orm import object_session
 from apps.api import models as m
 from apps.api.snapshots import (DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, UNPUBLISHED_ROTA_STATES,
@@ -46,10 +46,9 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
              *draft_policy_hint(workspace).values(),
              *context_draft_hint(db, workspace).values()]
     if workspace.base_publication_id:
-        from packages.domain.validation import ENGINE_VERSION
-        from .published_changes import PUBLISHED_CHECK_VERSION
+        from .rota_summary import amendment_contract
         base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
-        stamp.extend((ENGINE_VERSION, PUBLISHED_CHECK_VERSION, base_until))
+        stamp.extend((amendment_contract(), workspace.base_publication_id, base_until))
     if include_check_state:
         from .rota_summary import validation_job_stamp
         stamp.append(validation_job_stamp(db, workspace_id=workspace.id))
@@ -85,21 +84,24 @@ def collection_fingerprint_stamp(db, actor):
     """Neither background checks nor the first baseline require a workspace revision."""
     from sqlalchemy.orm import aliased
     from apps.api.workspace_baselines import latest_baseline_id
+    from .rota_summary import amendment_contract
 
-    W, B = m.Workspace, m.WorkspaceBaseline
+    W, B, P = m.Workspace, m.WorkspaceBaseline, m.Publication
     check, fingerprint = aliased(m.WorkspaceReadProjection), aliased(m.WorkspaceReadProjection)
     def canonical(row, kind):
         return (row.workspace_id == W.id) & (row.audience == CANONICAL_AUDIENCE) & (row.kind == kind)
 
     revision = (func.coalesce(check.stamp, '') + '|' + func.coalesce(fingerprint.stamp, '') + '|'
-                + func.coalesce(B.id, '') + '|' + func.coalesce(B.payload_hash, ''))
+                + func.coalesce(B.id, '') + '|' + func.coalesce(B.payload_hash, '') + '|'
+                + func.coalesce(P.id, '') + '|' + func.coalesce(P.effective_until.cast(String), ''))
     rows = (select(W.id, revision.label('revision')).select_from(W)
             .outerjoin(check, canonical(check, 'stored_check'))
             .outerjoin(fingerprint, canonical(fingerprint, 'fingerprint'))
             .outerjoin(B, B.id == latest_baseline_id())
+            .outerjoin(P, (P.id == W.base_publication_id) & (P.department_id == W.department_id))
             .where(W.department_id == actor.department_id, W.status.in_(UNPUBLISHED_ROTA_STATES),
                    W.archived_at.is_(None)))
-    return row_revision_stamp(db, rows).concat(fingerprint_environment(db, actor))
+    return row_revision_stamp(db, rows).concat(digest([fingerprint_environment(db, actor), amendment_contract()]))
 
 
 def workspace_list_etag(db, actor, representation):
@@ -108,7 +110,6 @@ def workspace_list_etag(db, actor, representation):
         m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
         m.Department.id == actor.department_id)).one()
     from .job_reads import job_stamp
-    from .published_changes import PUBLISHED_CHECK_VERSION
     workspace_stamp = db.execute(select(
         func.count(m.Workspace.id), func.coalesce(func.sum(m.Workspace.revision), 0),
         func.coalesce(func.sum(m.Workspace.content_revision), 0),
@@ -138,7 +139,7 @@ def workspace_list_etag(db, actor, representation):
                          (department.revision, department.catalogue_revision, organisation.revision,
                           organisation.input_revision, organisation.availability_revision,
                           today, tuple(workspace_stamp), job_stamp(db, department_id=actor.department_id),
-                          related[:4], related[4:8], related[8:], DRAFT_POLICY_BASIS, PUBLISHED_CHECK_VERSION,
+                          related[:4], related[4:8], related[8:], DRAFT_POLICY_BASIS,
                           REVIEW_CURRENCY_PROJECTION))
 
 
@@ -161,15 +162,14 @@ def summary_etag(db, actor, workspace, view, group_version_id):
         func.max(m.Workspace.content_revision), func.max(m.Workspace.created_at)
     ).where(m.Workspace.department_id == workspace.department_id, m.Workspace.archived_at.is_(None))).one()
     from packages.domain.validation import ENGINE_VERSION
-    from .published_changes import PUBLISHED_CHECK_VERSION
     from .operations import worker_state
-    from .rota_summary import validation_job_stamp
+    from .rota_summary import amendment_contract, validation_job_stamp
     now = m.now()
     day = now.astimezone(ZoneInfo(row.timezone)).date()
     versions = (ENGINE_VERSION,)
     if workspace.base_publication_id:
         base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
-        versions += (PUBLISHED_CHECK_VERSION, base_until)
+        versions += (amendment_contract(), workspace.base_publication_id, base_until)
     return revision_etag("workspace-summary-v2", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), view, group_version_id, tuple(row), tuple(periods), day, *versions,
                          fingerprint_environment(db, actor, workspace), validation_job_stamp(db, workspace_id=workspace.id),
@@ -181,15 +181,17 @@ def summary_etag(db, actor, workspace, view, group_version_id):
 
 def rule_map_etag(db, actor, workspace):
     """Revision validator for rule-map rechecks; no domain snapshot is built."""
-    from .published_changes import PUBLISHED_CHECK_VERSION
+    from .rota_summary import amendment_contract
     C = m.WorkspaceReadProjection
     row = db.execute(
-        select(stored_check_stamp(m.Workspace.id), C.stamp, C.value,
+        select(stored_check_stamp(m.Workspace.id), C.stamp, C.value, m.Publication.id, m.Publication.effective_until,
                m.Workspace.revision, m.Workspace.content_revision, m.Workspace.status,
                m.Department.revision, m.Department.catalogue_revision,
                m.Organisation.revision, m.Organisation.input_revision,
                m.Organisation.availability_revision)
         .select_from(m.Workspace)
+        .outerjoin(m.Publication, (m.Publication.id == m.Workspace.base_publication_id)
+                   & (m.Publication.department_id == m.Workspace.department_id))
         .outerjoin(C, (C.workspace_id == m.Workspace.id) & (C.audience == CANONICAL_AUDIENCE)
                    & (C.kind == 'fingerprint'))
         .join(m.Department, m.Department.id == m.Workspace.department_id)
@@ -199,7 +201,7 @@ def rule_map_etag(db, actor, workspace):
     saved, *inputs = row
     return revision_etag("workspace-rule-map-v4", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), saved or check_stamp(db, workspace), inputs,
-                         fingerprint_environment(db, actor, workspace), PUBLISHED_CHECK_VERSION,
+                         fingerprint_environment(db, actor, workspace), amendment_contract(),
                          workspace.rule_adjustments or [], *draft_policy_hint(workspace).values(),
                          workspace.target_overrides or [], _policy_stamp(db, workspace, 'proposed'),
                          *context_draft_hint(db, workspace).values())
@@ -245,6 +247,7 @@ def publication_coverage_etag(db, actor, publication, workspace, organisation, d
 def check_projection(workspace, check, *, retained=None):
     from .acknowledged_gaps import review_items
     from apps.api.serialization import CHECK_SUMMARY
+    from .rota_summary import amendment_evidence
     manifest = (check or {}).get('input_manifest') or {}
     context = SimpleNamespace(id=workspace.id, validation=check, accepted_issues=workspace.accepted_issues,
                               rule_adjustments=workspace.rule_adjustments, target_overrides=workspace.target_overrides)
@@ -262,6 +265,7 @@ def check_projection(workspace, check, *, retained=None):
         'validation': {key: check[key] for key in CHECK_SUMMARY if key in (check or {})},
         'review_items': items,
         **{key: (check or {}).get(key) for key in ('fingerprint', 'evaluated_at')},
+        **({'amendment': amendment_evidence(check)} if (check or {}).get('scope') == 'published_changes' else {}),
         **({'published_check_version': check['published_check_version']}
            if check and 'published_check_version' in check else {}),
         'input_manifest': {key: manifest[key] for key in ('token', 'dirty_hint', 'components', 'review_token') if key in manifest},
@@ -285,26 +289,33 @@ def stored_checks(db, workspaces):
         select(projection.workspace_id, projection.stamp, projection.value).where(
             projection.workspace_id.in_(workspaces), projection.audience == CANONICAL_AUDIENCE,
             projection.kind == 'stored_check'))}
-    checks = {wid: value for wid, (_, value) in stored.items()}
+    # Stream old amendment projections once to recover the scope proof from the saved check.
+    legacy = {wid: stamp for wid, (stamp, value) in stored.items()
+              if (value.get('validation') or {}).get('scope') == 'published_changes' and 'amendment' not in value}
+    checks = {wid: value for wid, (_, value) in stored.items() if wid not in legacy}
     backfill = {}
     for wid, workspace in workspaces.items():
         if 'validation' in workspace.__dict__:
             stamp = check_stamp(db, workspace)
-            if wid not in stored or stored[wid][0] != stamp:
+            if wid not in checks or stored[wid][0] != stamp:
                 checks[wid] = check_projection(workspace, workspace.validation)
-                if wid not in stored:
+                if wid not in stored or wid in legacy:
                     backfill[wid] = stamp
     if missing := workspaces.keys() - checks.keys():
-        rows = db.execute(select(m.Workspace.id, m.Workspace.validation).where(
-            m.Workspace.id.in_(missing)).execution_options(yield_per=1))
-        for wid, validation in rows:
-            workspace = workspaces[wid]
-            checks[wid] = check_projection(workspace, validation)
-            backfill[wid] = check_stamp(db, workspace, validation=validation)
+        # Strip and Home defer adjustments. Stream those fields alongside legacy validation
+        # so rebuilding a compact row never triggers a lazy read per workspace.
+        W = m.Workspace
+        rows = db.execute(select(W.id, W.validation, W.rule_adjustments, W.target_overrides, W.accepted_issues,
+                                 W.revision).where(W.id.in_(missing)).execution_options(yield_per=1))
+        for row in rows:
+            checks[row.id] = check_projection(row, row.validation)
+            backfill[row.id] = check_stamp(db, row)
     # ORM writers own existing rows. A writer that fills a missing row while a reader streams its legacy
     # validation keeps its projection.
     if backfill and not writing and not db.info.get('_activation_read'):
-        _store(db, CANONICAL_AUDIENCE, 'stored_check', {wid: checks[wid] for wid in backfill}, backfill, seen=None)
+        for ids, seen in ((backfill.keys() - legacy.keys(), None), (legacy.keys(), legacy)):
+            if ids:
+                _store(db, CANONICAL_AUDIENCE, 'stored_check', {wid: checks[wid] for wid in ids}, backfill, seen=seen)
     return checks
 
 

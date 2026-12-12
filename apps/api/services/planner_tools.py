@@ -179,13 +179,14 @@ def difference(before, after):
 
 
 def score_summary(db, workspace):
+    from .rota_summary import saved_check_fresh
     score = (normalized_check(workspace.validation) or {}).get("score")
     if not score or score['score'] is None:
         return None
     return {"score": score["score"], "publishable": score["publishable"],
             "components": {c: v["value"] for c, v in score["components"].items()},
             # A published rota is frozen: its score is the one it was published with, whatever changed since.
-            "fresh": workspace.status in ("published", "superseded") or workspace.validation.get("fingerprint") == fingerprint(db, workspace)}
+            "fresh": workspace.status in ("published", "superseded") or saved_check_fresh(db, workspace, fingerprint(db, workspace))}
 
 
 def score_detail(db, before, after):

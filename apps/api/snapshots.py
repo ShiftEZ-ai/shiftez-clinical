@@ -778,15 +778,26 @@ def _obsolete_published_check(check):
 
 def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None, confirm_catalogue_changes=False):
     """Use the full review fingerprints for health. Only the review gate uses review tokens."""
+    from .services.rota_summary import current_amendments
+
     review_inputs = review_inputs or {}
     others = [w for w in workspaces if w.id not in review_inputs]
-    drafts = {w.id for w in others if w.status == 'draft' and w.archived_at is None
-              and not w.base_publication_id and _check_scope(checks[w.id]) != 'published_changes'}
+    drafts = {w.id for w in others if w.status == 'draft' and w.archived_at is None}
     current = cheap_fingerprints(db, others, checks=checks, stored_ids=drafts,
                                  confirm_catalogue_changes=confirm_catalogue_changes)
-    current.update({wid: token for wid, token in review_inputs.items() if not _obsolete_published_check(checks[wid])})
-    return {wid for wid, token in current.items() if checks[wid]['checked']
-            and input_current(checks[wid]['fingerprint'], token)}
+    current.update(review_inputs)
+    fresh, amendments = set(), set()
+    for workspace in workspaces:
+        wid = workspace.id
+        check = checks[wid]
+        if not check['checked'] or not input_current(check['fingerprint'], current.get(wid)):
+            continue
+        if workspace.base_publication_id:
+            if _check_scope(check) == 'published_changes' and check.get('amendment') and not _obsolete_published_check(check):
+                amendments.add(wid)
+        elif _check_scope(check) != 'published_changes':
+            fresh.add(wid)
+    return fresh | current_amendments(db, amendments, checks, current)
 
 
 def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False, stored_ids=None):

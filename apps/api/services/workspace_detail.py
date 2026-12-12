@@ -58,14 +58,17 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
     org = db.get(m.Organisation, actor.organisation_id)
     fields = {key: result['workspace'][key] for key in ('name', 'status', 'revision', 'submitted_at', 'accepted_issues')}
     fields['allowed_actions'] = allowed_actions(db, actor, workspace)
+    validation_current = current_check(db, workspace, current_fingerprint)
+    fresh = (validation_current if workspace.base_publication_id else
+             bool(check and check.get('fingerprint') == current_fingerprint))
     detail = {
         'workspace': fields, 'review_snapshot': workspace.review_snapshot,
         'current_fingerprint': current_fingerprint, 'current_input_revision': org.input_revision,
         'current_availability_revision': org.availability_revision,
         'approvals': [record(row) for row in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))],
-        'validation_current': current_check(db, workspace, current_fingerprint),
+        'validation_current': validation_current,
         'validation': schedule_check(reader_validation(db, actor, workspace, current_fingerprint=current_fingerprint)),
-        'health': {**health(workspace), 'fresh': bool(check and check.get('fingerprint') == current_fingerprint)},
+        'health': {**health(workspace), 'fresh': fresh},
     }
     if saved['purpose'] == 'integrated':
         from .rota_summary import workspace_summary
