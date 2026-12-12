@@ -63,10 +63,14 @@ def install_runtime(tool, pin, directory):
     return prefix / "bin"
 
 
+FUNCTIONAL_EXCLUSIONS = ("quarantine", "cpu_budget", "wall_benchmark")
+SWEEP_CASES_SUFFIX = ".sweep-cases.json"
+
+
 def execution_marker(suite):
     if suite not in ("unit", "browser"):
         raise ValueError("Unknown functional suite")
-    return ("not browser" if suite == "unit" else "browser") + " and not quarantine and not cpu_budget and not wall_benchmark"
+    return " and not ".join(("not browser" if suite == "unit" else "browser", *FUNCTIONAL_EXCLUSIONS))
 
 
 def case_rows(paths):
@@ -81,13 +85,32 @@ def case_rows(paths):
                 "skipped" if case.find("skipped") is not None else "passed")}
 
 
+class SweepCases:
+    """Observe resolved parameters and inherited marks before pytest applies -m."""
+
+    def __init__(self, output):
+        self.output = Path(output)
+        self.cases = []
+
+    def pytest_itemcollected(self, item):
+        reasons = sorted({mark.name for mark in item.iter_markers()} & set(FUNCTIONAL_EXCLUSIONS))
+        self.cases.append([item.nodeid, reasons])
+
+    def pytest_collection_finish(self, session):
+        self.output.write_text(json.dumps(self.cases), encoding="utf-8")
+
+
 def pytest_addoption(parser):
+    parser.addoption("--hosted-sweep-output")
     parser.addoption("--hosted-selection-output")
     parser.addoption("--hosted-deselected-output")
 
 
 def pytest_configure(config):
     import pytest
+
+    if output := config.getoption("hosted_sweep_output"):
+        config.pluginmanager.register(SweepCases(output))
 
     class Recorder:
         def __init__(self):

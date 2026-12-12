@@ -326,6 +326,49 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         trusted_ci.plan(base, False, pr_unit_only=True)
 
 
+@pytest.mark.parametrize("sweep", [False, True])
+def test_only_sweep_seals_the_serial_collection_before_execution(monkeypatch, tmp_path, sweep):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"canaries": False, "node_census": True})
+    source = "tests/test_browser_example.py"
+    selected, budget = (source + "::test_view[" + name + "]" for name in ("functional", "budget"))
+    snapshots = []
+
+    def run(command, *, env):
+        options = dict(arg.split("=", 1) for arg in command if arg.startswith("--") and "=" in arg)
+        report = Path(options["--junitxml"])
+        if "--collect-only" in command:
+            assert command[command.index("-n") + 1] == "0"
+            assert ("--hosted-sweep-output" in options) == sweep
+            if sweep:
+                snapshots.append(Path(options["--hosted-sweep-output"]))
+                snapshots[0].write_text(json.dumps([[selected, []], [budget, ["cpu_budget"]]]))
+            Path(env["TRUSTED_COLLECTION_OUTPUT"]).write_text(json.dumps([selected]))
+            report.write_text("<testsuite/>")
+        else:
+            assert "--hosted-sweep-output" not in options and "TRUSTED_COLLECTION_OUTPUT" not in env
+            if sweep:
+                snapshots[0].write_text("[]")  # Execution cannot replace the parent's snapshot.
+            Path(options["--hosted-deselected-output"]).write_text(json.dumps([budget]))
+            report.write_text('<testsuite><testcase classname="tests.test_browser_example" '
+                              'name="test_view[functional]"/></testsuite>')
+        return 0
+
+    monkeypatch.setattr(trusted_ci.subprocess, "call", run)
+    report = tmp_path / "junit.xml"
+    receipt = trusted_ci.invocation_receipt([source], "browser", report, [], "2", None,
+                                            partial=sweep, sweep=sweep)
+    inventory = report.with_suffix(hosted_ci.SWEEP_CASES_SUFFIX)
+    assert inventory.exists() == (inventory.name in receipt["sha256"]) == sweep
+    if sweep:
+        assert json.loads(inventory.read_bytes()) == [
+            [trusted_ci.canonical_node(selected), []], [trusted_ci.canonical_node(budget), ["cpu_budget"]]]
+        assert receipt["sha256"][inventory.name] == hashlib.sha256(inventory.read_bytes()).hexdigest()
+
+
 def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
@@ -1213,8 +1256,8 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
                  "suites": {suite: {"shards": [{"files": [path]}]}}}
     calls = []
 
-    def invocation(targets, suite, report, extra, workers, base_targets, *, partial, nightly_nodes, node_bucket):
-        assert not nightly_nodes and node_bucket is None
+    def invocation(targets, suite, report, extra, workers, base_targets, *, partial, nightly_nodes, node_bucket, sweep):
+        assert not sweep and not nightly_nodes and node_bucket is None
         calls.append((targets, workers))
         nodes = [red, listed, quarantined, new_flake] if targets == [path] else targets
         cases = ET.Element("testsuite")

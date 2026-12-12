@@ -449,7 +449,7 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
     return plan
 
 
-def sweep_reader(tmp_path, source, selected, deselected, *, skip=False):
+def sweep_reader(tmp_path, source, selected, deselected, *, cases, skip=False):
     """Seal a second Browser file alongside a passing sibling, including malformed evidence."""
     import trusted_ci
 
@@ -468,18 +468,26 @@ def sweep_reader(tmp_path, source, selected, deselected, *, skip=False):
     report = folder / "junit.xml"
     xml = ET.parse(report)
     for name in selected:
-        result = ET.SubElement(xml.getroot(), "testcase", classname="tests.test_browser_second", name=name)
+        owner, _, method = name.rpartition("::")
+        classname = "tests.test_browser_second" + ("." + owner.replace("::", ".") if owner else "")
+        result = ET.SubElement(xml.getroot(), "testcase", classname=classname, name=method)
         if skip:
             ET.SubElement(result, "skipped")
     xml.write(report)
     nodes = [first + "::test_red", *(second + "::" + name for name in selected)]
-    omitted = [name if "::" in name else second + "::" + name for name in deselected]
+    omitted = [name if name.startswith("tests/") else second + "::" + name for name in deselected]
     report.with_suffix(".selection.json").write_text(json.dumps(nodes))
     report.with_suffix(".deselected.json").write_text(json.dumps(omitted))
     path = folder / "shard-receipt.json"
     receipt = json.loads(path.read_bytes())
     receipt["plan_sha256"] = ratchet.digest(plan)
     hashes = receipt["reports"][0]["sha256"]
+    # These rows model what the runner saw before filtering, independently of the reports.
+    inventory = report.with_suffix(trusted_ci.hosted.SWEEP_CASES_SUFFIX)
+    rows = [[first + "::test_red", []]]
+    rows.extend([ratchet.canonical_node(second + "::" + name), reasons] for name, reasons in cases)
+    inventory.write_text(json.dumps(rows))
+    hashes[inventory.name] = None
     for name in hashes:
         hashes[name] = hashlib.sha256((folder / name).read_bytes()).hexdigest()
     path.write_text(json.dumps(receipt))
@@ -503,7 +511,11 @@ def test_sweep_requires_execution_or_explicit_exclusions_per_browser_file(tmp_pa
                 "reviewed-skip": ["test_product"]}.get(case, [])
     omitted = {"silent": [], "missing-exclusion": [], "benchmark-result": [],
                "false-deselection": ["test_budget", "test_product"], "wrong-exclusion": ["test_other"]}
-    read = sweep_reader(tmp_path, source, selected, omitted.get(case, ["test_budget"]), skip=case == "reviewed-skip")
+    cases = [("test_budget", [marker])]
+    if "def test_product" in source:
+        cases.append(("test_product", []))
+    read = sweep_reader(tmp_path, source, selected, omitted.get(case, ["test_budget"]),
+                        cases=cases, skip=case == "reviewed-skip")
 
     # Only the trusted hourly verdict opts into the per-file check.
     ordinary = read()
@@ -516,7 +528,7 @@ def test_sweep_requires_execution_or_explicit_exclusions_per_browser_file(tmp_pa
                 known_skips.comparison_runs(ordinary, set(), release=False)
             known_skips.comparison_runs(ordinary, {second + "::test_product"}, release=False)
     else:
-        with pytest.raises(ValueError, match="No eligible Browser execution for " + second):
+        with pytest.raises(ValueError, match="deselections differ from the pre-filter cases"):
             read(sweep_root=tmp_path)
 
 
@@ -571,37 +583,157 @@ def test_sweep_preserves_parameter_identity_and_checks_all_deselections(tmp_path
     elif case == "functional-deselected":
         selected, excluded = [], [functional, budget]
 
-    read = sweep_reader(tmp_path, source, selected, excluded, skip=case == "reviewed-skips")
+    all_excluded = case in {"all-excluded", "incomplete", "excluded-overlap"}
+    cases = [(functional, [marker] if all_excluded else []), (budget, [marker])]
+    if case == "unknown-mark":
+        cases[1] = (budget, ["unknown"])
+    if case == "duplicate-id":
+        cases[1] = (functional, [marker])
+    read = sweep_reader(tmp_path, source, selected, excluded, cases=cases, skip=case == "reviewed-skips")
     ordinary = read()
-    if case in {"functional", "distinct", "all-excluded", "imported", "implicit-ids", "reviewed-skips"}:
+    if case in {"distinct", "all-excluded", "imported", "implicit-ids", "reviewed-skips"}:
         assert read(sweep_root=tmp_path) == ordinary
     else:
-        reason = ("deselection" if case in {"overlap", "excluded-overlap", "other-shard", "duplicate"}
-                  else "Ambiguous" if case in {"unknown-mark", "unknown-id", "duplicate-id", "computed"}
-                  else "No eligible Browser execution")
+        reason = "Invalid Browser case" if case in {"unknown-mark", "duplicate-id"} else "deselection"
         with pytest.raises(ValueError, match=reason):
             read(sweep_root=tmp_path)
 
 
 def test_sweep_computed_parameter_needs_the_same_marker_filtered_case(tmp_path):
+    import trusted_verdict
+
     source = "import pytest\n@pytest.mark.parametrize('size', rows())\ndef test_view(size): pass\n"
-    read = sweep_reader(tmp_path, source, ["test_view[functional]"], [])
-    folder = tmp_path / "reports/ci-test-1-browser-1-1"
+    name = "test_view[functional]"
+    read = sweep_reader(tmp_path, source, [name], [], cases=[(name, [])])
+    reports_dir = tmp_path / "reports"
+    folder = reports_dir / "ci-test-1-browser-1-1"
     census = folder / "junit.collection.json"
     ledger = folder / "junit.canaries.json"
+    raw = folder / "junit.raw.xml"
+    xml = ET.parse(folder / "junit.xml")
+    sentinels = {kind: "test_sentinel_" + kind for kind in ("passed", "failed", "skipped", "error")}
+    for kind, token in sentinels.items():
+        result = ET.SubElement(xml.getroot(), "testcase", name=token)
+        if kind != "passed":
+            ET.SubElement(result, "failure" if kind == "failed" else kind)
+    xml.write(raw)
+    receipt = json.loads((folder / "shard-receipt.json").read_bytes())
 
     def record(case):
-        census.write_text(json.dumps(["tests/test_browser_second.py::test_view[" + case + "]"]))
-        ledger.write_text(json.dumps({"collection_sha256": hashlib.sha256(census.read_bytes()).hexdigest()}))
+        census.write_text(json.dumps(["tests/test_browser_sample.py::test_red",
+                                      "tests/test_browser_second.py::test_view[" + case + "]"]))
+        ledger.write_text(json.dumps({**receipt, "sentinels": sentinels,
+                                      "raw_sha256": hashlib.sha256(raw.read_bytes()).hexdigest(),
+                                      "collection_sha256": hashlib.sha256(census.read_bytes()).hexdigest()}))
 
     record("functional")
+    trusted_verdict.verify_canaries(reports_dir, allow_product_errors=False, partial=True)
     assert read(sweep_root=tmp_path) == read()
     census.write_text("[]")
-    with pytest.raises(ValueError, match="Changed Browser parameter selection"):
-        read(sweep_root=tmp_path)
+    with pytest.raises(ValueError, match="collection evidence changed"):
+        trusted_verdict.verify_canaries(reports_dir, allow_product_errors=False, partial=True)
     record("different")
-    with pytest.raises(ValueError, match="Ambiguous Browser parameter selection"):
-        read(sweep_root=tmp_path)
+    with pytest.raises(ValueError, match="differs from trusted collection"):
+        trusted_verdict.verify_canaries(reports_dir, allow_product_errors=False, partial=True)
+
+
+@pytest.mark.parametrize("marker", ["cpu_budget", "wall_benchmark", "quarantine"])
+@pytest.mark.parametrize("table", ["expanded", "annotated", "rebound", "computed", "computed-all", "stacked",
+                                    "tuple", "class-mark", "module-mark", "fixture"])
+def test_sweep_resolved_cases_control_eligibility(tmp_path, marker, table):
+    from types import SimpleNamespace
+    import hosted_ci
+
+    source = ("from pytest import mark as m, param as p\n"
+              f"ROWS = [p(1, id='functional'), p(2, id='budget', marks=m.{marker})]\n")
+    arg = {"expanded": "[*ROWS]", "computed": "rows()", "computed-all": "rows()"}.get(table, "ROWS")
+    if table.startswith("computed"):
+        source += "def rows(): return ROWS\n"
+    source += f"@m.parametrize('x', {arg})\ndef test_view(x): pass\n"
+    functional, budget = "test_view[functional]", "test_view[budget]"
+    if table == "annotated":
+        source = source.replace("ROWS =", "ROWS: list =")
+    if table == "rebound":
+        source += "ROWS = [1, 2]\n"
+    if table == "computed-all":
+        source = source.replace("p(1,", f"p(1, marks=m.{marker},")
+    if table == "stacked":
+        source = source.replace("@m.parametrize", "@m.parametrize('y', [1])\n@m.parametrize")
+        source = source.replace("test_view(x)", "test_view(x, y)")
+        functional, budget = "test_view[functional-1]", "test_view[budget-1]"
+    if table == "tuple":
+        source = source.replace("'x',", "('x', 'y'),").replace("test_view(x)", "test_view(x, y)")
+        source = source.replace("p(1,", "p(1, 3,").replace("p(2,", "p(2, 4,")
+    if table == "class-mark":
+        source = (f"from pytest import mark as m\nclass TestView:\n    pytestmark: list = [m.{marker}]\n"
+                  "    def test_budget(self): pass\ndef test_product(): pass\n")
+        functional, budget = "test_product", "TestView::test_budget"
+    if table == "module-mark":
+        source = source.replace("@m.parametrize", f"pytestmark: list = [m.{marker}]\n@m.parametrize")
+    if table == "fixture":
+        source = source.replace("@m.parametrize('x', ROWS)", "from pytest import fixture\n"
+                                "@fixture(params=ROWS)\ndef x(request): return request.param\n")
+
+    all_excluded = table in {"computed-all", "module-mark"}
+    snapshot = tmp_path / "snapshot.json"
+    recorder = hosted_ci.SweepCases(snapshot)
+    # Model the resolved items at pytest_itemcollected, before deselection.
+    for node, reasons in [(functional, [marker] if all_excluded else []), (budget, [marker])]:
+        marks = [SimpleNamespace(name=m) for m in ["browser", *reasons]]
+        recorder.pytest_itemcollected(SimpleNamespace(nodeid=node, iter_markers=lambda: iter(marks)))
+    recorder.pytest_collection_finish(None)
+    cases = json.loads(snapshot.read_bytes())
+    selected, omitted = ([], [budget, functional]) if all_excluded else ([functional], [budget])
+    good = sweep_reader(tmp_path / "valid", source, selected, omitted, cases=cases)
+    assert good(sweep_root=tmp_path / "valid") == good()
+    bad = sweep_reader(tmp_path / "invalid", source, [budget], [], cases=cases)
+    with pytest.raises(ValueError, match="pre-filter cases"):
+        bad(sweep_root=tmp_path / "invalid")
+
+
+def test_sweep_all_excluded_fixture_variants_need_exact_identities(tmp_path):
+    source = ("import pytest\n@pytest.fixture(params=[1, 2])\ndef size(request): return request.param\n"
+              "@pytest.mark.cpu_budget\ndef test_view(size): pass\n")
+    nodes = ["test_view[1]", "test_view[2]"]
+    cases = [(node, ["cpu_budget"]) for node in nodes]
+    control = sweep_reader(tmp_path / "control", source, [], nodes, cases=cases)
+    assert control(sweep_root=tmp_path / "control") == control()
+    for index, omitted in enumerate([["test_view"], nodes[:1], [nodes[0], "test_view[phantom]"]]):
+        folder = tmp_path / str(index)
+        read = sweep_reader(folder, source, [], omitted, cases=cases)
+        with pytest.raises(ValueError, match="pre-filter cases"):
+            read(sweep_root=folder)
+
+
+@pytest.mark.parametrize("fault", ["phantom", "extra", "partial-skip", "partial-proof", "tamper", "missing",
+                                  "omitted-function"])
+def test_sweep_exceptions_require_every_exact_case(tmp_path, fault):
+    source = "import pytest\n@pytest.mark.wall_benchmark\ndef test_budget(): pass\n"
+    cases = [("test_budget", ["wall_benchmark"])]
+    selected, omitted, reviewed = [], ["test_budget"], set()
+    if fault in {"partial-skip", "partial-proof"}:
+        source += "@pytest.mark.parametrize('size', [1, 2])\ndef test_product(size): pass\n"
+        selected = ["test_product[1]", "test_product[2]"]
+        cases.extend((name, []) for name in selected)
+        reviewed = {ratchet.canonical_node("tests/test_browser_second.py::" + name) for name in selected}
+    control = sweep_reader(tmp_path / "control", source, selected, omitted, cases=cases, skip=True)
+    assert control(sweep_root=tmp_path / "control", sweep_skips=reviewed) == control()
+    if fault in {"phantom", "extra"}:
+        omitted = ([] if fault == "phantom" else omitted) + ["test_budget[phantom]"]
+    elif fault.startswith("partial"):
+        selected.pop()
+        if fault == "partial-proof":
+            cases.pop()
+    elif fault == "omitted-function":
+        source += "def test_product(): pass\n"
+    read = sweep_reader(tmp_path / "invalid", source, selected, omitted, cases=cases, skip=True)
+    inventory = tmp_path / "invalid/reports/ci-test-1-browser-1-1/junit.sweep-cases.json"
+    if fault == "tamper":
+        inventory.write_text("[]")
+    elif fault == "missing":
+        inventory.unlink()
+    with pytest.raises(ValueError, match="Browser"):
+        read(sweep_root=tmp_path / "invalid", sweep_skips=reviewed)
 
 
 @pytest.fixture(scope="module")

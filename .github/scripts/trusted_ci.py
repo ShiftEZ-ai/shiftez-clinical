@@ -717,7 +717,7 @@ def pytest_configure(config):
 
 
 def invocation(targets, suite, report, extra, workers, base_targets=None, *, partial=False, nightly_nodes=(),
-               node_bucket=None):
+               node_bucket=None, sweep=False):
     """Keep raw deliberate FAIL/ERROR; normalization removes only verified random sentinels."""
     flags=hardening.load()
     config_file = Path.cwd() / "pyproject.toml"
@@ -777,12 +777,19 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
                     "files":base_targets,"nodes":base_nodes}
             (report.parent/"base-census.json").write_text(json.dumps(ledger,indent=2)+"\n",encoding="utf-8")
         collected=[]
-        if flags['canaries'] or flags['node_census'] or node_bucket:
-            collection_code = subprocess.call([*command, "-n", "0", "--collect-only", "--junitxml=" + str(collection_raw)], env=env)
+        if flags['canaries'] or flags['node_census'] or node_bucket or sweep:
+            inventory = folder / "sweep-cases.json"
+            options = ["--hosted-sweep-output=" + str(inventory)] if sweep else []
+            collection_code = subprocess.call([*command, "-n", "0", "--collect-only", *options,
+                                               "--junitxml=" + str(collection_raw)], env=env)
             collection_cases = list(ET.parse(collection_raw).getroot().iter("testcase"))
             if not collection_ok(collection_code,collection_cases):
                 raise ValueError("HEAD COLLECTION ERROR: incomplete node census; baseline-error covers setup/runtime errors only")
             collected = json.loads(census.read_text(encoding="utf-8"))
+            if sweep:
+                # Hold this snapshot outside the execution subprocess. Strip only the trusted sentinels.
+                sweep_cases = [[canonical_node(node), reasons] for node, reasons in json.loads(inventory.read_bytes())
+                               if not any(token in node for token in manifest.values())]
         if nightly_nodes:
             deferred = nightly_deselections(collected, set(nightly_nodes), manifest.values())
             command.extend("--deselect=" + node for node in sorted(deferred))
@@ -844,6 +851,8 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
                 print("::warning::Test impact data unavailable (" + type(error).__name__ + ")")
         census.write_text(json.dumps(collected) + "\n", encoding="utf-8")
         report.with_suffix(".selection.json").write_text(json.dumps(selected) + "\n", encoding="utf-8")
+        if sweep:
+            report.with_suffix(hosted.SWEEP_CASES_SUFFIX).write_text(json.dumps(sweep_cases) + "\n", encoding="utf-8")
         filtered_deselected = [n for n in json.loads(deselected.read_text()) if not any(t in n for t in manifest.values())]
         deselected.write_text(json.dumps(filtered_deselected) + "\n", encoding="utf-8")
         if node_bucket:
@@ -859,10 +868,12 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
 
 
 def invocation_receipt(targets, suite, report, extra, workers, base_targets, *, partial=False, nightly_nodes=(),
-                       node_bucket=None):
+                       node_bucket=None, sweep=False):
     code = invocation(targets, suite, report, extra, workers, base_targets, partial=partial,
-                      nightly_nodes=nightly_nodes, node_bucket=node_bucket)
+                      nightly_nodes=nightly_nodes, node_bucket=node_bucket, sweep=sweep)
     files = (report, report.with_suffix(".selection.json"), report.with_suffix(".deselected.json"))
+    if sweep:
+        files += (report.with_suffix(hosted.SWEEP_CASES_SUFFIX),)
     if node_bucket:
         files += (report.with_suffix(BUCKET_COLLECTION_SUFFIX),)
     impact = report.with_suffix(".impact.json")
@@ -999,6 +1010,7 @@ def main():
         receipt["reports"].append(invocation_receipt(
             targets, args.suite, report, extra, "0" if name == "junit-timing.xml" else workers,
             base_targets, partial="selection" in candidate,
+            sweep=candidate.get("selection") == MAIN_BROWSER_SWEEP,
             nightly_nodes=nightly_nodes if name == "junit.xml" else (),
             node_bucket=node_bucket if name == "junit.xml" else None))
     if hardening.load()['node_census']:receipt["base_census_sha256"]=canaries.sha(reports/"base-census.json")
