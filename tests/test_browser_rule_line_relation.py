@@ -345,9 +345,10 @@ def test_approver_sees_the_effect_and_approves_and_activates_in_one_step(browser
         context.close()
 
 
-@pytest.mark.skipif(not os.getenv('FEB_R_SHOTS'), reason='Review screenshots only (the behaviour is in test_browser_self_approval.py)')
 @pytest.mark.parametrize('width,theme', VIEWS, ids=IDS)
 def test_access_and_approvals_review_shots(browser, live_server, h, width, theme):
+    """Access and approvals' urgent route, its form and the self-approval grant open; FEB_R_SHOTS=<folder> keeps a
+    screenshot of each (the behaviour is in test_browser_self_approval.py)."""
     context, page = themed(browser, live_server, 'admin', width, theme)
     try:
         navigate(page, 'access/routes')

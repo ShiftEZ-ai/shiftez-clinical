@@ -1,6 +1,6 @@
-"""Hands-on look at every Phase 2 screen (P2-FE) on the real backend (P2-BE): desktop 1440 and phone 390, light and
-dark, saved to $P2_FE_SHOTS for a person to look at. Skipped unless P2_FE_SHOTS names a folder; the behaviour itself is
-tested in test_browser_p2_groups."""
+"""Every Phase 2 screen (P2-FE) on the real backend (P2-BE) opens at desktop 1440 and phone 390, light and dark. Every
+run walks the screens; P2_FE_SHOTS=<folder> also saves each for a person to look at. The behaviour itself is tested in
+test_browser_p2_groups."""
 import os
 import re
 from pathlib import Path
@@ -11,7 +11,7 @@ from playwright.sync_api import expect
 from .test_browser import auto_setup, browser, live_server, sign_in, navigate, open_rota, open_scheduling  # noqa: F401
 from .test_browser_p2_groups import two_groups, fork, put, adjusted_rota, switcher, rota_tools, cp_server, run_jobs  # noqa: F401
 
-pytestmark = [pytest.mark.browser, pytest.mark.skipif(not os.getenv('P2_FE_SHOTS'), reason='hands-on screenshots only')]
+pytestmark = pytest.mark.browser
 SIZES = {'desktop': {'width': 1440, 'height': 900}, 'phone': {'width': 390, 'height': 844}}
 VARIANTS = [(size, scheme) for size in SIZES for scheme in ('light', 'dark')]
 
@@ -19,6 +19,8 @@ VARIANTS = [(size, scheme) for size in SIZES for scheme in ('light', 'dark')]
 def save(page, name, size, scheme):
     """Popovers and panels fade in: wait until nothing is still animating (a spinner loops for ever), then keep the screen."""
     page.wait_for_function("() => document.getAnimations().every(a => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity)")
+    if not os.getenv('P2_FE_SHOTS'):
+        return
     folder = Path(os.environ['P2_FE_SHOTS'])
     folder.mkdir(parents=True, exist_ok=True)
     page.screenshot(path=str(folder / f'sweep-{name}-{size}-{scheme}.png'))
@@ -57,6 +59,9 @@ def test_sweep_planning(browser, cp_server, h, size, scheme):
             auto_setup(panel)  # D76: the setup's fields open under Change
             expect(page.locator('#auto-panel').get_by_label(re.compile('^Leave room for'))).to_be_visible()
             save(page, 'g2-autoschedule', size, scheme)
+            # Its own journey ends here: closed, so no redraw of it can land on the merge that follows.
+            panel.get_by_role('button', name='Close auto-schedule', exact=True).click()
+            expect(panel).to_be_hidden()
         open_rota(page, draft['id'])
         expect(page.locator('.planner-bar .rota-status')).to_have_text('Private draft')
         save(page, 'g1-private-draft', size, scheme)
@@ -64,6 +69,8 @@ def test_sweep_planning(browser, cp_server, h, size, scheme):
         expect(page.get_by_role('dialog', name=re.compile('^Share '))).to_be_visible()
         save(page, 'g1-share', size, scheme)
         page.keyboard.press('Escape')
+        expect(page.get_by_role('dialog', name=re.compile('^Share '))).to_have_count(0)
+        expect(page.locator('#auto-panel')).to_be_hidden()
         run_jobs(h)
         page.locator('.planner-bar').get_by_role('button', name='Merge into rota…').click()
         panel = page.locator('.dock-panel.merge-panel')
