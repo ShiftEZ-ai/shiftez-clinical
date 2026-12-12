@@ -12,6 +12,7 @@ from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import session_key, mapped_score_baseline as _mapped_baseline
 from packages.contracts import schemas as s
+from packages.domain.input_manifest import generation_input
 from packages.domain.patterns import wish_outcomes
 from packages.domain.rota_summary import rota_summary
 from packages.domain.rule_map import rule_number
@@ -157,11 +158,19 @@ def _time(db, workspace):
             'source': 'mixed' if measured and applied else 'estimated' if applied else 'measured' if measured else 'not_entered'}
 
 
+def _department_inputs(department):
+    return {**department, 'generation_defaults': generation_input(department.get('generation_defaults'))}
+
+
 def _common_inputs(data):
     focus = set(data['focus_ids'])
     context = {key: value for key, value in data.items()
                if not key.startswith('_') and key not in ('workspace', 'baseline', 'fingerprint', 'input_manifest',
                                                            'focus_ids', 'shifts', 'score_baseline', 'place_capacity')}
+    # Search controls can differ between captures of the same scheduling inputs.
+    context['generation_options'] = generation_input(data.get('generation_options'))
+    context['department'] = _department_inputs(data['department'])
+    context['departments'] = {ident: _department_inputs(row) for ident, row in data['departments'].items()}
     # A manual rota and one with an unrestricted Apply receipt use the same scoring audience.
     if context.get('applied_planning_population') is None:
         context.pop('applied_planning_population', None)
