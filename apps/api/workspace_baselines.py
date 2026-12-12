@@ -1238,6 +1238,12 @@ def _latest_ordering():
     return B.workspace_revision.desc(), B.created_at.desc(), B.id.desc()
 
 
+def latest_baseline_id():
+    """Correlate the latest immutable baseline with a workspace in a collection query."""
+    B, W = m.WorkspaceBaseline, m.Workspace
+    return select(B.id).where(B.workspace_id == W.id).order_by(*_latest_ordering()).limit(1).correlate(W).scalar_subquery()
+
+
 def latest(db, workspace_id, *, include_payload=True):
     query = select(m.WorkspaceBaseline).where(m.WorkspaceBaseline.workspace_id == workspace_id)
     if not include_payload:

@@ -6,9 +6,9 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
 from apps.api.db import request_database, sqlite_no_busy_wait
-from apps.api.settings import Settings, quota_policy_limit
+from apps.api.settings import Settings
 from apps.api.workspace_baselines import workspace_generation_defaults
-from packages.domain.input_manifest import digest, toolchain
+from packages.domain.input_manifest import digest
 
 
 # Shared planning context is eligible for the same audience as published context.
@@ -26,7 +26,7 @@ def source_identity(db):
 
 
 def input_stamp(db, workspace, *, for_feasibility=False, context_hint=None):
-    from apps.api.snapshots import context_draft_hint, draft_policy_hint
+    from apps.api.snapshots import context_draft_hint, current_toolchain_digest, draft_policy_hint
 
     # Keep strong references within this transaction (SQLAlchemy's identity map is weak).
     held = db.info.setdefault('read_projection_inputs', {})
@@ -48,7 +48,17 @@ def input_stamp(db, workspace, *, for_feasibility=False, context_hint=None):
     return digest([org.input_revision, org.availability_revision,
         workspace.revision, workspace.content_revision, workspace.status,
         department.generation_defaults if for_feasibility else workspace_generation_defaults(db, workspace, department),
-        digest(toolchain(quota_policy_limit())), *policy_basis.values(), *context_hint.values()])
+        current_toolchain_digest(), *policy_basis.values(), *context_hint.values()])
+
+
+def fingerprint_stamp(db, workspace, *, context_hint=None):
+    """A first baseline capture and expiring projected events need no revision bump."""
+    from apps.api.snapshots import _baseline_hint
+    from .events import projection_expiry
+
+    stamp = input_stamp(db, workspace, context_hint=context_hint)
+    department = db.get(m.Department, workspace.department_id)
+    return digest([stamp, _baseline_hint(db, workspace), projection_expiry(db, department.organisation_id)])
 
 
 def _store(db, audience, kind, values, stamps, seen):

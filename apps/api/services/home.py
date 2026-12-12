@@ -58,7 +58,7 @@ def _home_stamp(db, actor, now):
     content = m.DepartmentContent
     pending = _pending_acknowledgements(actor, today).with_only_columns(content.id, content.revision)
     from .workspace_reads import draft_fingerprint_stamp
-    drafts = draft_fingerprint_stamp(db, actor.department_id) if actor.permits(
+    drafts = draft_fingerprint_stamp(db, actor) if actor.permits(
         'coordinator', 'approver', 'programme_lead', 'auditor') else literal(None)
     latest_audit, acknowledgement_stamp, draft_stamp = db.execute(
         select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending), drafts)

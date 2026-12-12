@@ -36,12 +36,9 @@ def source_fingerprint(db, actor, workspace, command):
 def clock_projected_inputs(db, workspace):
     """Whether scheduling inputs can change with the clock alone: projected protected events expire without a write,
     including across quota windows, so no revision-keyed stamp can stand for them."""
+    from .events import recurring_blockers
     department = db.get(m.Department, workspace.department_id)
-    departments = select(m.Department.id).where(m.Department.organisation_id == department.organisation_id)
-    event = m.Event
-    return db.scalar(select(event.id).where(event.department_id.in_(departments), event.cancelled.is_(False),
-            event.repeat['anchor'].as_string().is_not(None),
-            event.occurrence_data['type']['blocks_duties'].as_boolean().is_(True)).limit(1)) is not None
+    return db.scalar(recurring_blockers(department.organisation_id).with_only_columns(m.Event.id).limit(1)) is not None
 
 
 def assignment_stamp(db, workspace, shift_id):

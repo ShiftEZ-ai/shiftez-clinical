@@ -132,7 +132,7 @@ def test_collection_reads_rebuild_only_rotas_under_review(backend, monkeypatch):
     client = h.client('coordinator')
     strip_path = '/api/home/rotas?start=2026-10-01&end=2026-11-01'
 
-    def collections(fresh, etag=None, *, outdated=False):
+    def collections(fresh_ids, etag=None, *, outdated=False):
         rebuilt.clear()
         response = client.get('/api/workspaces', headers={'If-None-Match': etag} if etag else {})
         assert response.status_code == 200
@@ -142,7 +142,7 @@ def test_collection_reads_rebuild_only_rotas_under_review(backend, monkeypatch):
             assert rows[review['id']]['outdated'] is outdated
             for wid in draft_ids:
                 assert rows[wid]['health']['checked'] is True
-                assert rows[wid]['health']['fresh'] is fresh
+                assert rows[wid]['health']['fresh'] is (wid in fresh_ids)
         assert draft_ids.isdisjoint(rebuilt)
         return response.headers['etag']
 
@@ -151,30 +151,113 @@ def test_collection_reads_rebuild_only_rotas_under_review(backend, monkeypatch):
                 if item['key'] == 'unchecked'}
 
     # Cold reviews still get an exact answer, even when drafts must stay unconfirmed.
-    cold = collections(False)
+    cold = collections(set())
     assert review['id'] in rebuilt
     assert review['id'] in str(h.get('approver', '/api/home'))
     assert draft_ids <= unchecked()
     assert draft_ids.isdisjoint(rebuilt)
 
     warm_all(engine)
-    warm = collections(True, cold)
+    warm = collections(draft_ids, cold)
     assert draft_ids.isdisjoint(unchecked())
     assert rebuilt == []
     assert client.get('/api/workspaces', headers={'If-None-Match': warm}).status_code == 304
 
     # An actual input change invalidates the projection. Warming the new token cannot renew the old check.
     h.policy({'kind': 'min_rest', 'hours': 11})
-    collections(False, warm, outdated=True)
+    collections(set(), warm, outdated=True)
     warm_all(engine)
     with transaction(engine) as db:
         row = db.get(m.Workspace, draft['id'])
         assert row.validation['fingerprint'] == saved
         current = snapshots.fingerprints(db, [row], rebuild=lambda _: False)
         assert current[row.id] != saved
-    collections(False, outdated=True)
+    stale = collections(set(), outdated=True)
     assert draft_ids <= unchecked()
     assert rebuilt == []
+
+    # Automatic validation changes the saved check alone, without an audit event or job.
+    checked = h.command('coordinator', 'workspace.validate', {'automatic': True, 'reason': 'Automatic rota check'},
+                        draft['id'], draft['revision'], hydrate_validation=False)
+    assert checked['workspace']['revision'] == draft['revision']
+    refreshed = collections({draft['id']}, stale, outdated=True)
+    assert unchecked() & draft_ids == {other['id']}
+    assert rebuilt == []
+    assert client.get('/api/workspaces', headers={'If-None-Match': refreshed}).status_code == 304
+
+
+@pytest.mark.parametrize('change', ['expiry', 'expiry_matching_hint', 'quota_window', 'first_baseline', 'toolchain'])
+def test_collection_freshness_without_revision_changes(backend, monkeypatch, change):
+    from apps.api.services.read_projection_warming import warm_all
+    from tests.test_events import event as create_event, event_type, repeat
+    from tests.test_lifecycle_read_stamp import legacy_draft
+
+    h = backend
+    engine = h.app.state.engine
+    now = datetime(2026, 10, 11, 7, 59, 59, tzinfo=timezone.utc)
+    freeze_clock(monkeypatch, lambda: now)
+    if change in ('expiry', 'expiry_matching_hint', 'quota_window'):
+        create_event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}), repeat=repeat())
+        with transaction(engine, write=True) as db:
+            db.execute(delete(m.EventOccurrence))
+    if change == 'quota_window':
+        # The occurrence is outside the usual padding, inside the quota period.
+        h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2027-02-01',
+                  'comparison': 'maximum', 'amount': 10, 'metric': 'duties'}, {'person_id': h.seed['people'][0]})
+        draft = h.workspace('Planned ahead', start='2026-12-20', end='2027-01-10')
+    elif change == 'first_baseline':
+        draft = legacy_draft(h)
+    else:
+        draft = h.shift(h.workspace('Current draft', start='2026-10-03', end='2026-10-25'))['workspace']
+    wid = draft['id']
+    h.lifecycle(draft, 'validate')
+    with transaction(engine, write=True) as db:
+        saved = db.get(m.Workspace, wid).validation['fingerprint']
+        if change != 'expiry_matching_hint':
+            db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    assert warm_all(engine) == 1
+    assert warm_all(engine) == 0
+    client = h.client('coordinator')
+
+    def check(fresh, previous=None):
+        def forbidden(*args, **kwargs):
+            pytest.fail('Collection rebuilt a draft')
+        with monkeypatch.context() as guard:
+            guard.setattr(snapshots, '_domain_snapshot', forbidden)
+            with transaction(engine) as db:
+                row = db.get(m.Workspace, wid)
+                tokens = snapshots.fingerprints(db, [row], rebuild=lambda _: False)
+                assert (tokens.get(wid) == saved) is fresh
+            response = client.get('/api/workspaces', headers={'If-None-Match': previous} if previous else {})
+            assert response.status_code == 200
+            strip = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2027-02-01')
+            for collection in (response.json(), strip):
+                row = next(w for w in collection['workspaces'] if w['id'] == wid)
+                assert row['health']['checked'] and row['health']['fresh'] is fresh
+            unchecked = {item['rota_id'] for item in h.get('coordinator', '/api/home')['attention']
+                         if item['key'] == 'unchecked'}
+            assert (wid in unchecked) == (not fresh)
+            tag = response.headers['etag']
+            assert client.get('/api/workspaces', headers={'If-None-Match': tag}).status_code == 304
+            return tag
+
+    warm = check(True)
+    if change == 'first_baseline':
+        h.command('coordinator', 'workspace.baseline.capture', {'reason': 'Capture the first baseline'},
+                  wid, draft['revision'], hydrate_validation=False)
+    elif change == 'toolchain':
+        monkeypatch.setenv('ROTA_MAX_QUOTA_POLICIES', '1' if snapshots.quota_policy_limit() != 1 else '2')
+    else:
+        now += timedelta(seconds=1)
+    check(False, warm)
+    current = h.snapshot(draft)['fingerprint']
+    assert current != saved
+    assert warm_all(engine) == 1
+    with transaction(engine) as db:
+        row = db.get(m.Workspace, wid)
+        assert row.revision == draft['revision'] and row.validation['fingerprint'] == saved
+        assert snapshots.fingerprints(db, [row], rebuild=lambda _: False) == {wid: current}
+    check(False)
 
 
 def test_department_reads_reuse_current_work_without_snapshots_or_evaluation(backend, monkeypatch):

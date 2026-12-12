@@ -121,6 +121,36 @@ def blocking_sources(department_ids, lo, hi):
             (m.Event.start < hi) & m.Event.occurrence_data['type']['blocks_duties'].as_boolean().is_(True))}
 
 
+def recurring_blockers(organisation_id):
+    departments = select(m.Department.id).where(m.Department.organisation_id == organisation_id)
+    E = m.Event
+    return select(E).where(E.department_id.in_(departments), E.cancelled.is_(False),
+        E.repeat['anchor'].as_string().is_not(None),
+        E.occurrence_data['type']['blocks_duties'].as_boolean().is_(True))
+
+
+def projection_expiry(db, organisation_id):
+    """Bound clock-only changes once per organisation, including widened quota windows.
+
+    Until the next UTC midnight only occurrences ending today can drop out. Project
+    one day without stored overrides to include every possible expiry conservatively.
+    """
+    now = aware(m.now())
+    memo = db.info.setdefault('read_projection_inputs', {})
+    key = ('event_expiry', db.get_transaction(), organisation_id)
+    if key in memo and (memo[key] is None or now.timestamp() < memo[key]):
+        return memo[key]
+    events = list(db.scalars(recurring_blockers(organisation_id)))
+    expiry = None
+    if events:
+        tomorrow = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        rows = blocking_occurrences(db, {e.department_id for e in events}, now, tomorrow, now=now,
+                                    acquired={'events': events, 'event_occurrences': []})
+        expiry = min([tomorrow, *(aware(row.end) for row in rows)]).timestamp()
+    memo[key] = expiry
+    return expiry
+
+
 def blocking_occurrences(db, department_ids, lo, hi, *, acquired=None, now=None):
     """Project missing series occurrences for this window without changing delivery/history."""
     # Retain moved originals too; an overnight recurrence may exceed 24 hours across DST.

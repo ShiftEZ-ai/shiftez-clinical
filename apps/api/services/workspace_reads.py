@@ -72,13 +72,27 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
                         sorted(actor.roles), stamp)
 
 
-def draft_fingerprint_stamp(db, department_id):
-    """A worker can confirm a stale draft without a workspace write or an audit event."""
-    W, C = m.Workspace, m.WorkspaceReadProjection
-    return row_revision_stamp(db, select(C.workspace_id.label('id'), C.stamp.label('revision'))
-        .join(W, W.id == C.workspace_id).where(W.department_id == department_id, W.status == 'draft',
-            W.archived_at.is_(None), W.base_publication_id.is_(None),
-            C.kind == 'fingerprint', C.audience == CANONICAL_AUDIENCE))
+def draft_fingerprint_stamp(db, actor):
+    """Neither background checks nor the first baseline require a workspace revision."""
+    from sqlalchemy.orm import aliased
+    from apps.api.snapshots import current_toolchain_digest
+    from apps.api.workspace_baselines import latest_baseline_id
+    from .events import projection_expiry
+
+    W, B = m.Workspace, m.WorkspaceBaseline
+    check, fingerprint = aliased(m.WorkspaceReadProjection), aliased(m.WorkspaceReadProjection)
+    def canonical(row, kind):
+        return (row.workspace_id == W.id) & (row.audience == CANONICAL_AUDIENCE) & (row.kind == kind)
+
+    revision = (func.coalesce(check.stamp, '') + '|' + func.coalesce(fingerprint.stamp, '') + '|'
+                + func.coalesce(B.id, '') + '|' + func.coalesce(B.payload_hash, ''))
+    rows = (select(W.id, revision.label('revision')).select_from(W)
+            .outerjoin(check, canonical(check, 'stored_check'))
+            .outerjoin(fingerprint, canonical(fingerprint, 'fingerprint'))
+            .outerjoin(B, B.id == latest_baseline_id())
+            .where(W.department_id == actor.department_id, W.status == 'draft', W.archived_at.is_(None)))
+    environment = digest([current_toolchain_digest(), projection_expiry(db, actor.organisation_id)])
+    return row_revision_stamp(db, rows).concat(environment)
 
 
 def workspace_list_etag(db, actor, representation):
@@ -94,7 +108,7 @@ def workspace_list_etag(db, actor, representation):
         func.max(m.Workspace.revision), func.max(m.Workspace.content_revision),
         func.max(m.Workspace.created_at),
         func.max(m.Workspace.starts_on), func.max(m.Workspace.ends_on),
-        draft_fingerprint_stamp(db, actor.department_id)
+        draft_fingerprint_stamp(db, actor)
     ).where(m.Workspace.department_id == actor.department_id)).one()
     def stamp_rows(model):
         return select(func.count(model.id), func.coalesce(func.sum(model.revision), 0),
