@@ -181,6 +181,26 @@ def test_invite_accept_and_sign_in(acc, monkeypatch):
         assert db.get(m.Identity, identity).last_sign_in_at is not None
 
 
+def test_link_acceptance_keeps_its_reply_local_to_the_route(acc, monkeypatch):
+    from apps.api import main
+
+    token = token_of(invite(acc))
+    write = main.liveness_write
+    results = []
+
+    def observe_write(*args, **kwargs):
+        result = write(*args, **kwargs)
+        if kwargs.get("context", {}).get("route") == "auth.account_link":
+            results.append(result)
+        return result
+
+    monkeypatch.setattr(main, "liveness_write", observe_write)
+    response = anonymous(acc).post(f"/api/account-links/{token}", json={"password": PASSWORD})
+    assert response.status_code == 200, outcome("link acceptance", "only", response)
+    assert response.json() == {"accepted": True, "sign_in": "/"}
+    assert results == [None], "the shared writer must not carry the account-link response"
+
+
 def test_links_expire_and_resend_or_revoke_replace_them(acc):
     first = invite(acc)
     identity = first["record"]["id"]
