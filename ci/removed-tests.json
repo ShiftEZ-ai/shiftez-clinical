@@ -843,6 +843,36 @@
       "reason": "Expiry renewal of a known-failures entry is now refused (the list is removal-only); renamed to test_expiry_extension_is_refused_even_without_other_changes, which keeps every changed-field case and asserts the bare extension is refused."
     },
     {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_admission_records_a_reason_for_capacity_and_read_failures",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_fails_after_a_worker_cannot_read_the_census",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_queries_cannot_exceed_the_remaining_census_time",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_reads_running_jobs_concurrently_against_one_deadline",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_requires_19_free_jobs",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
+      "node": "tests/test_policy_v34.py::ImporterV34Tests::test_nightly_reserve_matches_the_single_wave_tier3_fan_out",
+      "owner": "maintainer",
+      "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
+    },
+    {
       "node": "tests/test_qa_backend_history.py::test_session_history_tracks_assignment_fields_without_private_provenance[case-hikimdgaankmjfainkijjpbcpflhdnpmmonlnkaijongnhpoalflclnbbhkaaiin]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-iabomeienmcafjaipfgabhipdajmkbipndldadnlpmjlnlekpmeponolmafhfcbi]."
