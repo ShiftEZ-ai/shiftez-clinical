@@ -147,11 +147,13 @@ def interactive_path_measurement(h, monkeypatch):
     monkeypatch.setattr(m, 'clock_now', lambda: moment)
     from apps.api import main as api, snapshots
     from apps.api.services import jobs, planning, planner_tools
-    from packages.domain import fairness, feasibility
+    # Import reconciliation before patching so its comparison alias starts with the real function.
+    from packages.domain import fairness, feasibility, proposal_reconciliation
     def no_rule_comparison(*args, **kwargs):
         pytest.fail('Everyday rota commands must not run activation checks or comparisons')
     for name in ('check', 'compare_findings', 'evaluate'):
         monkeypatch.setattr(feasibility, name, no_rule_comparison)
+    monkeypatch.setattr(proposal_reconciliation, 'compare_findings', no_rule_comparison)
     w, data, additions, series_ids = scale_department(h, assigned=False)
     h.client('coordinator')
     # Warm pure validation without replaying state-changing commands.

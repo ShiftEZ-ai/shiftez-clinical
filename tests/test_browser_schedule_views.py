@@ -85,10 +85,15 @@ def test_a_double_booking_is_said_on_both_sessions_everywhere(browser, live_serv
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         show(page, f"schedule/week/2026-10-20?edit={d['id']}")
-        marks = view(page).locator('.clash-mark')
+        week = view(page)
+        marks = week.locator('.clash-mark')
         expect(marks).to_have_count(2)
-        assert all(m.bounding_box()['height'] >= 24 for m in marks.all())
-        chip = view(page).locator('button.pchip:not(.gap):not(.sd-greychip)').first
+        # The Week entrance translates the grid. Chromium can round down the measured height mid-animation.
+        week.evaluate('''week => Promise.allSettled(Array.from(week.children).flatMap(
+            child => child.getAnimations().map(animation => animation.finished)))''')
+        heights = [mark.bounding_box()['height'] for mark in marks.all()]
+        assert len(heights) == 2 and min(heights) >= 24, heights
+        chip = week.locator('button.pchip:not(.gap):not(.sd-greychip)').first
         chip.hover()
         card = page.locator('.hovercard').filter(has_text='Double-booked').first
         expect(card).to_contain_text('also in')

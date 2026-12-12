@@ -104,7 +104,7 @@ def test_tab_alert_and_app_badge_follow_push_switches(client_modules):
         f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
         r"""
 const {freshInboxAlerts,beginInboxRise,takeInboxArrivals,failInboxRise}=n;
-let inboxAlerts=freshInboxAlerts(),seenUnread=null,tabPushEnabled=false,wanted=true,pushOnDevice=false,release,reads=0;
+let inboxAlerts=freshInboxAlerts(),seenUnread=null,tabPushEnabled=false,wanted=true,pushOnDevice=false,release,reads=0,unreadShown=0;
 let session=0;const sessionKey=()=>session;
 const navBadges={},unreadCount=n=>n,applyNavBadges=()=>{},badges=[],alerts=[],view='inbox';
 const document={hidden:true},Notification={permission:'granted'},window={Notification};
@@ -624,7 +624,7 @@ def test_requests_badge_requires_a_person_link_for_staff_only(client_modules):
         f"const {{CAPABILITY,hasAccess}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         f"const cases={json.dumps([[name, roles, pid] for name, roles, pid, _ in cases])};\n"
         + r"""
-let me=null,navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,rotaTotal=0,applied=0;
+let me=null,navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,rotaTotal=0,applied=0,unreadShown=0;
 const view='people',seenUnread=null,urls=[];
 const scheduleBadge=()=>undefined,setScheduleReviews=()=>{},reviewAttention=()=>null,
   unreadCount=n=>({text:String(n),label:`${n} unread`}),
@@ -1025,21 +1025,78 @@ console.log(JSON.stringify(calls));""")
 
 
 def test_only_the_newest_draw_or_the_page_shown_sets_the_unsaved_changes_guard(client_modules):
-    """setLeaveCheck: a page draw sets the leave guard only while it is the newest draw or the draw shown. After a newer
-    quiet redraw gave way (drawPage), the page still shown sets and clears its own guard (a rule's "← Rules" clears it);
-    a draw overtaken before it was shown, or replaced on screen, never takes the guard from the page shown."""
+    """setLeaveCheck: a page draw sets the leave guard only while it is the draw shown; the newest draw not yet shown
+    holds its guard until drawPage shows it (drawnGuard). After a newer quiet redraw gave way (drawPage), the page still
+    shown sets and clears its own guard (a rule's "← Rules" clears it); a draw overtaken before it was shown, or replaced
+    on screen, never takes the guard from the page shown."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    helper = cut(source, r'\n(function setLeaveCheck\(mySerial, check\) \{.*?leaveCheck = check;\s*\})')
+    helper = cut(source, r'\n(function setLeaveCheck\(mySerial, check\) \{.*?\})\n')
     got = node(r"""
-let leaveCheck=null,renderSerial=0,renderedSerial=0;const seen=[],now=()=>seen.push(leaveCheck);
+let leaveCheck=null,pendingLeave=null,renderSerial=0,renderedSerial=0;const seen=[],now=()=>seen.push(leaveCheck);
 """ + helper + r"""
 renderSerial=renderedSerial=1;setLeaveCheck(1,'one');now();          // draw 1 shown, its guard set
 renderSerial=2;leaveCheck=null;                                     // draw 2 starts (a live redraw)
 setLeaveCheck(1,null);now();                                        // the page shown clears its guard meanwhile
-setLeaveCheck(2,'two');now();                                       // the newest draw builds its own
+setLeaveCheck(2,'two');now();                                       // the newest draw holds its own until shown
 leaveCheck='one';setLeaveCheck(1,'one again');now();                // draw 2 gave way: page 1 is still the one shown
 renderSerial=3;renderSerial=4;setLeaveCheck(3,'three');now();       // draw 3 overtaken by draw 4 before it was shown
 renderedSerial=4;setLeaveCheck(4,'four');now();                     // draw 4 shown
 setLeaveCheck(1,'stale');setLeaveCheck(3,'stale');now();            // page 1 replaced on screen; draw 3 never shown
 console.log(JSON.stringify(seen));""")
-    assert got == ['one', None, 'two', 'one again', 'one again', 'four', 'four']
+    assert got == ['one', None, None, 'one again', 'one again', 'four', 'four']
+
+
+def test_a_redraw_that_gives_way_leaves_the_page_shown_its_latest_guard(client_modules):
+    """setLeaveCheck and drawnGuard: while a quiet redraw reads, the page shown keeps and changes its own guard; the
+    redraw's guard waits until that draw is shown. A redraw that gives way drops its guard, and the page shown keeps
+    the guard it set last, not the one it had when the redraw began."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    setter = cut(source, r'\n(function setLeaveCheck\(mySerial, check\) \{.*?\})\n')
+    drawn = cut(source, r'\n(function drawnGuard\(serial, shown\) \{.*?\})\n')
+    got = node(r"""
+let leaveCheck=null,pendingLeave=null,renderSerial=0,renderedSerial=0;const seen=[],now=()=>seen.push(leaveCheck);
+""" + setter + "\n" + drawn + r"""
+renderSerial=1;setLeaveCheck(1,'one');now();                         // draw 1 builds: nothing shown takes its guard yet
+renderedSerial=1;drawnGuard(1,true);now();                           // draw 1 shown: its guard takes over
+renderSerial=2;setLeaveCheck(2,'two');now();                         // a quiet redraw builds: page 1 keeps its guard
+setLeaveCheck(1,'one edited');now();                                 // page 1 changes its guard meanwhile
+drawnGuard(2,false);now();                                           // draw 2 gives way: page 1's latest guard stays
+renderSerial=3;setLeaveCheck(3,'three');renderedSerial=3;drawnGuard(3,true);now();  // draw 3 shown: its guard
+renderSerial=5;setLeaveCheck(4,'four');now();                        // draw 4, overtaken by draw 5, sets nothing
+console.log(JSON.stringify(seen));""")
+    assert got == [None, 'one', 'one', 'one edited', 'one edited', 'three', 'three'], got
+
+
+def test_a_badge_load_keeps_an_unread_count_a_pulse_showed_while_it_ran(client_modules):
+    """Issue 3372: the start-up badge load takes the unread count it knows (1), then waits on its other reads. A
+    notification arrives and the live pulse shows 2 on the bell meanwhile. The load's end keeps the newer 2, never puts
+    the 1 it read before back. loadNavBadges and showUnread are the compiled app's own."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    permits_fn = cut(source, r'\n(const permits = .*?;)\n')
+    badge_sources = cut(source, r'\n(const ROTA_KINDS = .*?;\s*const BADGE_SOURCES = \{.*?\};)\n')
+    load_badges = cut(source, r'\n(async function loadNavBadges\(force.*?\n\})\n')
+    show_unread = cut(source, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
+    got = node(
+        f"const {{CAPABILITY,hasAccess}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
+        + r"""
+let me={roles:['coordinator'],person_id:null},navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,
+  rotaTotal=0,unreadShown=0,seenUnread=1,tabPushEnabled=false,listed;
+const view='people',shown=[];
+const scheduleBadge=()=>undefined,setScheduleReviews=()=>{},reviewAttention=()=>null,setBadge=()=>{},
+  unreadCount=n=>({text:String(n),label:`${n} unread`}),
+  setupCounts=async()=>null,ctx=()=>({}),requiredSteps=()=>[],stepDone=()=>true,
+  applyNavBadges=()=>{shown.push(navBadges.inbox?.text??null);};
+const background=path=>path.startsWith('/api/workspaces')?new Promise(r=>{listed=r;}):Promise.resolve({counts:{to_decide:0}});
+""" + permits_fn + "\n" + badge_sources + "\n" + load_badges + "\n" + show_unread + r"""
+showUnread(1);                                  // the start-up pulse: 1 unread
+const loading=loadNavBadges(true);              // takes that 1, then waits on the rota list
+await new Promise(r=>setTimeout(r,0));
+showUnread(2);                                  // the live pulse: a notification arrived
+listed({total:0,workspaces:[]});await loading;  // the badge load ends
+const overtaken=navBadges.inbox?.text??null;
+const again=loadNavBadges(true);                // a later load with no pulse meanwhile applies the count it read
+listed({total:0,workspaces:[]});await again;
+console.log(JSON.stringify({overtaken,shown,later:navBadges.inbox?.text??null}));""")
+    assert got['overtaken'] == '2', got
+    assert got['shown'] == ['1', '2', '2', '1'], got
+    assert got['later'] == '1', got
