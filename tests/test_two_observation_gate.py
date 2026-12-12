@@ -473,9 +473,11 @@ class TwoObservationGateTests(unittest.TestCase):
                 def source_git(*args):
                     return "\n".join(sorted(candidate_files)) if args[0] == "ls-files" else candidate
 
+                repo = "ShiftEZ-ai/shiftez-clinical"
                 payload = {"pull_request": {"head": {"sha": head}, "base": {"sha": event_base, "ref": branch},
                                             "labels": [{"name": label} for label in labels]},
-                           "repository": {"default_branch": default}}
+                           "repository": {"id": trusted_ci.policy.REPOSITORY, "full_name": repo,
+                                          "default_branch": default}}
                 def event_git(*args):
                     if args[0] == "rev-list":
                         return f"{candidate} {base} {head}".encode()
@@ -518,6 +520,7 @@ class TwoObservationGateTests(unittest.TestCase):
                 with self.subTest(event=event, path=path, labels=labels, branch=branch, deleted=deleted, case=index,
                                   default=default), \
                      patch.dict(os.environ, {"GITHUB_EVENT_NAME": event, "GITHUB_SHA": candidate, "TRUSTED_BOOTSTRAP": "false",
+                                             "GITHUB_WORKFLOW_REF": f"{repo}/.github/workflows/ci.yml@refs/heads/{branch}",
                                              "GITHUB_REF": "refs/heads/" + branch, "CI_ALLOWANCE_DATE": "2026-01-01"}), \
                      patch("quarantine_registry.utc_calendar_date", return_value=date(2026, 1, 1)), \
                      patch.object(maker, "at_revision", return_value=self.current) as at_revision, \
@@ -662,32 +665,35 @@ class TwoObservationGateTests(unittest.TestCase):
         self.assertEqual(binding["working-directory"], ".trusted-verdict")
         self.assertEqual(reader["if"], binding["if"])
         self.assertLess(verdict_steps.index(binding), verdict_steps.index(reader))
-        event = self.folder / "schedule.json"
-        event.write_text("{}")
+        repo = "ShiftEZ-ai/shiftez-clinical"
         pin, default_sha = "a" * 40, "b" * 40
-        nightly = {"GITHUB_EVENT_NAME": "schedule", "GITHUB_EVENT_PATH": str(event),
-                   "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": default_sha,
-                   "GITHUB_OUTPUT": str(self.folder / "output")}
-        with patch.dict(os.environ, nightly), \
-             patch.object(trusted_ci.subprocess, "check_output", return_value=pin + "\n"), \
-             patch.object(trusted_ci, "output") as selected:
-            trusted_ci.select()
-            self.assertEqual(selected.call_args.args[0]["candidate_sha"], pin)
-            self.assertEqual(selected.call_args.args[0]["trusted_sha"], pin)
-        with patch.dict(os.environ, nightly), \
-             patch.object(trusted_ci.policy, "event", return_value={"repository": {"default_branch": "dev"}}), \
-             patch.object(trusted_ci.policy, "git", return_value=pin.encode()):
-            trusted_ci.policy.ci_context()
-            self.assertIn("base_sha=" + pin, Path(nightly["GITHUB_OUTPUT"]).read_text())
-            self.assertIn("release=false", Path(nightly["GITHUB_OUTPUT"]).read_text())
-        with patch.object(trusted_verdict, "git", return_value=pin.encode()):
-            for default in ("dev", "main"):
-                data = {"repository": {"default_branch": default}}
-                self.assertEqual(trusted_verdict.policy_context(data, "schedule", pin), (default, pin))
-                with self.assertRaisesRegex(ValueError, "pinned dev"):
-                    trusted_verdict.policy_context(data, "schedule", default_sha)
-            with self.assertRaisesRegex(ValueError, "Unexpected repository or default branch"):
-                trusted_verdict.policy_context({}, "schedule", pin)
+        for default in ("dev", "main"):
+            ref = "refs/heads/" + default
+            event = self.folder / f"{default}.json"
+            data = {"repository": {"id": trusted_ci.policy.REPOSITORY, "full_name": repo, "default_branch": default}}
+            event.write_text(json.dumps(data), encoding="utf-8")
+            output = self.folder / f"{default}.out"
+            nightly = {"GITHUB_EVENT_NAME": "schedule", "GITHUB_EVENT_PATH": str(event),
+                       "GITHUB_WORKFLOW_REF": f"{repo}/.github/workflows/ci.yml@{ref}",
+                       "GITHUB_REF": ref, "GITHUB_SHA": default_sha, "GITHUB_OUTPUT": str(output)}
+            with self.subTest(default=default), patch.dict(os.environ, nightly):
+                with patch.object(trusted_ci.subprocess, "check_output", return_value=pin + "\n"), \
+                     patch.object(trusted_ci, "output") as selected:
+                    trusted_ci.select()
+                    result = selected.call_args.args[0]
+                    self.assertEqual(result["browser_sweep"], "false")
+                    self.assertEqual(result["candidate_sha"], pin)
+                    self.assertEqual(result["trusted_sha"], pin)
+                with patch.object(trusted_ci.policy, "git", return_value=pin.encode()):
+                    trusted_ci.policy.ci_context()
+                    self.assertIn("base_sha=" + pin, output.read_text())
+                    self.assertIn("release=false", output.read_text())
+                with patch.object(trusted_verdict, "git", return_value=pin.encode()):
+                    self.assertEqual(trusted_verdict.policy_context(data, "schedule", pin), (default, pin))
+                    with self.assertRaisesRegex(ValueError, "pinned dev"):
+                        trusted_verdict.policy_context(data, "schedule", default_sha)
+                    with self.assertRaisesRegex(ValueError, "Unexpected repository or default branch"):
+                        trusted_verdict.policy_context({}, "schedule", pin)
 
     def test_dispatch_and_push_fetch_the_measured_pr_before_reader(self):
         import test_working_policy as fixtures

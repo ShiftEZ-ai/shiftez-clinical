@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard r53. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r54. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 

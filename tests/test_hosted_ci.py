@@ -1329,9 +1329,10 @@ def test_scoped_shard_accepts_only_verified_deselection(tmp_path, monkeypatch):
         trusted_ci.canaries.verify_directory(tmp_path)
 
 
-def test_nightly_selection_is_bound_to_merge_groups_and_keeps_protected_tests(monkeypatch):
+def test_nightly_selection_is_bound_to_merge_groups_and_keeps_protected_tests(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
+    import trusted_verdict
 
     selection = trusted_ci.nightly_selection()
     protected = set(re.findall(r"tests/[\w/-]+\.py", (trusted_ci.TRUSTED / "AGENTS.md").read_text(encoding="utf-8")))
@@ -1369,9 +1370,22 @@ def test_nightly_selection_is_bound_to_merge_groups_and_keeps_protected_tests(mo
     monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
     queue = trusted_ci.plan(trusted_ci.hosted.git("rev-parse", "HEAD"), measurement=False)
     assert trusted_ci.verify_nightly_selection(queue, merge_group=True) == set(nodes)
+    repo = "ShiftEZ-ai/shiftez-clinical"
+    event = tmp_path / "nightly.json"
+    event.write_text(json.dumps({"repository": {"id": trusted_ci.policy.REPOSITORY, "full_name": repo,
+                                                "default_branch": "main"}}), encoding="utf-8")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_SHA", queue["sha"])
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", f"{repo}/.github/workflows/ci.yml@refs/heads/main")
     nightly = trusted_ci.plan(queue["base_sha"], measurement=False)
-    assert "nightly_nodes" not in nightly
+    assert "nightly_nodes" not in nightly and "selection" not in nightly
+    settings = trusted_ci.settings()
+    counts = {suite: settings[suite + "_shards"] for suite in ("unit", "browser")}
+    assert all(nightly["suites"][suite]["shards"] for suite in counts)
+    inventory = trusted_verdict.git("ls-tree", "-rz", nightly["sha"], "--", "tests")
+    trusted_verdict.assert_inventory(nightly, inventory, counts)
     assert trusted_ci.verify_nightly_selection(nightly, merge_group=False) == set()
     with pytest.raises(ValueError, match="differs from protected policy"):
         trusted_ci.verify_nightly_selection({"nightly_nodes": nodes[1:]}, merge_group=True)
