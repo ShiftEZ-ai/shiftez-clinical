@@ -1,4 +1,4 @@
-import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,unavailableNote,reportError,spanLabel,type Child,departmentToday} from './dom.js';
+import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,unavailableNote,reportError,alive,spanLabel,type Child,departmentToday} from './dom.js';
 import {dataTable,type Column} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {command,request,get,undoInPlace,takeUndo,ApiError,rotaWhole,readOutcome,sessionChanged,serverChecking} from './api.js';
@@ -81,7 +81,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   if(canEdit&&h.proposal){
     const loadProposal=async()=>{
       const outcome=await readOutcome(()=>h.proposal!(data),n=>!n);
-      if(!proposalHost.isConnected)return;
+      if(!alive(proposalHost))return;  // the page may still be building (not shown yet)
       if(outcome.status==='unavailable'){
         proposalHost.replaceChildren(unavailableNote('pending auto-schedule proposals',outcome.error,{retry:()=>void loadProposal().catch(e=>{if(!sessionChanged(e))throw e;}),what:'pending auto-schedule proposals',after:'Editing may supersede an unread proposal.',compact:true,stale:true}));
       }else proposalHost.replaceChildren(...(outcome.data?[outcome.data]:[]));

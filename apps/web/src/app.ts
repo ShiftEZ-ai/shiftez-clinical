@@ -1593,6 +1593,8 @@ function shell(){
 }
 // Small counts on the sidebar and bell: what is waiting where. Loaded in the background, at most once a minute.
 let navBadges:Record<string,{text:string;label:string}>={},scheduleReviews=0,badgesLoaded=0,badgesRun=0,badgesLoading=false;
+/** How many unread counts the live pulse has shown on the bell (showUnread): a badge load that a newer count overtook keeps it. */
+let unreadShown=0;
 const setScheduleReviews=(count:number)=>{if(count!==scheduleReviews){scheduleReviews=count;applyNavBadges();}};
 /** A forced load asked for while one runs: run once more afterwards with what was asked (none named: every count). */
 let badgesOwed:{saved?:string[];scopes?:Set<LiveScope>|null}|null=null;
@@ -1643,7 +1645,7 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
       :{saved:[...badgesOwed.saved||[],...saved||[]],scopes:new Set([...badgesOwed.scopes||[],...scopes||[]])};
     return;}
   if(!me||badgesLoading||(!force&&Date.now()-badgesLoaded<60000))return;
-  const account=me,run=++badgesRun;
+  const account=me,run=++badgesRun,unreadBefore=unreadShown;
   // `saved`, `scopes`: the counts those saves and live changes cannot change are kept as they are.
   const some=!!saved||!!scopes;
   const reads=(badge:string)=>!some||!!saved?.some(k=>BADGE_SOURCES[badge].kinds.some(p=>k.startsWith(p)))||BADGE_SOURCES[badge].live.some(s=>scopes?.has(s));
@@ -1670,6 +1672,8 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
       if(counts){const steps=requiredSteps(counts),done=steps.filter(stepDone).length;if(done<steps.length)next.configuration={text:`${done}/${steps.length}`,label:`${done} of ${steps.length} setup steps done`};}}
     if(me!==account||run!==badgesRun)return;
     if(view==='requests'){if(navBadges.requests)next.requests=navBadges.requests;else delete next.requests;}
+    // A pulse showed a newer unread count while these reads ran: the bell keeps it, never the count read before it (issue 3372).
+    if(unreadShown!==unreadBefore){if(navBadges.inbox)next.inbox=navBadges.inbox;else delete next.inbox;}
     navBadges=next;badgesLoaded=Date.now();applyNavBadges();
   }finally{if(run===badgesRun){badgesLoading=false;const owed=badgesOwed;badgesOwed=null;if(owed)void loadNavBadges(true,owed.saved,owed.scopes);}}
 }
@@ -1774,7 +1778,7 @@ const SESSION_MOVED=(day:string)=>`This session moved to ${day}`,SESSION_REMOVED
  *  background check (keptReads) resolves it again against the fresh replies, and so does any later draw of its rota
  *  that finds it on another day or gone (F7: the fresh rota may arrive only with a live update), so a session moved or
  *  removed elsewhere is said there. */
-let shiftLink:{id:string;serial:number;rota:string;day:string;person:string}|null=null;
+let shiftLink:{id:string;serial:number;rota:string;day:string;person:string;ring?:Ring}|null=null;
 /** `step`: a new Back step even within the same page (the phone notice's "Open the published schedule": Back returns to it). */
 function navigate(target:string,step=false){
   if(!leaving(()=>navigate(target,step),pageName(target)))return;
@@ -2360,14 +2364,18 @@ async function drawPage(live=false,readsBefore?:number){
           const publishedShift=!draftShift&&!workspaceId?exportSessions.find(s=>String(s.id)===id):undefined;
           const at=draftShift||publishedShift;
           const person=routePerson||(shiftLink?.id===id?shiftLink.person:'');
-          shiftLink={id,serial,rota:workspaceId,day:at?toLocal(at.start,zone()).slice(0,10):'',person};markShift(id,person);routePerson='';
+          shiftLink={id,serial,rota:workspaceId,day:at?toLocal(at.start,zone()).slice(0,10):'',person};markShift(id,person);shiftLink.ring=ringOf(id);routePerson='';
           // Settled: the link leaves the address (replaced, never a new entry), so Back or a reload does not replay it.
           if(routeQuery.get('panel')!=='session'||!at){routeQuery.delete('shift');if(!at)routeQuery.delete('panel');writeRoute();}
           if(routeQuery.get('panel')==='session'){
             if(draftShift){if(!openSession(draftShift))readOnlySession(draftShift);}
             else if(publishedShift)readOnlySession(publishedShift);
           }}
-      });}}}
+      });}
+      // A redraw while the link's ring still runs (a live update of the change it followed landing just after the open,
+      // F7) draws the ring on from where it was, never cut short; once it has run, a redraw leaves the session plain.
+      else if(view==='schedule'&&!schedSubPage()&&shiftLink?.ring&&shiftLink.rota===workspaceId){const link=shiftLink,ring=link.ring!;
+        requestAnimationFrame(()=>{if(serial===renderSerial&&shiftLink===link)ringOn(link.id,ring);});}}}
   catch(e){waitToolbar();waitDrafts();if(serial===renderSerial){drawnGuard(serial,false);
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
@@ -3305,9 +3313,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // instead of the earlier one: the latest wins, the same choice twice runs once, never dropped in silence (issue 3331).
   let loadingWhole:Promise<boolean>|null=null,wholeNext:(()=>unknown)|undefined;
   const loadWhole=(pressed:HTMLButtonElement|null=null,replay?:()=>unknown):Promise<boolean>=>{
-    if(replay)wholeNext=replay;
-    // A press queued on that load shows it waiting too (the shared busy state) until the load ends.
+    // A control pressed while that load runs (Add session, Auto-schedule, a session) shows the wait (the shared busy
+    // state) until the load ends but is never queued: a write runs only when pressed on the page drawn whole.
     if(loadingWhole&&pressed){const release=busy(pressed,WHOLE_LOADING);void loadingWhole.finally(()=>void release());}
+    else if(replay)wholeNext=replay;
     return loadingWhole||=readWhole(pressed).finally(()=>{loadingWhole=null;});};
   const readWhole=async(pressed:HTMLButtonElement|null):Promise<boolean>=>{const id=w!.id,panel=document.querySelector('#schedule-view'),
     day=planDay,layout=schedView,content=w!.content_revision;
@@ -5784,12 +5793,25 @@ function showOnSchedule(s:Row){
 }
 /** Scrolls to a session and rings it; one the view does not draw (the search, filters or layers hide it) is said. */
 function markShift(id:string,person=''){
-  const spots=[...document.querySelectorAll<HTMLElement>(`[data-rk*='"shift":"${CSS.escape(id)}"']`)];
+  const spots=spotsOf(id);
   if(!spots.length){notify('That session is not shown with the current view, search or filters.','info');return;}
   // A link naming a person on the session (G-05) focuses their chip, not the session's first.
   const first=spots.find(n=>person&&n.dataset.person===person)||spots[0];
   scrollPlannerTo(first,{block:'center',inline:'nearest'});first.focus({preventScroll:true});
   for(const n of spots){n.classList.remove('issue-spot');void n.offsetWidth;n.classList.add('issue-spot');}
+}
+const spotsOf=(id:string)=>[...document.querySelectorAll<HTMLElement>(`[data-rk*='"shift":"${CSS.escape(id)}"']`)];
+/** A session's ring (.issue-spot) as it runs: when it began and ends, read from its CSS animation (none: no ring). */
+type Ring={from:number;until:number};
+const ringsOf=(n:HTMLElement)=>n.getAnimations().filter(a=>a instanceof CSSAnimation&&a.animationName==='issue-spot');
+function ringOf(id:string):Ring|undefined{
+  const end=Number(spotsOf(id).flatMap(ringsOf)[0]?.effect?.getComputedTiming().endTime)||0,now=performance.now();
+  return end>0?{from:now,until:now+end}:undefined;
+}
+/** The ring drawn on a redrawn session at the point it had reached (a redraw replaces its nodes); none once it has run. */
+function ringOn(id:string,ring:Ring){
+  const now=performance.now();if(now>=ring.until)return;
+  for(const n of spotsOf(id)){n.classList.add('issue-spot');for(const a of ringsOf(n))a.currentTime=now-ring.from;}
 }
 /** The current absence warnings on the published sessions in view, one per duty (publication, session and person). */
 const absentOnDuty=(layer:ScheduleLayer,shown:Pick<WorkspaceData,'shifts'>):PublishedOperationalWarning[]=>{const ids=new Set(shown.shifts.map(s=>s.id));
@@ -11195,7 +11217,7 @@ let inboxAlerts=freshInboxAlerts(),seenUnread:number|null=null,tabPushEnabled=fa
 function setUnreadBaseline(unread:number|null){setInboxBaseline(inboxAlerts,unread);seenUnread=inboxAlerts.seen;}
 /** The bell says the server's unread total (unreadCount); the app icon mirrors it while server push is enabled (D30). */
 function showUnread(unread:number){
-  if(unread)navBadges.inbox=unreadCount(unread);else delete navBadges.inbox;
+  unreadShown++;if(unread)navBadges.inbox=unreadCount(unread);else delete navBadges.inbox;
   applyNavBadges();setBadge(tabPushEnabled?unread:0);
 }
 async function inboxPulse(unread:number,pushEnabled:boolean){
@@ -11338,8 +11360,8 @@ async function onPulse(given?:Row){
         const latest=await background<NotificationList>(latestPath);
         if(view!=='inbox'||serial!==renderSerial||me?.identity_id!==identity)return;
         deferredPulse=null;seenActivity=pulse.activity;
-        // A stable inbox keeps its focus and scroll; equal unread counts can still contain different records.
-        if(inboxSig(latest.notifications)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
+        // Compare the same view: an older filter's reply can replace the list while Show more is loading.
+        if(latestPath===inboxPath()&&inboxSig(latest.notifications)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
       }
     }
     else if(seenActivity===null)seenActivity=pulse.activity;  // boot could not read the baseline: start from here

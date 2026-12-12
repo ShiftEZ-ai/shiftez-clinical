@@ -527,7 +527,9 @@ def rotation_working_days(data, pid, present, first, last, department_days, cach
     return len(result)
 
 
-def countable_session_days(data, policy, pid, present, first, last, cache, budget, *, working=None, eligible=False):
+def countable_session_days(data, policy, pid, present, first, last, cache, budget, *, working=None, eligible=False,
+                           evidence_window=None):
+    """Count present and nominal days. Return None for a zero numerator without the requested evidence."""
     from .conditions import (INTERNAL, PERSON_FIELDS, _condition_points, _requirements, absolute_values,
                              evaluate, rule_holds)
     from .finding_causes import session_prefill_scope
@@ -548,16 +550,16 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     zone = ZoneInfo(data['organisation']['timezone'])
     a, b = period_bounds(full, zone.key)
 
-    def can_count(check, person, shift):
+    def can_count(check, person, shift, *, bounds=(a, b), require_eligibility=eligible):
         budget[0] -= 1
         if budget[0] < 0:
             raise ScopeContextLimit('Countable session days exceed the quota scope budget')
         data.get('_check_budget', lambda: None)()
-        if eligible and person is not None and (not series_candidate_allowed(data, shift, person)
+        if require_eligibility and person is not None and (not series_candidate_allowed(data, shift, person)
                 or not qualified(data, person, shift, effective_type_definition(data, shift),
                                  aware(shift['start']), aware(shift['end']))):
             return False
-        credit = quota_opportunity(data, check, person, shift, a, b, subject=pid)
+        credit = quota_opportunity(data, check, person, shift, *bounds, subject=pid)
         metric = rule['metric']
         if credit is None:
             return False
@@ -612,7 +614,15 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
             cache[person_key] = frozenset(day for day, sessions in days.items()
                 if any(can_count(personal, pid, shift) for shift in sessions.values()))
         eligible_days = cache[person_key]
-        return len(eligible_days.intersection(present)), len(eligible_days)
+        present_days = len(eligible_days.intersection(present))
+        if not present_days and evidence_window is not None:
+            start, stop = evidence_window
+            bounds = (local_midnight(start, zone.key), local_midnight(stop, zone.key))
+            # Days in the nominal denominator cannot establish credit for this person in the effective slice.
+            if not any(can_count(policy, pid, shift, bounds=bounds, require_eligibility=False)
+                       for day, sessions in days.items() if start <= day < stop for shift in sessions.values()):
+                return None, len(eligible_days)
+        return present_days, len(eligible_days)
     if not days or not present:
         return 0, len(days)
     if participation and 'staff' not in participation:
@@ -718,12 +728,14 @@ def window_proration(data, policy, pid, amount, cache, budget):
             present = tuple(day for day in present if day in working)
     if session_based:
         eligible = basis == 'eligible_duty_days'
-        days, full_days = countable_session_days(data, policy, pid, present, lo, hi, cache, budget,
-                                                 working=working, eligible=eligible)
         planned = planned_quota_days(data, lo, hi, cache, working)
         nominal = (hi - lo).days if working is None else len(working)
         horizon = (planned, nominal) if planned < nominal else None
-        if horizon and not full_days:
+        evidence_window = ((date.fromisoformat(start), date.fromisoformat(stop))
+                           if horizon and eligible and rule['comparison'] == 'minimum' else None)
+        days, full_days = countable_session_days(data, policy, pid, present, lo, hi, cache, budget,
+                                                 working=working, eligible=eligible, evidence_window=evidence_window)
+        if days is None or (horizon and not full_days and evidence_window is None):
             raise ValueError('No eligible duty days are loaded in the planned part of this workload window' if eligible
                              else 'No matching sessions are planned in the loaded part of this workload window')
         return prorated_window(amount, days, full_days, first, last, calendar_id, basis, horizon=horizon, weekdays=weekdays)
@@ -754,8 +766,10 @@ def prorated_window(amount, days, full_days, first, last, calendar_id, basis, *,
     if weekdays is None and basis != 'eligible_duty_days' and not horizon and days >= full_days:
         return amount, None
     prorated = amount
-    # An empty denominator does not establish a reduction of a configured bound.
-    if full_days and (horizon or days < full_days):
+    # A partial eligible-day minimum reaches here with zero days only if matching duties established that count.
+    if horizon and basis == 'eligible_duty_days' and not full_days:
+        prorated = 0
+    elif full_days and (horizon or days < full_days):
         share = Fraction(min(days, full_days), full_days)
         if horizon:
             share *= Fraction(*horizon)
@@ -1116,7 +1130,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     days += f", {proration['planned_days']} of {proration['window_days']} planned days"
                 if 'weekdays' in proration:
                     days += ' on selected weekdays'
-                if not proration['full_working_days']:
+                if not proration['full_working_days'] and amount == proration['configured_amount']:
                     row['display'] += f" ({days}, configured amount retained)"
                 elif ('weekdays' in proration or proration.get('basis') == 'eligible_duty_days') and amount == proration['configured_amount']:
                     row['display'] += f" ({days})"
