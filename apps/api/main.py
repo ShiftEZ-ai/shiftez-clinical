@@ -2387,11 +2387,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id.in_([r.id for r in rows]),
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})))) if rows else set()
             # Only submitted and approved rotas need an authoritative answer on a cold read.
-            from .snapshots import cheap_fingerprints
+            from .snapshots import collection_fresh_checks
             from .services.workspace_reads import stored_checks
             checks = stored_checks(db, rows)
             visible = [r for r in rows if r.ends_on > near_since and r.starts_on < near_until]
-            current_inputs = cheap_fingerprints(db, visible, checks=checks)
+            fresh = collection_fresh_checks(db, visible, checks)
             _, outdated = reviews.read_input_status(db, rows, checks=checks)
             # Competing rotas for the same days, and published rotas overlapped without a decision (schedule.flags).
             overlap = schedule.flags(db, actor.department_id, rows)
@@ -2427,7 +2427,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                                                       forks[r.id].source_revision)
                                                                                      - forks[r.id].source_revision)}}
                                        if r.id in forks else {}),
-                                    "health": {**checks[r.id]['health'], 'fresh': bool(checks[r.id]['checked'] and checks[r.id]['fingerprint'] == current_inputs.get(r.id))}, "outdated": r.id in outdated,
+                                    "health": {**checks[r.id]['health'], 'fresh': r.id in fresh}, "outdated": r.id in outdated,
                                     "publication_id": publications.get(r.id), "overlap": overlap.get(r.id),
                                     "suggested_name": suggested_rota_name(r.starts_on, r.ends_on),
                                     "coverage_gaps": [g for g in gaps if r.id in (g['before_workspace_id'], g['after_workspace_id'])]}

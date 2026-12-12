@@ -478,25 +478,5 @@
     "issue": 719,
     "milestone": "v0.1.0",
     "blocker": false
-  },
-  {
-    "nodeid": "tests/test_workspace_read_performance.py::test_collection_reads_rebuild_only_rotas_under_review[case-dkoikaclbkbcoimimbfnidlfdddljpghphjkloeacnneneeegnhjhfmlmjeagdmj]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-15",
-    "issue": 792,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_workspace_read_performance.py::test_collection_reads_rebuild_only_rotas_under_review[case-nebonopejgkabifnaebchngildencabhpbdplpinflcofaggpcifkminhpndkfla]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-15",
-    "issue": 792,
-    "milestone": "v0.2.0",
-    "blocker": false
   }
 ]

@@ -709,13 +709,9 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
             result[workspace.id] = currency(cached)
             continue
         pending[workspace.id] = workspace
-    skipped = [wid for wid, workspace in pending.items() if rebuild is not None and not rebuild(workspace)]
+    skipped = {wid: workspace for wid, workspace in pending.items() if rebuild is not None and not rebuild(workspace)}
     if skipped:
-        # Collection reads must not rebuild many drafts per request; the worker warms these rows.
-        C = m.WorkspaceReadProjection
-        stored = db.execute(select(C.workspace_id, C.stamp, C.value).where(C.workspace_id.in_(skipped),
-            C.audience == CANONICAL_AUDIENCE, C.kind == kind)).all()
-        result.update({wid: value for wid, stamp, value in stored if stamp == input_stamp(db, pending[wid], context_hint=context_hints.get(wid, {}))})
+        result.update(_stored_fingerprints(db, skipped, kind, context_hints))
         for wid in skipped:
             del pending[wid]
     def build(wid):
@@ -744,8 +740,30 @@ def _fingerprint_shared_inputs(db, workspace):
     return prepared_snapshot_inputs(db, organisation)
 
 
-def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False):
-    """Return currencies proven by stored dirty hints.
+def _stored_fingerprints(db, workspaces, kind, context_hints):
+    """Read the same canonical projections for every caller that forbids rebuilding."""
+    from .services.read_projections import CANONICAL_AUDIENCE, input_stamp
+    from .workspace_baselines import seed_generation_defaults
+
+    C = m.WorkspaceReadProjection
+    stored = db.execute(select(C.workspace_id, C.stamp, C.value).where(C.workspace_id.in_(workspaces),
+        C.audience == CANONICAL_AUDIENCE, C.kind == kind)).all()
+    if len(stored) > 1:
+        seed_generation_defaults(db, [workspaces[wid] for wid, _, _ in stored])
+    return {wid: value for wid, stamp, value in stored
+            if value is not None and stamp == input_stamp(db, workspaces[wid], context_hint=context_hints.get(wid, {}))}
+
+
+def collection_fresh_checks(db, workspaces, checks, *, confirm_catalogue_changes=False):
+    """A collection may confirm a saved draft check from the worker without rebuilding it."""
+    current = cheap_fingerprints(db, workspaces, checks=checks, include_stored=True,
+                                 confirm_catalogue_changes=confirm_catalogue_changes)
+    return {wid for wid, token in current.items() if checks[wid]['checked']
+            and input_current(checks[wid]['fingerprint'], token)}
+
+
+def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False, include_stored=False):
+    """Use stored hints and, for collections, current draft projections.
 
     Callers can confirm checked drafts after a catalogue-only change through the
     full fingerprint reader. Other mismatches stay unconfirmed.
@@ -759,9 +777,10 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
     result = {}
     catalogue_changes = []
     context_hints = context_draft_hints(db, workspaces)
-    if feasibility and workspaces:
+    unresolved = {}
+    if (feasibility or include_stored) and workspaces:
         _seed_baseline_hints(db, workspaces)
-        if checks:
+        if feasibility and checks:
             from .services.read_projections import CANONICAL_AUDIENCE, input_stamp
             C = m.WorkspaceReadProjection
             by_id = {workspace.id: workspace for workspace in workspaces if workspace.id in checks}
@@ -812,8 +831,13 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
                     and [row[:2] for row in previous_departments] == [row[:2] for row in current_departments]
                     and currency_match({**hint, 'department_revisions': current_departments}, current)):
                 catalogue_changes.append(workspace)
-    if catalogue_changes:
-        result.update(fingerprints(db, catalogue_changes, checks=checks))
+        if (include_stored and workspace.id not in result and workspace.status == 'draft'
+                and workspace.archived_at is None and not workspace.base_publication_id and scope != 'published_changes'):
+            unresolved[workspace.id] = workspace
+    if unresolved:
+        result.update(_stored_fingerprints(db, unresolved, 'fingerprint', context_hints))
+    if unconfirmed := [w for w in catalogue_changes if w.id not in result]:
+        result.update(fingerprints(db, unconfirmed, checks=checks))
     return result
 
 

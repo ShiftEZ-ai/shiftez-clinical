@@ -8,7 +8,7 @@ from apps.api import models as m
 from apps.api.snapshots import DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, context_draft_hint, draft_policy_hint
 from packages.domain.input_manifest import digest
 from .planning import health
-from .conditional_reads import revision_etag
+from .conditional_reads import revision_etag, row_revision_stamp
 from .read_projections import _store, source_identity, CANONICAL_AUDIENCE
 
 
@@ -72,6 +72,15 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
                         sorted(actor.roles), stamp)
 
 
+def draft_fingerprint_stamp(db, department_id):
+    """A worker can confirm a stale draft without a workspace write or an audit event."""
+    W, C = m.Workspace, m.WorkspaceReadProjection
+    return row_revision_stamp(db, select(C.workspace_id.label('id'), C.stamp.label('revision'))
+        .join(W, W.id == C.workspace_id).where(W.department_id == department_id, W.status == 'draft',
+            W.archived_at.is_(None), W.base_publication_id.is_(None),
+            C.kind == 'fingerprint', C.audience == CANONICAL_AUDIENCE))
+
+
 def workspace_list_etag(db, actor, representation):
     """Revision validator for the paged workspace menu before health projections run."""
     department, organisation = db.execute(select(m.Department, m.Organisation).join(
@@ -84,7 +93,8 @@ def workspace_list_etag(db, actor, representation):
         func.coalesce(func.sum(m.Workspace.content_revision), 0),
         func.max(m.Workspace.revision), func.max(m.Workspace.content_revision),
         func.max(m.Workspace.created_at),
-        func.max(m.Workspace.starts_on), func.max(m.Workspace.ends_on)
+        func.max(m.Workspace.starts_on), func.max(m.Workspace.ends_on),
+        draft_fingerprint_stamp(db, actor.department_id)
     ).where(m.Workspace.department_id == actor.department_id)).one()
     def stamp_rows(model):
         return select(func.count(model.id), func.coalesce(func.sum(model.revision), 0),

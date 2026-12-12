@@ -1271,6 +1271,40 @@ def _captured_generation_settings(department_id, sources, settings):
     return {"generation_defaults": frozen["generation_defaults"]} if "generation_defaults" in frozen else {}
 
 
+def seed_generation_defaults(db, workspaces):
+    """Batch the baseline settings used to verify stored fingerprint stamps."""
+    from .snapshots import _baseline_hint
+    from .services.read_projections import CANONICAL_AUDIENCE, cached
+
+    memo = db.info.setdefault('read_projection_inputs', {})
+    keys, departments = {}, {}
+    for workspace in workspaces:
+        baseline_id, payload_hash = _baseline_hint(db, workspace)
+        key = ('generation_defaults', baseline_id, payload_hash)
+        if baseline_id is not None and key not in memo:
+            keys[workspace.id] = key
+            departments[workspace.id] = workspace.department_id
+    if not keys:
+        return
+
+    def read(ids):
+        missing = {}
+        for wid in ids:
+            missing.setdefault(departments[wid], {})[keys[wid][1]] = wid
+        settings = {wid: {} for wid in ids}
+        B = m.WorkspaceBaseline
+        for department_id, by_id in missing.items():
+            for sources, values, baseline_id in db.execute(
+                    _generation_settings_query(department_id).add_columns(B.id).where(B.id.in_(by_id))):
+                settings[by_id[baseline_id]] = _captured_generation_settings(department_id, sources, values)
+        return settings
+
+    stamps = {wid: snapshot_hash({"baseline": baseline_id, "hash": payload_hash})
+              for wid, (_, baseline_id, payload_hash) in keys.items()}
+    values = cached(db, keys, "generation_defaults", stamps, build_many=read, audience=CANONICAL_AUDIENCE)
+    memo.update({keys[wid]: value for wid, value in values.items()})
+
+
 def workspace_generation_defaults(db, workspace, department, *, frozen_settings=None):
     """Read captured options for an unissued rota, with a fallback for uncaptured settings."""
     current = generation_defaults_record(department.generation_defaults) or {}
@@ -1281,20 +1315,10 @@ def workspace_generation_defaults(db, workspace, department, *, frozen_settings=
         baseline_id, payload_hash = _baseline_hint(db, workspace)
         if baseline_id is None:
             return current
-
-        def read(_workspace_id):
-            row = db.execute(_generation_settings_query(department.id)
-                             .where(m.WorkspaceBaseline.id == baseline_id)).one_or_none()
-            return _captured_generation_settings(department.id, *row) if row is not None else {}
-
-        # Warm reads use baseline metadata. Only a projection miss reads the JSON settings.
-        from .services.read_projections import CANONICAL_AUDIENCE, cached
         memo = db.info.setdefault('read_projection_inputs', {})
         key = ('generation_defaults', baseline_id, payload_hash)
         if key not in memo:
-            stamp = snapshot_hash({"baseline": baseline_id, "hash": payload_hash})
-            memo[key] = cached(db, [workspace.id], "generation_defaults", {workspace.id: stamp},
-                               read, audience=CANONICAL_AUDIENCE)[workspace.id]
+            seed_generation_defaults(db, [workspace])
         frozen_settings = memo[key]
     return (generation_defaults_record(frozen_settings["generation_defaults"]) or {}
             if "generation_defaults" in frozen_settings else current)

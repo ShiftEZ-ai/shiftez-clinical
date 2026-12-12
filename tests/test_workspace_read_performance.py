@@ -108,32 +108,73 @@ def test_batch_fingerprints_release_each_rota_snapshot(backend, monkeypatch):
 
 
 def test_collection_reads_rebuild_only_rotas_under_review(backend, monkeypatch):
+    from apps.api.services.read_projection_warming import warm_all
+
     h = backend
-    freeze_clock(monkeypatch)
+    freeze_clock(monkeypatch, datetime(2026, 10, 5, tzinfo=timezone.utc))
     draft = h.shift(h.workspace('Draft'))['workspace']
+    other = h.shift(h.workspace('Other draft'))['workspace']
+    draft_ids = {draft['id'], other['id']}
     review = h.lifecycle(h.shift(h.workspace('Review'))['workspace'], 'submit')['workspace']
-    # Any department input change makes every stored hint and projection stamp stale.
-    with transaction(h.app.state.engine, write=True) as db:
+    engine = h.app.state.engine
+    # Invalidate the hint and projection stamp without changing the inputs to the check.
+    with transaction(engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
-    rebuilt, original = [], snapshots.domain_snapshot
+        saved = db.get(m.Workspace, draft['id']).validation['fingerprint']
+    rebuilt, original = [], snapshots._domain_snapshot
+
     def counted(db, workspace, *args, **kwargs):
         rebuilt.append(workspace.id)
         return original(db, workspace, *args, **kwargs)
-    monkeypatch.setattr(snapshots, 'domain_snapshot', counted)
-    listed = {w['id']: w for w in h.get('coordinator', '/api/workspaces')['workspaces']}
-    strip = {w['id']: w for w in h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')['workspaces']}
-    # Drafts can be many private copies: unconfirmed, never rebuilt. A rota under review keeps its exact currency.
-    assert draft['id'] not in rebuilt and review['id'] in rebuilt
-    assert listed[draft['id']]['health']['fresh'] is False and strip[draft['id']]['health']['fresh'] is False
-    assert listed[review['id']]['outdated'] is False
-    # Home's Needs you stays exact for drafts as well, so their blocking issues never drop out.
+
+    # Observe builds through imported references as well as snapshots.domain_snapshot.
+    monkeypatch.setattr(snapshots, '_domain_snapshot', counted)
+    client = h.client('coordinator')
+    strip_path = '/api/home/rotas?start=2026-10-01&end=2026-11-01'
+
+    def collections(fresh, etag=None, *, outdated=False):
+        rebuilt.clear()
+        response = client.get('/api/workspaces', headers={'If-None-Match': etag} if etag else {})
+        assert response.status_code == 200
+        listed = {w['id']: w for w in response.json()['workspaces']}
+        strip = {w['id']: w for w in h.get('coordinator', strip_path)['workspaces']}
+        for rows in (listed, strip):
+            assert rows[review['id']]['outdated'] is outdated
+            for wid in draft_ids:
+                assert rows[wid]['health']['checked'] is True
+                assert rows[wid]['health']['fresh'] is fresh
+        assert draft_ids.isdisjoint(rebuilt)
+        return response.headers['etag']
+
+    def unchecked():
+        return {item['rota_id'] for item in h.get('coordinator', '/api/home')['attention']
+                if item['key'] == 'unchecked'}
+
+    # Cold reviews still get an exact answer, even when drafts must stay unconfirmed.
+    cold = collections(False)
+    assert review['id'] in rebuilt
     assert review['id'] in str(h.get('approver', '/api/home'))
-    # Once the worker warms the draft's projection, collections reuse it without a rebuild.
-    from apps.api.services.read_projection_warming import warm_all
-    warm_all(h.app.state.engine)
-    rebuilt.clear()
-    listed = {w['id']: w for w in h.get('coordinator', '/api/workspaces')['workspaces']}
-    assert draft['id'] not in rebuilt and listed[draft['id']]['health']['fresh'] is True
+    assert draft_ids <= unchecked()
+    assert draft_ids.isdisjoint(rebuilt)
+
+    warm_all(engine)
+    warm = collections(True, cold)
+    assert draft_ids.isdisjoint(unchecked())
+    assert rebuilt == []
+    assert client.get('/api/workspaces', headers={'If-None-Match': warm}).status_code == 304
+
+    # An actual input change invalidates the projection. Warming the new token cannot renew the old check.
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    collections(False, warm, outdated=True)
+    warm_all(engine)
+    with transaction(engine) as db:
+        row = db.get(m.Workspace, draft['id'])
+        assert row.validation['fingerprint'] == saved
+        current = snapshots.fingerprints(db, [row], rebuild=lambda _: False)
+        assert current[row.id] != saved
+    collections(False, outdated=True)
+    assert draft_ids <= unchecked()
+    assert rebuilt == []
 
 
 def test_department_reads_reuse_current_work_without_snapshots_or_evaluation(backend, monkeypatch):
