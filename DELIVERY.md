@@ -19,10 +19,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   applicable) and act in the turn the result arrives. Remove watches on parked or handed-off PRs. Give the lead
   any unfinished PR and let armed auto-merge handle routine green results.
 - Fetch the target before cutting or pushing a change. The publisher checks target freshness on a push.
-  For a critical change, give the publisher the independent GO that covers the head before its first push.
-- Open one PR with the branch's fixes, tests and docs at its first push. Use a draft while work remains and
-  mark it ready once. Arm auto-merge on the ready PR when the applicable review gate permits it.
-  The target is a ready PR through the App at the first push so hosted CI starts immediately.
+- Open one ready PR through the App at the branch's first push so hosted CI starts immediately. Use drafts
+  only for unfinished work handed back at the end of a turn or for the temporary case in [Review](#review).
+  Link each draft from its item. Arm auto-merge on the ready PR when the applicable review gate permits it.
   Batch findings that share a root cause. Every revision keeps working.
   An unfinished feature may sit behind an existing admin feature flag, off by default, when the off state is safe.
 - Every finding is an issue first, one per root cause. A review's non-blocking findings share one follow-up issue,
@@ -57,20 +56,31 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Fix every finding and its other affected instances before resubmitting. Check the fixes with tests or
   live preflight. After a NO_GO or a change to reviewed critical files, the same reviewer checks the
   corrective diff and refuses it if a finding remains open.
-- The reviewer posts `VERDICT: GO <40-char head sha>` or `VERDICT: NO_GO <40-char head sha>`.
-  Review runs alongside CI. A GO requires every other applicable check to pass on that head first. The reviewer
-  posts through the App and reads the exact verdict back before repeating any ambiguous write.
+- The reviewer records `VERDICT: GO <40-char head sha>` or `VERDICT: NO_GO <40-char head sha>`.
+  Read back the exact verdict before repeating an ambiguous write through the App.
+- During the [issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261) transition, give the App
+  publisher the independent GO for the exact critical head before its first push. For a ready PR, the publisher
+  checks existing comments and posts that GO at publication, before hosted CI finishes. Auto-merge waits for
+  `ci-gate` and the other required checks. The transition ends when `review-verdict` is required and bound to the
+  independent reviewer App, with enforcement verified as described in § Deviations.
 - On PRs, `ci-gate` reads its verdict logic, reviewer list and critical-path list from the protected checkout.
   It refuses a missing, stale, malformed or negative verdict, or unreadable evidence. The gate can carry a GO
   forward when the reviewed critical files have the same modes and contents at the new head.
-  It accepts only the latest verdict from an allowed reviewer. After posting a GO, the reviewer reruns the failed
-  gate job to read the new verdict. Keep the manual gate for workflow changes until `review-verdict` is required
-  and bound to the independent reviewer App.
+  It accepts only the latest verdict from an allowed reviewer. If the gate fails before the GO is posted, rerun
+  the failed gate job after posting so it reads the new verdict. Keep the manual gate for workflow changes until
+  the `review-verdict` transition ends.
   [PR 3142](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3142) wired verdict enforcement into `ci-gate`.
-- The App publisher checks existing comments before posting a GO. For workflow changes, record the exact-head
-  GO before arming. To hand-check a critical PR before arming, publish it as a draft, read back its exact head and
-  confirm the independent GO covers it, then mark it ready and arm auto-merge pinned to that head.
-  The verdict is the review evidence. Deploy audits and build provenance keep their own records.
+- Immediately before arming a critical PR that needs a manual check, read back the live PR head and confirm
+  the independent GO and manual check both name that exact SHA. If the head moves, including in a base-only
+  merge, obtain a new independent GO and repeat the manual check for the new head before arming.
+- Until `--no-arm` is installed, publish the manual-check PR as a draft. Do the manual check, read back the
+  live head and confirm the GO and check both name that SHA. Run `gated_write.py pr-ready <n> <40-hex head>`
+  with that SHA. Repeat the head readback and confirmation immediately before running
+  `worker_pr.py automerge <n> <verdict>` with the GO for that same head.
+- Once `--no-arm` is installed, publish ready with `push --no-arm` to post the exact-head GO and leave auto-merge
+  off. The publisher refuses the option on an armed PR. After the manual check, read back and confirm the head
+  as above, then run `worker_pr.py automerge <n> <verdict>` with the GO for that head.
+- The verdict is the review evidence. Deploy audits and build provenance keep their own records.
 - The clinical safety review requirement applies until the golden scenarios cover every safety rule kind and
   option. Routine dev, CI and synthetic test host changes need passing checks and a ready rollback. Review
   production changes, hosts holding real data, changes that open outside access, and any other critical change
@@ -372,6 +382,18 @@ rules and sessions before increasing slot limits or running larger rotas.
 - Release evidence is the tag, its build provenance and the verdict lines of its pull requests at their exact heads.
   Add a dated correction and disclose any change after approval the same day.
 
+### Release and deploy speed targets
+
+Measure elapsed wall time and report downtime by migration class. Promotion of the single attested candidate
+digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/1917).
+
+| Interval | p95 target | Start → end | Evidence |
+| --- | --- | --- | --- |
+| Eligible LKGR SHA to candidate handoff | ≤2 min | Exact SHA passes full CI and code-scanning gates → handoff published | CI and code-scanning timestamps and prerelease publication time |
+| Version tag to qualified RC | ≤10 min | Candidate tag created → checks, rollback rehearsal and healthy redeploy recorded | Tag and candidate deploy audit |
+| Owner approval to healthy production | ≤5 min | Owner approves the exact digest → production readiness, version and digest verified | Owner decision and production deploy audit |
+| Production user downtime | ≤2 min without a migration, ≤4 min with a rehearsed migration | First user-facing outage or write lock → user access restored and readiness verified | Production deploy audit |
+
 ## Deploys
 
 - `image.yml` publishes each scanned `main` or `v*` tag build to the primary and public packages and attests the
@@ -400,6 +422,7 @@ rules and sessions before increasing slot limits or running larger rotas.
 - **One department per organisation (v0.1.1).** The staff directory reads the whole organisation until issue 1392
   ships. Before each production deploy, the operator confirms that every organisation holding real data has exactly
   one department and records it in the deploy item. Department creation stays operator-only.
+- Pre-pull the qualified image before requesting production approval.
 - Before production, retain the previous image by digest until the new release is
   healthy. Check `/health/ready` after deployment. On failure, run the approved deploy command from the private
   runbook with the recorded previous digest. Check readiness again and append the outcome to the deploy record.
@@ -411,6 +434,9 @@ rules and sessions before increasing slot limits or running larger rotas.
   owner confirms on production.
   A new entry needs the Master Lead's decision. Approval for a production deploy and approval for destructive
   real-data work are separate decisions under the project rules.
+- Before a production migration, stop writes under the deploy lock and verify a recovery point through the
+  last committed write. If the online backup cannot recover through that point, take and verify a snapshot
+  with writes stopped. Record the verified recovery point in the deploy audit before migrating.
 - **Non-production migration rule.** Non-production candidate and dev deploys require image provenance and the
   reviewed-destructive list. The list check covers only destructive migrations above the install's current schema
   revision. Revisions it has already applied never hold a deploy. A dedicated install holding the pseudonymised
@@ -419,6 +445,7 @@ rules and sessions before increasing slot limits or running larger rotas.
 
 ## Backup and restore
 
+- For upgrades, take and verify the release snapshot online before requesting production approval.
 - Production alpha (owner decision, 1 Dec 2026): no scheduled backup. The deploy step takes a full database snapshot
   before each release and stops the deploy if the snapshot fails. It keeps the last 3 on the production host
   (owner decision, 4 Dec 2026; see the backup-host deviation). On the first install, the snapshot is taken right
@@ -465,7 +492,6 @@ rules and sessions before increasing slot limits or running larger rotas.
 | Nightly quarantine reporting | Separate nightly reporting for retained quarantine is tracked in issue 1003. Its implementation started on 8 Dec in a separate change. The scheduled nightly runs from 4 to 6 Dec were cancelled, and their causes are fixed on `main`. Proof waits for the first hosted nightly run after the issue 1003 change lands. | 2026-12-10 |
 | Tier 1 PR gate, review timing, verdict enforcement and required checks | The publisher refuses the first push of a critical head without an independent GO covering that head. The Delivery Lead retires that rule only after a separately reviewed policy and publisher cutover makes the independent reviewer App's `review-verdict` status a required check and Delivery verifies its enforcement and the review and code scanning evidence for the exact merge candidate. [Issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261) and [issue 2354](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2354). | 2026-12-12 |
 | Critical-path scope | [PR 3036](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3036) linked AGENTS.md to `ci/review_required_paths.txt`. The list covers paths outside the standard's critical classes, including dependencies, install files and broad API and infrastructure patterns. The publisher also retains a PR's critical classification when the diff shrinks. The Master Lead decides whether to narrow the list or retain a standing deviation. [Issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261). | 2026-12-15 |
-| Ready PRs on first publish | § Branching and merging allows a draft while work remains. § Review allows a draft to hand-check a critical PR before arming. The Delivery Lead decides whether to retire both draft paths and verifies the resulting first-publish flow. [Issue 3243](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3243). | 2026-12-15 |
 | Existing test allowances | Legacy quarantine entries still honoured by the gate include known failures. The QA Lead clears ineligible entries as their causes are fixed. The Delivery Lead limits admission to proven flaky tests outside authorization, privacy, migration, concurrency and safety rules. Each entry needs a High Bug with a named owner and due date. Delivery enforces the 10-entry cap, makes entries block again at expiry after at most 14 days, and removes or escalates them in the daily check. [Issue 3219](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3219). | 2026-12-11 |
 | Zero failed or skipped tests before a v0.1.1 tag | The approved exception retains visible failures and reviewed skips. On the exact release tree, the QA Lead verifies that every quarantined test has an open issue with an owner and a due date. At most 258 quarantined tests may fail. Hard-limit tests must stay out of quarantine, known failures and skips. Before the first production deploy, the QA Lead clears safety, tenancy, privacy and data-safety quarantine and halves the rest. [Issue 3244](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3244). | Ends at the first production deploy, review 2026-12-10 |
 | CI setup retries | The hosted browser dependency install still retries a mirror or installation failure so it can produce test evidence. PR 3186 cuts the install from 3 attempts to 2 of 600 s each. Across 2,156 runs from 1 to 8 Dec, online fallback installs took 549 s at p99.9, and all 5 stalls recovered on the second attempt. The 2-attempt bound stays unproven on a live runner until an online fallback install runs; the last one ran on 3 Dec. The root fix in issue 1458 is one verified, version-matched browser package input, which retires the per-shard online installs. Test verdicts use first attempts as described above. | 2026-12-15 |
@@ -474,6 +500,7 @@ rules and sessions before increasing slot limits or running larger rotas.
 | Formatter and pre-commit coverage | Hosted static checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks and a staged-file pre-commit hook are pending. | 2026-12-23 |
 | Dependency update groups and PR review | The dependency graph submits the locked dependencies for alerts. Weekly grouped update configuration and a PR dependency-review workflow are absent. | 2026-12-23 |
 | Code-scanning alert dismissal | Until the project App has security-events write, Delivery uses the authorised operator session for a reviewed dismissal and reads the outcome back. | 2026-12-23 |
+| Release and deploy speed targets | Timing evidence is incomplete, and recorded candidate qualification and production deploys exceeded their targets. The Delivery Lead clears the gap when recorded p95 meets each target. | 2026-12-18 |
 
 ## Hotfixes
 - Track a hotfix on its own item. For an urgent fix to a shipped version, use the temporary release-branch
