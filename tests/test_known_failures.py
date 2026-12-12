@@ -449,6 +449,77 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
     return plan
 
 
+@pytest.mark.parametrize("case", [
+    "silent", "mixed", "false-deselection", "benchmark-result", "missing-exclusion", "wrong-exclusion",
+    "wall_benchmark", "cpu_budget", "quarantine", "module", "reviewed-skip", "functional",
+])
+def test_sweep_requires_execution_or_explicit_exclusions_per_browser_file(tmp_path, case):
+    import trusted_ci
+
+    directory = tmp_path / "reports"
+    plan = reports(directory, replicas=(1,), red_suites=())
+    plan["selection"] = trusted_ci.MAIN_BROWSER_SWEEP
+    plan["suites"]["unit"]["shards"].clear()
+    shutil.rmtree(directory / "ci-test-1-unit-1-1")
+    first, second = "tests/test_browser_sample.py", "tests/test_browser_second.py"
+    plan["suites"]["browser"]["shards"][0]["files"].append(second)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / first).write_text("def test_red(): pass\n")
+    excluded = case in {"wall_benchmark", "cpu_budget", "quarantine"}
+    marker = case if excluded else "wall_benchmark"
+    source = f"@pytest.mark.{marker}\ndef test_budget(): pass\n"
+    if case == "module":
+        source = "pytestmark = [pytest.mark.browser, pytest.mark.wall_benchmark]\ndef test_budget(): pass\n"
+    elif not excluded and case not in {"missing-exclusion", "wrong-exclusion"}:
+        source += "def test_product(): pass\n"
+    (tmp_path / second).write_text(source)
+
+    folder = directory / "ci-test-1-browser-1-1"
+    report = folder / "junit.xml"
+    selected = [first + "::test_red"]
+    deselected = [second + "::test_budget"]
+    if case in {"silent", "missing-exclusion", "benchmark-result"}:
+        deselected = []
+    if case == "false-deselection":
+        deselected.append(second + "::test_product")
+    if case == "wrong-exclusion":
+        deselected = [second + "::test_other"]
+    if case in {"benchmark-result", "functional", "reviewed-skip"}:
+        name = "test_budget" if case == "benchmark-result" else "test_product"
+        selected.append(second + "::" + name)
+        xml = ET.parse(report)
+        result = ET.SubElement(xml.getroot(), "testcase", classname="tests.test_browser_second", name=name)
+        if case == "reviewed-skip":
+            ET.SubElement(result, "skipped")
+        xml.write(report)
+    report.with_suffix(".selection.json").write_text(json.dumps(selected))
+    report.with_suffix(".deselected.json").write_text(json.dumps(deselected))
+    path = folder / "shard-receipt.json"
+    receipt = json.loads(path.read_bytes())
+    receipt["plan_sha256"] = ratchet.digest(plan)
+    hashes = receipt["reports"][0]["sha256"]
+    for name in hashes:
+        hashes[name] = hashlib.sha256((folder / name).read_bytes()).hexdigest()
+    path.write_text(json.dumps(receipt))
+
+    def read(**options):
+        return ratchet.collect_reports(plan, directory, "fixture", "1", **options)
+
+    # Only the trusted hourly verdict opts into the per-file check.
+    ordinary = read()
+    if excluded or case in {"functional", "reviewed-skip", "module"}:
+        assert read(sweep_root=tmp_path) == ordinary
+        if case == "reviewed-skip":
+            import known_skips
+
+            with pytest.raises(ValueError, match="New skip"):
+                known_skips.comparison_runs(ordinary, set(), release=False)
+            known_skips.comparison_runs(ordinary, {second + "::test_product"}, release=False)
+    else:
+        with pytest.raises(ValueError, match="No eligible Browser execution for " + second):
+            read(sweep_root=tmp_path)
+
+
 @pytest.fixture(scope="module")
 def historical_verdict_sources():
     paths = (".github/scripts/trusted_verdict.py", ".github/scripts/trusted_ci.py", ".github/scripts/known_skips.py", "ci/make_known_failures.py",

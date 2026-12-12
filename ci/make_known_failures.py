@@ -1,5 +1,6 @@
 """Build and enforce a shrinking baseline from complete, source-bound hosted JUnits."""
 import argparse
+import ast
 from dataclasses import dataclass, field
 from datetime import date
 from functools import partial
@@ -16,7 +17,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".github/scripts"))
-from hosted_ci import TIMING_NODE, digest, unique_object
+from hosted_ci import TIMING_NODE, digest, execution_marker, unique_object
 from canary_evidence import (collection_error, failed_nodes, node as report_node, outcome as report_outcome,
                              quarantine_xfail, recovered_nodes, report_cases)
 from latest_reports import artifact_shard, earlier_reports, planned_shards, producing_attempt
@@ -206,8 +207,51 @@ class ReportEvidence:
     first_receipts: dict[tuple, Path] = field(default_factory=dict)
 
 
+def verify_sweep_files(root, files, outcomes, report):
+    """The two collections can agree on the same omission. Check the pinned sweep source independently."""
+    deselected = json.loads(report.with_suffix(".deselected.json").read_bytes())
+    if not isinstance(deselected, list) or any(not isinstance(node, str) for node in deselected):
+        raise ValueError("Invalid Browser deselections")
+    omitted = {canonical_node(node).partition("[")[0] for node in deselected}
+    # Use the same negative marks as the runner. Unsupported expressions cannot grant an exclusion.
+    suite, *names = execution_marker("browser").split(" and not ")
+    if suite != "browser" or not all(name.isidentifier() for name in names):
+        raise ValueError("Unknown Browser marker expression")
+    markers = {"pytest.mark." + name for name in names}
+
+    def marked(decorator):
+        return ast.unparse(decorator.func if isinstance(decorator, ast.Call) else decorator) in markers
+
+    def declarations(body, prefix, excluded=False):
+        for item in reversed(body):
+            if isinstance(item, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in item.targets):
+                value = item.value
+                marks = value.elts if isinstance(value, (ast.List, ast.Tuple)) else [value]
+                excluded = excluded or any(map(marked, marks))
+                break
+        for item in body:
+            if isinstance(item, ast.ClassDef) and item.name.startswith("Test"):
+                inherited = excluded or any(map(marked, item.decorator_list))
+                yield from declarations(item.body, prefix + item.name + "::", inherited)
+            elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
+                yield prefix + item.name, excluded or any(map(marked, item.decorator_list))
+
+    executed = {node.partition("[")[0] for node, result in outcomes.items() if result in {"passed", "failed"}}
+    skipped = {node.partition("[")[0] for node, result in outcomes.items() if result == "skipped"}
+    for file in files:
+        prefix = file + "::"
+        tests = dict(declarations(ast.parse((root / file).read_bytes()).body, prefix))
+        excluded = {node for node, marked_out in tests.items() if marked_out}
+        eligible = tests.keys() - excluded
+        if eligible & executed:
+            continue
+        # The reviewed skip list is enforced separately. A benchmark in a mixed file cannot excuse its peers.
+        if not tests or not eligible <= skipped or excluded != {n for n in omitted if n.startswith(prefix)}:
+            raise ValueError("No eligible Browser execution for " + file)
+
+
 def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed=None, historical_capture=False,
-                    evidence=None, quarantine_nodes=None):
+                    evidence=None, quarantine_nodes=None, sweep_root=None):
     first_attempt = not historical_capture and first_attempt_gate(plan)
     if evidence is None:
         evidence = ReportEvidence()
@@ -263,6 +307,8 @@ def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed
                 outcomes[canonical] = outcome
                 if node in recovered:
                     retries[canonical] = outcome
+        if sweep_root is not None and suite == "browser":
+            verify_sweep_files(sweep_root, files, outcomes, path.with_name("junit.xml"))
         return identity, int(attempt), outcomes, retries
 
     latest, first_outcomes = {}, {}

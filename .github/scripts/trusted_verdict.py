@@ -433,7 +433,8 @@ def main():
             evidence = maker.ReportEvidence()
             runs = maker.collect_reports(plan, reports, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
                                          output, listed=failure_nodes | quarantine.keys(),
-                                         evidence=evidence, quarantine_nodes=quarantine_registry.keys())
+                                         evidence=evidence, quarantine_nodes=quarantine_registry.keys(),
+                                         sweep_root=TRUSTED if sweep else None)
             if pr_unit_only:
                 verify_bucket_reports(plan, reports, evidence.first_receipts)
             if any(nightly_nodes.intersection(run) for run in runs):
