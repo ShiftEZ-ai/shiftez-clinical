@@ -176,7 +176,8 @@ def test_a_published_session_names_each_person_once_with_a_clear_menu(browser, l
         menu = panel.locator('.wk-person').first.get_by_role('button', name=re.compile('^Change .* on this session$'))
         expect(menu).to_be_visible()
         ink = page.evaluate("getComputedStyle(document.body).color")
-        assert menu.evaluate("b => getComputedStyle(b).color") == ink
+        # Retried and re-resolved: a background schedule redraw rebuilds the open session panel in place.
+        expect(menu).to_have_css('color', ink)
     finally:
         context.close()
 
@@ -316,7 +317,10 @@ def test_an_approver_on_a_phone_reads_approve_in_words(browser, live_server, h):
         open_rota(page, w['id'])
         approve = page.locator('.topbar').get_by_role('button', name='Approve rota', exact=True)
         expect(approve).to_be_visible()
-        assert approve.evaluate("b => [...b.querySelectorAll('.label')].every(l => getComputedStyle(l).position !== 'absolute')")
+        labels = approve.locator('.label')
+        expect(labels).not_to_have_count(0)
+        for i in range(labels.count()):  # retried and re-resolved: a redraw may replace the top bar
+            expect(labels.nth(i)).not_to_have_css('position', 'absolute')
         assert approve.inner_text().strip() == 'Approve rota'
     finally:
         context.close()

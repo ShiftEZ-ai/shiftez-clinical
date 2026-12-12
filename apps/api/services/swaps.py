@@ -11,8 +11,8 @@ from packages.domain.duty_runs import CAP, CODES as DUTY_RUN_CODES, ONE_DAY, RES
 from packages.domain.participation import presence_intervals, replaced_participants
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, overlaps
-from packages.domain.validation import (authority_intervals, effective_type_definition, evaluate,
-                                        participation_start_day, person_active_on, qualified_supervisor,
+from packages.domain.validation import (authority_intervals, coverage_boundary_inputs, effective_type_definition,
+                                        evaluate, participation_start_day, person_active_on, qualified_supervisor,
                                         resource_sessions, workload_predecessors, workload_selected)
 from apps.api import models as m
 from apps.api.auth import Actor, _local_today, current_roles, department_roles, require_role
@@ -515,6 +515,8 @@ class Eligibility:
         self.by_person = {pid: {s["id"] for s, _, _, _ in duties} for pid, duties in self.index["duties"].items()}
         self.near = {}
         self.row_contexts = {}
+        # Unchanged peers' session checks, shared by trials with the same people and focus (see `pair`).
+        self.peer_checks = {}
 
     def pair(self, first_id, second_id, expires_at=None, recipient_id=None, *, public_only=False):
         self.offered_blocked = False  # early refusals (e.g. expiry) never evaluate the offered duty
@@ -569,8 +571,10 @@ class Eligibility:
         focus = touched | neighbours
         present = frozenset(people | {p["person_id"] for shift in shifts for p in shift["participants"]})
         if present not in self.row_contexts:
-            self.row_contexts[present] = {name: [r for pid in sorted(present) for r in by_person.get(pid, ())]
-                for name, by_person in self.index["rows_of"].items() if name in self.data}
+            rows = {name: [r for pid in sorted(present) for r in by_person.get(pid, ())]
+                    for name, by_person in self.index["rows_of"].items() if name in self.data}
+            # Coverage windows split at these people's dated memberships and authority: prepare them once.
+            self.row_contexts[present] = {**rows, '_trial_boundary_inputs': coverage_boundary_inputs({**self.data, **rows})}
         trial = {**self.data, "shifts": shifts, "focus_ids": sorted(focus),
             '_staffing_selection_source': self.index['fast'], '_participation_cache': {}, '_series_candidate_cache': {},
             '_categories_cache': {}, '_capabilities_cache': {},
@@ -582,8 +586,12 @@ class Eligibility:
         result = evaluate(trial, explain_findings=False)
         # Keep existing adjacent-session blockers, but only inspect those peers when the swap itself can pass.
         if adjacent - touched and not any(f['severity'] == 'error' for f in result['session_findings'] + result['person_findings']):
-            result = evaluate({**trial, 'focus_ids': sorted(adjacent | neighbours),
-                '_partial': {'shifts': adjacent, 'people': people, 'include_resources': True}}, explain_findings=False)
+            # Colleagues' return duties often share one time, so every trial re-checks the same peers. A peer's
+            # session checks are reused only while its object, participants and supervisor commitments match.
+            peers = frozenset(adjacent | neighbours)
+            result = evaluate({**trial, 'focus_ids': sorted(peers),
+                '_partial': {'shifts': adjacent, 'people': people, 'include_resources': True, 'reuse_sessions': True}},
+                explain_findings=False, session_cache=self.peer_checks.setdefault((present, peers), {}))
         # Staff receive the validator's messages, never private input rows or unrelated duty/person identifiers.
         errors = [f for f in result["session_findings"] + result["person_findings"] if f["severity"] == "error"]
         # The recipient cannot take the offered duty whatever they give back (see `recipient`).

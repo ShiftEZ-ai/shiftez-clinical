@@ -1138,7 +1138,7 @@ jobs:
   # Workflow privacy lets only main-browser-sweep.yml call CI.
   workflow_call: {}
   schedule:
-  - cron: '0 2 * * *'
+  - cron: '17 2 * * *'
   push:
     branches:
     - release/*

@@ -237,6 +237,9 @@ def check_line_proration(data, ids, expected, person, rule, observed):
         result = generate(candidate, 5, workers=1, feasibility_only=True)
         assert result['status'] == status, result
         if status == 'candidate_feasible':
+            [generated] = [r for r in result['validation']['quota_report']['rows']
+                           if r['policy_id'] == rule and r['person_id'] == person]
+            assert generated['amount'] == amount and generated['proration'] == row['proration']
             solved = observed(feasible(candidate, result))
             assert solved['status'] == 'met' and solved['proration'] == row['proration']
         else:
@@ -272,6 +275,16 @@ def check_line_proration(data, ids, expected, person, rule, observed):
     row = parity(partly_planned, 2, 2, horizon['amount'], 'candidate_feasible')
     assert (row['proration']['planned_days'], row['proration']['window_days']) == (
         horizon['planned_days'], horizon['window_days'])
+
+    partly_planned_ineligible = copy.deepcopy(partly_planned)
+    next(row for row in partly_planned_ineligible['eligibilities'] if row['id'] == ids['eligible0'])[
+        'ends_on'] = expected['no_eligibility_from']
+    row = parity(partly_planned_ineligible, 0, 0, horizon['ineligible_amount'], 'candidate_feasible')
+    assert (row['proration']['planned_days'], row['proration']['window_days']) == (
+        horizon['planned_days'], horizon['window_days'])
+    assert row['status'] == 'met' and row['severity'] == 'mandatory'
+    assert row['display'] == horizon['ineligible_display']
+    assert not any(f['rule_id'] == rule for f in finding_observations(evaluate(partly_planned_ineligible)))
 
     rotation = work({'proration_basis': eligible_basis})
     [before] = [item for item in rotation['rotations'] if item['id'] == ids['rotation']]

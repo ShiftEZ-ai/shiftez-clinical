@@ -74,6 +74,8 @@ def test_quota_proration_explanation_names_each_basis_and_selected_weekdays(clie
         {'configured_amount': 6, 'amount': 6, 'working_days': 2, 'full_working_days': 2, 'basis': 'eligible_duty_days',
          'weekdays': [0, 3]},
         {'configured_amount': 5, 'amount': 5, 'working_days': 0, 'full_working_days': 0, 'basis': 'eligible_duty_days'},
+        {'configured_amount': 5, 'amount': 0, 'working_days': 0, 'full_working_days': 0, 'basis': 'eligible_duty_days',
+         'planned_days': 3, 'window_days': 7},
     ]
     result = _run(
         client_modules,
@@ -90,5 +92,7 @@ def test_quota_proration_explanation_names_each_basis_and_selected_weekdays(clie
         {'prorated': ' (2 of 2 eligible duty days on Mon, Thu)',
          'calc': '6 prorated by eligible duty days on Mon, Thu'},
         {'prorated': ' (0 of 0 eligible duty days, configured amount retained)',
+         'calc': '5 prorated by eligible duty days'},
+        {'prorated': ' (prorated: 0 of 0 eligible duty days, 3 of 7 planned days)',
          'calc': '5 prorated by eligible duty days'},
     ]
