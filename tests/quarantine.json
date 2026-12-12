@@ -280,16 +280,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_rotation_attachments.py::test_manual_save_returns_and_persists_the_attached_supervisor_and_undo_restores_it[case-hcpokmpiklfphendjgjbnjjmpppbfkpjjkblibjmmimjnjfahoeabicgkdbmjejg]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-16",
-    "issue": 733,
-    "milestone": "v0.1.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_route_json.py::test_socket_route_fetches_stay_in_the_shared_forwarding_helper",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",

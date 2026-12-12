@@ -352,30 +352,45 @@ def supervisor(shift, trainee):
     return next(p['supervisor_person_id'] for p in shift['participants'] if p['person_id'] == trainee)
 
 
+def omitted(participants):
+    """Participants sent without a supervisor field: the save keeps each one's stored supervisor."""
+    return [{key: value for key, value in p.items() if key != 'supervisor_person_id'} for p in participants]
+
+
 @pytest.mark.parametrize('strength', ['required', 'preferred'])
 def test_manual_save_returns_and_persists_the_attached_supervisor_and_undo_restores_it(h, strength):
     # D65 (docs/user-guide.md:49-55): a new or worsened blocker refuses the edit, even with a reason.
+    # Issue 733: an omitted supervisor field keeps the stored supervisor; an explicit empty value clears it.
     trainee, b, c, typ = setup(h, strength)
     reply = h.shift(h.workspace(), typ=typ, people=people(trainee, b, c))
     assert supervisor(reply['shifts'][0], trainee) == c
-    before_detail = h.detail(reply['workspace'])
-    before = before_detail['shifts'][0]
-    assert supervisor(before, trainee) == c
-    payload = {key: before[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}
-    payload.update(workspace_id=reply['workspace']['id'], shift_id=before['id'], participants=people(trainee, b, c, paired=b))
+    stored = h.detail(reply['workspace'])['shifts'][0]
+    assert supervisor(stored, trainee) == c
+    payload = {key: stored[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}
+    payload.update(workspace_id=reply['workspace']['id'], shift_id=stored['id'], participants=omitted(people(trainee, b, c)))
+    kept = h.command('coordinator', 'shift.update', payload, revision=reply['workspace']['revision'])
+    assert supervisor(kept['shifts'][0], trainee) == c  # The attached supervisor is kept.
+    before_detail = h.detail(kept['workspace'])
+    assert supervisor(before_detail['shifts'][0], trainee) == c
+    payload['participants'] = people(trainee, b, c, paired=b)
     if strength == 'required':
-        refused = h.command('coordinator', 'shift.update', payload, revision=reply['workspace']['revision'], status=422)
+        refused = h.command('coordinator', 'shift.update', payload, revision=kept['workspace']['revision'], status=422)
         assert refused['error']['code'] == 'EDIT_INVALID'
         assert 'ATTACHMENT_PAIRING' in {f['code'] for f in refused['error']['details']['findings']}
-        assert h.detail(reply['workspace']) == before_detail
+        assert h.detail(kept['workspace']) == before_detail
         return
-    changed = h.command('coordinator', 'shift.update', payload, revision=reply['workspace']['revision'])
+    changed = h.command('coordinator', 'shift.update', payload, revision=kept['workspace']['revision'])
     assert supervisor(changed['shifts'][0], trainee) == b  # Explicit operator decisions remain explicit.
-    payload['participants'] = people(trainee, b, c)
-    paired = h.command('coordinator', 'shift.update', payload, revision=changed['workspace']['revision'])
-    assert supervisor(paired['shifts'][0], trainee) == c
+    payload['participants'] = omitted(people(trainee, b, c))
+    resaved = h.command('coordinator', 'shift.update', payload, revision=changed['workspace']['revision'])
+    assert supervisor(resaved['shifts'][0], trainee) == b
+    assert supervisor(h.detail(resaved['workspace'])['shifts'][0], trainee) == b
+    payload['participants'] = people(trainee, b, c)  # An explicit empty value clears it.
+    cleared = h.command('coordinator', 'shift.update', payload, revision=resaved['workspace']['revision'])
+    assert supervisor(cleared['shifts'][0], trainee) is None
+    assert supervisor(h.detail(cleared['workspace'])['shifts'][0], trainee) is None
     undone = h.command('coordinator', 'workspace.undo', {'reason': REASON},
-                       reply['workspace']['id'], paired['workspace']['revision'])
+                       reply['workspace']['id'], cleared['workspace']['revision'])
     assert supervisor(undone['shifts'][0], trainee) == b
     assert supervisor(h.detail(undone['workspace'])['shifts'][0], trainee) == b
 
