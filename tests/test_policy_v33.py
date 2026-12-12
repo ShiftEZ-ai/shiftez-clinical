@@ -160,7 +160,8 @@ class V33Tests(unittest.TestCase):
             'key': "ci-chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/test.lock') }}",
         })
         self.assertEqual(chromium_save['with'], chromium_restore['with'])
-        self.assertEqual(chromium_save['if'], protected_save + " && steps.chromium-cache.outputs.cache-hit != 'true'")
+        self.assertEqual(chromium_save['if'], protected_save + " && steps.browser-candidate.outputs.protected == 'true'"
+                         " && steps.chromium-cache.outputs.cache-hit != 'true'")
         core_restore = caches['ci.yml', 'checks', 'restore', 'ci-core-bundle-v1-']
         self.assertEqual(caches['ci.yml', 'browser-bundle', 'restore', 'ci-core-bundle-v1-'], core_restore)
         core_save = caches['ci.yml', 'checks', 'save', 'ci-core-bundle-v1-']

@@ -263,7 +263,7 @@ def test_checks_prepares_one_image_bound_apt_bundle():
     assert "if" not in download and "if" not in archive and "if" not in steps["Prepare the locked Chromium bundle"]
     deadline = bundle["steps"][1]
     assert deadline["id"] == "package-deadline" and deadline["working-directory"] == "."
-    checkout = next(step for step in bundle["steps"] if step.get("with", {}).get("path") == "candidate")
+    checkout = next(step for step in bundle["steps"] if step.get("with", {}).get("path") == ".trusted-controls")
     assert bundle["steps"].index(deadline) < bundle["steps"].index(checkout)
     assert download["env"]["PACKAGE_DEADLINE"] == "${{ steps.package-deadline.outputs.epoch }}"
     assert bundle["steps"].index(download) < bundle["steps"].index(archive)
@@ -281,6 +281,62 @@ def test_checks_prepares_one_image_bound_apt_bundle():
     assert "for attempt in 1 2 3; do" in script
     assert '"${ImageVersion:' in script and '> "$apt_bundle/image-version"' in script
     assert 'ci-browser.tar" public-ci-playwright public-ci-apt' in archive["run"]
+
+
+def test_browser_cache_requires_both_inputs_from_protected_history(tmp_path):
+    job = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["browser-bundle"]
+    steps = job["steps"]
+    checkout, = (s for s in steps if s.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"] == {
+        "ref": "refs/heads/${{ github.event.repository.default_branch }}", "path": ".trusted-controls",
+        "fetch-depth": "0", "filter": "blob:none", "persist-credentials": "false", "submodules": "false", "lfs": "false",
+    }
+    binding, = (s for s in steps if s.get("id") == "browser-candidate")
+    assert binding["working-directory"] == ".trusted-controls" and binding["shell"] == "bash"
+    assert binding["env"]["MEASUREMENT"] == "${{ needs.checks.outputs.measurement }}"
+    assert binding["env"]["BOOTSTRAP"] == "${{ needs.checks.outputs.bootstrap }}"
+    first_restore = next(s for s in steps if s.get("uses", "").startswith("actions/cache/restore@"))
+    assert steps.index(checkout) < steps.index(binding) < steps.index(first_restore)
+    controls = tmp_path / ".trusted-controls"
+    controls.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                        *args], cwd=controls, text=True).strip()
+
+    git("init", "-q", "-b", "main")
+    git("remote", "add", "origin", ".")
+    git("commit", "-qm", "Protected", "--allow-empty")
+    trusted = git("rev-parse", "HEAD")
+    git("switch", "-qc", "change")
+    git("commit", "-qm", "Candidate", "--allow-empty")
+    candidate = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    git("commit", "-qm", "Newer", "--allow-empty")
+    output = tmp_path / "output"
+
+    def bind(event, **extra):
+        git("switch", "-q", "main")
+        output.write_text("")
+        env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_WORKSPACE=str(tmp_path), GITHUB_OUTPUT=str(output),
+                   GITHUB_REF="refs/heads/main", GITHUB_SHA=trusted, DEFAULT_BRANCH="main", BOOTSTRAP="false",
+                   MEASUREMENT="false", TRUSTED_SHA=trusted, CANDIDATE_SHA=trusted, PR_HEAD=candidate)
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", binding["run"]], cwd=controls, env=env | extra,
+                                capture_output=True, text=True)
+        if result.returncode:
+            assert not output.read_text() and not (tmp_path / "candidate").exists()
+            return None
+        assert git("rev-parse", "HEAD") == extra.get("TRUSTED_SHA", trusted)
+        git("worktree", "remove", str(tmp_path / "candidate"))
+        return output.read_text().splitlines()
+
+    for event in ("workflow_dispatch", "schedule", "push"):
+        assert bind(event, TRUSTED_SHA=candidate) is None
+        assert bind(event, CANDIDATE_SHA=candidate, GITHUB_SHA=candidate) is None
+        assert bind(event) == ["protected=true", f"commit={trusted}"]
+    assert bind("schedule", GITHUB_SHA=candidate) == ["protected=true", f"commit={trusted}"]
+    assert bind("workflow_dispatch", MEASUREMENT="true", CANDIDATE_SHA=candidate) == [f"commit={candidate}"]
+    assert bind("pull_request", GITHUB_REF="refs/pull/1/merge", CANDIDATE_SHA=candidate) == [f"commit={candidate}"]
 
 
 def test_browser_bundle_cold_setup_requires_only_locked_python_before_chromium():

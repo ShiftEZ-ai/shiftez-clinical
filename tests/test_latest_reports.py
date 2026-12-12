@@ -345,10 +345,10 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     assert ci["browser"]["with"]["browser_bundle"] == "${{ toJSON(needs.browser-bundle.outputs) }}"
     revisions = {step["with"]["path"]: step["with"]["ref"] for step in bundle["steps"]
                  if step.get("uses", "").startswith("actions/checkout@")}
-    assert revisions == {
-        ".trusted-controls": "${{ needs.checks.outputs.trusted_sha }}",
-        "candidate": "${{ needs.checks.outputs.candidate_sha }}",
-    }
+    assert revisions == {".trusted-controls": "refs/heads/${{ github.event.repository.default_branch }}"}
+    binding, = (step for step in bundle["steps"] if step.get("id") == "browser-candidate")
+    assert binding["env"]["TRUSTED_SHA"] == "${{ needs.checks.outputs.trusted_sha }}"
+    assert binding["env"]["CANDIDATE_SHA"] == "${{ needs.checks.outputs.candidate_sha }}"
     local_web = ("github.event_name == 'pull_request' && "
                  "github.event.pull_request.base.ref == github.event.repository.default_branch")
     checks_steps = ci["checks"]["steps"]

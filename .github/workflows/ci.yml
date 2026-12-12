@@ -429,21 +429,47 @@ jobs:
       run: printf 'epoch=%s\n' "$((EPOCHSECONDS + 180))" >> "$GITHUB_OUTPUT"
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        ref: ${{ needs.checks.outputs.trusted_sha }}
+        ref: refs/heads/${{ github.event.repository.default_branch }}
         path: .trusted-controls
-        fetch-depth: 1
+        fetch-depth: 0
+        filter: blob:none
         persist-credentials: false
         submodules: false
         lfs: false
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: Verify browser inputs against protected history
       id: browser-candidate
-      with:
-        ref: ${{ needs.checks.outputs.candidate_sha }}
-        path: candidate
-        fetch-depth: 1
-        persist-credentials: false
-        submodules: false
-        lfs: false
+      working-directory: .trusted-controls
+      shell: bash
+      env:
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        TRUSTED_SHA: ${{ needs.checks.outputs.trusted_sha }}
+        CANDIDATE_SHA: ${{ needs.checks.outputs.candidate_sha }}
+        BOOTSTRAP: ${{ needs.checks.outputs.bootstrap }}
+        MEASUREMENT: ${{ needs.checks.outputs.measurement }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      run: |
+        [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ && "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+        if [[ "$BOOTSTRAP" == true ]]; then
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$TRUSTED_SHA" == "$PR_HEAD" && "$CANDIDATE_SHA" == "$PR_HEAD" ]]
+        else
+          git --no-replace-objects merge-base --is-ancestor "$TRUSTED_SHA" HEAD
+        fi
+
+        # Only the protected checkout may supply dependencies for a shared Chromium cache.
+        if [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" && "$MEASUREMENT" == false ]]; then
+          expected=$GITHUB_SHA
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then expected=$TRUSTED_SHA; fi
+          [[ "$BOOTSTRAP" == false && "$CANDIDATE_SHA" == "$expected" ]]
+          git --no-replace-objects merge-base --is-ancestor "$CANDIDATE_SHA" HEAD
+          echo 'protected=true' >> "$GITHUB_OUTPUT"
+        else
+          git fetch --no-tags origin "$CANDIDATE_SHA"
+        fi
+        git --no-replace-objects checkout --detach "$TRUSTED_SHA"
+        git --no-replace-objects worktree add --detach "$GITHUB_WORKSPACE/candidate" "$CANDIDATE_SHA"
+        actual=$(git -C "$GITHUB_WORKSPACE/candidate" rev-parse HEAD)
+        [[ "$(git rev-parse HEAD)" == "$TRUSTED_SHA" && "$actual" == "$CANDIDATE_SHA" ]]
+        echo "commit=$actual" >> "$GITHUB_OUTPUT"
     - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       id: dependency-cache
       with: *dependency_cache
@@ -596,6 +622,7 @@ jobs:
       if: >-
         (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        && steps.browser-candidate.outputs.protected == 'true'
         && steps.chromium-cache.outputs.cache-hit != 'true'
       with: *chromium_cache
   unit:
