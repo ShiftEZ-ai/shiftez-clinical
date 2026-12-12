@@ -686,8 +686,8 @@ class TwoObservationGateTests(unittest.TestCase):
                     self.assertEqual(result["trusted_sha"], pin)
                 with patch.object(trusted_ci.policy, "git", return_value=pin.encode()):
                     trusted_ci.policy.ci_context()
-                    self.assertIn("base_sha=" + pin, output.read_text())
-                    self.assertIn("release=false", output.read_text())
+                    self.assertCountEqual(output.read_text().splitlines(),
+                                          ["base_sha=" + pin, "census_base_sha=" + pin, "release=false"])
                 with patch.object(trusted_verdict, "git", return_value=pin.encode()):
                     self.assertEqual(trusted_verdict.policy_context(data, "schedule", pin), (default, pin))
                     with self.assertRaisesRegex(ValueError, "pinned dev"):
