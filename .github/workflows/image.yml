@@ -8,6 +8,7 @@ concurrency:
 jobs:
   publish:
     name: Build and publish image
+    if: github.ref_type != 'tag' || contains(github.ref_name, '-rc.')
     runs-on: ubuntu-24.04
     # Generous until the first runs are measured; then set from the measured time plus margin.
     timeout-minutes: 60
@@ -22,7 +23,8 @@ jobs:
       public-image: ${{ steps.scan.outputs.public-image }}
       build-attempt: ${{ github.run_attempt }}
     steps:
-    - name: Require GitHub-hosted execution
+    - &require_hosted
+      name: Require GitHub-hosted execution
       env:
         HOSTED_KIND: ${{ runner.environment }}
       working-directory: .
@@ -83,10 +85,10 @@ jobs:
         set -euo pipefail
         image="ghcr.io/${GITHUB_REPOSITORY,,}"
         case "$REF_TYPE/$REF_NAME" in
-          tag/v*) tags=("$image:$REF_NAME") ;;
+          tag/v*-rc.*) tags=("$image:$REF_NAME") ;;
           # The default branch keeps the dev and dev-<sha12> tag names whatever it is called; unset refuses.
           "branch/${DEFAULT_BRANCH:?}") tags=("$image:dev" "$image:dev-${COMMIT:0:12}") ;;
-          *) echo "Only the default branch and v* tags publish an image"; exit 1 ;;
+          *) echo "Only the default branch and candidate tags publish a newly built image"; exit 1 ;;
         esac
         digest=''
         for ref in "${tags[@]}"; do
@@ -101,7 +103,7 @@ jobs:
         echo "Image \`$image@$digest\` for \`$COMMIT\`" >> "$GITHUB_STEP_SUMMARY"
     - name: Push and inspect the scanned public image
       id: public_push
-      # Runs only after the push step accepted the ref: the default branch or a v* tag.
+      # Runs only after the push step accepted the default branch or the candidate tag.
       if: steps.scan.outcome == 'success'
       env:
         IMAGE: ${{ steps.scan.outputs.public-image }}
@@ -124,6 +126,113 @@ jobs:
         subject-digest: ${{ steps.public_push.outputs.digest }}
         push-to-registry: true
         create-storage-record: false
+  promote:
+    name: Promote release candidate image
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-rc.')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+    - *require_hosted
+    - name: Log in to the image registry
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: Verify and tag the candidate digest
+      shell: python
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        import json
+        import os
+        import re
+        import subprocess
+        from pathlib import Path
+
+        def output(*args):
+            return subprocess.check_output(args, text=True, timeout=30).strip()
+
+        def api(path):
+            return json.loads(output("gh", "api", f"repos/{repository}/{path}"))
+
+        def manifest_digest(ref):
+            return output("docker", "buildx", "imagetools", "inspect", "--format", "{{.Manifest.Digest}}", ref)
+
+        def was_built_on_github(result):
+            try:
+                verified = result["verificationResult"]
+                certificate = verified["signature"]["certificate"]
+                parameters = verified["statement"]["predicate"]["buildDefinition"]["internalParameters"]["github"]
+                # The certificate carries the issuer's claim independently of the workflow-authored predicate.
+                return certificate["runnerEnvironment"] == parameters["runner_environment"] == "github-hosted"
+            except (KeyError, TypeError):
+                return False
+
+        repository = os.environ["GITHUB_REPOSITORY"]
+        tag = os.environ["GITHUB_REF_NAME"]
+        commit = os.environ["GITHUB_SHA"]
+        signer = os.environ["GITHUB_WORKFLOW_REF"].split("@", 1)[0]
+        primary_image = f"ghcr.io/{repository.lower()}"
+        public_image = f"{primary_image}-public"
+        handoff = "handoff.json"
+        number = r"(?:0|[1-9][0-9]*)"
+        if not re.fullmatch(rf"v{number}\.{number}\.{number}", tag):
+            raise SystemExit("Expected a final version tag of the form vX.Y.Z")
+        target = api(f"git/ref/tags/{tag}")["object"]
+        if target["type"] != "tag":
+            raise SystemExit(f"Expected an annotated final tag for {tag}")
+        annotation = api(f"git/tags/{target['sha']}")
+        if annotation["tag"] != tag or (annotation["object"]["type"], annotation["object"]["sha"]) != ("commit", commit):
+            raise SystemExit(f"The annotated final tag {tag} must point directly to commit {commit}")
+
+        # The final tag is immutable, so a later handoff cannot change which build was qualified.
+        lines = [line for line in annotation["message"].splitlines() if line.startswith("Candidate:")]
+        pattern = rf"Candidate: ({re.escape(tag)}-rc\.{number}) (sha256:[0-9a-f]{{64}})"
+        binding = re.fullmatch(pattern, lines[0]) if len(lines) == 1 else None
+        if not binding:
+            raise SystemExit(f"Expected one 'Candidate: {tag}-rc.N sha256:<digest>' line in the final tag annotation")
+        candidate, digest = binding.groups()
+
+        try:
+            release = api(f"releases/tags/{candidate}")
+            if (release["tag_name"] != candidate or release["draft"] or not release["prerelease"]
+                    or not any(asset["name"] == handoff for asset in release["assets"])):
+                raise SystemExit(f"No published candidate handoff for {candidate}")
+            record = json.loads(output("gh", "release", "download", candidate, "--repo", repository,
+                                       "--pattern", handoff, "--output", "-"))
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            raise SystemExit(f"Could not read the published candidate handoff for {candidate}") from None
+        if (record["schema_version"], record["tag"], record["image_repository"], record["commit"]) != (
+                1, candidate, public_image, commit):
+            raise SystemExit(f"The {candidate} handoff does not identify the candidate image for commit {commit}")
+        if record["digest"] != digest:
+            raise SystemExit(f"The {candidate} handoff digest differs from the qualified digest in {tag}")
+
+        # The candidate workflow attests the public digest only after its scan and registry checks pass.
+        # Its bundle is stored in the registry. Pin the candidate ref and commit independently of the handoff.
+        try:
+            attestations = json.loads(output("gh", "attestation", "verify", f"oci://{public_image}@{digest}",
+                                            "--bundle-from-oci", "--repo", repository, "--signer-workflow", signer,
+                                            "--source-ref", f"refs/tags/{candidate}", "--source-digest", commit,
+                                            "--format", "json"))
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError):
+            raise SystemExit(f"Build-provenance attestation verification failed for {candidate} at {digest}") from None
+        if not isinstance(attestations, list) or not any(was_built_on_github(result) for result in attestations):
+            raise SystemExit(f"No verified GitHub-hosted build provenance for {candidate} at {digest}")
+
+        # By default Buildx wraps a single image manifest in an index, changing its digest.
+        primary_ref, public_ref = f"{primary_image}:{tag}", f"{public_image}:{tag}"
+        subprocess.run(("docker", "buildx", "imagetools", "create", "--prefer-index=false",
+                        "--tag", primary_ref, "--tag", public_ref, f"{public_image}@{digest}"), check=True, timeout=120)
+        for final_ref in (primary_ref, public_ref):
+            if manifest_digest(final_ref) != digest:
+                raise SystemExit(f"{final_ref} does not resolve to the candidate digest {digest}")
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+            summary.write(f"Promoted `{candidate}` at `{commit}` to `{tag}` using `{public_image}@{digest}`\n")
   staging-handoff:
     name: Publish staging handoff
     needs: publish
