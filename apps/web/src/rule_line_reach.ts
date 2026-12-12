@@ -14,6 +14,7 @@ import {conditionsText} from './conditions.js';
 import type {Context} from './forms.js';
 import type {Condition,Conditions,RuleLine} from './generated.js';
 import type {Row} from './types.js';
+import {lastIncludedDate} from './date_picker.js';
 
 /** A person's load against a line's number: a maximum (how full), or a minimum (`min`: how short). */
 type Load={actual:number;limit:number;min?:boolean}|null;
@@ -56,12 +57,12 @@ export async function thisWeek(day:string):Promise<{id:string;from:string;to:str
   const rotas=await get<{workspaces:Row[]}>('/api/workspaces?limit=50&offset=0').then(r=>r.workspaces).catch(()=>[] as Row[]);
   const w=rotas.find(r=>r.status!=='archived'&&r.starts_on<=day&&day<r.ends_on);if(!w)return null;
   const from=[iso(start),w.starts_on].sort()[1],to=[iso(start+7*86400000),w.ends_on].sort()[0];
-  const last=new Date(Date.parse(to+'T12:00:00Z')-86400000).toISOString().slice(0,10);
+  const last=lastIncludedDate(to);
   return from<to?{id:w.id,from,to,name:`${labelOf(w)} · ${formatDate(from)} – ${formatDate(last)}`}:null;
 }
 /** A dated line's own dates in words ("Sun 29 Nov – Sat 5 Dec 2026"; ends are exclusive), or '' for an undated line. */
 export const lineDates=(l:Pick<RuleLine,'starts_on'|'ends_on'>)=>l.starts_on&&l.ends_on?
-  `${formatDay(l.starts_on)} – ${formatDay(new Date(Date.parse(l.ends_on+'T12:00:00Z')-86400000).toISOString().slice(0,10),'UTC',true)}`:'';
+  `${formatDay(l.starts_on)} – ${formatDay(lastIncludedDate(l.ends_on),'UTC',true)}`:'';
 /** The rota a dated line falls in, named after its dates: "Sun 29 Nov – Sat 5 Dec 2026 · Rota 1–31 Dec". */
 async function datedPeriod(l:RuleLine){
   const rotas=await get<{workspaces:Row[]}>('/api/workspaces?limit=50&offset=0').then(r=>r.workspaces).catch(()=>[] as Row[]);

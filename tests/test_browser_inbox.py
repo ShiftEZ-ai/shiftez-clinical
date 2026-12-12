@@ -7,7 +7,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import browser, live_server, sign_in, navigate, filter_by, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, filter_by, holding, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 # The worker's titles for each kind; the weekly-unavailability title once fell under "Leave or absence" by its words.
@@ -235,11 +235,29 @@ def test_unread_view_pages_and_searches_unread_on_server_behind_hundred_read_not
         expect(count).to_have_text('210 notifications')
         expect(more).to_contain_text('Showing 100 of 210 notifications.')
         expect(page.locator('.note-item').get_by_text('Older unread duty change 0', exact=True)).to_have_count(0)
-        views_btn.click()
-        page.get_by_role('menu', name='Saved views').get_by_role('menuitemradio', name=re.compile('^Unread')).click()
-        expect(page.locator('.note-item').get_by_text('Older unread duty change 0', exact=True)).to_be_visible()
-        expect(count).to_have_text('105 notifications')
-        expect(more).to_contain_text('Showing 100 of 105 notifications.')
+        # Let an All background read answer while Show more is still loading in Unread.
+        all_read = re.compile(r'/api/notifications$')
+        next_unread = re.compile(r'/api/notifications\?unread=true&offset=100$')
+        with holding(page) as held:
+            held.hold(all_read)
+            views_btn.focus()  # The poll waits while the search box has focus.
+            page.clock.fast_forward(60_000)
+            wait_held(page, held[all_read])
+            views_btn.click()
+            page.get_by_role('menu', name='Saved views').get_by_role('menuitemradio', name=re.compile('^Unread')).click()
+            expect(page.locator('.note-item').get_by_text('Older unread duty change 0', exact=True)).to_be_visible()
+            expect(count).to_have_text('105 notifications')
+            expect(more).to_contain_text('Showing 100 of 105 notifications.')
+            held.hold(next_unread)
+            more.get_by_role('button', name='Show more', exact=True).click()
+            wait_held(page, held[next_unread])
+            # The poll repaints the connection status when it handles the reply.
+            status = page.locator('#connection > span').element_handle()
+            held.release(all_read)
+            page.wait_for_function('status => !status.isConnected', arg=status)
+            held.release(next_unread)
+            expect(page.locator('.note-item').get_by_text('Deepest unread duty change 104', exact=True)).to_be_attached()
+            expect(more).to_be_hidden()
 
         # Filter popover still offers Read even while only unread rows are loaded, and switching to Read loads read rows.
         main.get_by_role('button', name=re.compile('^Filter')).click()

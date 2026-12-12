@@ -124,7 +124,7 @@ def _goals_scope(actor):
 
 def _goals_tag(actor, workspace_id, who, first, last, inputs):
     from .conditional_reads import revision_etag
-    return revision_etag("fairness-goals-v4", actor.department_id, *_goals_scope(actor),
+    return revision_etag("fairness-goals-v5", actor.department_id, *_goals_scope(actor),
                          workspace_id, who, first, last, *inputs)
 
 
@@ -490,9 +490,11 @@ def history(db, data, policies):
     L = m.FairnessLedger
     if audience:
         publication_ids = current_publications(db, [department], as_query=True).with_only_columns(P.id).order_by(None)
+        # Keep publication membership a Boolean filter so PostgreSQL can hash the IDs
+        # once for the streamed ledger scan.
         query = select(L.metric_key, L.person_id, L.bucket, func.sum(L.value)).where(
             L.department_id == department, L.metric_key.in_(ledger_keys), L.bucket >= start, L.bucket < end,
-            L.person_id.in_(audience), L.publication_id.in_(publication_ids)
+            L.person_id.in_(audience), L.publication_id.in_(publication_ids).is_(True),
         ).group_by(L.metric_key, L.person_id, L.bucket).execution_options(yield_per=1000)
         for key, pid, day, value in db.execute(query):
             for request, intervals, keys in audience[pid]:
@@ -991,15 +993,22 @@ def schedule(db, workspace, *, focus_ids=None):
 
 
 def score_trend(db, department_id, first, last):
-    """The schedule score of each current publication starting in [first, last)."""
+    """Current publications starting in [first, last), with scores from whole-rota checks."""
     P, W = m.Publication, m.Workspace
     rows = db.execute(select(P.id, P.workspace_id, W.name, P.sequence, P.starts_on, P.ends_on, P.validation).join(W, W.id == P.workspace_id)
                       .where(P.department_id == department_id, P.current.is_(True), P.starts_on >= first, P.starts_on < last)
                       .order_by(P.starts_on, P.sequence))
-    return [{'publication_id': pid, 'workspace_id': wid, 'name': neutral_rota_name(name), 'sequence': seq, 'starts_on': a.isoformat(), 'ends_on': b.isoformat(),
-             'score': score['score'], 'publishable': score['publishable'], 'components': {c: v['value'] for c, v in score['components'].items()}}
-            for pid, wid, name, seq, a, b, validation in rows
-            for score in [(normalized_check(validation) or {}).get('score')] if score and score['score'] is not None]
+    result = []
+    for pid, wid, name, seq, a, b, validation in rows:
+        score = (normalized_check(validation) or {}).get('score') or {}
+        value = score.get('score')
+        result.append({
+            'publication_id': pid, 'workspace_id': wid, 'name': neutral_rota_name(name), 'sequence': seq,
+            'starts_on': a.isoformat(), 'ends_on': b.isoformat(), 'score': value,
+            'publishable': score['publishable'] if value is not None else None,
+            'components': {key: item['value'] for key, item in score['components'].items()} if value is not None else {},
+        })
+    return result
 
 
 def goal_filters(type_ids, service_ids, location_ids=None):

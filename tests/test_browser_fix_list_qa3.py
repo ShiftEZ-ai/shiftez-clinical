@@ -213,7 +213,7 @@ def test_phone_home_reaches_the_drafts_fix_list_without_a_current_check(browser,
     w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00', people=[])['workspace']
     h.policy({'kind': 'min_rest', 'hours': 11})  # A structural edit checked itself; changed rule inputs make that check stale.
     row = next(i for i in h.get('coordinator', '/api/home')['attention'] if i.get('rota_id') == w['id'])
-    assert row['key'] == 'blocking' and row['checked'] is False, row
+    assert row['key'] == 'unchecked' and row['checked'] is False, row  # blocking counts need a current check (home.py)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)
     reads = []
     page.on('request', lambda r: reads.append(r.url) if '/api/workspaces?' in r.url else None)

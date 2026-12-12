@@ -576,6 +576,15 @@ def test_a_stored_series_with_the_retired_close_switch_says_so_read_only_and_kee
         form.get_by_label('Description', exact=True).fill('Kept as stored')
         form.get_by_label('Change reason', exact=True).fill('A routine edit keeps the stored value')
         form.get_by_role('button', name=re.compile('^Save')).click()
+        # The usual person's recorded leave is a leave clash (sessions stay open, D38): saving needs the tick, as any
+        # series with a clash does; the retired switch adds no other step.
+        tick = form.get_by_text(re.compile('Tick “Save with these double bookings”'))
+        expect(tick).to_be_visible()
+        # The impact check the change reason started may settle after the refusal: the refusal stays said until answered.
+        expect(form.locator('.configuration-impact-status').filter(has_text='Configuration checked')).to_be_visible()
+        expect(tick).to_be_visible()
+        form.get_by_role('checkbox', name='Save with these double bookings').check()
+        form.get_by_role('button', name=re.compile('^Save')).click()
         expect(form).to_have_count(0, timeout=15000)
         saved = next(r for r in h.get('admin', '/api/catalogues')['recurring_series'] if r['id'] == source['id'])
         assert saved['definition']['close_when_all_usual_unavailable'] is True

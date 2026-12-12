@@ -1,7 +1,8 @@
 """Accessibility and front-end resource regressions that are cheap to check in a real browser."""
+import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, fonts_ready, live_server, sign_in, navigate, save_dialog  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, fonts_ready, live_server, sign_in, navigate, save_dialog  # noqa: F401
 
 pytestmark = pytest.mark.browser
 CONTROLS = {'button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'option', 'spinbutton', 'slider', 'listbox'}
@@ -86,6 +87,34 @@ def test_toolbar_fitting_observers_are_released_when_pages_change(browser, live_
                     + ` in ${n.parentElement ? n.parentElement.tagName.toLowerCase() + '.' + (n.parentElement.getAttribute('class') || '').trim().split(/\\s+/)[0] : '-'}`;
                 return last.filter(n => !n.isConnected || earlier.has(n)).map(say); }''')
             pytest.fail(f'observers={observers} counts={counts} leaked={leaked}')
+    finally:
+        context.close()
+
+
+def test_a_page_overtaken_while_it_reads_lets_its_headings_go(browser, live_server, h):
+    """A page build overtaken before it is shown never comes on the page (dom.ts buildingPage): the column headings its
+    late read still draws off-page leave the size observer too (loading.ts dropOffPage). People's first visit waits for
+    the person timeline check; held there, Rules overtakes it, and People then draws its list off-page."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        held = []
+        page.route(re.compile(r'/api/timeline\?'), lambda route: held.append(route))
+        page.add_init_script(OBSERVERS)
+        # Headings observed while off the page (a heading row is observed before it is put in its table).
+        page.add_init_script("""window.__offPage = []; const observe = ResizeObserver.prototype.observe;
+            ResizeObserver.prototype.observe = function (target, ...a) {
+              if (target.tagName === 'TH' && !target.isConnected) window.__offPage.push(target); return observe.call(this, target, ...a); };""")
+        people_off_page = "() => window.__offPage.filter(n => n.closest('[data-table=people]')).length"
+        page.reload()
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        with page.expect_request(re.compile(r'/api/timeline\?')):
+            page.evaluate("location.hash = 'people'")
+        navigate(page, 'rules')
+        assert held and page.evaluate(people_off_page) == 0
+        held[0].continue_()
+        page.wait_for_function(f'() => ({people_off_page})() > 0')  # People drew its list into the page it gave up
+        page.wait_for_function("() => window.__observed().filter(n => n.tagName === 'TH').every(n => n.isConnected)")
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'rules')
     finally:
         context.close()
 

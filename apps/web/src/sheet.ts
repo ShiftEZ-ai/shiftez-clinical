@@ -1,6 +1,6 @@
 import {el,icon,button,desktopNotice,withIcon,armed,field,area,select,check,multiPick,popover,menuItem,empty,note,notify,announce,plural,formatDate,departmentDateTime,footerStatus,phoneQuery,labelOf,departmentToday,type Choice} from './dom.js';
 import type {Catalogues} from './types.js';
-import {dateValue,lastDayIncluded} from './date_picker.js';
+import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
 import {dataTable,useSheetLayout,tableAsOf,tableAsOfReady,type Column} from './table_view.js';
 import {type Context} from './forms.js';
@@ -111,14 +111,13 @@ export function shownValue(f:SheetField,v:unknown):string{
   if(f.key==='who'||f.key==='where')return recordText(f.key,v,nameOf);
   if(v==null||v===''||Array.isArray(v)&&!v.length)return '—';
   const name=(x:unknown)=>f.choices?.find(c=>c.value===x)?.label||(typeof x==='string'&&nameOf(x))||String(x);
-  if(f.kind==='date'){const d=String(v).slice(0,10);return formatDate(f.lastDay?shift(d,-1):d,'UTC');}
+  if(f.kind==='date'){const d=String(v).slice(0,10);return formatDate(f.lastDay?lastIncludedDate(d):d,'UTC');}
   if(f.kind==='datetime')return departmentDateTime(String(v));
   if(f.kind==='toggle')return v?'Yes':'No';
   if(isStructured(f.key,v))return recordText(f.key,v,nameOf);
   if(Array.isArray(v))return joinValues(v.map(name));
   return f.kind==='select'||f.related?name(v):String(v);
 }
-const shift=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);};
 const same=(a:unknown,b:unknown)=>JSON.stringify(a??null)===JSON.stringify(b??null)||isBlank(a)&&isBlank(b);
 /** A text field long enough for paragraphs (a description, a note): edited in a text area, never a one-line box. */
 const isMultiline=(f:SheetField)=>f.kind==='text'&&(f.maxLength??0)>160;

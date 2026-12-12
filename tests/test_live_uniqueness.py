@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import MetaData, Table, event, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -18,9 +19,12 @@ from apps.api.errors import integrity_problem, unique_violation
 from apps.api.services import jobs
 from apps.worker import main as worker
 from scripts import manage
-from .migration_support import historical_seed
+from .migration_support import add_historical_admin, historical_seed
 from .test_accounts import invite, users_file, with_users_file
 from .test_data_safety import session_limits_database  # noqa: F401
+
+
+CATALOGUE_UNIQUENESS_REVISION = '0162_catalogue_uniqueness'
 
 
 def job_row(seed, workspace, kind, **overrides):
@@ -49,8 +53,8 @@ def reserved_code_row(seed, **overrides):
 def test_catalogue_uniqueness_preflight_preserves_retained_rows(session_limits_database, model, row, index_name, duplicate):
     url = session_limits_database
     config = manage.alembic_config(url)
-    previous = '0161_phone_view_default'
-    revision = '0162_catalogue_uniqueness'
+    revision = CATALOGUE_UNIQUENESS_REVISION
+    previous = ScriptDirectory.from_config(config).get_revision(revision).down_revision
     command.upgrade(config, previous)
     engine = make_engine(url)
     table = model.__table__
@@ -78,6 +82,34 @@ def test_catalogue_uniqueness_preflight_preserves_retained_rows(session_limits_d
                 found = db.exec_driver_sql("SELECT name FROM sqlite_master WHERE type = 'index'").scalars()
             assert (index_name in set(found)) is not duplicate
             assert db.execute(read_rows).all() == retained
+    finally:
+        engine.dispose()
+
+
+def test_catalogue_uniqueness_upgrade_allows_empty_codes_and_independent_rule_versions(session_limits_database):
+    url = session_limits_database
+    config = manage.alembic_config(url)
+    revision = CATALOGUE_UNIQUENESS_REVISION
+    command.upgrade(config, ScriptDirectory.from_config(config).get_revision(revision).down_revision)
+    engine = make_engine(url)
+    try:
+        with engine.begin() as db:
+            seed = historical_seed(db)
+            other_department = m.uid()
+            add_historical_admin(db, other_department, organisation_id=seed['organisation_id'])
+        command.upgrade(config, revision)
+        people, policies = m.Person.__table__, m.Policy.__table__
+        empty_codes = [reserved_code_row(seed, id=m.uid(), short_code='') for _ in range(2)]
+        versions = [waiting_row(seed), waiting_row(seed, department_id=other_department),
+                    waiting_row(seed, status='retired'), waiting_row(seed, status='active')]
+        with engine.begin() as db:
+            db.execute(people.insert(), empty_codes)
+            db.execute(policies.insert(), versions)
+        with engine.connect() as db:
+            assert db.scalars(select(people.c.short_code).where(
+                people.c.id.in_([row['id'] for row in empty_codes]))).all() == ['', '']
+            assert sorted(db.execute(select(policies.c.department_id, policies.c.status)).all()) == sorted(
+                (row['department_id'], row['status']) for row in versions)
     finally:
         engine.dispose()
 
@@ -197,6 +229,38 @@ def test_seeded_upgrade_preflights_retained_rows(session_limits_database, duplic
         engine.dispose()
 
 
+def live_index_collision(h, name):
+    seed = h.seed
+    if name == 'uq_calendar_feeds_active':
+        table = m.CalendarFeed.__table__
+        values = {'department_id': seed['department_id'], 'identity_id': seed['identities']['staff'],
+                  'person_id': seed['people'][0], 'token_hash': uuid4().hex}
+        second = {**values, 'token_hash': uuid4().hex}
+    else:
+        table = m.Job.__table__
+        workspace = h.workspace()['id']
+        kind = {'uq_jobs_live_validation': 'validation', 'uq_jobs_live_generation': 'generation'}[name]
+        values = job_row(seed, workspace, kind)
+        if kind == 'validation':
+            values['input_snapshot'] = {'validation_request_key': 'raw-key'}
+        second = values
+    return table, values, second
+
+
+@pytest.mark.parametrize('name,refusal', [
+    ('uq_calendar_feeds_active', 'INTEGRITY_CONFLICT'),
+    ('uq_jobs_live_validation', 'STALE_INPUTS'),
+    ('uq_jobs_live_generation', 'JOB_ALREADY_RUNNING'),
+])
+def test_sqlite_maps_live_index_collisions(h, name, refusal):
+    table, values, second = live_index_collision(h, name)
+    with h.app.state.engine.begin() as db:
+        db.execute(table.insert().values(**values))
+        with pytest.raises(IntegrityError) as conflict:
+            db.execute(table.insert().values(**second))
+    assert (unique_violation(conflict.value), integrity_problem(conflict.value).code) == (name, refusal)
+
+
 @pytest.mark.postgres
 @pytest.mark.parametrize('name,refusal', [
     ('uq_calendar_feeds_active', 'INTEGRITY_CONFLICT'),
@@ -205,20 +269,7 @@ def test_seeded_upgrade_preflights_retained_rows(session_limits_database, duplic
 ])
 def test_postgres_refuses_duplicate_raw_writes(pg, monkeypatch, name, refusal):
     engine = pg.app.state.engine
-    seed = pg.seed
-    if name == 'uq_calendar_feeds_active':
-        table = m.CalendarFeed.__table__
-        values = {'department_id': seed['department_id'], 'identity_id': seed['identities']['staff'],
-                  'person_id': seed['people'][0], 'token_hash': uuid4().hex}
-        second = {**values, 'token_hash': uuid4().hex}
-    else:
-        table = m.Job.__table__
-        workspace = pg.workspace()['id']
-        kind = {'uq_jobs_live_validation': 'validation', 'uq_jobs_live_generation': 'generation'}[name]
-        values = job_row(seed, workspace, kind)
-        if kind == 'validation':
-            values['input_snapshot'] = {'validation_request_key': 'raw-key'}
-        second = values
+    table, values, second = live_index_collision(pg, name)
 
     # The second connection remains open across the first commit. Both bypass all API checks.
     with engine.connect() as first, engine.connect() as second_connection:

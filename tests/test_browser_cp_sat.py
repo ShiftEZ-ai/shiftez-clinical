@@ -18,6 +18,11 @@ APPLY_ALL = re.compile(r'^Apply (the change|all \d+ changes)$')
 pytestmark = pytest.mark.browser
 
 
+def _setup_line(panel):
+    """The run's setup line, directly under the panel body (the open Stop when group has a done line of its own)."""
+    return panel.locator('.auto-body > .rl-done')
+
+
 def _process_and_poll(page, h, **kw):
     """Run one queued worker pass in-process and advance the page's 3 s poll timer on SQLite."""
     ran = process_one(h.app.state.engine, **kw)
@@ -103,8 +108,8 @@ def test_planner_configures_generates_and_applies_cp_sat(browser, cp_server, h):
     # Keep existing assignments is the default; the setup line says what was chosen (D76: one line with Change).
     auto_setup(page.locator('#auto-panel'))
     expect(page.get_by_label('Keep existing assignments', exact=True)).to_be_checked()
-    expect(page.locator('#auto-panel .rl-done')).to_have_count(1)
-    expect(page.locator('#auto-panel .rl-done').first).to_contain_text('keep existing assignments')
+    expect(_setup_line(panel)).to_have_count(1)
+    expect(_setup_line(panel)).to_contain_text('keep existing assignments')
     queued_requests = []
     page.on('request', lambda request: queued_requests.append(request.url))
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
@@ -944,7 +949,7 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         _shot(page, f'run-options-{viewport["width"]}')
         submitted = []
         page.on('request', lambda r: submitted.append(r.post_data_json) if r.url.endswith('/api/commands') and r.method == 'POST' else None)
-        expect(panel.locator('.rl-done')).to_contain_text('all clinics')
+        expect(_setup_line(panel)).to_contain_text('all clinics')
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
         expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
         request = next(r['payload']['generation_options'] for r in submitted if r['kind'] == 'job.create')
@@ -975,7 +980,7 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         assert not summary['score']['publishable'] and not summary['score_before']['publishable']
         _change_tile(review, result)
         _shot(page, f"auto-review-score-{viewport['width']}-light", full_page=False)
-        expect(panel.locator('.rl-done')).to_have_count(1)  # the run's setup is one line
+        expect(_setup_line(panel)).to_have_count(1)  # the run's setup is one line
         run_context = job['run_context']
         assert run_context['basis'] == 'frozen_workspace_and_selected_duties'
         assert run_context['scope_window'] == {'start': w['starts_on'], 'end': w['ends_on']}
@@ -985,19 +990,19 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         assert set(run_context['service_ids']) == {service for s in duties for service in s['service_ids']}
         queued_payload = next(r['payload'] for r in submitted if r['kind'] == 'job.create')
         assert job.get('generation_scope') == queued_payload.get('generation_scope') is None
-        expect(panel.locator('.rl-done')).to_contain_text('duties 4 Oct 2026 – 5 Oct 2026')
+        expect(_setup_line(panel)).to_contain_text('duties 4 Oct 2026 – 5 Oct 2026')
         # ME-19: a run over every clinic of the rota says "all clinics" (never a list of every clinic).
         rota_services = {sid for s in duties for sid in s['service_ids']}
         assert set(run_context['service_ids']) == rota_services
-        expect(panel.locator('.rl-done')).to_contain_text(' · '.join([
+        expect(_setup_line(panel)).to_contain_text(' · '.join([
             'all clinics', 'Everyone', 'kept existing assignments', 'Fairness first']))
-        frozen_header = panel.locator('.rl-done').inner_text()
+        frozen_header = _setup_line(panel).inner_text()
         auto_setup(panel)
         panel.get_by_label('Keep existing assignments', exact=True).uncheck()
         auto_setup(panel, fields=False)
         panel.get_by_role('radio', name='Department defaults', exact=True).click()
         auto_result(panel)
-        expect(panel.locator('.rl-done')).to_have_text(frozen_header, use_inner_text=True)
+        expect(_setup_line(panel)).to_have_text(frozen_header, use_inner_text=True)
         stored_job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
         for key in ('run_context', 'generation_scope', 'effective_options', 'input_fingerprint'):
             assert stored_job.get(key) == job.get(key)

@@ -636,3 +636,49 @@ def test_one_collator_orders_every_list_and_choices_by_name():
 def test_rule_panel_has_no_unused_tab_index_map():
     app = (SRC / 'app.ts').read_text(encoding='utf-8')
     assert 'rulePanelIds' not in app
+
+
+# The clock read as a date: in some zone (toLocal of now), in UTC (now's ISO string) or through Intl (en-CA is yyyy-mm-dd).
+_NOW = r'new Date\(\s*(?:now|Date\.now\(\))?\s*\)'
+TODAY_COPY = re.compile(rf'toLocal\(\s*{_NOW}\.toISOString\(\)\s*,[^()]*(?:\([^()]*\))?[^()]*\)\.slice\(0,\s*(?:4|7|10)\)'
+                        rf"|{_NOW}\.toISOString\(\)\.slice\(0,\s*(?:4|7|10)\)|{_NOW}\.toLocaleDateString\('en-CA'")
+# The clock's calendar read straight off it (UTC or the browser's own), or through a variable that holds the clock (UTC).
+CLOCK_CALENDAR = re.compile(rf'{_NOW}\.get(?:UTC)?(?:FullYear|Month|Date)\(')
+CLOCK_VAR = re.compile(rf'\b(\w+)\s*=\s*{_NOW}\s*[,;)]')
+# A file's own day helper (toLocal of its argument, as a date), so handing it the clock is a copy too.
+DAY_HELPER = re.compile(r'\b(?:const|let)\s+(\w+)\s*=\s*\([^()]*\)\s*=>\s*toLocal\([^;]*?\)\.slice\(0,\s*(?:4|7|10)\)')
+
+
+def today_copies(text):
+    """Where `text` works out today itself: TODAY_COPY, the clock's calendar, or a day helper handed the clock."""
+    found = [m.start() for m in TODAY_COPY.finditer(text)] + [m.start() for m in CLOCK_CALENDAR.finditer(text)]
+    for name in {m.group(1) for m in CLOCK_VAR.finditer(text)}:
+        found += [m.start() for m in re.finditer(rf'\b{name}\.getUTC(?:FullYear|Month|Date)\(', text)]
+    for name in {m.group(1) for m in DAY_HELPER.finditer(text)}:
+        found += [m.start() for m in re.finditer(rf'\b{name}\([^;()]*{_NOW}\.toISOString\(\)', text)]
+    return sorted(found)
+
+
+def test_the_department_today_has_one_definition():
+    """Issue 3330: the department's today is dom.ts departmentToday() (the clock in the organisation's zone). A copy
+    that drifts, say to UTC or the browser's own date, counts a membership or a duty on the wrong day for hours around
+    midnight, and no other test sees it. Other instants (yesterday, an end minus 1 ms) are not today and stay free."""
+    for sample in ("toLocal(new Date().toISOString(),zone()).slice(0,10)", "toLocal(new Date(now).toISOString(),z).slice(0,4)",
+                   "new Date().toISOString().slice(0,10)", "new Date().toLocaleDateString('en-CA',{timeZone:zone})"):
+        assert TODAY_COPY.search(sample), sample
+    for sample in ("toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10)",
+                   "toLocal(new Date(Date.parse(r.end)-1).toISOString(),zone).slice(0,10)",
+                   "toLocal(new Date().toISOString().slice(0,16)+'Z',zone()).slice(11,16)"):
+        assert not TODAY_COPY.search(sample), sample
+    for sample in ("const now=new Date();x=Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1)", "new Date().getFullYear()",
+                   "const dayOf=(c,iso)=>toLocal(iso,z(c)).slice(0,10);t=dayOf(ctx,new Date().toISOString())"):
+        assert today_copies(sample), sample
+    # The clock with its time (a ZIP stamp in local time, a datetime field), and a day helper given another instant.
+    for sample in ("function zip(when=new Date()){return (when.getFullYear()-1980)<<9|when.getHours();}",
+                   "const dayOf=(c,iso)=>toLocal(iso,z(c)).slice(0,10);d=dayOf(ctx,o.start)",
+                   "field('Starts','datetime-local',toLocal(new Date().toISOString(),zone(ctx)))"):
+        assert not today_copies(sample), sample
+    copies = [f'{path.name}:{line_of(text, at)}' for path, text in sources() for at in today_copies(text)]
+    assert not copies, f"read the department's today with dom.ts departmentToday(), never a copy of it: {copies}"
+    lines = {line_of(DOM_TS, at) for at in today_copies(DOM_TS)}
+    assert lines == {line_of(DOM_TS, DOM_TS.index('export const departmentToday='))}, 'dom.ts works it out once'

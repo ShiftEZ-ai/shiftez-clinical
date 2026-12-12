@@ -19,7 +19,7 @@ Now: ~150-person dept, fast on desktop/phone (DESIGN.md § Phone scope). Admins 
 2. Isolate organisation records. Why: privacy. Instead: follow `packages/contracts/tenancy.py`. `tests/test_organisation_isolation.py`.
 3. Never edit/rename/delete landed migrations or erase production data on release. Why: durability. Instead: new migration. Real-data deletes/rewrites need separate explicit owner approval. `migrations/safety.py`, `.github/scripts/working_policy.py`, `tests/test_data_safety.py`.
 4. No private facts or derivatives (digests, prefixes, re-encodings) in public repo/GitHub: personal names, institutions, departments, hosts, addresses, ports, providers, host-shaped names, internal paths, private repo names, secrets, real data. No README, product descriptions, screenshots, roadmaps, user guides, marketing or deployment details. Only synthetic test-failure captures in CI for ≤7 days, never scheduled or route captures. Why: public writes are permanent. Instead: people by role (samples: role labels, names already in tests), synthetic data only, private facts in private brief. `scripts/privacy_check.py`, `tests/test_readme_empty.py`.
-5. Critical changes need one independent review. Why: irreversible, silent or public failure. Instead: DELIVERY.md § Review; others merge unreviewed on green checks. Publisher gates verdicts until CI (issue 2261).
+5. Critical changes need one independent review. Why: irreversible, silent or public failure. See [DELIVERY.md § Review](DELIVERY.md#review). Others merge unreviewed on green checks.
 
 ## Commands
 - Set up: `npm ci`; `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock`

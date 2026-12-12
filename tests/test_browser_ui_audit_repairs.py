@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 from .governance_support import developer
 from .test_browser import browser, live_server, sign_in, navigate, pick_view, view_settings, open_config  # noqa: F401
 from .test_browser_feedback import send_as
+from .test_browser_live_scopes import command
 from .test_browser_rule_catalogue import flag, rule_action
 from .test_browser_rule_catalogue_v2 import v2_rule, line
 
@@ -74,13 +75,20 @@ def test_f7_show_on_schedule_follows_a_moved_session_and_says_a_removed_one(brow
         show = page.locator('#main [data-row]').filter(has_text='4 Oct').get_by_role('button', name='Show on schedule').first
         expect(show).to_be_visible()
         revision = h.detail(w)['workspace']['revision']
-        if change == 'moved':
-            h.command('coordinator', 'shift.update', {**{k: target[k] for k in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
-                'workspace_id': w['id'], 'shift_id': target['id'], 'start': '2026-10-10T08:00:00+02:00', 'end': '2026-10-10T12:00:00+02:00',
-                'participants': []}, revision=revision)
-        else:
-            h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [target['id']], 'action': 'remove',
-                'reason': 'Session no longer needed'}, revision=revision)
+        # Another coordinator makes the change through the live server, as a deployment gets it: its stream announces
+        # it at once. A harness write is made outside the server, which only the stream's 20 s re-check or the minute's
+        # check would find (issue 3371; the start-up pulse read counts as the minute's check since issue 3230).
+        other, elsewhere = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+        try:
+            if change == 'moved':
+                command(elsewhere, 'shift.update', {**{k: target[k] for k in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
+                    'workspace_id': w['id'], 'shift_id': target['id'], 'start': '2026-10-10T08:00:00+02:00', 'end': '2026-10-10T12:00:00+02:00',
+                    'participants': []}, revision=revision)
+            else:
+                command(elsewhere, 'shift.action', {'workspace_id': w['id'], 'shift_ids': [target['id']], 'action': 'remove',
+                    'reason': 'Session no longer needed'}, revision=revision)
+        finally:
+            other.close()
         before = page.evaluate('history.length')
         show.click()
         expect(page.locator('#main[data-loaded-view=schedule] .planner-main')).to_be_visible(timeout=20000)
@@ -104,6 +112,38 @@ def test_f7_show_on_schedule_follows_a_moved_session_and_says_a_removed_one(brow
         # A page change clears plain notices (app.ts renderPage); none is said again, as nothing is replayed.
         expect(page.locator('.toast').filter(has_text=re.compile('^This session'))).to_have_count(0)
     finally:
+        context.close()
+
+
+def test_f7_show_on_schedule_ring_survives_a_live_redraw(browser, live_server, h):
+    """A live update that redraws the planner while the Show on schedule ring still runs (PR 3387) draws the ring on the
+    redrawn session, still running, never cut short."""
+    w = week_rota(h, 'Ring redraw rota', people=[])
+    shifts = h.detail(w)['shifts']
+    target = next(s for s in shifts if s['start'].startswith('2026-10-04'))
+    other_shift = next(s for s in shifts if s['start'].startswith('2026-10-05'))
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    # Signed in before the ring starts, so the change lands within the ring's 3.2 s (app.css .issue-spot).
+    other, elsewhere = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        navigate(page, f"schedule/issues?draft={w['id']}&view=checks")
+        expect(page.locator('#main[data-loaded-view=schedule] .issues-head')).to_be_visible(timeout=20000)
+        show = page.locator('#main [data-row]').filter(has_text='4 Oct').get_by_role('button', name='Show on schedule').first
+        show.click()
+        marked = page.locator('[data-rk*=' + repr(f'"shift":"{target["id"]}"') + ']')
+        expect(marked.and_(page.locator('.issue-spot')).first).to_be_visible(timeout=20000)
+        marked.first.evaluate("n => { n.dataset.beforeRedraw = '1'; }")  # the ringed node; a redraw replaces it
+        # Another coordinator moves a different session within its day: its stream pulse redraws this planner.
+        command(elsewhere, 'shift.update', {**{k: other_shift[k] for k in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
+            'workspace_id': w['id'], 'shift_id': other_shift['id'], 'start': '2026-10-05T13:00:00+02:00',
+            'end': '2026-10-05T17:00:00+02:00', 'participants': []}, revision=h.detail(w)['workspace']['revision'])
+        expect(page.locator('[data-before-redraw]')).to_have_count(0)  # the planner was redrawn
+        expect(marked.first).to_have_class(re.compile(r'\bissue-spot\b'))
+        running = marked.first.evaluate("""n => n.getAnimations().filter(a => a.animationName === 'issue-spot')
+            .map(a => a.playState)""")
+        assert running == ['running'], running
+    finally:
+        other.close()
         context.close()
 
 def test_cc_ui_01_history_gives_focus_back_after_escape(browser, live_server, h):

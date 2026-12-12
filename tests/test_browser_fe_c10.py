@@ -140,9 +140,9 @@ def test_a_self_activation_offers_check_and_stop_and_decides_once_stopped(browse
         expect(approve).to_be_disabled()
         # maintenance: a review read that fails is said and polling goes on (it used to stop while the timer kept counting).
         page.route('**/api/policies/*/review', lambda route: route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'The service is busy.'}}))
-        expect(review.get_by_text("Couldn't check · The service is busy.")).to_be_visible()
+        expect(review.get_by_text('Couldn’t load the effect of this change. The service is busy.')).to_be_visible()
         page.unroute('**/api/policies/*/review')
-        expect(review.get_by_text("Couldn't check")).to_have_count(0)
+        expect(review.get_by_text('Couldn’t load the effect of this change')).to_have_count(0)
         review.get_by_role('button', name='Stop', exact=True).click()
         expect(effect).to_contain_text('Check stopped')
         expect(review.get_by_role('button', name='Check again', exact=True)).to_be_visible()
@@ -210,8 +210,8 @@ def test_check_again_stays_waiting_and_polling_when_an_older_review_read_arrives
         phase[0] = 'fail'
         page.route('**/api/policies/*/review', review_route)
         page.route('**/api/commands', command_route)
-        expect(review.get_by_text("Couldn't check · The service is busy.")).to_be_visible()
-        retry = review.get_by_role('button', name='Retry', exact=True)
+        expect(review.get_by_text('Couldn’t load the effect of this change. The service is busy.')).to_be_visible()
+        retry = review.get_by_role('button', name='Retry loading effect check', exact=True)
         expect(retry).to_be_visible()
 
         # Start Stop and hold its cancel write in flight.
@@ -229,7 +229,7 @@ def test_check_again_stays_waiting_and_polling_when_an_older_review_read_arrives
         cancel_route.fulfill(response=cancel_response)
         expect(effect).to_contain_text('Check stopped')
         expect(review.get_by_role('button', name='Check again', exact=True)).to_be_visible()
-        expect(review.get_by_text("Couldn't check")).to_have_count(0)
+        expect(review.get_by_text('Couldn’t load the effect of this change')).to_have_count(0)
 
         # Fetch a real 'cancelled' server response for held_poll now, while keeping held_poll pending.
         stale_poll_route = held_poll.pop()

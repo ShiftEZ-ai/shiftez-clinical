@@ -185,9 +185,7 @@ def local_helpers(paths, tree):
             else:
                 continue
             if name in paths:
-                # Test modules also export fixtures and parameter lists. Scan those imports
-                # without inheriting markers from unrelated tests in the same module.
-                yield paths[name], members if name.startswith("test_") and "*" not in members else ()
+                yield paths[name], members if "*" not in members else ()
 
 
 def module_definitions(tree):
@@ -218,6 +216,18 @@ def imported_definitions(definitions, members):
                 pending.extend(name for name in code_references(statement) if name in definitions)
 
 
+def module_initializers(tree):
+    # A named import still executes module statements, decorators, defaults and annotations.
+    for statement in tree.body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = statement.args
+            annotations = [arg.annotation for arg in ast.iter_child_nodes(args) if isinstance(arg, ast.arg)]
+            expressions = [*statement.decorator_list, *args.defaults, *args.kw_defaults, *annotations, statement.returns]
+            yield from (ast.Expr(value=expr) for expr in expressions if expr is not None)
+        else:
+            yield statement
+
+
 def shard_sources(root, files):
     paths = {path.stem: path.relative_to(root) for path in (root / "tests").glob("*.py") if path.is_file()}
 
@@ -227,16 +237,22 @@ def shard_sources(root, files):
 
     @lru_cache(maxsize=128)
     def definitions(path):
-        return module_definitions(ast.parse(source(path)))
+        tree = ast.parse(source(path))
+        known = module_definitions(tree)
+        # Unrelated test parameter lists can carry marks that only apply when collected.
+        initializers = () if path.name.startswith("test_") else tuple(module_initializers(tree))
+        return known, initializers
 
     @cache
     def selected_source(path, members):
         content = source(path)
         tree = None
         if members:
-            known = definitions(path)
+            known, initializers = definitions(path)
             if all(name in known for name in members):
-                tree = ast.Module(body=list(imported_definitions(known, members)), type_ignores=[])
+                references = {name for node in initializers for name in code_references(node) if name in known}
+                selected = imported_definitions(known, (*members, *sorted(references)))
+                tree = ast.Module(body=list(dict.fromkeys((*initializers, *selected))), type_ignores=[])
                 content = ast.unparse(tree)
         return content, tree
 

@@ -124,13 +124,13 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     if(running){await running;if(captured===JSON.stringify(many()))return;}
     // An automatic run keeps the completed impact for these values; Calculate again still refreshes it.
     if(!asked&&captured===JSON.stringify(many()))return;
-    running=calculateNow();try{await running;}finally{running=null;}
+    running=calculateNow(asked);try{await running;}finally{running=null;}
   };
   // A form closed before the pause ends asks nothing (AD-9).
   const soon=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(form.isConnected)void run(false);},500);};
   const calculate=button('Calculate again',()=>run(true),'secondary',{class:'icon-button bare','aria-label':'Calculate again','data-tip':'Calculate again'});
   calculate.replaceChildren(icon('reset'));
-  async function calculateNow(){
+  async function calculateNow(asked:boolean){
     const values=many(),body=JSON.stringify(values),labels=names?.()||[];calculate.disabled=true;captured='';previews=[];harmless=false;
     if(!values.length){output.replaceChildren(note('Choose at least one person first.','warning'));calculate.disabled=false;return;}
     // The result never shrinks the form under the pointer (an armed button above would move away): the space it
@@ -148,7 +148,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       harmless=results.every(r=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
         &&(!r.impacts||r.impacts.every((i:any)=>!i.introduced.length)));
       const noPublishedCoverLoss=results.every(r=>r.cover_preview&&!r.cover_limited&&r.published_impact?.count===0);
-      form.dispatchEvent(new CustomEvent('impact-calculated',{detail:{noPublishedCoverLoss}}));
+      form.dispatchEvent(new CustomEvent('impact-calculated',{detail:{noPublishedCoverLoss,asked}}));
       output.replaceChildren();
       if(results.length===1)show(results[0],output);
       else{

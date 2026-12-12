@@ -9,10 +9,13 @@ _PUBLIC_PROBLEM_DETAIL_FIELDS = ('rule_id', 'rule_revision', 'field', 'code', 'm
 _INPUT_ECHOING = {'value_error', 'assertion_error', 'union_tag_invalid', 'no_such_attribute'}
 _SQLITE_UNIQUE_NAMES = {
     'accounts.username': 'accounts_username_key',
+    'calendar_feeds.identity_id, calendar_feeds.department_id': 'uq_calendar_feeds_active',
     'identities.issuer, identities.subject': 'identities_issuer_subject_key',
+    'jobs.workspace_id': 'uq_jobs_live_generation',
     'people.organisation_id, people.short_code': 'uq_people_organisation_short_code',
     'tags.department_id, tags.name': 'tags_department_id_name_key',
     "index 'uq_catalogue_rule_waiting'": 'uq_catalogue_rule_waiting',
+    "index 'uq_jobs_live_validation'": 'uq_jobs_live_validation',
 }
 
 

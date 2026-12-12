@@ -1552,31 +1552,54 @@ def test_shared_legacy_sandbox_preview_is_read_only_and_only_creator_can_write_b
                                   .where(m.WorkspaceBaseline.workspace_id == workspace.id))
             previews = db.scalar(select(func.count()).select_from(m.CommandReceipt)
                                  .where(m.CommandReceipt.command_kind == "workspace.baseline.refresh.preview"))
-            return baselines, workspace.revision, workspace.last_edited_by, workspace.validation, previews
+            # The command handler separately records expected authorization refusals.
+            events = db.execute(select(m.AuditEvent.id, m.AuditEvent.action, m.AuditEvent.actor_id,
+                                       m.AuditEvent.reason, m.AuditEvent.detail)
+                                .where(m.AuditEvent.target_id == workspace.id, m.AuditEvent.action != "command.refused")
+                                .order_by(m.AuditEvent.created_at, m.AuditEvent.id)).all()
+            return (baselines, workspace.revision, workspace.last_edited_by, workspace.validation, previews), events
 
-    before = persisted()
+    before, before_audit = persisted()
     path = f"/api/workspaces/{draft['id']}"
     assert h.get("other_coordinator", path)["workspace"]["id"] == draft["id"]
     preview = h.get("other_coordinator", f"{path}/baseline/refresh-preview")
     assert preview["baseline"] is None and preview["unknown_sources"]
     assert h.command("other_coordinator", "workspace.baseline.refresh.preview", {}, draft["id"]) == preview
+    assert persisted() == (before, before_audit)
     denied = h.command("other_coordinator", "workspace.baseline.capture", {"reason": "Synthetic capture"},
                        draft["id"], draft["revision"], status=403)
     assert denied["error"]["code"] == "DRAFT_OWNER_ONLY"
+    assert persisted() == (before, before_audit)
     denied = apply_preview(h, draft, preview, status=403, role="other_coordinator")
     assert denied["error"]["code"] == "DRAFT_OWNER_ONLY"
-    assert persisted() == before
+    assert persisted() == (before, before_audit)
 
-    captured = h.command("coordinator", "workspace.baseline.capture", {"reason": "Synthetic creator capture"},
+    capture_reason = "Synthetic creator capture"
+    captured = h.command("coordinator", "workspace.baseline.capture", {"reason": capture_reason},
                          draft["id"], draft["revision"])
-    assert persisted() == (1, *before[1:])
+    captured_state, captured_audit = persisted()
+    assert captured_state == (1, *before[1:])
+    *previous, event = captured_audit
+    assert previous == before_audit
+    assert (event.action, event.actor_id, event.reason) == ("workspace.baseline.capture", actor.identity_id, capture_reason)
     preview = h.get("other_coordinator", f"{path}/baseline/refresh-preview")
     assert preview["baseline"]["id"] == captured["baseline"]["id"]
+    assert persisted() == (captured_state, captured_audit)
     denied = apply_preview(h, draft, preview, status=403, role="other_coordinator")
     assert denied["error"]["code"] == "DRAFT_OWNER_ONLY"
-    assert persisted() == (1, *before[1:])
-    refreshed = apply_preview(h, draft, preview)
-    assert persisted() == (2, refreshed["revision"], before[2], None, before[4])
+    assert persisted() == (captured_state, captured_audit)
+
+    refresh_reason = "Synthetic creator refresh"
+    refreshed = apply_preview(h, draft, preview, reason=refresh_reason)
+    refreshed_state, refreshed_audit = persisted()
+    assert refreshed_state == (2, refreshed["revision"], before[2], None, before[4])
+    *previous, event = refreshed_audit
+    assert previous == captured_audit
+    assert (event.action, event.actor_id, event.reason) == ("workspace.baseline.refresh.apply", actor.identity_id, refresh_reason)
+    assert event.detail["baseline_refresh"] == {
+        "comparison_hash": preview["comparison_hash"], "snapshot_hash": refreshed["snapshot_hash"],
+        "conflicts": preview["conflicts"], "decisions": {},
+    }
 
 
 def test_baseline_scope_and_refresh_contracts_fail_closed_and_permissions_are_explicit(h):
@@ -1687,6 +1710,53 @@ def test_draft_configuration_rows_keep_their_values_until_refresh(h, key, group)
     assert_department_drift(h, draft, group)
     refreshed = h.refresh_draft_baseline(draft)
     assert h.snapshot(refreshed)[key][ident][field] == changed[field]
+
+
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+def test_draft_keeps_booked_places_and_services_until_refresh(h):
+    from apps.api.snapshots import publication_snapshot
+    from .test_resources_calendars import update
+
+    catalogues = h.get("admin", "/api/catalogues")
+    place = next(row for row in catalogues["locations"] if row["id"] == h.seed["locations"][0])
+    service = next(row for row in catalogues["services"] if row["id"] == h.seed["services"][0])
+    draft = h.shift(h.workspace("Captured booked catalogue"))["workspace"]
+    captured = h.snapshot(draft)
+    later_type = h.configure("location_types", {"name": "Later place type", "starts_on": "2026-01-01"})["record"]
+    changed = {
+        "locations": update(h, "locations", place, name="Renamed place", short_code="RNP",
+                            location_type_id=later_type["id"]),
+        "services": update(h, "services", service, name="Renamed clinic", short_code="RNC", colour="coral",
+                           mode="virtual"),
+    }
+    added = h.configure("locations", {"name": "Added place", "starts_on": "2026-01-01",
+                                      "location_type_id": place["location_type_id"], "capacity": 2})["record"]
+    start, end = "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00"
+    draft = h.command("coordinator", "shift.create", {
+        "workspace_id": draft["id"], "assignment_type_id": h.seed["type"], "location_id": added["id"],
+        "service_ids": [service["id"]], "start": start, "end": end,
+        "participants": [{"person_id": h.seed["people"][0], "start": start, "end": end}],
+    }, revision=draft["revision"])["workspace"]
+
+    checked = h.snapshot(draft)
+    for key, row in changed.items():
+        assert checked[key][row["id"]] == captured[key][row["id"]]
+    assert checked["locations"][added["id"]]["name"] == added["name"]
+    with transaction(h.app.state.engine) as db:
+        evidence = publication_snapshot(db, db.get(m.Workspace, draft["id"]))
+    for key, row in changed.items():
+        assert evidence[key][row["id"]] == checked[key][row["id"]]
+
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    [group] = preview["changes"]
+    fields = {item["id"]: {field["field"]: field for field in item["fields"]} for item in group["catalogue_changes"]}
+    for key, row in changed.items():
+        name = fields[row["id"]]["name"]
+        assert name["baseline"] == name["draft"] == captured[key][row["id"]]["name"]
+        assert name["department"] == row["name"]
+    refreshed = h.snapshot(h.refresh_draft_baseline(draft))
+    for key, row in changed.items():
+        assert refreshed[key][row["id"]]["name"] == row["name"]
 
 
 @pytest.mark.parametrize("field,group", [
