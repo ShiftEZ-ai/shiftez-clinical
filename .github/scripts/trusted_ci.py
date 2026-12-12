@@ -23,6 +23,7 @@ import working_policy as policy
 import canary_evidence as canaries
 import hardening
 import impact_coverage
+from ci_settings import load_ci_settings
 import make_known_failures as maker
 from quarantine_registry import (ALLOWANCE_DATE_ENV, QUARANTINE, QUARANTINE_RETIRED, SAFE_NODE,
                                  canonical_node, decode_registry, utc_today)
@@ -39,6 +40,8 @@ UNRELATED_BASE = "the PR base is not an ancestor of the main commit running the 
 PR_UNIT_TARGET_SECONDS = 60
 PR_UNIT_HEAVY_SECONDS = 280
 PR_UNIT_NODE_BUCKETS = 2
+# The Unit matrix max-parallel in ci.yml (tests/test_hosted_ci.py keeps them equal).
+PR_UNIT_WAVE = load_ci_settings(TRUSTED)["unit_wave"]
 BUCKET_COLLECTION_SUFFIX = ".bucket-collection.json"
 AFFECTED_UNIT_OUTPUT_LIMIT = 48 * 1024
 PR_HARD_LIMIT_TESTS = (
@@ -464,15 +467,54 @@ def duration_shards(selected, seconds, count, smaller_count, *, workers=1, targe
     return shards
 
 
-def pr_unit_shards(selected, seconds, count, smaller_count, *, workers):
-    shards = duration_shards(selected, seconds, count, smaller_count, workers=workers,
+def longest(shards):
+    return max(row["expected_seconds"] for row in shards)
+
+
+def pr_unit_shards(selected, seconds, count, smaller_count, *, inventory, workers):
+    if not selected:
+        return []
+    measured = {file: seconds[file] for file in inventory if file in seconds}
+    if not measured:
+        raise ValueError("Protected durations do not cover any verified Unit test files")
+    median = statistics.median(measured.values())
+    weights = {file: measured.get(file, median) for file in inventory}
+    selected_files = set(selected)
+    if not selected_files <= weights.keys():
+        raise ValueError("Pull request Unit files are outside the verified inventory")
+    shards = duration_shards(selected, weights, count, smaller_count, workers=workers,
                              target_seconds=PR_UNIT_TARGET_SECONDS)
-    if not shards or len(shards) == count:
+    full = hosted.balance(inventory, weights, min(count, len(inventory)))
+    bound = longest(full)
+    if len(shards) > PR_UNIT_WAVE:
+        # Shards beyond the PR matrix width wait for a free runner and pay setup again. Fill whole
+        # waves instead, each shard no longer than the longest full-inventory shard at the protected
+        # count: add a wave while one is longer, else keep each file where the full plan puts it.
+        most = min(count, len(selected))
+        size = min(most, PR_UNIT_WAVE * math.ceil(sum(weights[file] for file in selected) * count
+                                                  / (PR_UNIT_WAVE * sum(weights.values()))))
+        shards = hosted.balance(selected, weights, size)
+        while longest(shards) > bound and size < most:
+            size = min(most, size + PR_UNIT_WAVE)
+            shards = hosted.balance(selected, weights, size)
+
+    def project_full_plan():
+        return [hosted.balance(files, weights, 1)[0]
+                for row in full if (files := [file for file in row["files"] if file in selected_files])]
+
+    if longest(shards) > bound:
+        shards = project_full_plan()
+    buckets = pr_unit_node_shards(shards, selected, weights, count)
+    return buckets if longest(buckets) <= bound else project_full_plan()
+
+
+def pr_unit_node_shards(shards, selected, weights, count):
+    if len(shards) == count:
         return shards
-    median = statistics.median(seconds.values())
-    weights = {file: seconds.get(file, median) for file in selected}
     ordered = sorted(selected, key=lambda file: (-weights[file], file))
-    available = min(count - len(shards), count // PR_UNIT_NODE_BUCKETS)
+    # Node buckets only use free slots in the last wave.
+    available = min(count - len(shards), count // PR_UNIT_NODE_BUCKETS,
+                    -len(shards) % PR_UNIT_WAVE, PR_UNIT_WAVE // PR_UNIT_NODE_BUCKETS)
     heavy = [file for file in ordered if weights[file] > PR_UNIT_HEAVY_SECONDS][:available]
     if not heavy:
         return shards
@@ -516,7 +558,7 @@ def plan(base, measurement, *, pr_unit_only=False):
         replicas = context["replicas"]
     durations = TRUSTED / "ci/hosted-durations.json"
     data = hosted.load_durations(durations)
-    files = test_inventory()
+    inventory = files = test_inventory()
     result = {"schema": 1, "sha": candidate, "tree": candidate_tree, "base_sha": base,
               "replicas": replicas, "smoke": False, "inventory_sha256": hosted.digest(files),
               "duration_sha256": canaries.sha(durations), "suites": {}}
@@ -568,7 +610,9 @@ def plan(base, measurement, *, pr_unit_only=False):
         if pr_unit_only and suite == "browser":
             shards = []
         elif pr_unit_only:
-            shards = pr_unit_shards(selected, seconds, count, pr_defaults["unit_shards"], workers=config["unit_workers"])
+            unit_inventory = [path for path in inventory if not Path(path).name.startswith("test_browser")]
+            shards = pr_unit_shards(selected, seconds, count, pr_defaults["unit_shards"],
+                                    inventory=unit_inventory, workers=config["unit_workers"])
         elif sweep:
             shards = main_browser_sweep_shards(selected, seconds, count)
         elif selected_files is not None:
