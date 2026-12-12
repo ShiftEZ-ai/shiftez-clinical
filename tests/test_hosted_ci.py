@@ -326,6 +326,49 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         trusted_ci.plan(base, False, pr_unit_only=True)
 
 
+@pytest.mark.parametrize("sweep", [False, True])
+def test_only_sweep_seals_the_serial_collection_before_execution(monkeypatch, tmp_path, sweep):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"canaries": False, "node_census": True})
+    source = "tests/test_browser_example.py"
+    selected, budget = (source + "::test_view[" + name + "]" for name in ("functional", "budget"))
+    snapshots = []
+
+    def run(command, *, env):
+        options = dict(arg.split("=", 1) for arg in command if arg.startswith("--") and "=" in arg)
+        report = Path(options["--junitxml"])
+        if "--collect-only" in command:
+            assert command[command.index("-n") + 1] == "0"
+            assert ("--hosted-sweep-output" in options) == sweep
+            if sweep:
+                snapshots.append(Path(options["--hosted-sweep-output"]))
+                snapshots[0].write_text(json.dumps([[selected, []], [budget, ["cpu_budget"]]]))
+            Path(env["TRUSTED_COLLECTION_OUTPUT"]).write_text(json.dumps([selected]))
+            report.write_text("<testsuite/>")
+        else:
+            assert "--hosted-sweep-output" not in options and "TRUSTED_COLLECTION_OUTPUT" not in env
+            if sweep:
+                snapshots[0].write_text("[]")  # Execution cannot replace the parent's snapshot.
+            Path(options["--hosted-deselected-output"]).write_text(json.dumps([budget]))
+            report.write_text('<testsuite><testcase classname="tests.test_browser_example" '
+                              'name="test_view[functional]"/></testsuite>')
+        return 0
+
+    monkeypatch.setattr(trusted_ci.subprocess, "call", run)
+    report = tmp_path / "junit.xml"
+    receipt = trusted_ci.invocation_receipt([source], "browser", report, [], "2", None,
+                                            partial=sweep, sweep=sweep)
+    inventory = report.with_suffix(hosted_ci.SWEEP_CASES_SUFFIX)
+    assert inventory.exists() == (inventory.name in receipt["sha256"]) == sweep
+    if sweep:
+        assert json.loads(inventory.read_bytes()) == [
+            [trusted_ci.canonical_node(selected), []], [trusted_ci.canonical_node(budget), ["cpu_budget"]]]
+        assert receipt["sha256"][inventory.name] == hashlib.sha256(inventory.read_bytes()).hexdigest()
+
+
 def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
@@ -338,7 +381,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     seconds = {path: 30 + index for index, path in enumerate(browser)}
     event = {"repository": {"default_branch": "main", "full_name": "ShiftEZ-ai/shiftez-clinical"}}
     caller = "ShiftEZ-ai/shiftez-clinical/.github/workflows/main-browser-sweep.yml@refs/heads/main"
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     monkeypatch.setenv("GITHUB_WORKFLOW_REF", caller)
     monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
@@ -373,7 +416,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
     event_path = tmp_path / "event.json"
     event_path.write_text(json.dumps(event), encoding="utf-8")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
-    monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
+    monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: candidate)
     monkeypatch.setenv("GITHUB_SHA", candidate)
     for environment, expected in (({}, "true"), ({"GITHUB_REF": "refs/heads/release/v0.1.1"}, "false"),
                                   ({"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep", "ci")}, "false")):
@@ -385,7 +428,7 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
         selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
         assert (selected["browser_sweep"], selected["pr_unit_only"]) == (expected, "false")
 
-    # Any other default-branch push caller keeps the full plan.
+    # The ordinary CI workflow keeps the full nightly plan.
     narrow = trusted_ci.settings() | {"unit_shards": 2, "browser_shards": 40}
     with monkeypatch.context() as context:
         context.setenv("GITHUB_WORKFLOW_REF", caller.replace("main-browser-sweep", "ci"))
@@ -393,8 +436,17 @@ def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypa
         full = trusted_ci.plan(base, False)
     assert "selection" not in full
     assert [len(full["suites"][suite]["shards"]) for suite in ("unit", "browser")] == [2, 40]
-    for kind in ("schedule", "workflow_dispatch", "pull_request", "merge_group"):
+    for kind in ("push", "pull_request", "merge_group", "workflow_dispatch"):
         assert not trusted_ci.main_browser_sweep(event, kind)
+
+    output.unlink()
+    with monkeypatch.context() as context:
+        context.setenv("GITHUB_WORKFLOW_REF", caller.replace("main-browser-sweep", "ci"))
+        context.setenv("GITHUB_EVENT_NAME", "schedule")
+        context.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
+        trusted_ci.select()
+    selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert (selected["browser_sweep"], selected["candidate_sha"]) == ("false", base)
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
     counts = {"unit": 34, "browser": 52}
@@ -1204,8 +1256,8 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
                  "suites": {suite: {"shards": [{"files": [path]}]}}}
     calls = []
 
-    def invocation(targets, suite, report, extra, workers, base_targets, *, partial, nightly_nodes, node_bucket):
-        assert not nightly_nodes and node_bucket is None
+    def invocation(targets, suite, report, extra, workers, base_targets, *, partial, nightly_nodes, node_bucket, sweep):
+        assert not sweep and not nightly_nodes and node_bucket is None
         calls.append((targets, workers))
         nodes = [red, listed, quarantined, new_flake] if targets == [path] else targets
         cases = ET.Element("testsuite")
@@ -1277,9 +1329,10 @@ def test_scoped_shard_accepts_only_verified_deselection(tmp_path, monkeypatch):
         trusted_ci.canaries.verify_directory(tmp_path)
 
 
-def test_nightly_selection_is_bound_to_merge_groups_and_keeps_protected_tests(monkeypatch):
+def test_nightly_selection_is_bound_to_merge_groups_and_keeps_protected_tests(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
+    import trusted_verdict
 
     selection = trusted_ci.nightly_selection()
     protected = set(re.findall(r"tests/[\w/-]+\.py", (trusted_ci.TRUSTED / "AGENTS.md").read_text(encoding="utf-8")))
@@ -1317,9 +1370,22 @@ def test_nightly_selection_is_bound_to_merge_groups_and_keeps_protected_tests(mo
     monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
     queue = trusted_ci.plan(trusted_ci.hosted.git("rev-parse", "HEAD"), measurement=False)
     assert trusted_ci.verify_nightly_selection(queue, merge_group=True) == set(nodes)
+    repo = "ShiftEZ-ai/shiftez-clinical"
+    event = tmp_path / "nightly.json"
+    event.write_text(json.dumps({"repository": {"id": trusted_ci.policy.REPOSITORY, "full_name": repo,
+                                                "default_branch": "main"}}), encoding="utf-8")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_SHA", queue["sha"])
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", f"{repo}/.github/workflows/ci.yml@refs/heads/main")
     nightly = trusted_ci.plan(queue["base_sha"], measurement=False)
-    assert "nightly_nodes" not in nightly
+    assert "nightly_nodes" not in nightly and "selection" not in nightly
+    settings = trusted_ci.settings()
+    counts = {suite: settings[suite + "_shards"] for suite in ("unit", "browser")}
+    assert all(nightly["suites"][suite]["shards"] for suite in counts)
+    inventory = trusted_verdict.git("ls-tree", "-rz", nightly["sha"], "--", "tests")
+    trusted_verdict.assert_inventory(nightly, inventory, counts)
     assert trusted_ci.verify_nightly_selection(nightly, merge_group=False) == set()
     with pytest.raises(ValueError, match="differs from protected policy"):
         trusted_ci.verify_nightly_selection({"nightly_nodes": nodes[1:]}, merge_group=True)

@@ -1,0 +1,54 @@
+name: Main browser sweep
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: main-browser-sweep
+  cancel-in-progress: false
+jobs:
+  sweep:
+    name: Main browser sweep
+    if: >-
+      vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private && github.run_attempt == 1
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # A called workflow can only lower these scopes.
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      issues: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      browser_sweep: true
+  red-sweep-bug:
+    name: File the red sweep bug
+    needs: sweep
+    if: ${{ !cancelled() && needs.sweep.result == 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.sha }}
+        sparse-checkout: .github/scripts/red_sweep_bug.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: File or update the UTC day's sweep bug
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: python3 -I .github/scripts/red_sweep_bug.py
+'on':
+  schedule:
+  - cron: '17 * * * *'

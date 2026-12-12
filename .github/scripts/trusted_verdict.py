@@ -47,6 +47,10 @@ def policy_context(data, kind, candidate):
         return data["pull_request"]["base"]["ref"], policy.pr_test_base(data, candidate)
     if kind == "merge_group":
         return data["merge_group"]["base_ref"].removeprefix("refs/heads/"), policy.commit(data["merge_group"]["base_sha"])
+    if main_browser_sweep(data, kind):
+        if candidate != policy.commit(os.environ["GITHUB_SHA"]) or candidate != git("rev-parse", "HEAD").decode().strip():
+            raise ValueError("Sweep evidence must use the protected event commit for both candidate and controls")
+        return policy.default_branch(data), candidate
     if kind == "schedule":
         if candidate != git("rev-parse", "HEAD").decode().strip():
             raise ValueError("Nightly evidence must use the pinned dev source")
@@ -128,12 +132,12 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
     return selected_files
 
 
-def required_producers(raw, plan=None):
+def required_producers(raw, plan=None, *, sweep=False):
     needs = policy.decode(raw)
     expected = dict.fromkeys(("checks", "static", "unit", "browser"), "success")
-    kind = os.getenv("GITHUB_EVENT_NAME")
-    if plan is not None and (kind == "pull_request" and "selection" in plan
-                             or kind == "push" and plan.get("selection") == MAIN_BROWSER_SWEEP):
+    if sweep:
+        expected["unit"] = "skipped"
+    elif plan is not None and os.getenv("GITHUB_EVENT_NAME") == "pull_request" and "selection" in plan:
         for suite in ("unit", "browser"):
             if not plan["suites"][suite]["shards"]:
                 expected[suite] = "skipped"
@@ -233,7 +237,8 @@ def stale_options(kind, branch, data, base, candidate, scope):
     if kind == "pull_request" and branch == default:
         return {"stale_lookup": partial(pr_stale_evidence, repository=data["repository"]["full_name"],
                                         branch=default, base=base, candidate=candidate, scope=scope)}
-    if kind == "schedule" and branch == default and candidate == os.getenv("GITHUB_SHA"):
+    if (kind == "schedule" and branch == default and candidate == os.getenv("GITHUB_SHA")
+            and not main_browser_sweep(data, kind)):
         return {"nightly": True}
     return {}
 
@@ -312,13 +317,14 @@ def main():
     flags=hardening.load()
     plan_path, reports, output = args.plan.resolve(), args.reports.resolve(), args.output.resolve()
     plan = policy.decode(plan_path.read_bytes())
-    required_producers(os.environ["NEEDS_JSON"], plan)
     require_plan_allowance_date(plan)
     candidate = policy.commit(os.environ["CANDIDATE_SHA"])
     policy.git = git
     policy.fetch(candidate, candidate)
     data = policy.event()
     kind = os.environ["GITHUB_EVENT_NAME"]
+    sweep = main_browser_sweep(data, kind)
+    required_producers(os.environ["NEEDS_JSON"], plan, sweep=sweep)
     branch, base = policy_context(data, kind, candidate)
     census_base = base
     policy.fetch(census_base,census_base)
@@ -340,7 +346,6 @@ def main():
     partial = "selection" in plan
     trusted_sha = policy.commit(git("rev-parse", "HEAD").decode().strip())
     pr_unit_only = plan.get("selection") == PR_UNIT_ONLY
-    sweep = main_browser_sweep(data, kind)
     if sweep != (plan.get("selection") == MAIN_BROWSER_SWEEP):
         raise ValueError("Main browser sweep must run exactly the full browser inventory")
     scope = None
@@ -428,7 +433,8 @@ def main():
             evidence = maker.ReportEvidence()
             runs = maker.collect_reports(plan, reports, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
                                          output, listed=failure_nodes | quarantine.keys(),
-                                         evidence=evidence, quarantine_nodes=quarantine_registry.keys())
+                                         evidence=evidence, quarantine_nodes=quarantine_registry.keys(),
+                                         sweep_root=TRUSTED if sweep else None, sweep_skips=allowed_skips)
             if pr_unit_only:
                 verify_bucket_reports(plan, reports, evidence.first_receipts)
             if any(nightly_nodes.intersection(run) for run in runs):

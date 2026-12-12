@@ -141,7 +141,10 @@ class ImporterV34Tests(unittest.TestCase):
                     self.assertEqual(set(doc["on"]),
                                      {"pull_request", "push", "schedule", "workflow_dispatch", "workflow_call"})
                     self.assertEqual(doc["on"]["push"]["branches"], ["release/*"])
-                    self.assertEqual(doc["on"]["workflow_call"], {})
+                    self.assertEqual(doc["on"]["workflow_dispatch"], {})
+                    self.assertEqual(doc["on"]["workflow_call"], {
+                        "inputs": {"browser_sweep": {"type": "boolean", "default": "false"}},
+                    })
                     self.assertEqual(doc["jobs"]["ci-gate"]["if"], "always()")
 
     def layout(self,corrupt=None):
@@ -263,6 +266,9 @@ class ImporterV34Tests(unittest.TestCase):
             ('dispatch on default', 'workflow_dispatch', 'refs/heads/dev', {}, full),
             ('dispatch on release', 'workflow_dispatch', 'refs/heads/release/v1.2.3', {}, full),
             ('schedule on default', 'schedule', 'refs/heads/dev', {}, full),
+            ('nightly rerun', 'schedule', 'refs/heads/dev', {}, full),
+            ('scheduled sweep', 'schedule', 'refs/heads/dev', {}, full - {'unit'}),
+            ('sweep rerun', 'schedule', 'refs/heads/dev', {}, {'ci-gate'}),
             ('failed checks', 'pull_request', 'refs/pull/1/merge',
              {'checks': 'failure'}, {'checks', 'ci-gate'}),
             ('qualified affected unit', 'pull_request', 'refs/pull/1/merge', {}, {'checks', 'ci-gate'}),
@@ -270,7 +276,9 @@ class ImporterV34Tests(unittest.TestCase):
         for default, (label, event, ref, overrides, expected) in (
                 (default, case) for default in ('dev', 'main') for case in cases):
             ref = ref.replace('refs/heads/dev', 'refs/heads/' + default)
-            if default == 'main' and label in {'dispatch on default', 'schedule on default'}:
+            sweep = label in {'scheduled sweep', 'sweep rerun'}
+            first_attempt = label not in {'nightly rerun', 'sweep rerun'}
+            if default == 'main' and label in {'dispatch on default', 'schedule on default', 'nightly rerun'}:
                 expected = expected | {'browser-coverage'}
             with self.subTest(case=label, default=default):
                 results, ancestors = {}, {}
@@ -294,6 +302,8 @@ class ImporterV34Tests(unittest.TestCase):
                     unit_only = label in ('single unit pull request', 'full unit pull request')
                     values = {
                         "github.event_name == 'schedule'": event == 'schedule',
+                        'inputs.browser_sweep': sweep,
+                        'github.run_attempt == 1': first_attempt,
                         "github.event_name == 'workflow_dispatch'": event == 'workflow_dispatch',
                         "github.ref == 'refs/heads/main'": ref == 'refs/heads/main',
                         "vars.HOSTED_CI_ENABLED == 'true'": True,
@@ -309,7 +319,7 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs.checks.outputs.unit_count != '1'": label != 'single unit pull request',
                         "needs.checks.outputs.browser_count == '0'": unit_only,
                         "needs.checks.outputs.browser_count != '0'": not unit_only and label != 'no affected browsers',
-                        "needs.checks.outputs.unit_count != '0'": label != 'no affected units',
+                        "needs.checks.outputs.unit_count != '0'": not sweep and label != 'no affected units',
                     }
                     for expression, value in values.items():
                         condition = condition.replace(expression, str(value))
@@ -347,6 +357,9 @@ class ImporterV34Tests(unittest.TestCase):
                 'group': '${{ github.workflow }}-${{ github.run_id }}', 'cancel-in-progress': 'false',
             },
             'main-guard.yml': {'group': 'main-guard', 'cancel-in-progress': 'true'},
+            'main-browser-sweep.yml': {
+                'group': 'main-browser-sweep', 'cancel-in-progress': 'false',
+            },
         }
         files = sorted(workflows.glob('*.yml')) + sorted(workflows.glob('*.yaml'))
         self.assertTrue(expected.keys() <= {path.name for path in files})
@@ -554,10 +567,13 @@ class ImporterV34Tests(unittest.TestCase):
                         self.assertIn('Single-unit producer ran outside its protected PR plan', result.stderr)
 
     def test_main_browser_sweep_gate_requires_a_browser_only_default_branch_push(self):
+        import trusted_verdict
+
         workflow = yaml.load((HELPERS.parent / 'workflows/ci.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(workflow['jobs']['checks']['outputs']['browser_sweep'],
                          '${{ steps.select.outputs.browser_sweep }}')
         step = next(s for s in workflow['jobs']['ci-gate']['steps'] if s.get('id') == 'producers')
+        self.assertEqual(step['env']['SWEEP_CALL'], '${{ inputs.browser_sweep || false }}')
         plan = {'browser_sweep': 'true', 'pr_unit_only': 'false', 'unit_count': '0', 'browser_count': '36'}
         valid = {
             'checks': {'result': 'success', 'outputs': plan},
@@ -567,43 +583,55 @@ class ImporterV34Tests(unittest.TestCase):
             'browser': {'result': 'success'},
         }
         full = {'checks': {'result': 'success', 'outputs': plan | {'browser_sweep': 'false', 'unit_count': '34'}}}
-        sweep_error = 'Main browser sweep plan differs from a default-branch push'
+        all_producers = full | {'unit': {'result': 'success'}}
+        sweep_error = 'Main browser sweep plan differs from the default-branch sweep event'
         cases = (
-            ('push', 'refs/heads/main', {}, None),
-            ('push', 'refs/heads/main', full | {'unit': {'result': 'success'}}, None),
-            ('push', 'refs/heads/main', full, 'Every selected CI producer must succeed'),
-            ('push', 'refs/heads/release/v0.1.1', {}, sweep_error),
-            ('pull_request', 'refs/pull/1/merge', {}, sweep_error),
-            ('schedule', 'refs/heads/main', {}, sweep_error),
-            ('workflow_dispatch', 'refs/heads/main', {}, sweep_error),
-            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'unit_count': '1'}}},
+            ('true', 'schedule', 'refs/heads/main', {}, None),
+            ('false', 'schedule', 'refs/heads/main', all_producers, None),
+            ('false', 'schedule', 'refs/heads/main', {}, sweep_error),
+            ('true', 'schedule', 'refs/heads/main', all_producers, sweep_error),
+            ('false', 'schedule', 'refs/heads/main', full, 'Every selected CI producer must succeed'),
+            ('true', 'workflow_dispatch', 'refs/heads/main', {}, sweep_error),
+            ('true', 'push', 'refs/heads/main', {}, sweep_error),
+            ('false', 'push', 'refs/heads/main', all_producers, None),
+            ('false', 'push', 'refs/heads/main', full, 'Every selected CI producer must succeed'),
+            ('true', 'workflow_dispatch', 'refs/heads/release/v0.1.1', {}, sweep_error),
+            ('true', 'pull_request', 'refs/pull/1/merge', {}, sweep_error),
+            ('true', 'schedule', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'unit_count': '1'}}},
              sweep_error),
-            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'browser_count': '0'}}},
+            ('true', 'schedule', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'browser_count': '0'}}},
              sweep_error),
-            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'browser_count': 'x'}}},
+            ('true', 'schedule', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'browser_count': 'x'}}},
              sweep_error),
-            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'pr_unit_only': 'true'}}},
+            ('true', 'schedule', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'pr_unit_only': 'true'}}},
              'Unit producer results or plan counts differ from the default-branch PR'),
-            ('push', 'refs/heads/main', {'unit': {'result': 'success'}}, 'Every selected CI producer must succeed'),
-            ('push', 'refs/heads/main', {'browser': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
-            ('push', 'refs/heads/main', {'browser': {'result': 'failure'}}, 'Every selected CI producer must succeed'),
-            ('push', 'refs/heads/main', {'static': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
-            ('push', 'refs/heads/main', {'pr-unit': {'result': 'success'}}, 'Single-unit producer ran outside'),
+            ('true', 'schedule', 'refs/heads/main', {'unit': {'result': 'success'}}, 'Every selected CI producer must succeed'),
+            ('true', 'schedule', 'refs/heads/main', {'browser': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
+            ('true', 'schedule', 'refs/heads/main', {'browser': {'result': 'failure'}}, 'Every selected CI producer must succeed'),
+            ('true', 'schedule', 'refs/heads/main', {'static': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
+            ('true', 'schedule', 'refs/heads/main', {'pr-unit': {'result': 'success'}}, 'Single-unit producer ran outside'),
         )
-        for event, ref, override, error in cases:
-            with self.subTest(event=event, ref=ref, override=override), \
+        sweep_plan = {"suites": {"unit": {"shards": []}, "browser": {"shards": [{}]}},
+                      "selection": trusted_verdict.MAIN_BROWSER_SWEEP}
+        for sweep_call, event, ref, override, error in cases:
+            with self.subTest(sweep_call=sweep_call, event=event, ref=ref, override=override), \
                  tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as directory:
                 environment, output = (Path(directory) / name for name in ('env', 'output'))
                 result = subprocess.run(
                     [sys.executable, '-I', '-c', step['run']],
                     env={**os.environ, 'GITHUB_EVENT_NAME': event, 'GITHUB_REF': ref, 'PR_TARGET': '',
-                         'DEFAULT_BRANCH': 'main', 'NEEDS_JSON': json.dumps(valid | override),
+                         'DEFAULT_BRANCH': 'main', 'SWEEP_CALL': sweep_call,
+                         'NEEDS_JSON': json.dumps(valid | override),
                          'GITHUB_ENV': str(environment), 'GITHUB_OUTPUT': str(output)},
                     capture_output=True, text=True, timeout=10,
                 )
                 self.assertEqual(result.returncode == 0, error is None, result.stderr)
                 if error is None:
                     self.assertEqual(output.read_text().splitlines(), ['run_verdict=true'])
+                    evidence = environment.read_text().removeprefix('NEEDS_JSON=')
+                    is_sweep = sweep_call == 'true'
+                    with patch.dict(os.environ, {'GITHUB_EVENT_NAME': event}):
+                        trusted_verdict.required_producers(evidence, sweep_plan if is_sweep else None, sweep=is_sweep)
                 else:
                     self.assertIn(error, result.stderr)
                     self.assertFalse(output.exists())
@@ -733,7 +761,8 @@ class ImporterV34Tests(unittest.TestCase):
             self.assertAlmostEqual(record['p95_minutes'], p95_seconds / 60, places=6)
             return math.ceil(p95_seconds * 1.25 / 60), max(event['max_seconds'] for event in events.values())
 
-        for name in ('ci.yml', 'ci-tests.yml', 'working-policy.yml', 'dependency-graph.yml', 'conflict-cancel.yml'):
+        for name in ('ci.yml', 'ci-tests.yml', 'working-policy.yml', 'dependency-graph.yml', 'conflict-cancel.yml',
+                     'main-browser-sweep.yml'):
             doc=yaml.load((root/name).read_text(),Loader=yaml.BaseLoader)
             jobs = doc['jobs']
             if name == 'working-policy.yml':
@@ -785,8 +814,18 @@ class ImporterV34Tests(unittest.TestCase):
                                      '${{ fromJSON(needs.checks.outputs.replicas) }}')
             for job_id, job in jobs.items():
                 with self.subTest(workflow=name, job=job_id):
-                    if name == 'ci.yml' and job_id in ('unit', 'pr-unit', 'browser'):
+                    if name == 'ci.yml' and job_id in ('unit', 'pr-unit', 'browser') or (
+                            name == 'main-browser-sweep.yml' and job_id == 'sweep'):
                         self.assertNotIn('timeout-minutes', job)
+                    elif name == 'main-browser-sweep.yml':
+                        self.assertIn('timeout-minutes', job)
+                        self.assertIn(int(job['timeout-minutes']), range(1, 6))
+                    elif name == 'ci.yml' and job_id == 'static':
+                        limit, _ = job_limit(name, job_id)
+                        self.assertEqual(job['timeout-minutes'], "${{ inputs.browser_sweep && 5 || " + str(limit) + " }}")
+                    elif name == 'ci.yml' and job_id == 'browser-coverage':
+                        self.assertIn("!inputs.browser_sweep", job['if'])
+                        self.assertIn(int(job['timeout-minutes']), range(1, 6))
                     elif name == 'ci-tests.yml':
                         unit_limit, unit_max = job_limit('ci.yml', 'unit')
                         self.assertLessEqual(unit_limit, 60)

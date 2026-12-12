@@ -108,17 +108,18 @@ def default_branch_pr(data, kind):
 
 
 def main_browser_sweep(data, kind):
-    """A default-branch push from the main browser sweep workflow; any other caller keeps the full plan."""
-    if kind != "push":
+    """Only a default-branch schedule from the browser sweep workflow gets the sweep plan."""
+    # A called workflow sees the caller's workflow ref. A direct schedule does not need this route.
+    caller = os.getenv("GITHUB_WORKFLOW_REF", "")
+    if kind != "schedule" or f"/{MAIN_BROWSER_SWEEP_WORKFLOW}@" not in caller:
         return False
     default = policy.default_branch(data)
-    # A called workflow sees the caller's workflow ref.
-    caller = f"{data['repository'].get('full_name')}/{MAIN_BROWSER_SWEEP_WORKFLOW}@refs/heads/{default}"
-    return os.environ["GITHUB_REF"] == "refs/heads/" + default and os.getenv("GITHUB_WORKFLOW_REF") == caller
+    expected = f"{data['repository'].get('full_name')}/{MAIN_BROWSER_SWEEP_WORKFLOW}@refs/heads/{default}"
+    return os.getenv("GITHUB_REF") == "refs/heads/" + default and caller == expected
 
 
 def main_browser_sweep_shards(selected, seconds, count):
-    """The sweep runs every browser file as whole files in one wave of duration-balanced shards."""
+    """The sweep runs every browser file in duration-balanced, whole-file shards."""
     if not selected:
         return []
     return hosted.balance(selected, seconds, min(MAIN_BROWSER_SWEEP_SHARDS, count, len(selected)))
@@ -128,11 +129,16 @@ def select():
     data = policy.decode(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     kind = os.environ["GITHUB_EVENT_NAME"]
     trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
+    sweep = main_browser_sweep(data, kind)
     measurement = (data.get("inputs") or {}).get("root_measurement", False) in (True, "true")
     if measurement:
         if kind != "workflow_dispatch" or os.environ["GITHUB_REF"] != "refs/heads/" + policy.default_branch(data):
             raise ValueError("Root measurements dispatch only the protected dev workflow")
         candidate = pinned_root()["sha"]
+    elif sweep:
+        candidate = policy.commit(os.environ["GITHUB_SHA"])
+        if trusted_sha != candidate:
+            raise ValueError("Sweep candidate and controls must use the protected event commit")
     elif kind == "schedule":
         candidate = policy.commit(trusted_sha)
     elif kind == "pull_request" and os.getenv("TRUSTED_BOOTSTRAP") == "true":
@@ -143,7 +149,7 @@ def select():
     output({"candidate_sha": candidate, "measurement": str(measurement).lower(),
             "trusted_sha": trusted_sha,
             "pr_unit_only": str(default_branch_pr(data, kind) and os.getenv("TRUSTED_BOOTSTRAP") != "true").lower(),
-            "browser_sweep": str(main_browser_sweep(data, kind)).lower(),
+            "browser_sweep": str(sweep).lower(),
             "unit_count": config["unit_shards"], "browser_count": config["browser_shards"]})
 
 
@@ -565,8 +571,9 @@ def plan(base, measurement, *, pr_unit_only=False):
     if ALLOWANCE_DATE_ENV in os.environ:
         result["allowance_date"] = utc_today().isoformat()
     selected_files = None
-    sweep = (not measurement and os.getenv("GITHUB_EVENT_NAME") == "push"
-             and main_browser_sweep(policy.event(), "push"))
+    kind = os.getenv("GITHUB_EVENT_NAME")
+    sweep = (not measurement and kind == "schedule"
+             and main_browser_sweep(policy.event(), kind))
     if pr_unit_only:
         if event is None or not default_branch_pr(event, "pull_request") or replicas != [1]:
             raise ValueError("Unit-only planning requires a qualified default-branch pull request")
@@ -710,7 +717,7 @@ def pytest_configure(config):
 
 
 def invocation(targets, suite, report, extra, workers, base_targets=None, *, partial=False, nightly_nodes=(),
-               node_bucket=None):
+               node_bucket=None, sweep=False):
     """Keep raw deliberate FAIL/ERROR; normalization removes only verified random sentinels."""
     flags=hardening.load()
     config_file = Path.cwd() / "pyproject.toml"
@@ -770,12 +777,19 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
                     "files":base_targets,"nodes":base_nodes}
             (report.parent/"base-census.json").write_text(json.dumps(ledger,indent=2)+"\n",encoding="utf-8")
         collected=[]
-        if flags['canaries'] or flags['node_census'] or node_bucket:
-            collection_code = subprocess.call([*command, "-n", "0", "--collect-only", "--junitxml=" + str(collection_raw)], env=env)
+        if flags['canaries'] or flags['node_census'] or node_bucket or sweep:
+            inventory = folder / "sweep-cases.json"
+            options = ["--hosted-sweep-output=" + str(inventory)] if sweep else []
+            collection_code = subprocess.call([*command, "-n", "0", "--collect-only", *options,
+                                               "--junitxml=" + str(collection_raw)], env=env)
             collection_cases = list(ET.parse(collection_raw).getroot().iter("testcase"))
             if not collection_ok(collection_code,collection_cases):
                 raise ValueError("HEAD COLLECTION ERROR: incomplete node census; baseline-error covers setup/runtime errors only")
             collected = json.loads(census.read_text(encoding="utf-8"))
+            if sweep:
+                # Hold this snapshot outside the execution subprocess. Strip only the trusted sentinels.
+                sweep_cases = [[canonical_node(node), reasons] for node, reasons in json.loads(inventory.read_bytes())
+                               if not any(token in node for token in manifest.values())]
         if nightly_nodes:
             deferred = nightly_deselections(collected, set(nightly_nodes), manifest.values())
             command.extend("--deselect=" + node for node in sorted(deferred))
@@ -837,6 +851,8 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
                 print("::warning::Test impact data unavailable (" + type(error).__name__ + ")")
         census.write_text(json.dumps(collected) + "\n", encoding="utf-8")
         report.with_suffix(".selection.json").write_text(json.dumps(selected) + "\n", encoding="utf-8")
+        if sweep:
+            report.with_suffix(hosted.SWEEP_CASES_SUFFIX).write_text(json.dumps(sweep_cases) + "\n", encoding="utf-8")
         filtered_deselected = [n for n in json.loads(deselected.read_text()) if not any(t in n for t in manifest.values())]
         deselected.write_text(json.dumps(filtered_deselected) + "\n", encoding="utf-8")
         if node_bucket:
@@ -852,10 +868,12 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
 
 
 def invocation_receipt(targets, suite, report, extra, workers, base_targets, *, partial=False, nightly_nodes=(),
-                       node_bucket=None):
+                       node_bucket=None, sweep=False):
     code = invocation(targets, suite, report, extra, workers, base_targets, partial=partial,
-                      nightly_nodes=nightly_nodes, node_bucket=node_bucket)
+                      nightly_nodes=nightly_nodes, node_bucket=node_bucket, sweep=sweep)
     files = (report, report.with_suffix(".selection.json"), report.with_suffix(".deselected.json"))
+    if sweep:
+        files += (report.with_suffix(hosted.SWEEP_CASES_SUFFIX),)
     if node_bucket:
         files += (report.with_suffix(BUCKET_COLLECTION_SUFFIX),)
     impact = report.with_suffix(".impact.json")
@@ -992,6 +1010,7 @@ def main():
         receipt["reports"].append(invocation_receipt(
             targets, args.suite, report, extra, "0" if name == "junit-timing.xml" else workers,
             base_targets, partial="selection" in candidate,
+            sweep=candidate.get("selection") == MAIN_BROWSER_SWEEP,
             nightly_nodes=nightly_nodes if name == "junit.xml" else (),
             node_bucket=node_bucket if name == "junit.xml" else None))
     if hardening.load()['node_census']:receipt["base_census_sha256"]=canaries.sha(reports/"base-census.json")

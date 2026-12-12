@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard r53. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r54. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -106,15 +106,18 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Require `review-verdict` after its App cutover (§ Review).
 - **Tier 2, main fast guard.** Each push to `main` builds, typechecks and runs fast integration checks. A shared
   concurrency group cancels superseded guards. Target 2–4 min.
+- **Hourly browser sweep.** Test the full browser suite on the selected main tree. Use the range since the
+  last green sweep to investigate a red result.
 - **Tier 3, full suite.** Run on `main` at least daily. This tier takes browser and end-to-end tests, compatibility
   matrices and full CodeQL out of PR admission, and runs the full unit, integration and property suites. High or
   critical code-scanning findings fail promotion. The exact main SHA that passes everything becomes the last
   known good revision (LKGR). Only that SHA qualifies for DEV promotion or a release candidate. If the suite or
   deployment gate fails, DEV keeps its previous good artifact. See § Deploys and § Releases.
-- **Broken trunk.** When Tier 2 or 3 goes red, Delivery bisects the affected main range, including commits whose
-  guards were cancelled. Revert the cause through a Tier 1 PR within about 15 min, file the failing test as a bug
-  for the author's lead and run the affected tier to green. Fix forward with a regression test. File flaky tests
-  as High-priority bugs and fix or revert them. Test assertions should identify the cause of failure.
+- **Broken trunk.** When Tier 2, the main browser sweep or Tier 3 goes red, Delivery bisects the affected main
+  range, including commits whose guards were cancelled. Revert the cause through a Tier 1 PR within about 15 min,
+  file the failing test as a bug for the author's lead and run the affected tier to green. Fix forward with a
+  regression test. File flaky tests as High-priority bugs and fix or revert them. Test assertions should identify
+  the cause of failure.
 
 ### Current workflows
 - A default-branch pull request runs all Static checks and the protected smoke tests, affected hard-limit tests
@@ -144,13 +147,18 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
-- Pushes to `main` run the fast guard in `main-guard.yml`. Release-branch pushes, the nightly schedule and manual
-  dispatches run both full suites. Scheduled and manually dispatched runs on `main` collect browser coverage for
-  the candidate selected by Checks. Checks seals one UTC allowance date into the shard plan. Consumers accept
-  only today or yesterday in UTC, including when a rerun retains the original Checks output.
+- `main-browser-sweep.yml` runs hourly on `main`. Its workflow concurrency group keeps sweeps from
+  overlapping. Each sweep runs all browser files in at most 36 shards, skips Unit and uses one
+  replica with the first-attempt verdict. The reporter files one issue per UTC day and records each failed
+  run attempt once, including when the issue has closed.
+  Release-branch pushes, the nightly schedule and manual dispatches run both full suites. Nightly and manually
+  dispatched runs on `main` collect browser coverage for the candidate selected by Checks. Checks seals one UTC
+  allowance date into the shard plan. Consumers accept only today or yesterday in UTC, including when a rerun
+  retains the original Checks output.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports from the current run.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
+  Only `main-browser-sweep.yml` may call `ci.yml`.
   Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
   after evidence upload is reported as a warning, and the hosted runner discards the VM.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
@@ -158,6 +166,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
   records first-attempt timings by job producer and event, using each run's slowest leg of each matrix.
 - File a bug for a red scheduled run that day and link the run.
+- Delivery reads the sweep's run list and workflow state daily. After more than 24 hours without a successful sweep on `main`, Delivery files a Bug and inspects the workflow state first.
+  If the workflow was disabled inadvertently, Delivery re-enables it through the approved GitHub App. Otherwise, Delivery investigates scheduling.
 - Every check, build, image publish and release job runs on GitHub-hosted runners, never on a machine of ours. A
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Checks prepares the trusted plan and build inputs before static checks and the selected suites fan out.
@@ -593,8 +603,8 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   run when GitHub reports its own PR's current head as `CONFLICTING`. That head cannot merge, and its `ci-gate`
   does not pass after the cancel. Unknown mergeability, or a head with open PRs into another base, keeps the run.
   The current CI workflow groups other events by run ID.
-  After cutover, only the Tier 2 guard coalesces runs among main, tag and deploy workflows. Push privacy and
-  other per-event screening use a unique run group with cancellation off. Each workflow run fits the
+  The Tier 2 guard and main browser sweep coalesce pending runs. Push privacy and other per-event screening
+  use a unique run group with cancellation off. Each workflow run fits the
   `pool` in `.github/ci-settings.json`. Matrix limits run shards in waves, and `tests/test_ci_job_pool.py`
   fails any workflow that exceeds the cap. GitHub queues excess jobs. Shrink Tier 1 when PR checks queue.
   Re-measure when runner capacity, jobs per run or pickup time changes, and at least once per release.

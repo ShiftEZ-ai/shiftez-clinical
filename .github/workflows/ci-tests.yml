@@ -392,7 +392,7 @@ jobs:
         CI_PR_UNIT_ONLY: ${{ inputs.pr_unit_only }}
         UI_COVERAGE_DIR: >-
           ${{ inputs.suite == 'browser' && (github.event_name == 'pull_request' && format('{0}/ui-coverage', runner.temp) ||
-              (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+              !inputs.browser_sweep && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
               github.ref == 'refs/heads/main' && '.run/reports/ui-coverage') || '' }}
         CI_RECORD_TEST_IMPACT: >-
           ${{ github.run_attempt == 1 && inputs.measurement == 'false'
@@ -452,6 +452,9 @@ jobs:
         type: string
         required: true
       pr_unit_only:
+        type: boolean
+        default: false
+      browser_sweep:
         type: boolean
         default: false
       shard:

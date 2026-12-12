@@ -1,5 +1,6 @@
 """Build and enforce a shrinking baseline from complete, source-bound hosted JUnits."""
 import argparse
+import ast
 from dataclasses import dataclass, field
 from datetime import date
 from functools import partial
@@ -16,7 +17,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".github/scripts"))
-from hosted_ci import TIMING_NODE, digest, unique_object
+from hosted_ci import FUNCTIONAL_EXCLUSIONS, SWEEP_CASES_SUFFIX, TIMING_NODE, digest, unique_object
 from canary_evidence import (collection_error, failed_nodes, node as report_node, outcome as report_outcome,
                              quarantine_xfail, recovered_nodes, report_cases)
 from latest_reports import artifact_shard, earlier_reports, planned_shards, producing_attempt
@@ -206,8 +207,60 @@ class ReportEvidence:
     first_receipts: dict[tuple, Path] = field(default_factory=dict)
 
 
+def sweep_declarations(body, prefix):
+    """A file with only exceptions must still account for its protected test declarations."""
+    for item in body:
+        if isinstance(item, ast.ClassDef) and item.name.startswith("Test"):
+            yield from sweep_declarations(item.body, prefix + item.name + "::")
+        elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
+            yield prefix + item.name
+
+
+def verify_sweep_files(root, files, outcomes, report, evidence, reviewed_skips):
+    """Partition the independent pre-filter inventory by full canonical case ID."""
+    deselected = json.loads(report.with_suffix(".deselected.json").read_bytes())
+    if not isinstance(deselected, list) or any(not isinstance(node, str) for node in deselected):
+        raise ValueError("Invalid Browser deselections")
+    omitted = {canonical_node(node) for node in deselected}
+    if (len(omitted) != len(deselected) or omitted.intersection(outcomes)
+            or any(node.partition("::")[0] not in files for node in omitted)):
+        raise ValueError("Duplicate, overlapping or out-of-shard Browser deselection")
+
+    inventory = report.with_suffix(SWEEP_CASES_SUFFIX)
+    if inventory.is_symlink() or not inventory.is_file():
+        raise ValueError("Missing Browser case inventory")
+    raw = inventory.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != evidence["sha256"].get(inventory.name):
+        raise ValueError("Changed Browser case inventory")
+    rows = json.loads(raw)
+    if not isinstance(rows, list):
+        raise ValueError("Invalid Browser case inventory")
+    eligible, excluded = set(), set()
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 2:
+            raise ValueError("Invalid Browser case inventory row")
+        node, reasons = row
+        if (not isinstance(node, str) or not SAFE_NODE.fullmatch(node) or node.partition("::")[0] not in files
+                or node in eligible or node in excluded or not isinstance(reasons, list)
+                or any(reason not in FUNCTIONAL_EXCLUSIONS for reason in reasons) or reasons != sorted(set(reasons))):
+            raise ValueError("Invalid Browser case identity or exclusion marks")
+        (excluded if reasons else eligible).add(node)
+    if omitted != excluded or outcomes.keys() != eligible:
+        raise ValueError("Browser execution and deselections differ from the pre-filter cases")
+
+    executed = {node.partition("::")[0] for node, result in outcomes.items() if result in {"passed", "failed"}}
+    for file in set(files) - executed:
+        prefix = file + "::"
+        actual = {node for node, result in outcomes.items() if node.startswith(prefix) and result == "skipped"}
+        expected = {node for node in reviewed_skips if node.startswith(prefix)} - excluded
+        covered = {node.partition("[")[0] for node in actual | excluded if node.startswith(prefix)}
+        declarations = set(sweep_declarations(ast.parse((root / file).read_bytes()).body, prefix))
+        if not declarations or declarations != covered or not expected <= actual:
+            raise ValueError("Incomplete Browser exceptions for " + file)
+
+
 def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed=None, historical_capture=False,
-                    evidence=None, quarantine_nodes=None):
+                    evidence=None, quarantine_nodes=None, sweep_root=None, sweep_skips=()):
     first_attempt = not historical_capture and first_attempt_gate(plan)
     if evidence is None:
         evidence = ReportEvidence()
@@ -263,6 +316,9 @@ def collect_reports(plan, directory, run_id, run_attempt, output=None, *, listed
                 outcomes[canonical] = outcome
                 if node in recovered:
                     retries[canonical] = outcome
+        if sweep_root is not None and suite == "browser":
+            verify_sweep_files(sweep_root, files, outcomes, path.with_name("junit.xml"), receipt["reports"][0],
+                               sweep_skips)
         return identity, int(attempt), outcomes, retries
 
     latest, first_outcomes = {}, {}

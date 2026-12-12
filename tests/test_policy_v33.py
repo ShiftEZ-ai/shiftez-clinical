@@ -178,7 +178,8 @@ class V33Tests(unittest.TestCase):
                          + " && (needs.checks.outputs.pr_unit_only != 'true' || needs.checks.outputs.unit_count != '1')"
                          + " && needs.checks.outputs.unit_count != '0'")
         self.assertEqual(doc['jobs']['browser']['if'], shard_job
-                         + " && needs.checks.outputs.pr_unit_only != 'true' && needs.checks.outputs.browser_count != '0'")
+                         + " && needs.checks.outputs.pr_unit_only != 'true' && needs.checks.outputs.browser_count != '0'"
+                         + " && (!inputs.browser_sweep || github.run_attempt == 1)")
         self.assertEqual(doc['jobs']['ci-gate']['if'], "always()")
 
     def test_duplicate_yaml_keys_refused(self):
