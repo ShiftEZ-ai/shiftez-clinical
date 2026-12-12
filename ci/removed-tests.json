@@ -883,6 +883,11 @@
       "reason": "Scheduled workflows start without a cross-run job census. This test covered the retired nightly admission controller."
     },
     {
+      "node": "tests/test_pr695_repins.py::test_change_dates_arms_only_for_removed_days_and_counts_only_removed_window",
+      "owner": "maintainer",
+      "reason": "An empty placeholder, always skipped, that checked nothing. Its browser spec now runs in tests/test_browser_rules_phase3.py (Change dates asks again only when shortening loses published cover); the server counting only the removed days is the clinic lifecycle preview test in tests/test_catalogue_preview.py."
+    },
+    {
       "node": "tests/test_qa_backend_history.py::test_session_history_tracks_assignment_fields_without_private_provenance[case-hikimdgaankmjfainkijjpbcpflhdnpmmonlnkaijongnhpoalflclnbbhkaaiin]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-iabomeienmcafjaipfgabhipdajmkbipndldadnlpmjlnlekpmeponolmafhfcbi]."
