@@ -766,26 +766,31 @@ def _stored_fingerprints(db, workspaces, kind, context_hints):
             if value is not None and stamp == fingerprint_stamp(db, workspaces[wid], context_hint=context_hints.get(wid, {}))}
 
 
+def _check_scope(check):
+    return check.get('scope') or (check.get('validation') or {}).get('scope')
+
+
 def _obsolete_published_check(check):
     from .services.published_changes import PUBLISHED_CHECK_VERSION
 
-    scope = check.get('scope') or (check.get('validation') or {}).get('scope')
-    return scope == 'published_changes' and check.get('published_check_version') != PUBLISHED_CHECK_VERSION
+    return _check_scope(check) == 'published_changes' and check.get('published_check_version') != PUBLISHED_CHECK_VERSION
 
 
 def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None, confirm_catalogue_changes=False):
     """Use the full review fingerprints for health. Only the review gate uses review tokens."""
     review_inputs = review_inputs or {}
     others = [w for w in workspaces if w.id not in review_inputs]
-    current = cheap_fingerprints(db, others, checks=checks, include_stored=True,
+    drafts = {w.id for w in others if w.status == 'draft' and w.archived_at is None
+              and not w.base_publication_id and _check_scope(checks[w.id]) != 'published_changes'}
+    current = cheap_fingerprints(db, others, checks=checks, stored_ids=drafts,
                                  confirm_catalogue_changes=confirm_catalogue_changes)
     current.update({wid: token for wid, token in review_inputs.items() if not _obsolete_published_check(checks[wid])})
     return {wid for wid, token in current.items() if checks[wid]['checked']
             and input_current(checks[wid]['fingerprint'], token)}
 
 
-def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False, include_stored=False):
-    """Use stored hints and, for collections, current draft projections.
+def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False, stored_ids=None):
+    """Use stored hints and verify canonical full projections for the requested workspace IDs.
 
     Callers can confirm checked drafts after a catalogue-only change through the
     full fingerprint reader. Other mismatches stay unconfirmed.
@@ -800,7 +805,7 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
     catalogue_changes = []
     context_hints = context_draft_hints(db, workspaces)
     unresolved = {}
-    if (feasibility or include_stored) and workspaces:
+    if workspaces and (feasibility or (stored_ids is not None and len(workspaces) > 1)):
         _seed_baseline_hints(db, workspaces)
         if feasibility and checks:
             from .services.read_projections import CANONICAL_AUDIENCE, input_stamp
@@ -840,9 +845,6 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
                    'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace),
                    **context_hints.get(workspace.id, {})}
         # Manifest hints carry no proof of same-day recurring event expiry.
-        scope = check.get('scope') or (check.get('validation') or {}).get('scope')
-        ordinary_draft = (include_stored and workspace.status == 'draft' and workspace.archived_at is None
-                          and not workspace.base_publication_id and scope != 'published_changes')
         clock_dependent = not feasibility and projection_expiry(db, organisation_id) is not None
         if not clock_dependent and currency_match(hint, current):
             result[workspace.id] = (feasibility_token({'input_manifest': manifest})
@@ -857,7 +859,7 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
                     and [row[:2] for row in previous_departments] == [row[:2] for row in current_departments]
                     and currency_match({**hint, 'department_revisions': current_departments}, current)):
                 catalogue_changes.append(workspace)
-        if ordinary_draft and workspace.id not in result:
+        if not feasibility and stored_ids and workspace.id in stored_ids and workspace.id not in result:
             unresolved[workspace.id] = workspace
     if unresolved:
         result.update(_stored_fingerprints(db, unresolved, 'fingerprint', context_hints))

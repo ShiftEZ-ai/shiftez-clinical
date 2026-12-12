@@ -368,6 +368,11 @@ def _check_direct_reads(client, wid, expected, previous=None):
             assert body['health']['fresh'] is (previous is None)
         tags[path] = response.headers['etag']
         assert client.get(path, headers={'If-None-Match': tags[path]}).status_code == 304, path
+    path = f'/api/workspaces/{wid}/rule-map'
+    response = client.get(path, headers={'If-None-Match': previous[path]} if previous else {})
+    assert response.status_code == 200 and response.json()['fresh'] is (previous is None)
+    tags[path] = response.headers['etag']
+    assert client.get(path, headers={'If-None-Match': tags[path]}).status_code == 304
     return tags
 
 
@@ -665,6 +670,96 @@ def test_causes_summary_does_not_require_shift_rows(h):
     assert response.status_code == 200
     assert set(response.json()) == {'workspace_id', 'revision', 'fingerprint', 'observations',
                                     'repair_tasks', 'cause_groups'}
+
+
+def test_rule_map_reuses_warmed_check_and_expires_protected_time(backend, monkeypatch):
+    from apps.api.services.published_changes import PUBLISHED_CHECK_VERSION
+    from apps.api.services.read_projection_warming import warm_all
+
+    h = backend
+    engine = h.app.state.engine
+    now = datetime(2026, 10, 11, 7, 59, 59, tzinfo=timezone.utc)
+    freeze_clock(monkeypatch, lambda: now)
+    person = h.seed['people'][0]
+    broken = h.policy({'kind': 'max_hours', 'hours': 2, 'window': 'day'}, {'person_id': person})
+    fine = h.policy({'kind': 'max_hours', 'hours': 100})
+    draft = h.workspace('Rule map currency', start='2026-10-11', end='2026-10-18')
+    draft = h.shift(draft, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace']
+    wid = draft['id']
+    _projected_event(h)
+    client = h.client('coordinator')
+    path = f'/api/workspaces/{wid}/rule-map'
+
+    def validate():
+        result = h.command('coordinator', 'workspace.validate', {'automatic': True, 'reason': 'Check rule map'},
+                           wid, draft['revision'], hydrate_validation=False)
+        assert result['workspace']['revision'] == draft['revision']
+
+    validate()
+    before = h.snapshot(draft)
+    [protected] = [fact for fact in before['scheduling_facts'] if fact.get('event_occurrence_id')
+                   and datetime.fromisoformat(fact['data']['interval']['end']) == now + timedelta(seconds=1)]
+    original = snapshots._domain_snapshot
+
+    def read(fresh, *, previous=None, rebuild=False):
+        calls = []
+        def count(db, workspace, *args, **kwargs):
+            calls.append((workspace.id, kwargs.get('rule_map_bindings')))
+            return original(db, workspace, *args, **kwargs)
+
+        with monkeypatch.context() as guard:
+            guard.setattr(snapshots, '_domain_snapshot', count)
+            response = client.get(path, headers={'If-None-Match': previous} if previous else {})
+            tag = response.headers['etag']
+            assert response.status_code == 200 and tag != previous
+            body = response.json()
+            body.pop('elapsed_ms')
+            assert body['checked'] and body['fresh'] is fresh
+            rules = {rule['id']: rule for rule in body['rules']}
+            if fresh:
+                assert rules[broken['id']]['status'] == {'state': 'breach', 'errors': 1, 'warnings': 0}
+                assert rules[fine['id']]['status'] == {'state': 'met', 'errors': 0, 'warnings': 0}
+            else:
+                assert all(rule['status']['state'] == 'unchecked' for rule in rules.values())
+            unchanged = client.get(path, headers={'If-None-Match': tag})
+            assert unchanged.status_code == 304 and unchanged.headers['etag'] == tag
+            assert calls == ([(wid, True)] if rebuild else [])
+            return tag, body
+
+    cold, _ = read(False, rebuild=True)
+    assert warm_all(engine) == 1
+    warm, body = read(True, previous=cold)
+    [block] = [rule for rule in body['rules'] if rule['id'] == protected['id']]
+    assert block['catalogue_id'] == 'protected_time' and block['days'] == [0]
+    assert block['sessions'] == [0] and block['people'][person] == [[0, 1]]
+
+    now += timedelta(seconds=1)
+    expired, refreshed = read(False, previous=warm, rebuild=True)
+    assert protected['id'] not in {rule['id'] for rule in refreshed['rules']}
+    after = h.snapshot(draft)
+    assert after['input_manifest']['dirty_hint'] == before['input_manifest']['dirty_hint']
+    assert after['fingerprint'] != before['fingerprint']
+    assert protected['id'] not in {fact['id'] for fact in after['scheduling_facts']}
+    with transaction(engine, write=True) as db:
+        C = m.WorkspaceReadProjection
+        db.execute(delete(C).where(C.workspace_id == wid, C.kind == 'rule_map'))
+    assert read(False, rebuild=True) == (expired, refreshed)
+
+    # Warming proves that the old check is stale. Rechecking changes only the
+    # saved evidence, so the map can reuse its body and the current full token.
+    assert warm_all(engine) == 1
+    stale, _ = read(False, previous=expired)
+    validate()
+    checked, current = read(True, previous=stale)
+    assert protected['id'] not in {rule['id'] for rule in current['rules']}
+    assert warm_all(engine) == 1
+    assert read(True) == (checked, current)
+    # Neither the fingerprint nor the check time changes with this legacy scope.
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Workspace, wid)
+        row.validation = {**row.validation, 'scope': 'published_changes',
+                          'published_check_version': PUBLISHED_CHECK_VERSION - 1}
+    read(False, previous=checked)
 
 
 def test_rule_map_projection_hit_does_not_rebuild_snapshot(backend, monkeypatch):

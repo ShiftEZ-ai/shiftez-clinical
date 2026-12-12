@@ -26,7 +26,7 @@ def stored_check_stamp(workspace_id):
     return select(m.WorkspaceReadProjection.stamp).where(
         m.WorkspaceReadProjection.workspace_id == workspace_id,
         m.WorkspaceReadProjection.audience == CANONICAL_AUDIENCE,
-        m.WorkspaceReadProjection.kind == 'stored_check').scalar_subquery()
+        m.WorkspaceReadProjection.kind == 'stored_check').correlate_except(m.WorkspaceReadProjection).scalar_subquery()
 
 
 def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_state=False):
@@ -181,20 +181,26 @@ def summary_etag(db, actor, workspace, view, group_version_id):
 
 def rule_map_etag(db, actor, workspace):
     """Revision validator for rule-map rechecks; no domain snapshot is built."""
+    from .published_changes import PUBLISHED_CHECK_VERSION
+    C = m.WorkspaceReadProjection
     row = db.execute(
-        select(m.Workspace.revision, m.Workspace.content_revision, m.Workspace.status,
-               m.Workspace.validation['evaluated_at'].as_string(),
-               m.Workspace.validation['fingerprint'].as_string(),
+        select(stored_check_stamp(m.Workspace.id), C.stamp, C.value,
+               m.Workspace.revision, m.Workspace.content_revision, m.Workspace.status,
                m.Department.revision, m.Department.catalogue_revision,
                m.Organisation.revision, m.Organisation.input_revision,
                m.Organisation.availability_revision)
+        .select_from(m.Workspace)
+        .outerjoin(C, (C.workspace_id == m.Workspace.id) & (C.audience == CANONICAL_AUDIENCE)
+                   & (C.kind == 'fingerprint'))
         .join(m.Department, m.Department.id == m.Workspace.department_id)
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
         .where(m.Workspace.id == workspace.id)
     ).one()
-    return revision_etag("workspace-rule-map-v3", workspace.id, actor.identity_id, actor.person_id,
-                         sorted(actor.roles), tuple(row), fingerprint_environment(db, actor, workspace),
-                         workspace.rule_adjustments or [],
+    saved, *inputs = row
+    return revision_etag("workspace-rule-map-v4", workspace.id, actor.identity_id, actor.person_id,
+                         sorted(actor.roles), saved or check_stamp(db, workspace), inputs,
+                         fingerprint_environment(db, actor, workspace), PUBLISHED_CHECK_VERSION,
+                         workspace.rule_adjustments or [], *draft_policy_hint(workspace).values(),
                          workspace.target_overrides or [], _policy_stamp(db, workspace, 'proposed'),
                          *context_draft_hint(db, workspace).values())
 
@@ -207,12 +213,11 @@ def _policy_stamp(db, workspace, status):
                                                          P.status == status)).one())
 
 
-def rule_map_content_stamp(db, workspace):
+def rule_map_content_stamp(db, actor, workspace):
     """Key the shared rule-map body by what `rule_map(data, originals)` reads, never the viewer or the stored check.
 
     Organisation input revisions cover people, leave and every policy row; the active-policy stamp repeats that
     for the rules this map lists. A new proposal still moves the input revision, so it rebuilds the body once."""
-    from apps.api.snapshots import _baseline_hint
     row = db.execute(
         select(m.Workspace.revision, m.Workspace.content_revision, m.Workspace.status, m.Workspace.starts_on,
                m.Workspace.ends_on, m.Department.revision, m.Department.catalogue_revision,
@@ -221,8 +226,9 @@ def rule_map_content_stamp(db, workspace):
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
         .where(m.Workspace.id == workspace.id)
     ).one()
-    return digest(['rule-map-content-v1', workspace.id, *(str(value) for value in row),
-                   workspace.rule_adjustments or [], workspace.target_overrides or [], _baseline_hint(db, workspace),
+    return digest(['rule-map-content-v2', workspace.id, *(str(value) for value in row),
+                   workspace.rule_adjustments or [], workspace.target_overrides or [],
+                   fingerprint_environment(db, actor, workspace),
                    *draft_policy_hint(workspace).values(), *context_draft_hint(db, workspace).values(),
                    _policy_stamp(db, workspace, 'active')])
 

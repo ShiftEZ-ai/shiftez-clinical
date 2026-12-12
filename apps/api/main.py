@@ -2757,13 +2757,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 return cached
             db.refresh(workspace, attribute_names=("validation",))
             validation = normalized_check(workspace.validation) or {}
-            # A stored check is compared with its dirty hint only.  Rebuilding a full
-            # scheduling snapshot just to label a cached map as fresh made the first
-            # rules read pay the whole rota cost before the map cache could help.
-            # The currency test reads only the stored check's scope and input manifest, as approval replies pass it;
-            # projecting the check first rebuilt its whole Fix list summary on every map read (issue 1227).
-            from .snapshots import cheap_fingerprints
-            current = (cheap_fingerprints(db, [workspace], checks={workspace.id: workspace.validation}).get(workspace.id)
+            # The map omits scheduling inputs. Label it from a proven hint or the
+            # full warmed fingerprint without building a second snapshot or Fix list.
+            from .snapshots import cheap_fingerprints, input_current
+            checks = {workspace.id: workspace.validation}
+            current = (cheap_fingerprints(db, [workspace], checks=checks, stored_ids={workspace.id}).get(workspace.id)
                        if validation else None)
             began = time.perf_counter()
             adjusted = [r["policy_id"] for r in workspace.rule_adjustments or []]
@@ -2778,7 +2776,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 return rule_map(data, originals, masks=rule_masks(db, workspace))
             # One body per rota content for every planner who can open it; the viewer's names, proposals and
             # check status are added below on copies, so the shared value is never changed.
-            shared = cached_projection(db, [workspace.id], 'rule_map', {workspace.id: rule_map_content_stamp(db, workspace)},
+            stamps = {workspace.id: rule_map_content_stamp(db, actor, workspace)}
+            shared = cached_projection(db, [workspace.id], 'rule_map', stamps,
                                        build_map, audience=CANONICAL_AUDIENCE)[workspace.id]
             result = {**shared, 'markers': [dict(marker) for marker in shared['markers']],
                       'rules': [{**rule, 'adjusted': rule['adjusted'] and dict(rule['adjusted'])} for rule in shared['rules']]}
@@ -2786,7 +2785,7 @@ def create_app(settings: Settings | None = None, engine=None):
             # this avoids loading the full snapshot altogether.
             data = prepared.get('data') or {'workspace': {'starts_on': workspace.starts_on},
                                             'organisation': {'timezone': db.get(m.Organisation, actor.organisation_id).timezone}}
-            fresh = bool(validation) and validation.get("fingerprint") == current
+            fresh = input_current(validation.get("fingerprint"), current) is True
             aliases = {source_id: rule['id'] for rule in result['rules']
                        for source_id in rule.pop('_display_source_ids', [])}
             findings = [{**finding, 'rule_id': aliases.get(finding.get('rule_id'), finding.get('rule_id'))}
