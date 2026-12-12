@@ -449,11 +449,8 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
     return plan
 
 
-@pytest.mark.parametrize("case", [
-    "silent", "mixed", "false-deselection", "benchmark-result", "missing-exclusion", "wrong-exclusion",
-    "wall_benchmark", "cpu_budget", "quarantine", "module", "reviewed-skip", "functional",
-])
-def test_sweep_requires_execution_or_explicit_exclusions_per_browser_file(tmp_path, case):
+def sweep_reader(tmp_path, source, selected, deselected, *, skip=False):
+    """Seal a second Browser file alongside a passing sibling, including malformed evidence."""
     import trusted_ci
 
     directory = tmp_path / "reports"
@@ -465,35 +462,20 @@ def test_sweep_requires_execution_or_explicit_exclusions_per_browser_file(tmp_pa
     plan["suites"]["browser"]["shards"][0]["files"].append(second)
     (tmp_path / "tests").mkdir()
     (tmp_path / first).write_text("def test_red(): pass\n")
-    excluded = case in {"wall_benchmark", "cpu_budget", "quarantine"}
-    marker = case if excluded else "wall_benchmark"
-    source = f"@pytest.mark.{marker}\ndef test_budget(): pass\n"
-    if case == "module":
-        source = "pytestmark = [pytest.mark.browser, pytest.mark.wall_benchmark]\ndef test_budget(): pass\n"
-    elif not excluded and case not in {"missing-exclusion", "wrong-exclusion"}:
-        source += "def test_product(): pass\n"
     (tmp_path / second).write_text(source)
 
     folder = directory / "ci-test-1-browser-1-1"
     report = folder / "junit.xml"
-    selected = [first + "::test_red"]
-    deselected = [second + "::test_budget"]
-    if case in {"silent", "missing-exclusion", "benchmark-result"}:
-        deselected = []
-    if case == "false-deselection":
-        deselected.append(second + "::test_product")
-    if case == "wrong-exclusion":
-        deselected = [second + "::test_other"]
-    if case in {"benchmark-result", "functional", "reviewed-skip"}:
-        name = "test_budget" if case == "benchmark-result" else "test_product"
-        selected.append(second + "::" + name)
-        xml = ET.parse(report)
+    xml = ET.parse(report)
+    for name in selected:
         result = ET.SubElement(xml.getroot(), "testcase", classname="tests.test_browser_second", name=name)
-        if case == "reviewed-skip":
+        if skip:
             ET.SubElement(result, "skipped")
-        xml.write(report)
-    report.with_suffix(".selection.json").write_text(json.dumps(selected))
-    report.with_suffix(".deselected.json").write_text(json.dumps(deselected))
+    xml.write(report)
+    nodes = [first + "::test_red", *(second + "::" + name for name in selected)]
+    omitted = [name if "::" in name else second + "::" + name for name in deselected]
+    report.with_suffix(".selection.json").write_text(json.dumps(nodes))
+    report.with_suffix(".deselected.json").write_text(json.dumps(omitted))
     path = folder / "shard-receipt.json"
     receipt = json.loads(path.read_bytes())
     receipt["plan_sha256"] = ratchet.digest(plan)
@@ -501,9 +483,27 @@ def test_sweep_requires_execution_or_explicit_exclusions_per_browser_file(tmp_pa
     for name in hashes:
         hashes[name] = hashlib.sha256((folder / name).read_bytes()).hexdigest()
     path.write_text(json.dumps(receipt))
+    return partial(ratchet.collect_reports, plan, directory, "fixture", "1")
 
-    def read(**options):
-        return ratchet.collect_reports(plan, directory, "fixture", "1", **options)
+
+@pytest.mark.parametrize("case", [
+    "silent", "mixed", "false-deselection", "benchmark-result", "missing-exclusion", "wrong-exclusion",
+    "wall_benchmark", "cpu_budget", "quarantine", "module", "reviewed-skip", "functional",
+])
+def test_sweep_requires_execution_or_explicit_exclusions_per_browser_file(tmp_path, case):
+    second = "tests/test_browser_second.py"
+    excluded = case in {"wall_benchmark", "cpu_budget", "quarantine"}
+    marker = case if excluded else "wall_benchmark"
+    source = f"@pytest.mark.{marker}\ndef test_budget(): pass\n"
+    if case == "module":
+        source = "pytestmark = [pytest.mark.browser, pytest.mark.wall_benchmark]\ndef test_budget(): pass\n"
+    elif not excluded and case not in {"missing-exclusion", "wrong-exclusion"}:
+        source += "def test_product(): pass\n"
+    selected = {"benchmark-result": ["test_budget"], "functional": ["test_product"],
+                "reviewed-skip": ["test_product"]}.get(case, [])
+    omitted = {"silent": [], "missing-exclusion": [], "benchmark-result": [],
+               "false-deselection": ["test_budget", "test_product"], "wrong-exclusion": ["test_other"]}
+    read = sweep_reader(tmp_path, source, selected, omitted.get(case, ["test_budget"]), skip=case == "reviewed-skip")
 
     # Only the trusted hourly verdict opts into the per-file check.
     ordinary = read()
@@ -518,6 +518,90 @@ def test_sweep_requires_execution_or_explicit_exclusions_per_browser_file(tmp_pa
     else:
         with pytest.raises(ValueError, match="No eligible Browser execution for " + second):
             read(sweep_root=tmp_path)
+
+
+@pytest.mark.parametrize("marker", ["cpu_budget", "wall_benchmark"])
+@pytest.mark.parametrize("case", [
+    "functional", "budget", "distinct", "all-excluded", "incomplete", "imported", "imported-budget",
+    "unknown-mark", "unknown-id", "duplicate-id", "wrong-id", "overlap", "other-shard", "duplicate",
+    "excluded-overlap", "functional-deselected", "implicit-ids", "reviewed-skips", "computed",
+])
+def test_sweep_preserves_parameter_identity_and_checks_all_deselections(tmp_path, marker, case):
+    source = ("from pytest import mark, param\n"
+              "@mark.parametrize('size', [param(1, id='functional'), "
+              f"param(2, id='budget', marks=mark.{marker})])\n"
+              "def test_view(size): pass\n")
+    functional, budget = "test_view[functional]", "test_view[budget]"
+    if case in {"all-excluded", "incomplete", "excluded-overlap"}:
+        source = source.replace("param(1,", f"param(1, marks=mark.{marker},")
+    if case == "computed":
+        source = "import pytest\n@pytest.mark.parametrize('size', rows())\ndef test_view(size): pass\n"
+    if case == "unknown-mark":
+        source = source.replace("marks=mark." + marker, "marks=choose_mark()")
+    if case == "unknown-id":
+        source = source.replace("id='budget'", "id=choose_id()")
+    if case == "duplicate-id":
+        source = source.replace("id='budget'", "id='functional'")
+    if case == "implicit-ids":
+        source = source.replace(", id='budget'", "").replace(", id='functional'", "")
+        functional, budget = "test_view[1]", "test_view[2]"
+    if case in {"imported", "imported-budget"}:
+        source = ("from pytest import mark as m\n"
+                  f"@m.{marker}\ndef test_budget(): pass\ndef test_product(): pass\n")
+        functional, budget = "test_product", "test_budget"
+    selected, excluded = [functional], [budget]
+    if case == "functional":
+        excluded = []
+    elif case in {"budget", "imported-budget", "unknown-mark", "unknown-id", "duplicate-id", "computed"}:
+        selected, excluded = [budget], []
+    elif case == "wrong-id":
+        selected = ["test_view[other]"]
+    elif case == "all-excluded":
+        selected, excluded = [], [budget, functional]
+    elif case == "incomplete":
+        selected = []
+    elif case == "overlap":
+        excluded.append(functional)
+    elif case == "excluded-overlap":
+        selected, excluded = [budget], [budget, functional]
+    elif case == "other-shard":
+        excluded.append("tests/test_browser_other.py::test_x")
+    elif case == "duplicate":
+        excluded.append(budget)
+    elif case == "functional-deselected":
+        selected, excluded = [], [functional, budget]
+
+    read = sweep_reader(tmp_path, source, selected, excluded, skip=case == "reviewed-skips")
+    ordinary = read()
+    if case in {"functional", "distinct", "all-excluded", "imported", "implicit-ids", "reviewed-skips"}:
+        assert read(sweep_root=tmp_path) == ordinary
+    else:
+        reason = ("deselection" if case in {"overlap", "excluded-overlap", "other-shard", "duplicate"}
+                  else "Ambiguous" if case in {"unknown-mark", "unknown-id", "duplicate-id", "computed"}
+                  else "No eligible Browser execution")
+        with pytest.raises(ValueError, match=reason):
+            read(sweep_root=tmp_path)
+
+
+def test_sweep_computed_parameter_needs_the_same_marker_filtered_case(tmp_path):
+    source = "import pytest\n@pytest.mark.parametrize('size', rows())\ndef test_view(size): pass\n"
+    read = sweep_reader(tmp_path, source, ["test_view[functional]"], [])
+    folder = tmp_path / "reports/ci-test-1-browser-1-1"
+    census = folder / "junit.collection.json"
+    ledger = folder / "junit.canaries.json"
+
+    def record(case):
+        census.write_text(json.dumps(["tests/test_browser_second.py::test_view[" + case + "]"]))
+        ledger.write_text(json.dumps({"collection_sha256": hashlib.sha256(census.read_bytes()).hexdigest()}))
+
+    record("functional")
+    assert read(sweep_root=tmp_path) == read()
+    census.write_text("[]")
+    with pytest.raises(ValueError, match="Changed Browser parameter selection"):
+        read(sweep_root=tmp_path)
+    record("different")
+    with pytest.raises(ValueError, match="Ambiguous Browser parameter selection"):
+        read(sweep_root=tmp_path)
 
 
 @pytest.fixture(scope="module")

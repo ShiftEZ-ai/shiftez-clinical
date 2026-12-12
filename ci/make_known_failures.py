@@ -207,46 +207,164 @@ class ReportEvidence:
     first_receipts: dict[tuple, Path] = field(default_factory=dict)
 
 
+def sweep_declarations(path, file, markers):
+    """Map declarations to excluded (True), eligible (False), or computed by the runner (None)."""
+    from types import SimpleNamespace
+    from node_census import explicit_labels
+
+    module = ast.parse(path.read_bytes())
+    names = {}
+    tables = {}
+    for item in module.body:
+        if isinstance(item, ast.ImportFrom) and item.module == "pytest":
+            for alias in item.names:
+                names[alias.asname or alias.name] = "pytest." + alias.name
+        elif isinstance(item, ast.Import):
+            for alias in item.names:
+                if alias.name == "pytest":
+                    names[alias.asname or alias.name] = alias.name
+        elif isinstance(item, ast.Assign):
+            for target in item.targets:
+                if isinstance(target, ast.Name):
+                    tables[target.id] = item.value
+
+    def resolve(expr):
+        if isinstance(expr, ast.Name):
+            return tables.get(expr.id, expr)
+        return expr
+
+    def name(expr):
+        expr = resolve(expr)
+        text = ast.unparse(expr.func if isinstance(expr, ast.Call) else expr)
+        base, dot, attr = text.partition(".")
+        return names.get(base, base) + dot + attr
+
+    def marks(value):
+        value = resolve(value)
+        return value.elts if isinstance(value, (ast.List, ast.Tuple)) else [value]
+
+    def excluded(values):
+        labels = {name(value) for value in values}
+        if not all(re.fullmatch(r"pytest\.mark\.\w+", label) for label in labels):
+            raise ValueError("Ambiguous Browser marks in " + file)
+        return bool(markers & labels)
+
+    def cases(decorators, function):
+        # Keep uniform fixture families intact. A marked parameter needs its
+        # exact case ID, even when every parameter has been excluded.
+        uniform = excluded(decorators)
+        params = [resolve(d) for d in decorators if name(d) == "pytest.mark.parametrize"]
+        dynamic = False
+        for decorator in params:
+            if not isinstance(decorator, ast.Call) or len(decorator.args) != 2:
+                raise ValueError("Ambiguous Browser parametrization in " + file)
+            arg, table = decorator.args
+            rows = resolve(table)
+            if not isinstance(rows, (ast.Tuple, ast.List)):
+                if uniform or any(isinstance(n, ast.keyword) and n.arg in {"marks", None} for n in ast.walk(rows)):
+                    raise ValueError("Ambiguous Browser parameter marks in " + file)
+                dynamic = True
+                continue
+            flags, plain = [], []
+            for entry in rows.elts:
+                row = resolve(entry)
+                flag = uniform
+                if isinstance(row, ast.Call) and name(row) == "pytest.param":
+                    for kw in row.keywords:
+                        if kw.arg == "marks":
+                            flag |= excluded(marks(kw.value))
+                        elif kw.arg != "id":
+                            raise ValueError("Ambiguous Browser parameter marks in " + file)
+                    # Give the shared label reader just the values and IDs. Never
+                    # evaluate source expressions or import a test module here.
+                    row = ast.Call(ast.parse("pytest.param", mode="eval").body, row.args,
+                                   [kw for kw in row.keywords if kw.arg == "id"])
+                elif any(isinstance(n, ast.keyword) and n.arg in {"marks", None} for n in ast.walk(row)):
+                    raise ValueError("Ambiguous Browser parameter marks in " + file)
+                flags.append(flag)
+                plain.append(row)
+            if not any(flags):
+                continue
+            if len(params) != 1:
+                raise ValueError("Ambiguous Browser parameter marks in " + file)
+            normalized = ast.Call(ast.parse("pytest.mark.parametrize", mode="eval").body,
+                                  [arg, ast.List(plain, ast.Load())], decorator.keywords)
+            try:
+                labels = explicit_labels(SimpleNamespace(decorator_list=[normalized]),
+                                         normalize=False, literal_only=False)
+            except (TypeError, ValueError):
+                labels = None
+            if not labels:
+                raise ValueError("Ambiguous Browser parameter labels in " + file)
+            return {canonical_node(f"{function}[{label}]"): flag for label, flag in zip(labels[1], flags)}
+        return {function: None if dynamic else uniform}
+
+    def declarations(body, prefix, inherited):
+        for item in reversed(body):
+            if isinstance(item, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in item.targets):
+                inherited = inherited + marks(item.value)
+                break
+        for item in body:
+            if isinstance(item, ast.ClassDef) and item.name.startswith("Test"):
+                yield from declarations(item.body, prefix + item.name + "::", inherited + item.decorator_list)
+            elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
+                decorators = inherited + item.decorator_list
+                function = prefix + item.name
+                yield from cases(decorators, function).items()
+
+    return dict(declarations(module.body, file + "::", []))
+
+
 def verify_sweep_files(root, files, outcomes, report):
-    """The two collections can agree on the same omission. Check the pinned sweep source independently."""
+    """Check the full sealed deselection list before crediting any sibling result."""
     deselected = json.loads(report.with_suffix(".deselected.json").read_bytes())
     if not isinstance(deselected, list) or any(not isinstance(node, str) for node in deselected):
         raise ValueError("Invalid Browser deselections")
-    omitted = {canonical_node(node).partition("[")[0] for node in deselected}
-    # Use the same negative marks as the runner. Unsupported expressions cannot grant an exclusion.
+    omitted = {canonical_node(node) for node in deselected}
+    if (len(omitted) != len(deselected) or omitted.intersection(outcomes)
+            or any(node.partition("::")[0] not in files for node in omitted)):
+        raise ValueError("Duplicate, overlapping or out-of-shard Browser deselection")
     suite, *names = execution_marker("browser").split(" and not ")
     if suite != "browser" or not all(name.isidentifier() for name in names):
         raise ValueError("Unknown Browser marker expression")
     markers = {"pytest.mark." + name for name in names}
-
-    def marked(decorator):
-        return ast.unparse(decorator.func if isinstance(decorator, ast.Call) else decorator) in markers
-
-    def declarations(body, prefix, excluded=False):
-        for item in reversed(body):
-            if isinstance(item, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in item.targets):
-                value = item.value
-                marks = value.elts if isinstance(value, (ast.List, ast.Tuple)) else [value]
-                excluded = excluded or any(map(marked, marks))
-                break
-        for item in body:
-            if isinstance(item, ast.ClassDef) and item.name.startswith("Test"):
-                inherited = excluded or any(map(marked, item.decorator_list))
-                yield from declarations(item.body, prefix + item.name + "::", inherited)
-            elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
-                yield prefix + item.name, excluded or any(map(marked, item.decorator_list))
-
-    executed = {node.partition("[")[0] for node, result in outcomes.items() if result in {"passed", "failed"}}
-    skipped = {node.partition("[")[0] for node, result in outcomes.items() if result == "skipped"}
+    collected = None
     for file in files:
+        declarations = sweep_declarations(root / file, file, markers)
         prefix = file + "::"
-        tests = dict(declarations(ast.parse((root / file).read_bytes()).body, prefix))
-        excluded = {node for node, marked_out in tests.items() if marked_out}
-        eligible = tests.keys() - excluded
-        if eligible & executed:
-            continue
-        # The reviewed skip list is enforced separately. A benchmark in a mixed file cannot excuse its peers.
-        if not tests or not eligible <= skipped or excluded != {n for n in omitted if n.startswith(prefix)}:
+        observed, skipped, absent = set(), set(), set()
+        for node in outcomes.keys() | omitted:
+            if not node.startswith(prefix):
+                continue
+            key = node if node in declarations else node.partition("[")[0]
+            if key not in declarations:
+                raise ValueError("No eligible Browser execution for " + file)
+            if declarations[key] is None:
+                # Computed parameter tables need the runner's independently marker-filtered
+                # case list. The sweep verdict verifies its binding and raw canaries first.
+                if collected is None:
+                    census = report.with_suffix(".collection.json")
+                    ledger = report.with_suffix(".canaries.json")
+                    if any(not path.is_file() or path.is_symlink() for path in (census, ledger)):
+                        raise ValueError("Ambiguous Browser parameter selection in " + file)
+                    raw = census.read_bytes()
+                    if hashlib.sha256(raw).hexdigest() != json.loads(ledger.read_bytes())["collection_sha256"]:
+                        raise ValueError("Changed Browser parameter selection in " + file)
+                    collected = {canonical_node(n) for n in json.loads(raw) if n.partition("::")[0] in files}
+                if node not in collected:
+                    raise ValueError("Ambiguous Browser parameter selection in " + file)
+            if node in omitted:
+                absent.add(key)
+            elif outcomes[node] in {"passed", "failed"}:
+                observed.add(key)
+            elif outcomes[node] == "skipped":
+                skipped.add(key)
+        excluded = {node for node, flag in declarations.items() if flag}
+        eligible = declarations.keys() - excluded
+        # Reviewed skips are enforced separately. Both censuses can miss the same declaration.
+        if not declarations or not absent <= excluded or not observed <= eligible:
+            raise ValueError("No eligible Browser execution for " + file)
+        if not observed and (not eligible <= skipped or excluded != absent):
             raise ValueError("No eligible Browser execution for " + file)
 
 
