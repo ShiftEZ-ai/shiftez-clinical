@@ -146,7 +146,8 @@ def test_empty_quarantine_verdict_matches_pre_quarantine_dev(monkeypatch, tmp_pa
     Path("plan.json").write_text(json.dumps(plan), encoding="utf-8")
     quarantine = decode_registry(b"[]", TODAY)
 
-    def collect_reports(*_, evidence, first_attempt):
+    def collect_reports(*_, evidence, first_attempt, budget_active=False):
+        assert budget_active is False
         evidence.recovered[RED] = "failed"
         evidence.reruns[RED] = 1
         return [runs[0] | {RED: "failed"}] if first_attempt else runs
@@ -1778,7 +1779,8 @@ def test_bootstrap_cli_produces_then_accepts_the_exact_add_only_file(tmp_path):
     repo.mkdir()
     for name in (".github/scripts/hosted_ci.py", "ci/make_known_failures.py", ".github/scripts/canary_evidence.py",
                  ".github/scripts/node_census.py", ".github/scripts/latest_reports.py",
-                 "ci/quarantine_registry.py", "ci/hosted-env-exceptions.json", "ci/removed-tests.json"):
+                 "ci/quarantine_registry.py", "ci/test_budgets.py", "ci/hosted-env-exceptions.json",
+                 "ci/removed-tests.json"):
         destination = repo / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, destination)

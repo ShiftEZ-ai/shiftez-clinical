@@ -1718,6 +1718,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if revision == "9"*40:
                 raise AssertionError("Old main has no lists; it must never be read")
             reads.append((revision, name))
+            if name == policy.BUDGET_PATH:
+                return None
             if name == policy.KNOWN:
                 if old_base_pr and revision == head:
                     return stale
@@ -1784,7 +1786,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if quarantine_node_disappears:
                 del observed["tests/test_a.py::test_a"]
 
-            def collect(*a, evidence=None, **kw):
+            def collect(*a, budget_active, evidence=None, **kw):
+                self.assertIs(budget_active, False)
                 if recovered and evidence is not None:
                     evidence.recovered.update(recovered)
                 return [observed | (recovered or {})]
@@ -1807,7 +1810,9 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             summaries = []
             maker.write_summary = lambda: summaries.append(True)
             expected_release = release
-            def compare(*, runs, evidence, product_errors, quarantine, release, quarantine_registry, **stale_options):
+            def compare(*, runs, evidence, product_errors, quarantine, release, quarantine_registry,
+                        budget_active, **stale_options):
+                self.assertIs(budget_active, False)
                 self.assertEqual(quarantine, {row["nodeid"]: row for row in quarantine_rows})
                 self.assertEqual(quarantine_registry, quarantine)
                 self.assertEqual(release, expected_release)
@@ -1884,7 +1889,9 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             for path in quarantine_paths:
                 self.assertEqual({revision for revision, name in reads if name == path},
                                  {base} if release else {base, candidate})
-            source_reads = [(revision, name) for revision, name in reads if name not in policy.LISTS]
+            self.assertEqual({revision for revision, name in reads if name == policy.BUDGET_PATH}, {base, candidate})
+            source_reads = [(revision, name) for revision, name in reads
+                            if name not in policy.LISTS and name != policy.BUDGET_PATH]
             self.assertEqual(source_reads, [(base, "tests/test_a.py"), (candidate, "tests/test_a.py")]
                              if census_sources and census_enabled else [])
             self.assertTrue(all(revision == base for revision, name in reads
