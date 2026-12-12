@@ -399,6 +399,25 @@ def test_frontend_view_all_read_roles_without_auto_or_database_writes(h, role):
             assert error.value.status == 403
 
 
+def test_search_timing_changes_keep_auto_drafts_comparable(h, cp_sat_engine):
+    from .test_staff_wishes import department_settings
+
+    source = imported(h)
+    h.command('admin', 'department.settings', {**department_settings(h),
+        'generation_defaults': {'search_minutes': 1, 'stop_without_improvement_seconds': 1}},
+        h.seed['department_id'], h.get('admin', '/api/me')['organisation']['revision'])
+    payload = {'workspace_id': source['id']}
+    auto = h.command('coordinator', 'score_check.auto', payload, revision=source['revision'])['workspace']
+    assert h.snapshot(source)['generation_options'].get('search_minutes') != 1
+    assert h.snapshot(auto)['generation_options']['search_minutes'] == 1
+
+    result = h.get('auditor', '/api/benchmark?workspace=' + source['id'])
+    assert [side['workspace_id'] for side in result['sides']] == [source['id'], auto['id']]
+    existing = h.command('coordinator', 'score_check.auto', payload, revision=source['revision'], status=409)
+    assert existing['error']['code'] == 'BENCHMARK_AUTO_EXISTS'
+    assert existing['error']['details']['workspace_id'] == auto['id']
+
+
 def test_frontend_projection_aligns_n_drafts_rules_fairness_gaps_and_preference_points(h):
     advisory = h.policy({'kind': 'max_hours', 'hours': 1, 'window': 'week'},
                         {'person_id': h.seed['people'][0]}, severity='advisory')
