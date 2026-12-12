@@ -64,7 +64,7 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         assert queued['effective_options']['search_minutes'] == 7
         assert queued['input_fingerprint'] is None
         # D76: while queued the run offers only Cancel; more time once its search runs (below).
-        add_time = panel.get_by_role('button', name=re.compile(r'^Add \d+ min$'))
+        add_time = panel.locator('.auto-run-actions').get_by_role('button', name=re.compile(r'^Add '))
         expect(add_time).to_have_count(0)
         expect(panel.get_by_role('button', name='Cancel auto-schedule', exact=True)).to_be_visible()
 
@@ -137,6 +137,7 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         prepare_deferred_generation(engine, claim, h.settings)
         assert claim['input']['fingerprint'] == first['input_fingerprint']
         assert retry_write(engine, lambda db: heartbeat_job(db, claim, {'stage': 'finding'}))
+        expect(panel.locator('.auto-stage')).to_contain_text('Searching')
         expect(panel.get_by_role('button', name='Add 5 min', exact=True)).to_be_enabled()
         panel.get_by_role('button', name='Add 5 min', exact=True).click()
         dialog = page.get_by_role('dialog', name='Add search time', exact=True)
