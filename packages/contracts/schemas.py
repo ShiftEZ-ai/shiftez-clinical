@@ -1553,11 +1553,16 @@ class Condition(Schema):
         legacy_collection = self._collection_values and legacy
         if not legacy_collection and metadata['value_kind'] in {'date', 'text', 'number'} and self.op not in metadata['operators']:
             raise ValueError(f"{metadata['label']} does not support {self.op}; choose a typed operand")
+        resolved_tag = False
+        if (info.context or {}).get('resolved_catalogue_line') and (self.op == 'all' or self.count == 'each'):
+            from packages.domain.conditions import TAG_FIELDS
+            # A checked catalogue selector can resolve to no members of its tag.
+            resolved_tag = self.field in TAG_FIELDS
         if self.op in {'empty', 'not_empty'}:
             if self.values or self.value is not None:
                 raise ValueError('Is empty / Is not empty takes no operand')
         elif legacy:
-            if not self.values:
+            if not self.values and not resolved_tag:
                 raise ValueError('Choose at least one condition value')
         else:
             if self.op not in metadata['operators']:
@@ -1591,7 +1596,7 @@ class Condition(Schema):
                         raise ValueError('A text operand must be text')
                     if metadata['value_kind'] in {'people', 'single_choice', 'multiple_choice', 'tags'}:
                         choices = absolute if isinstance(absolute, list) else [absolute]
-                        if not choices or not all(isinstance(value, str) for value in choices):
+                        if (not choices and not resolved_tag) or not all(isinstance(value, str) for value in choices):
                             raise ValueError('Choice operands must contain text values')
             if self.op == 'within' and not isinstance(self.value, RelativeOperand):
                 raise ValueError('Within needs a relative date range')

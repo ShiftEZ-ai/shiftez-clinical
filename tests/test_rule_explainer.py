@@ -1,7 +1,9 @@
 """Rules explained reads the same effective line precedence as the checker."""
 
 import copy
+from datetime import date
 import logging
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -110,6 +112,138 @@ def test_rules_explained_endpoint_matches_contract_and_permissions(h):
     assert h.get('staff', f'/api/workspaces/{workspace["id"]}/rules-explained', status=403)['error']['code'] == 'FORBIDDEN'
 
 
+def remove_tag_from_synthetic_history(h, tag):
+    from apps.api import models as m
+    from apps.api.db import transaction
+
+    # Imported historical rules can still refer to a tag whose row is absent.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.delete(db.get(m.Tag, tag['id']))
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+
+def test_rota_duty_cap_sentence_names_live_and_removed_tags(h):
+    live_tag = h.configure('tags', {'name': 'Night', 'labels': ['people']})['record']
+    removed_tag = h.configure('tags', {'name': 'Late', 'labels': ['people']})['record']
+    policy = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, {'conditions': {
+        'match': 'any', 'conditions': [{'field': 'tags', 'values': [removed_tag['id'], live_tag['id']]}],
+    }})
+    h.command('admin', 'catalogue.undo_create', {'catalogue': 'tags', 'reason': 'Remove a synthetic tag'},
+              removed_tag['id'], removed_tag['revision'], status=409)
+    remove_tag_from_synthetic_history(h, removed_tag)
+    workspace = h.workspace('Tag names in the duty cap')
+
+    result = h.get('coordinator', f'/api/workspaces/{workspace["id"]}/rules-explained')
+    rule = next(row for row in result['rules'] if row['rule_id'] == policy['id'])
+    [sentence] = rule['sentences']
+
+    assert sentence['who'] == 'a removed tag and Night'
+    assert 'tags are a removed tag and Night' in sentence['text']
+    assert removed_tag['name'] not in sentence['text']
+    assert removed_tag['id'] not in sentence['text']
+    assert live_tag['id'] not in sentence['text']
+
+
+@pytest.mark.parametrize('collection, selector, sentence_field', [
+    ('programmes', {'field': 'programme_ids', 'op': 'all'}, 'who'),
+    ('services', {'field': 'service_ids', 'op': 'any', 'count': 'each'}, 'where'),
+])
+def test_rota_selector_sentences_keep_authored_tag_values(h, collection, selector, sentence_field):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_tags import members
+
+    live = h.configure('tags', {'name': 'Live group', 'labels': [collection]})['record']
+    empty = h.configure('tags', {'name': 'Empty group', 'labels': [collection]})['record']
+    removed = h.configure('tags', {'name': 'Former group', 'labels': [collection]})['record']
+    member = (h.seed['services'][0] if collection == 'services' else
+              h.configure('programmes', {'name': 'Synthetic programme', 'starts_on': '2026-01-01'})['record']['id'])
+    members(h, live, add=[(collection, member)])
+    scope = {'conditions': {'conditions': [{**selector, 'values': [live['id'], empty['id'], removed['id']]}]}}
+    policy = h.policy({'kind': 'minimum_cover', 'minimum': 2}, scope)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.delete(db.get(m.Tag, removed['id']))
+        row = db.get(m.Policy, policy['id'])
+        missing = str(uuid4())
+        row.definition = {**row.definition, 'scope': {'conditions': {'conditions': [
+            {**selector, 'values': [live['id'], empty['id'], removed['id'], missing]},
+        ]}}}
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    workspace = h.workspace('Authored clinic groups')
+    result = h.get('coordinator', f'/api/workspaces/{workspace["id"]}/rules-explained')
+    [sentence] = next(row['sentences'] for row in result['rules'] if row['rule_id'] == policy['id'])
+    assert sentence[sentence_field] == 'Live group, Empty group, and an unavailable selection'
+    for hidden in (removed['name'], live['id'], empty['id'], removed['id'], missing, member):
+        assert hidden not in sentence['text']
+
+
+def test_rota_tag_names_and_people_are_scoped_to_the_department(h):
+    from apps.api import models as m
+    from apps.api.db import transaction
+
+    own = h.configure('tags', {'name': 'Night', 'labels': ['people']})['record']
+    policy = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, {'conditions': {
+        'match': 'any', 'conditions': [{'field': 'tags', 'values': ['NIGHT', 'legacy', 'sibling only']}],
+    }})
+    with transaction(h.app.state.engine, write=True) as db:
+        org = h.seed['organisation_id']
+        sibling = m.Department(organisation_id=org, name='Synthetic sibling department')
+        db.add(sibling)
+        db.flush()
+        other = m.Tag(department_id=sibling.id, name='NIGHT', labels=['people'])
+        shared_tag = m.Tag(department_id=sibling.id, name='Sibling shared group', labels=['people'])
+        other_person = m.Person(organisation_id=org, display_name='Synthetic sibling person', tags=['Sibling Only'])
+        rank = m.Category(department_id=sibling.id, name='Synthetic sibling rank', starts_on=date(2020, 1, 1))
+        db.add_all([other, shared_tag, other_person, rank])
+        db.flush()
+        local = db.get(m.Person, h.seed['people'][0])
+        db.add_all([m.Membership(department_id=sibling.id, person_id=person_id, category_id=rank.id,
+                                 starts_on=date(2020, 1, 1)) for person_id in (other_person.id, local.id)])
+        db.add(m.TagMember(department_id=sibling.id, tag_id=shared_tag.id, kind='people', member_id=local.id))
+        local.tags = ['legacy', 'Legacy']
+        row = db.get(m.Policy, policy['id'])
+        row.definition = {**row.definition, 'scope': {'conditions': {'match': 'any', 'conditions': [
+            {'field': 'tags', 'values': ['NIGHT', 'legacy', 'sibling only', 'sibling shared group', other.id, own['id']]},
+            {'field': 'person_ids', 'op': 'none', 'values': [other_person.id]},
+        ]}}}
+        other_ids = (other.id, other_person.id)
+        db.get(m.Organisation, org).input_revision += 1
+    workspace = h.workspace('Department tag labels')
+    result = h.get('coordinator', f'/api/workspaces/{workspace["id"]}/rules-explained')
+    [sentence] = next(row['sentences'] for row in result['rules'] if row['rule_id'] == policy['id'])
+    assert sentence['who'] == 'Night, Legacy, and a removed tag'
+    for hidden in ('NIGHT', 'Sibling Only', 'Sibling shared group', 'Synthetic sibling person', *other_ids):
+        assert hidden not in sentence['text']
+
+
+@pytest.mark.parametrize('collection, side, field', [
+    ('services', 'where', 'service_ids'),
+    ('programmes', 'who', 'programme_ids'),
+])
+def test_rota_catalogue_sentence_keeps_its_tag_when_members_leave(h, collection, side, field):
+    from packages.domain.conditions import active_rules, evaluate
+    from .test_tags import members
+
+    member = (h.seed['services'][0] if collection == 'services' else
+              h.configure('programmes', {'name': 'Synthetic programme', 'starts_on': '2026-01-01'})['record']['id'])
+    tag = h.configure('tags', {'name': 'Selected group', 'labels': [collection]})['record']
+    tag = members(h, tag, add=[(collection, member)])['record']
+    operand = ({'values': [tag['id']], 'count': 'each'} if side == 'where' else
+               {'op': 'all', 'value': {'kind': 'absolute', 'value': [tag['id']]}})
+    authored = line(**{side: {'conditions': [{'field': field, **operand}]}}, numbers={'max': {'value': 5}})
+    policy = approve(h, propose(h, 'duties_per_week', [authored])['record'])
+    for populated, name in ((True, 'Populated group'), (False, 'Empty group')):
+        if not populated:
+            members(h, tag, remove=[(collection, member)])
+        workspace = h.workspace(name)
+        result = h.get('coordinator', f'/api/workspaces/{workspace["id"]}/rules-explained')
+        [sentence] = next(row['sentences'] for row in result['rules'] if row['rule_id'] == policy['id'])
+        assert sentence[side] == 'Selected group'
+        assert sentence['source_line_ids'] == [authored['id']]
+        [copy] = [row for row in active_rules(h.snapshot(workspace)) if row['id'] == policy['id']]
+        assert evaluate(copy['definition']['scope']['conditions'], lambda _: {member}) is populated
+
+
 def test_explainer_renders_authored_rotation_and_restriction_conditions(h):
     rank, _, clinic = h.seed['category'], h.seed['people'][0], h.seed['services'][0]
     duty = h.seed['type']
@@ -183,6 +317,22 @@ def test_complete_condition_text_preserves_group_operators_and_redacts_unavailab
     assert '(tags include all of First, Second or people include any of Unavailable person)' in text
     assert 'and tags include none of Second' in text
     assert 'outside-scope' not in text
+
+
+def test_explainer_names_tag_references_in_scope_lines():
+    tag_id = 'tag-reference'
+    labels = {'tags': {tag_id: {'name': 'Night'}}, 'people': {'person': {'tags': ['Teaching']}}}
+    scope = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'person_ids', 'values': [tag_id]},
+        {'field': 'service_ids', 'values': [tag_id]},
+        {'field': 'tags', 'values': ['teaching']},
+    ]}}
+
+    assert rule_explainer._who_text(labels, scope, set()) == 'Teaching and Night'
+    assert rule_explainer._where_text(labels, scope) == 'Night'
+    assert _condition_text(labels, scope['conditions'], complete=True) == (
+        '(people include any of Night and clinics include any of Night and tags include any of Teaching)'
+    )
 
 
 def test_explainer_collapses_equal_mandatory_minimum_and_advisory_target(h):

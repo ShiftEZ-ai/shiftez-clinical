@@ -1605,7 +1605,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                       shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
                       current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False,
-                      coverage_window=None):
+                      coverage_window=None, explain_rules=False):
     if current_goals:
         from .workspace_baselines import workspace_generation_context
         department, org, goal_defaults = workspace_generation_context(db, workspace, current_goals=True)
@@ -1944,8 +1944,14 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     original_policies = result["policies"]
     result["policies"] = resolve(original_policies, read_quality)
     result["_catalogue_v2_materialized"] = True
+    if explain_rules:
+        current_tags = (live_inputs or {}).get('tags') or {}
+        # Older captures omit tag ownership. Resolve it without taking the live name.
+        result['_tag_label_owners'] = {ident: current_tags[ident]['department_id']
+                                      for ident, tag in (result.get('tags') or {}).items()
+                                      if 'department_id' not in tag and ident in current_tags}
     # Tags a rule names read as their members today: whoever is tagged now is included.
-    with_tags(result)
+    with_tags(result, explain=explain_rules)
     if workspace.status in CAPTURED_GENERATION_STATES and has_overtime_offers(result):
         from packages.domain.generation import overtime_authority
         if mixed_draft:
@@ -2146,14 +2152,14 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     fairness_goals_out: list[dict] | None = None,
                     planned_publication_intervals_out: list[tuple[str, str]] | None = None,
                     _event_currency=None, _edit_sources=None,
-                    _event_now=None, live_memberships: bool = False, coverage_window=None) -> dict:
+                    _event_now=None, live_memberships: bool = False, coverage_window=None, explain_rules=False) -> dict:
     current_scheduling = current_scheduling or current_goals
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
                    current_scheduling=current_scheduling, mandatory_rules=mandatory_rules,
                    current_mandatory=current_mandatory, current_openings=current_openings, shared_inputs=shared_inputs,
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
-                   live_memberships=live_memberships, coverage_window=coverage_window)
+                   live_memberships=live_memberships, coverage_window=coverage_window, explain_rules=explain_rules)
     # A coverage read has its own catalogue references, rotations and availability bounds.
     # The edit memo describes the complete rota and cannot supply those windowed inputs.
     if coverage_window is not None:

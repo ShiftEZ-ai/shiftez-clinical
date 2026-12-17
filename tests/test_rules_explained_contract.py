@@ -490,7 +490,7 @@ def test_workspace_rules_explained_isolates_person_bindings_and_uses_display_pol
         db.add(m.Membership(department_id=other.id, person_id=outsider.id, category_id=other_cat.id,
                             starts_on=date(2020, 1, 1)))
         db.flush()
-        outsider_id = outsider.id
+        outsider_id, sibling_id = outsider.id, other.id
 
     reply = h.get('coordinator', f'/api/workspaces/{workspace["id"]}/rules-explained')
     row = next(item for item in reply['rules'] if item['rule_id'] == policy['id'])
@@ -512,8 +512,11 @@ def test_workspace_rules_explained_isolates_person_bindings_and_uses_display_pol
         **edited['definition']['rule'], 'id': 'duty_spacing', 'catalogue_version': 2, 'lines': [lines[1]]}}
     binding = {'source_policy_id': source_id, 'source_catalogue_id': 'rest_between_duties',
                'destinations': [{'kind': 'policy', 'id': edited['id'], 'line_id': lines[0]['id'], 'source_line_index': 0}]}
-    combined = {**snap, 'policies': [reconstructed, edited], 'source_bindings': [binding]}
-    assert len(catalogue_display_policies(combined['policies'], combined)[0]['definition']['rule']['lines']) == 2
+    sibling = {**edited, 'id': '00000000-0000-4000-8000-000000000778', 'department_id': sibling_id}
+    combined = {**snap, 'policies': [reconstructed, edited, sibling], 'source_bindings': [binding]}
+    projected = {p['id']: p['definition']['rule']['lines'] for p in catalogue_display_policies(combined['policies'], combined)}
+    assert len(projected[edited['id']]) == 2
+    assert projected[sibling['id']] == [lines[1]]
     conflicts = rule_catalogue.explained_conflicts(combined)
     assert any(c['rule_ids'] == [edited['id'], edited['id']] and set(c['line_ids']) == {lines[0]['id'], lines[1]['id']}
                for c in conflicts)

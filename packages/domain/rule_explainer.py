@@ -14,7 +14,7 @@ from packages.contracts.rule_catalogue import (PRIMITIVE_CONDITION_FIELDS, QUEST
                                                 question_group_entry, question_group_for_effective_kind)
 
 from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, TAG_FIELDS, _requirements, absolute_values,
-                         active_rules, has_session_lines, scope_applies, scope_tree,
+                         active_rules, has_session_lines, safety_scope_inputs, scope_applies, scope_tree,
                          scope_has_duty_witness)
 from .input_manifest import digest
 from .rule_map import rule_number
@@ -42,6 +42,15 @@ _KIND_LABELS = {
     'run_length': ('working days in a row', 'maximum'), 'days_off_run': ('days off together', 'minimum'),
 }
 _OVERTIME_LABELS = {'only': 'overtime', 'exclude': 'non-overtime'}
+_UNAVAILABLE_SELECTION = 'an unavailable selection'
+_COLLECTIONS = {
+    'person_ids': 'people', 'person_id': 'people', 'category_ids': 'categories', 'category_id': 'categories',
+    'programme_ids': 'programmes', 'programme_id': 'programmes', 'rotation_type_ids': 'rotation_types',
+    'rotation_type_id': 'rotation_types', 'cohort_ids': 'cohorts', 'cohort_id': 'cohorts',
+    'service_ids': 'services', 'service_id': 'services', 'location_ids': 'locations', 'location_id': 'locations',
+    'eligible_service_ids': 'services', 'date_set_ids': 'date_sets', 'assignment_type_ids': 'types',
+    'assignment_type_id': 'types', 'capability_ids': 'capabilities',
+}
 
 
 def _tree_values(tree, fields, *, positive_only=False):
@@ -88,7 +97,41 @@ def _label(data, collection, ident):
     row = data.get(collection, {}).get(ident)
     if row is None and collection == 'people' and data.get('_review_rule_labels'):
         return 'Unavailable person'
-    return (row or {}).get('name') or (row or {}).get('display_name') or (row or {}).get('short_code') or str(ident)
+    row = row or {}
+    fallback = _UNAVAILABLE_SELECTION if data.get('_rule_sentence_labels') else str(ident)
+    return row.get('name') or row.get('display_name') or row.get('short_code') or fallback
+
+
+def _tag_names(tags, people, *, excluded=()):
+    def index(names):
+        result = {}
+        for name in names:
+            key = name.lower()
+            result[key] = min(name, result.get(key, name))
+        return result
+
+    legacy = index(name for person in people.values() for name in person.get('tags') or ())
+    for key in excluded:
+        legacy.pop(key, None)
+    legacy.update(index(tag['name'] for tag in tags.values() if tag.get('name')))
+    return legacy
+
+
+def _sentence_labels(data, department, people):
+    def scoped(rows):
+        return {ident: row for ident, row in rows.items() if department is None or row.get('department_id') == department}
+
+    tags = data.get('tags') or {}
+    owners = data.get('_tag_label_owners') or {}
+    visible = {ident: tag for ident, tag in tags.items()
+               if department is None or tag.get('department_id', owners.get(ident)) == department}
+    tag_people = data.get('_safety_person_tags', people)
+    legacy = {pid: tag_people[pid] for pid in people if pid in tag_people}
+    excluded = {tag['name'].lower() for ident, tag in tags.items() if ident not in visible and tag.get('name')}
+    return {**{key: scoped(data.get(key) or {}) for key in set(_COLLECTIONS.values()) - {'people'}},
+            'people': people, 'tags': visible, '_tag_names': _tag_names(visible, legacy, excluded=excluded),
+            '_rule_sentence_labels': True, 'service_areas': data.get('service_areas'),
+            'service_groups': data.get('service_groups'), 'areas': data.get('areas')}
 
 
 def _join(values):
@@ -142,24 +185,19 @@ def _rank_group(labels):
 
 
 def _value_labels(data, field, values):
-    collections = {
-        'person_ids': 'people', 'person_id': 'people', 'category_ids': 'categories', 'category_id': 'categories',
-        'programme_ids': 'programmes', 'programme_id': 'programmes', 'rotation_type_ids': 'rotation_types',
-        'rotation_type_id': 'rotation_types', 'cohort_ids': 'cohorts', 'cohort_id': 'cohorts',
-        'service_ids': 'services', 'service_id': 'services', 'location_ids': 'locations', 'location_id': 'locations',
-        'eligible_service_ids': 'services', 'date_set_ids': 'date_sets',
-        'assignment_type_ids': 'types', 'assignment_type_id': 'types',
-    }
-    if field in {'tags', 'capability_ids'}:
-        collection = 'capabilities' if field == 'capability_ids' else None
-        return [_label(data, collection, value) if collection else str(value) for value in values]
-    collection = collections.get(field)
+    tags = (data.get('tags') or {}) if field in TAG_FIELDS or field == 'tags' else {}
+    if field == 'tags' and values:
+        names = data.get('_tag_names')
+        if names is None:
+            names = _tag_names(tags, data.get('people') or {})
+        return list(dict.fromkeys(tags.get(value, {}).get('name') or names.get(str(value).lower())
+                                  or 'a removed tag' for value in values))
+    collection = _COLLECTIONS.get(field)
     if not collection:
         return [str(value) for value in values]
-    labels = [_label(data, collection, value) for value in values]
     if field in {'category_ids', 'category_id'}:
         return [_rank_text(data.get('categories', {}).get(value, {})) for value in values]
-    return labels
+    return [tags[value]['name'] if value in tags else _label(data, collection, value) for value in values]
 
 
 def _compact_labels(data, field, values):
@@ -189,7 +227,10 @@ def _who_text(data, scope, selected, allowed_categories=()):
                   for value in values.get('programme_ids', ()) if value in data.get('programmes', {})]
     rotations = [f'{_label(data, "rotation_types", value)} rotation'
                  for value in values.get('rotation_type_ids', ()) if value in data.get('rotation_types', {})]
-    tags = list(values.get('tags', ()))
+    tags = _value_labels(data, 'tags', values.get('tags', ()))
+    for field in sorted(values.keys() & TAG_FIELDS.keys()):
+        collection = data.get(_COLLECTIONS[field], {})
+        tags.extend(_value_labels(data, field, [value for value in values[field] if value not in collection]))
     rank = _rank_group(ranks) if ranks else ''
     memberships = [*programmes, *rotations]
     if rank and memberships and not people and not tags:
@@ -268,9 +309,11 @@ def _where_text(data, scope, *, kind=None):
     if allowed:
         return allowed
     values = _scope_values(scope, WHERE_FIELDS, positive_only=True)
+    tags = data.get('tags') or {}
     parts = []
     for field, collection in (('service_ids', 'services'), ('location_ids', 'locations'), ('assignment_type_ids', 'types')):
-        found = [value for value in values.get(field, ()) if value in data.get(collection, {})]
+        found = [value for value in values.get(field, ()) if data.get('_rule_sentence_labels')
+                 or value in data.get(collection, {}) or value in tags]
         if found:
             parts.append(_compact_labels(data, field, found))
     return _join(parts) or 'All clinics and duties'
@@ -331,9 +374,6 @@ def _condition_leaf_text(data, node, *, complete=False):
         labels = [str(value) for value in node['entry_names']]
     else:
         labels = _value_labels(data, field, values)
-    if complete and field in TAG_FIELDS | {'tags': ''}:
-        labels = [_label(data, 'tags', value) if value in data.get('tags', {}) else label
-                  for value, label in zip(values, labels, strict=True)]
     noun = _FIELD_NOUNS.get(field, field.replace('_', ' '))
     if op == 'empty':
         return f'{noun} are empty'
@@ -608,6 +648,7 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
 
 def rule_value_summary(policies, labels):
     """Describe each effective value together with the scope and dates that make it apply."""
+    labels = {**labels, '_tag_names': _tag_names(labels.get('tags') or {}, labels.get('people') or {})}
     summaries = []
     for policy in policies:
         definition = policy['definition']
@@ -1176,7 +1217,7 @@ def _person_bindings_for_rule(runtime, original, rendered_entries, dept_people, 
     return bindings
 
 
-def explain_rules(data, *, who=None, where=None, rota=True):
+def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=None):
     """Return the API's explained-rule contract for a snapshot.
 
     ``who`` is ``person:<id>`` or ``rank:<category id>`` (comma-separated values are
@@ -1187,16 +1228,26 @@ def explain_rules(data, *, who=None, where=None, rota=True):
     from .rule_lines import catalogue_display_policies, safety_display_key
     data = {**data, 'policies': catalogue_display_policies(data.get('policies') or [], data)}
     workspace = data['workspace']
+    department = workspace.get('department_id')
     zone = data['organisation']['timezone']
     first = local_midnight(date.fromisoformat(str(workspace['starts_on'])), zone)
     last = local_midnight(date.fromisoformat(str(workspace['ends_on'])), zone)
     tokens = _selector_tokens(who)
-    selected = _people_for_who(data, tokens, first, last)
+    person_rows = data.get('_person_rows') or index_person_rows(data)
+    people_rows = data.get('people') or {}
+    if permitted_people is None:
+        permitted_people = _department_people({**data, '_person_rows': person_rows}, people_rows, first, last, zone)
+    people = {pid: people_rows[pid] for pid in permitted_people if pid in people_rows}
+    selected = _people_for_who({**data, 'people': people, '_person_rows': person_rows}, tokens, first, last)
+    allowed_categories = {token.partition(':')[2] for token in tokens if token.startswith('rank:')}
     where_tokens = _where_tokens(where)
     runtime = {**data, 'policies': active_rules(data.get('policies') or [], context=data),
-               '_person_rows': data.get('_person_rows') or index_person_rows(data),
+               '_person_rows': person_rows,
                '_person_dates_cache': {}, '_line_index_cache': {}, '_scope_matches_cache': {},
                '_scope_interval_cache': {}, '_scope_membership_index': data.get('_scope_membership_index')}
+    captured_labels = _sentence_labels(runtime, department, people)
+    current = safety_scope_inputs(runtime, {'_current_safety_scope': True})
+    current_labels = captured_labels if current is runtime else _sentence_labels(current, department, people)
     originals = {p['id']: p for p in data.get('policies') or []}
     policy_order = {policy_id: index for index, policy_id in enumerate(originals)}
     authored_lines = _authored_line_index(data.get('policies') or ())
@@ -1206,7 +1257,8 @@ def explain_rules(data, *, who=None, where=None, rota=True):
     for copy in sorted(runtime['policies'], key=lambda copy: (
             policy_order.get(copy['id'], len(originals)), safety_display_key(copy))):
         original = originals.get(copy['id'])
-        if original is None or not within_dates(copy, first, last, zone):
+        if (original is None or department and original.get('department_id') not in (None, department)
+                or not within_dates(copy, first, last, zone)):
             continue
         template_line = copy.get('template_line') or {}
         source_id = template_line.get('id')
@@ -1238,19 +1290,20 @@ def explain_rules(data, *, who=None, where=None, rota=True):
         try:
             if safety_error is not None:
                 raise safety_error
-            sentence_who = _who_text(data, scope, matches,
-                                     {token.partition(':')[2] for token in tokens if token.startswith('rank:')})
-            restriction_allowed = _restriction_allowed(data, scope, kind)
+            labels = current_labels if scope.get('_current_safety_scope') else captured_labels
+            display_scope = copy.get('_authored_scope', scope)
+            sentence_who = _who_text(labels, display_scope, matches, allowed_categories)
+            restriction_allowed = _restriction_allowed(labels, display_scope, kind)
             sentence_when = _when_text(copy, workspace, zone, source_line, original_rule, rota=rota)
-            sentence_where = _where_text(data, scope, kind=kind)
+            sentence_where = _where_text(labels, display_scope, kind=kind)
             line_numbers = source_line.get('numbers') if source_line else None
             exact = bool(line_numbers and line_comparison(line_numbers) == 'exact')
-            number = _number_text(rule, data, exact=exact, line_numbers=line_numbers)
+            number = _number_text(rule, labels, exact=exact, line_numbers=line_numbers)
             weight = None if sentence_level == 'mandatory' else copy['definition'].get('strength')
             display_rule = original_rule if source_line is not None else rule
             display_line = source_line if source_line is not None else template_line
             period = _period_words(display_rule, display_line)
-            condition = _condition_text(data, scope.get('conditions'), restriction_allowed=restriction_allowed)
+            condition = _condition_text(labels, display_scope.get('conditions'), restriction_allowed=restriction_allowed)
             question_group = _question_group(data, original, scope, kind, sentence_level)
             cell, qualified = _cell_text(copy, number, sentence_where, period, display_rule, display_line)
             sentence = {'text': _text(copy, sentence_who, sentence_where, sentence_when, number,
@@ -1317,7 +1370,7 @@ def explain_rules(data, *, who=None, where=None, rota=True):
         if not policy or exception.get('policy_revision') != policy.get('revision'):
             continue
         end = exception.get('ends_on') or 'open-ended'
-        who_text = _label(data, 'people', exception.get('person_id'))
+        who_text = _label(captured_labels, 'people', exception.get('person_id'))
         sentence = {'text': f'{who_text} has an approved exception to this rule from {exception.get("starts_on")} to {end}.',
                     'question_group': grouped[exception['policy_id']]['question_group'],
                     'who': who_text, 'where': 'Approved exception', 'when': f'{exception.get("starts_on")}–{end}',

@@ -745,15 +745,17 @@ def catalogue_display_policies(policies, context):
     from packages.contracts.rule_catalogue import CATALOGUE_MAPPING
     policies = list(policies)
     by_id = {policy['id']: policy for policy in policies}
-    catalogue = {policy['definition']['rule'].get('id'): policy for policy in policies
+    catalogue = {(policy.get('department_id'), policy['definition']['rule'].get('id')): policy for policy in policies
                  if policy['definition']['rule']['kind'] == 'catalogue'
                  and policy.get('status') == 'active' and policy.get('active', True)}
     merged, hidden, source_ids = {}, set(), {}
     for row in context.get('source_bindings') or []:
         binding = row.get('data', row)
         source = by_id.get(binding['source_policy_id'])
-        target = catalogue.get(CATALOGUE_MAPPING.get(binding.get('source_catalogue_id')))
-        if not source or not target or source['definition']['rule']['kind'] not in NEVER_OVERRIDDEN:
+        if not source or source['definition']['rule']['kind'] not in NEVER_OVERRIDDEN:
+            continue
+        target = catalogue.get((source.get('department_id'), CATALOGUE_MAPPING.get(binding.get('source_catalogue_id'))))
+        if not target:
             continue
         lines = source.get('_v2_source_lines') or {}
         for destination in binding['destinations']:
@@ -916,7 +918,7 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids):
 
 def source_edits(copies):
     """Apply approved destination scopes and per-number strengths to legacy-shaped source copies."""
-    from .conditions import INTERNAL, _parts, effective_severity
+    from .conditions import INTERNAL, _parts, and_scope_conditions, effective_severity
     partitioned = []
     for copy in copies:
         variants = copy.get('_v2_base_variants') if not copy.get('template_line') else None
@@ -997,10 +999,11 @@ def source_edits(copies):
                             for leaf in (internals(child) if 'conditions' in child else [child] if child.get('field') in INTERNAL else [])]
                 held = internals(d['scope'].get('conditions') or {})
                 held += [leaf for leaf in copy.get('_v2_base_exclusions', ()) if leaf.get('field') not in INTERNAL]
-                scope = scope_of(line)
-                if held:
-                    scope['conditions'] = {'match': 'all', 'conditions': ([scope['conditions']] if scope.get('conditions') else []) + held}
-                d = {**d, 'scope': scope}
+                d = {**d, 'scope': and_scope_conditions(scope_of(line), held)}
+                if authored := line.get('_authored_selectors'):
+                    item['_authored_scope'] = and_scope_conditions(scope_of({**line, **authored}), held)
+                else:
+                    item.pop('_authored_scope', None)
                 item.update(starts_on=line.get('starts_on'), ends_on=line.get('ends_on'))
             if kind == 'block_quota' and n in copy.get('_v2_changed_dates', ()):
                 body = dict(d['rule'])
@@ -1806,7 +1809,7 @@ def _apply_quality_line(policy, line):
 
 
 def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sources, selector, stored_goal=True):
-    from .conditions import effective_severity
+    from .conditions import and_scope_conditions, effective_severity
 
     if line.get('_source_default_only') and (kind != 'block_quota' or not selector):
         return None
@@ -1852,6 +1855,8 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     if line.get('_source_default_only'):
         return None
     scope = valid['scope']
+    authored = line.get('_authored_selectors')
+    display_scope = scope_of({**line, **authored}) if authored else None
     if winners:
         direct = {w for w, guard in winners if kind == 'block_quota' and guard is None and unconditional_people(lines[w])
                   and _slot(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == kind}
@@ -1859,11 +1864,16 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         dynamic = [guard or source_key(policy, lines[w]) for w, guard in winners if w not in direct]
         extra = ([{'field': 'person_ids', 'op': 'none', 'values': people}] if people else []) + (
             [{'field': OUTRANKED, 'op': 'none', 'values': dynamic}] if dynamic else [])
-        scope = {**scope, 'conditions': {'match': 'all', 'conditions': ([scope['conditions']] if scope.get('conditions') else []) + extra}}
+        scope = and_scope_conditions(scope, extra)
+        if display_scope is not None:
+            display_scope = and_scope_conditions(display_scope, extra)
     if selector:
-        scope = {**scope, 'conditions': {'match': 'all', 'conditions': ([scope['conditions']] if scope.get('conditions') else [])
-                                      + [{'field': INHERITED_LEVEL, 'op': 'any', 'values': [selector]}]}}
+        extra = [{'field': INHERITED_LEVEL, 'op': 'any', 'values': [selector]}]
+        scope = and_scope_conditions(scope, extra)
+        if display_scope is not None:
+            display_scope = and_scope_conditions(display_scope, extra)
     return {**policy, 'kind': kind, 'starts_on': starts_on, 'ends_on': ends_on,
+            **({'_authored_scope': display_scope} if display_scope is not None else {}),
             **({'_quota_full_window': quota_window} if quota_window else {}),
             **({'_apply_quality': _apply_quality_line(policy, line)}
                if kind == 'block_quota' and level != 'mandatory' and line.get('apply_max_deficit') is not None

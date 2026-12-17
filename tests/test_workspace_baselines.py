@@ -227,11 +227,18 @@ def test_draft_snapshot_overlays_live_catalogue_safety_rule_after_capture(h):
     assert policy["id"] in {row["id"] for row in snapshot["policies"]}
 
 
-@pytest.mark.parametrize("source", ["tag", "date_set", "rank", "skill"])
+@pytest.mark.parametrize("source", ["tag", "tag_rename", "date_set", "rank", "skill"])
 def test_current_safety_rule_binds_a_definition_added_after_capture(h, source):
+    from .test_resources_calendars import update
     from .test_tags import members
 
     person = h.seed["people"][0]
+    if source == "tag_rename":
+        tag = h.configure("tags", {"name": "Captured rest group", "labels": ["people"]})["record"]
+        tag = members(h, tag, add=[("people", person)])["record"]
+        frozen = h.policy({"kind": "max_duties", "maximum": 5, "window": "week"}, {"conditions": {
+            "conditions": [{"field": "person_ids", "values": [tag["id"]]}],
+        }})
     if source == "date_set":
         draft = fast_shift(h, fast_workspace(h, "Draft for new dates"))["workspace"]
         ready = fast_shift(h, fast_workspace(h, "Approval before new dates"))["workspace"]
@@ -239,13 +246,18 @@ def test_current_safety_rule_binds_a_definition_added_after_capture(h, source):
                               ready["id"], ready["revision"], hydrate_validation=False)["workspace"]
         approved = h.command("approver", "workspace.approve", {"reason": "Independent test review decision"},
                              submitted["id"], submitted["revision"], hydrate_validation=False)["workspace"]
+    elif source == "tag_rename":
+        draft, approved = _build_rest_rota_pair(h)
     else:
         draft, approved = restore_scenario(h, "rest_rota_pair", _build_rest_rota_pair)
 
     rule, code = {"kind": "min_rest", "hours": 24}, "MIN_REST"
-    if source == "tag":
-        tag = h.configure("tags", {"name": "Synthetic rest group", "labels": ["people"]})["record"]
-        members(h, tag, add=[("people", person)])
+    if source in {"tag", "tag_rename"}:
+        if source == "tag_rename":
+            tag = update(h, "tags", tag, name="Renamed rest group")
+        else:
+            tag = h.configure("tags", {"name": "Synthetic rest group", "labels": ["people"]})["record"]
+            members(h, tag, add=[("people", person)])
         field, ident = "person_ids", tag["id"]
     elif source == "date_set":
         row = h.configure("date_sets", {"name": "Synthetic holiday dates", "entries": [
@@ -269,6 +281,16 @@ def test_current_safety_rule_binds_a_definition_added_after_capture(h, source):
     for result in (validation, refusal["details"]):
         assert any(finding["code"] == code and finding["rule_id"] == policy["id"] and finding["severity"] == "error"
                    for finding in result["findings"])
+
+    if source in {"tag", "tag_rename"}:
+        explained = h.get("coordinator", f"/api/workspaces/{draft['id']}/rules-explained")
+        rows = {row["rule_id"]: row for row in explained["rules"]}
+        [safety] = rows[policy["id"]]["sentences"]
+        assert safety["who"] == tag["name"]
+        assert ident not in safety["text"]
+        if source == "tag_rename":
+            [captured] = rows[frozen["id"]]["sentences"]
+            assert captured["who"] == "Captured rest group"
 
 
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
@@ -1918,6 +1940,7 @@ def test_legacy_captured_tag_without_owner_uses_current_ownership(h):
     tag = h.configure("tags", {"name": "Legacy service group", "labels": ["services"]})["record"]
     service1, service2 = h.seed["services"][:2]
     tag = members(h, tag, add=[("services", service1)])["record"]
+    policy = h.policy({"kind": "max_duties", "maximum": 5, "window": "week"}, {"service_ids": [tag["id"]]})
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.Department(organisation_id=h.seed["organisation_id"], name="Separate synthetic tag department"))
     draft = fast_workspace(h, "Legacy tag comparison")
@@ -1929,6 +1952,9 @@ def test_legacy_captured_tag_without_owner_uses_current_ownership(h):
         capture_draft_baseline(db, workspace, workspace.created_by, payload=payload)
     path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
     assert h.get("coordinator", path)["changes"] == []
+    explained = h.get("coordinator", f"/api/workspaces/{draft['id']}/rules-explained")
+    [sentence] = next(row["sentences"] for row in explained["rules"] if row["rule_id"] == policy["id"])
+    assert sentence["where"] == tag["name"]
     members(h, tag, add=[("services", service2)], remove=[("services", service1)])
     assert_department_drift(h, draft, "calendars")
 

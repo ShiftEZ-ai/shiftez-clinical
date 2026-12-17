@@ -2919,10 +2919,11 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False)
+            data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False, explain_rules=True)
             from packages.domain.rule_explainer import explain_rules
             from .services.rule_catalogue import explained_conflicts
-            return {**explain_rules(data, who=who, where=where),
+            people = set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id))))
+            return {**explain_rules(data, who=who, where=where, permitted_people=people),
                     'conflicts': explained_conflicts(data)}
 
     @app.get("/api/rules-explained", response_model=s.DepartmentRulesExplainedResponse)

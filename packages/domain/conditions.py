@@ -350,7 +350,7 @@ def safety_scope_inputs(data, selector):
     return view
 
 
-def with_tags(data):
+def with_tags(data, *, explain=False):
     """Tags read as their members at this moment (data['tags']: {id: {name, members: {kind: [ids]}}}), in place: each
     person holds the names of their tags as `tags`, and every tag a rule names (in a line, a flat list or one of the
     rule's lines) also names its members, so every reader of a scope (this evaluator, the reach map, the solver's quick
@@ -378,21 +378,24 @@ def with_tags(data):
         if (d.get('rule') or {}).get('kind') == 'catalogue':  # a catalogue rule names tags on its lines' who and where
             return {**p, 'definition': {**d, 'rule': {**d['rule'],
                 'settings': {kind: _tagged_rule(binding, values, kind) for kind, values in (d['rule'].get('settings') or {}).items()},
-                'lines': [_tagged_line(binding, line) for line in d['rule'].get('lines') or []]}}}
+                'lines': [_tagged_line(binding, line, explain=explain) for line in d['rule'].get('lines') or []]}}}
         rows = [{k: _named(tags, k, v) if k in TAG_FIELDS and isinstance(v, list) else v for k, v in r.items()}
                 for r in d.get('per_person') or []]
-        return {**p, **({'_v2_source_lines': {n: _tagged_line(binding, line) for n, line in p['_v2_source_lines'].items()}}
+        scope = tag_scope(binding, d['scope'])
+        return {**p, **({'_authored_scope': d['scope']} if explain and scope != d['scope'] else {}),
+                **({'_v2_source_lines': {n: _tagged_line(binding, line, explain=explain)
+                                        for n, line in p['_v2_source_lines'].items()}}
                       if '_v2_source_lines' in p else {}),
-                **({'_v2_base_variants': [{**variant, 'line': _tagged_line(binding, variant['line'])}
+                **({'_v2_base_variants': [{**variant, 'line': _tagged_line(binding, variant['line'], explain=explain)}
                                          for variant in p['_v2_base_variants']]}
                    if '_v2_base_variants' in p else {}),
-                'definition': {**d, **({'rule': _tagged_rule(binding, d['rule'])} if 'rule' in d else {}), 'scope': tag_scope(binding, d['scope']),
+                'definition': {**d, **({'rule': _tagged_rule(binding, d['rule'])} if 'rule' in d else {}), 'scope': scope,
                                **({'per_person': rows} if 'per_person' in d else {})}}
     data['policies'] = [policy(p) for p in data.get('policies') or []]
     return data
 
 
-def _tagged_line(data, line):
+def _tagged_line(data, line, *, explain=False):
     """A catalogue line with the tags its who and where name read as their members. A who naming people by a tag is a
     group (`who_group`), not a person: a person's own line is more specific than it."""
     tags = data.get('tags') or {}
@@ -400,10 +403,15 @@ def _tagged_line(data, line):
     for side in ('who', 'where'):
         if line.get(side):
             out[side] = tag_scope(data, {'conditions': line[side]})['conditions']
+    if explain:
+        # Tag members are evaluation inputs. Keep the authored selectors for prose.
+        authored = {side: line[side] for side in ('who', 'where') if line.get(side) != out.get(side)}
+        if authored:
+            out['_authored_selectors'] = authored
     if line.get('settings'):
         out['settings'] = {kind: _tagged_rule(data, values, kind) for kind, values in line['settings'].items()}
     if line.get('source_default'):
-        out['source_default'] = _tagged_line(data, line['source_default'])
+        out['source_default'] = _tagged_line(data, line['source_default'], explain=explain)
     if any(v in tags for values in necessary_person_values(line.get('who')) for v in values):
         out['who_group'] = True
     return out
@@ -1789,13 +1797,21 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
         raise ScopeContextLimit('No supported duty context is available to resolve clinic-scoped quota subjects')
 
 
+def and_scope_conditions(scope, lines):
+    """Copy a scope and require all of the additional predicates."""
+    if not lines:
+        return dict(scope)
+    return {**scope, 'conditions': {'match': 'all',
+            'conditions': ([scope['conditions']] if scope.get('conditions') else []) + lines}}
+
+
 def _narrowed(policy, lines, **dates):
     """A copy of a rule (same id, so findings name it) that also needs `lines`, with its dates cut to `dates`."""
     definition = policy['definition']
-    scope = dict(definition['scope'])
-    if lines:
-        scope['conditions'] = {'match': 'all', 'conditions': ([scope['conditions']] if scope.get('conditions') else []) + lines}
+    scope = and_scope_conditions(definition['scope'], lines)
     item = {**policy, 'definition': {**definition, 'scope': scope, 'rule': dict(definition['rule']), 'per_person': [], 'overrides': []}}
+    if '_authored_scope' in policy:
+        item['_authored_scope'] = and_scope_conditions(policy['_authored_scope'], lines)
     if dates.get('starts_on') and (not item.get('starts_on') or dates['starts_on'] > item['starts_on']):
         item['starts_on'] = dates['starts_on']
     if dates.get('ends_on') and (not item.get('ends_on') or dates['ends_on'] < item['ends_on']):
@@ -1959,17 +1975,20 @@ def _copies(p, replaced_by, line_field, line_rule):
         who = [{'field': 'person_ids', 'op': 'any', 'values': [r['person_id']]}] if r.get('person_id') else []
         types = [{'field': 'assignment_type_ids', 'op': 'any', 'values': r['assignment_type_ids']}] if r.get('assignment_type_ids') else []
         item = _narrowed(p, replaced + who + types, starts_on=r.get('starts_on'), ends_on=r.get('ends_on'))
-        scope = item['definition']['scope']
+        changes = {}
         if r.get('programme_id'):
-            scope['programme_id'] = r['programme_id']
+            changes['programme_id'] = r['programme_id']
         if r.get('category_ids'):
-            scope.update(category_id=None, category_ids=r['category_ids'])
+            changes.update(category_id=None, category_ids=r['category_ids'])
         if r.get('service_ids'):
-            scope.update(service_id=None, service_ids=r['service_ids'])
+            changes.update(service_id=None, service_ids=r['service_ids'])
         if r.get('weekdays') is not None:
-            scope['weekdays'] = r['weekdays']
+            changes['weekdays'] = r['weekdays']
         if r.get('start_time') is not None:
-            scope.update(start_time=r['start_time'], end_time=r['end_time'])
+            changes.update(start_time=r['start_time'], end_time=r['end_time'])
+        item['definition']['scope'].update(changes)
+        if '_authored_scope' in item:
+            item['_authored_scope'].update(changes)
         # Its number, its own settings (a trigger, supervisors, trainee ranks) and a quota line's block.
         item['definition']['rule'] = line_rule(d['rule'], r, field)
         item['template_line'] = {**(p.get('_v2_row_templates') or rows)[n], 'line': quota_indices[n] if quota_indices else n}

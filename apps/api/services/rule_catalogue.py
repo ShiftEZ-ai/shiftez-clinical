@@ -556,6 +556,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     a, b = local_midnight(first, zone), local_midnight(last, zone)
     rows = [row for row in data.get('policies') or ()
             if (rule_ids is None or row['id'] in rule_ids)
+            and (not workspace.get('department_id') or row.get('department_id') == workspace['department_id'])
             and row.get('status') == 'active' and row.get('active', True)
             and row.get('definition', {}).get('rule', {}).get('kind') == 'catalogue'
             and row.get('definition', {}).get('rule', {}).get('lines')]
@@ -817,7 +818,7 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
     source = ({'kind': 'snapshot', 'workspace_id': capture.workspace_id, 'baseline_id': capture.baseline_id}
               if capture is not None else {'kind': 'live'})
     with _captured_projection() if capture is not None else nullcontext():
-        data = with_tags(data)
+        data = with_tags(data, explain=True)
         data['_person_rows'] = index_person_rows(data)
         explained = explain_rules(data, rota=False)['rules']
         people_table = None
