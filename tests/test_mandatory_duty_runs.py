@@ -75,3 +75,37 @@ def test_rest_uses_elapsed_time_across_dst_and_counts_external_work():
     data['availability'][0]['start'] = '2027-03-14T12:00:00-04:00'
     evaluate_duty_run(data, policy, person, [(shift, {}, a, b)], {'night'}, record)
     assert not findings
+
+
+def test_rest_continuation_on_a_staffed_open_duty_stays_feasible(h):
+    from packages.domain.cp_sat import generate
+    from packages.domain.validation import evaluate
+    from tests.scheduler_departments import apply
+
+    first, second, _ = h.seed['people']
+    night = h.configure('assignment_types', {'name': 'Synthetic open night duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    rest = h.policy({'kind': 'rest_after_duty_run', 'assignment_type_ids': [night], 'run_days': 1, 'hours': 12})
+    one = ('2026-10-04T20:00:00+02:00', '2026-10-05T08:00:00+02:00')
+    midday = ('2026-10-05T12:00:00+02:00', '2026-10-05T16:00:00+02:00')
+    two = ('2026-10-05T20:00:00+02:00', '2026-10-06T08:00:00+02:00')
+
+    def person(pid, times, fixed=True):
+        return {'person_id': pid, 'start': times[0], 'end': times[1], 'fixed': fixed}
+
+    w = h.shift(h.workspace(), *one, typ=night, people=[person(first, one)])['workspace']
+    # The second night already has its one person; the first person's place there continues their run.
+    w = h.shift(w, *two, typ=night, people=[person(second, two), person(first, two, fixed=False)])['workspace']
+    w = h.shift(w, *midday, people=[person(first, midday)])['workspace']
+    data = h.snapshot(w)
+    data['policies'] = [p for p in data['policies'] if p['id'] == rest['id']]
+    assert len(data['policies']) == 1
+    assert evaluate(data)['valid'], evaluate(data)['findings']
+    data['generation_options'] = {'mode': 'rebalance', 'shortlist_width': 0}
+
+    # Mandatory rest needs the continuation, so the staffing limit must not remove it.
+    result = generate(data, 5, deterministic=True)
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert result['status'] == 'candidate_feasible', result
+    staffed = {shift['start']: {p['person_id'] for p in shift['participants']} for shift in apply(data, result)['shifts']}
+    assert first in next(people for start, people in staffed.items() if aware(start) == aware(two[0])), result

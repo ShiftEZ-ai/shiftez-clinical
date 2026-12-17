@@ -728,6 +728,32 @@ def check_allocation_cover(data, ids, spec):
 
 
 @register_check
+def check_preference_staffing(data, ids, spec):
+    expected = spec['expect']
+    sid = ids[expected['staffing']['session']]
+    without_wishes = disabled(disabled(data, ids['wish']), ids['second_wish'])
+
+    def staffed(rota, mode, seed):
+        run = {**rota, 'generation_options': {**rota['generation_options'], 'mode': mode}}
+        result = solve(run, seed)
+        assert result['solver_status'] == 'OPTIMAL', result
+        return [p['person_id'] for p in shift(feasible(run, result), sid)['participants']]
+
+    bound = set()
+    for seed in expected['seed_robustness']['seeds']:
+        # No maximum and no fair share goal: only the staffing limit stops the wishes adding people.
+        chosen = {mode: staffed(data, mode, seed) for mode in expected['staffing']['modes']}
+        wanted = {mode: [ids[key] for key in keys] for mode, keys in expected['staffing']['modes'].items()}
+        assert chosen == wanted, (seed, chosen, wanted)
+        # Without the wishes, stability keeps the existing person, so the wish decides who works.
+        unwished = staffed(without_wishes, 'rebalance', seed)
+        assert unwished == [ids[key] for key in expected['counterfactual']['without_wishes']]
+        if unwished != chosen['rebalance']:
+            bound.add(sid)
+    return {'assertions': {'staffing', 'counterfactual', 'seed_robustness'}, 'bindings': {'wish': len(bound)}}
+
+
+@register_check
 def check_selected_supervision_spread(data, ids, spec):
     expected = spec['expect']
     staffing = expected['staffing']

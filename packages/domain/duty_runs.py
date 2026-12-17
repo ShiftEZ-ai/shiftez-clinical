@@ -157,7 +157,8 @@ def evaluate_duty_run(data, policy, pid, entries, focus, add):
             pid, first, end, 'error', policy, detail)
 
 
-def add_duty_run_constraints(model, data, choices, participants, decisions):
+def add_duty_run_constraints(model, data, choices, participants, decisions, *, staffing_demand=None):
+    """Add duty-run limits; `staffing_demand` collects sessions whose continuation a rule may require."""
     from .solver_provenance import policy_name
     from .validation import named_people
 
@@ -213,4 +214,7 @@ def add_duty_run_constraints(model, data, choices, participants, decisions):
                     # Every required group has fixed work. Block only a new assignment into this breach.
                     unmet.append(~any_chosen(touched))
                 postponed = [choices[duties[index].session_id, pid] for index in blockers]
+                if staffing_demand is not None:
+                    # Postponing rest may need this person on an already staffed continuation.
+                    staffing_demand.update(duties[index].session_id for index in blockers)
                 model.add_bool_or(unmet + postponed).with_name(name)
