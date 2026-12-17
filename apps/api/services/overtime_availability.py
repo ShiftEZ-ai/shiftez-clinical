@@ -7,12 +7,11 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, select, true
 
 from packages.contracts import schemas as s
-from packages.domain.conditions import evaluate, scope_tree
-from packages.domain.generation import allocation_policy_matches, overtime_requirements_cover
-from packages.domain.rule_lines import resolved_overtime_offers
+from packages.domain.fairness import OVERTIME_LOOKBACK, local_day, overtime_service_sets
+from packages.domain.generation import overtime_duties, overtime_scope_choices
+from packages.domain.rule_lines import overtime_offer_context, resolved_overtime_offers
 from packages.domain.time import aware, local_midnight, local_stamp
-from packages.domain.validation import (ancestor_ids, location_type_allowed, location_validity_findings,
-                                        person_active_for_interval, qualified, valid_dates)
+from packages.domain.validation import person_active_for_interval
 from apps.api import models as m
 from apps.api.auth import person_access, require_role
 from apps.api.errors import require
@@ -44,21 +43,30 @@ def _context(db, actor, person_id, starts_on, ends_on):
                      ("locations", m.Location), ("assignment_types", m.AssignmentType)):
         data[key] = {r.id: record(r) for r in db.scalars(select(cls).where(cls.department_id == actor.department_id))}
     data["types"] = data["assignment_types"]
+    data["_overtime_observations"] = overtime_observations(db, actor.department_id, data, starts_on, ends_on)
+    data["_overtime_service_sets"] = overtime_service_sets(data, actor.department_id, starts_on, ends_on)
+    data["_overtime_resolved"] = overtime_offer_context(data)
+    return data
+
+
+def overtime_observations(db, department_id, data, starts_on, ends_on):
+    """Freeze only distinct shared or service-free combinations by local day, never another rota's shifts."""
     zone = data["organisation"]["timezone"]
-    # shortcut: scan at most one year before the request; use a stored distinct-service-set table or SQL aggregation if needed.
-    duties = (select(m.Shift.id, m.ShiftService.service_id)
+    # ponytail: scan one year before the request. Aggregate sets in SQL if this outgrows the read budget.
+    duties = (select(m.Shift.id, m.Shift.start, m.ShiftService.service_id)
             .join(m.Workspace, m.Workspace.id == m.Shift.workspace_id)
             .outerjoin(m.ShiftService, m.ShiftService.shift_id == m.Shift.id)
-            .where(m.Workspace.department_id == actor.department_id, m.Shift.cancelled.is_(False),
-                   m.Shift.start >= local_midnight(starts_on - timedelta(days=365), zone),
+            .where(m.Workspace.department_id == department_id, m.Shift.cancelled.is_(False),
+                   m.Shift.start >= local_midnight(starts_on - OVERTIME_LOOKBACK, zone),
                    m.Shift.start < local_midnight(ends_on, zone))
             .order_by(m.Shift.id, m.ShiftService.service_id))
-    service_sets = {(sid,) for sid in data["services"]}
-    for _, rows in groupby(db.execute(duties.execution_options(yield_per=1000)), lambda row: row[0]):
-        service_sets.add(tuple(sid for _, sid in rows if sid in data["services"]))
-    data["_overtime_service_sets"] = sorted(service_sets)
-    # The offer resolver needs the raw approved destination rows to verify converted caps.
-    return data
+    observations = set()
+    services = {sid for sid, row in data["services"].items() if row["department_id"] == department_id}
+    for (_, start), rows in groupby(db.execute(duties.execution_options(yield_per=1000)), lambda row: row[:2]):
+        ids = tuple(sid for _, _, sid in rows if sid in services)
+        if len(ids) != 1:
+            observations.add((local_day(start, zone).isoformat(), ids))
+    return [[day, list(ids)] for day, ids in sorted(observations)]
 
 
 def _clock(day, clock, zone):
@@ -72,84 +80,19 @@ def _narrow_where(where, value):
     return {"match": "all", "conditions": ([where] if where else []) + leaves} if leaves else where
 
 
-def _scope_choices(data, value, scope):
-    """Narrow each dimension once; unknown fields preserve cross-dimension OR branches."""
-    tree = scope_tree(scope)
-
-    def matches(field, held):
-        return not tree or evaluate(tree, lambda key, *_: held if key == field else None)
-
-    def fields(tree):
-        return {field for c in (tree or {}).get("conditions", [])
-                for field in (fields(c) if "conditions" in c else {c["field"]})}
-
-    selected_services = scope.get("service_ids") or ([scope["service_id"]] if scope.get("service_id") else [])
-    services = [ids for ids in data["_overtime_service_sets"]
-                if (not value.service_id or value.service_id in ids)
-                and (not selected_services or set(ids).intersection(selected_services)) and matches("service_ids", set(ids))]
-    types = [typ for typ in ([value.assignment_type_id] if value.assignment_type_id else data["types"])
-             if (not scope.get("assignment_type_id") or typ == scope["assignment_type_id"])
-             and matches("assignment_type_ids", {typ})]
-    locations = [loc for loc in data["locations"]
-                 if (not scope.get("location_id") or scope["location_id"] in ancestor_ids(data, loc))
-                 and matches("location_ids", set(ancestor_ids(data, loc)))]
-    return services, types, locations, bool(scope.get("location_id")) or "location_ids" in fields(tree)
-
-
 def _selected_scope(data, value, policy, start, end, choices, allowed=None):
-    """A selected clinic/type must describe a real department duty context, checked by the same resolver."""
-    services, types, locations, location_scoped = choices
+    services, types, _ = choices
+    candidates = {"services": {sid for ids in services for sid in ids}, "assignment_types": set(types)}
     prepared = data["_overtime_resolved"]
-    location_scoped = location_scoped or bool(policy["definition"]["rule"].get("required_policy_ids"))
-    if not services or not types or not locations:
-        return False
-    zone = data["organisation"]["timezone"]
-    start, end = aware(start), aware(end)
-    valid_locations = (loc for loc in locations if not any(location_validity_findings(data, loc, start, end)))
-    if location_scoped or any(data["types"][typ]["definition"].get("allowed_location_type_ids") for typ in types):
-        valid_locations = list(valid_locations)
-    else:
-        # Even an unrestricted line needs a real, date-valid department location as its witness.
-        location = next(valid_locations, None)
-        valid_locations = [] if location is None else [location]
-    qualifications = data.setdefault("_overtime_qualifications", {})
-    candidates = {"services": {sid for ids in services for sid in ids}, "assignment_types": set(types)} if allowed is not None else {}
     found = False
-    for service_ids in services:
-        if not all(valid_dates(data["services"][sid], start, end, zone) for sid in service_ids):
-            continue
-        for typ in types:
-            if allowed is not None and found and set(service_ids) <= allowed["services"] and typ in allowed["assignment_types"]:
-                continue
-            if not valid_dates(data["types"][typ], start, end, zone):
-                continue
-            shift = {"id": "overtime-eligibility", "start": start, "end": end,
-                     "service_ids": list(service_ids), "assignment_type_id": typ,
-                     "participants": [], "attributes": {}, "type_snapshot": data["types"][typ],
-                     "type_revision": data["types"][typ]["revision"]}
-            # Clinical qualification also depends on the clinic and the exact dated interval, never the location.
-            key = typ, service_ids, start, end
-            if key not in qualifications:
-                qualifications[key] = qualified(data, value.person_id, shift, data["types"][typ]["definition"], start, end)
-            if not qualifications[key]:
-                continue
-            locations_for_type = valid_locations if location_scoped or data["types"][typ]["definition"].get(
-                "allowed_location_type_ids") else valid_locations[:1]
-            for location in locations_for_type:
-                if not location_type_allowed(data["types"][typ]["definition"], data["locations"][location]):
-                    continue
-                shift["location_id"] = location
-                if (allocation_policy_matches(prepared, policy, shift, value.person_id)
-                        and overtime_requirements_cover(prepared, prepared["_overtime_offer_limits"],
-                                                        policy, shift, value.person_id)):
-                    if allowed is None:
-                        return True
-                    found = True
-                    allowed["services"].update(service_ids)
-                    allowed["assignment_types"].add(typ)
-                    if all(ids <= allowed[key] for key, ids in candidates.items()):
-                        return True
-                    break
+    for duty in overtime_duties(prepared, policy, value.person_id, aware(start), aware(end), choices, allowed=allowed):
+        if allowed is None:
+            return True
+        found = True
+        allowed["services"].update(duty["service_ids"])
+        allowed["assignment_types"].add(duty["assignment_type_id"])
+        if all(ids <= allowed[key] for key, ids in candidates.items()):
+            break
     return found
 
 
@@ -176,23 +119,24 @@ def offers(db, actor, value, *, validate=True, cache=None, allowed=None):
     if not requested_days:
         return result
     first = requested_days[0]
+    prepared = data["_overtime_resolved"]
     initial = resolved_overtime_offers(data, value.person_id,
-        _clock(first, value.start_time, zone), _clock(first, value.end_time, zone))
-    selections = data.setdefault("_overtime_scope_choices", {})
-    selection = value.service_id, value.assignment_type_id
-    if selection not in selections:
-        selections[selection] = {id(p["definition"]["scope"]): _scope_choices(data, value, p["definition"]["scope"])
-            for p in data["_overtime_resolved"]["policies"] if p["definition"]["rule"]["kind"] == "allocation_overtime"}
-    choices = selections[selection]
+        _clock(first, value.start_time, zone), _clock(first, value.end_time, zone), prepared=prepared)
+    choices = data.setdefault("_overtime_scope_choices", {})
     for day in requested_days:
         a, b = _clock(day, value.start_time, zone), _clock(day, value.end_time, zone)
         candidates = []
         if person_active_for_interval(data, value.person_id, a, b):
-            candidates = initial if day == first else resolved_overtime_offers(data, value.person_id, a, b)
+            candidates = initial if day == first else resolved_overtime_offers(data, value.person_id, a, b, prepared=prepared)
         found = []
+        services = data["_overtime_service_sets"][day]
         for policy in candidates:
+            scope = policy["definition"]["scope"]
+            key = value.service_id, value.assignment_type_id, id(scope), id(services)
+            if key not in choices:
+                choices[key] = overtime_scope_choices(data, scope, services, value.service_id, value.assignment_type_id)
             for start, end in policy["_overtime_windows"]:
-                if not _selected_scope(data, value, policy, start, end, choices[id(policy["definition"]["scope"])], allowed):
+                if not _selected_scope(data, value, policy, start, end, choices[key], allowed):
                     continue
                 tz = ZoneInfo(zone)
                 found.append((policy, start.astimezone(tz), end.astimezone(tz)))

@@ -1803,9 +1803,21 @@ def _narrowed(policy, lines, **dates):
     return item
 
 
+def tagged_rule_inputs(data):
+    """Expand tags on private copies of the person rows that with_tags updates."""
+    context = dict(data)
+    if data.get('tags') and 'people' in data:
+        context['people'] = {pid: dict(row) for pid, row in data['people'].items()}
+    live = data.get('_current_safety_scope_inputs') or {}
+    if live.get('tags') and '_safety_person_tags' in live:
+        context['_current_safety_scope_inputs'] = {**live, '_safety_person_tags': {
+            pid: dict(row) for pid, row in live['_safety_person_tags'].items()}}
+    return with_tags(context)
+
+
 def resolved_rule_context(data):
     """The complete runtime rule context, including catalogue lines, facts and mandatory caps."""
-    context = with_tags(dict(data))
+    context = tagged_rule_inputs(data)
     context.setdefault('_overtime_originals', {p['id']: p for p in context.get('policies') or []})
     context['policies'] = active_rules(context.get('policies', []), context=context)
     return context

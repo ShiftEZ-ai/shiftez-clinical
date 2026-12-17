@@ -331,6 +331,33 @@ def test_overtime_offer_reads_one_row_per_person_with_their_cap(browser, live_se
         context.close()
 
 
+def test_editing_overtime_dates_keeps_each_lines_required_limits(browser, live_server, h):
+    a, b = h.seed['people'][:2]
+    cap = activate(h, propose(h, {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',
+        'amount': 4, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}, name='October duty limit'))
+    limits = [cap['id']]
+    offer = activate(h, propose(h, {'kind': 'allocation_overtime', 'required_policy_ids': limits},
+        severity='advisory', name='October offers', listed_only=True,
+        per_person=[{'person_id': person, 'starts_on': '2026-10-05', 'settings': {'required_policy_ids': needs}}
+                    for person, needs in [(a, limits), (b, [])]]))
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
+    try:
+        box = open_rule(page, 'October offers').locator('.rule-lines')
+        box.get_by_role('button', name='Edit lines').click()
+        rows = box.locator('.pp-row')
+        expect(rows.first.get_by_role('button', name='Required limits: October duty limit')).to_be_visible()
+        expect(rows.last.get_by_role('button', name='Required limits: No required limits')).to_be_visible()
+        rows.first.get_by_label('From', exact=True).fill('2026-10-06')
+        box.get_by_role('button', name='Propose change').click()
+        expect(page.get_by_text('Change proposed.', exact=False)).to_be_visible()
+        proposal = next(p for p in policies(h, 'proposed') if p['definition'].get('replaces_id') == offer['id'])
+        lines = proposal['definition']['per_person']
+        assert lines[0]['starts_on'] == '2026-10-06'
+        assert [row['settings']['required_policy_ids'] for row in lines] == [limits, []]
+    finally:
+        context.close()
+
+
 def test_a_declined_proposal_reads_declined_not_retired(browser, live_server, h):
     activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, name='Rest between duties'))
     waiting = propose(h, {'kind': 'max_hours', 'hours': 40, 'window': 'week'}, name='Weekly hours idea')

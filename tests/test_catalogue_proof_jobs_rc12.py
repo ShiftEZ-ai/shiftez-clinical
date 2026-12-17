@@ -265,6 +265,25 @@ def test_changed_department_never_admits_proof(h, monkeypatch, when):
         assert row.status == 'failed' and row.error_code == 'STALE_INPUTS' and row.result is None
 
 
+def test_overtime_proof_rejects_previous_engines_even_with_unchanged_inputs(h):
+    fixture(h)
+    job = queue(h)
+    client = h.client('coordinator')
+    with transaction(h.app.state.engine) as db:
+        actor = authenticate(db, client.cookies['rota_session'])
+        snapshot = db.get(m.Job, job['id']).input_snapshot
+        assert not jobs.catalogue_proof_stale(db, actor, snapshot)
+        versions = {'compiler': ['cp-sat-57', 'cp-sat-58', 'cp-sat-59', 'cp-sat-60', 'cp-sat-61', 'cp-sat-62'],
+                    'validator': ['manual-core-66', 'manual-core-67', 'manual-core-68', 'manual-core-69',
+                                  'manual-core-70', 'manual-core-71'],
+                    'greedy': ['bounded-greedy-47', 'bounded-greedy-48', 'bounded-greedy-49'],
+                    'fairness': ['fairness-v13'], 'score': ['score-v13']}
+        for key, previous in versions.items():
+            for version in previous:
+                old = {**snapshot, 'toolchain': {**snapshot['toolchain'], key: version}}
+                assert jobs.catalogue_proof_stale(db, actor, old), version
+
+
 def test_worker_cancellation_checkpoint_and_build_change_fail_closed(h, monkeypatch):
     fixture(h)
     stable_identity(monkeypatch)

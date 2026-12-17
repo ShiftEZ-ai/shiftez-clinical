@@ -437,3 +437,47 @@ def test_history_names_a_scope_change_when_person_labels_are_withheld(browser, l
             expect(changed).not_to_contain_text(person['id'])
     finally:
         context.close()
+
+
+def test_converted_overtime_explains_who_and_duplicates_without_source_pins(browser, live_server, h):
+    from tests.test_overtime_offered_api import converted_overtime
+
+    flag(h)
+    original, _, _ = converted_overtime(h)
+    lines = original['definition']['rule']['lines']
+    pins = {row['id']: row['overtime_pins'] for row in lines}
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules/overtime_offers')
+        row = page.locator(f'#main tr[data-row="{lines[0]["id"]}"]')
+        row.locator('[data-col="who"]').click()
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Delete filter').first.click()
+        restriction = panel.inner_text()
+        panel.get_by_role('button', name='Cancel', exact=True).click()
+        row.locator('input.bulk-check').check()
+        page.locator('.selection-bar:not([hidden])').get_by_role('button', name='More actions').click()
+        page.get_by_role('menuitem', name='Duplicate…').click()
+        dialog = page.get_by_role('dialog', name='Duplicate lines')
+        warning = dialog.inner_text()
+        dialog.get_by_label('From', exact=True).fill('2026-10-12')
+        dialog.get_by_label('Last day (included)', exact=True).fill('2026-10-15')
+        dialog.get_by_role('button', name='Duplicate', exact=True).click()
+        expect(page.locator('#main tbody tr[data-row]')).to_have_count(3)
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
+        dialog = page.get_by_role('dialog', name=re.compile('^Propose'))
+        dialog.get_by_label('Reason', exact=True).fill('Offer the following week under the grouped limits')
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and 'rule.propose' in (r.request.post_data or '')) as sent:
+            dialog.get_by_role('button', name='Propose', exact=True).click()
+        assert sent.value.ok, sent.value.text()
+        assert 'Changing Who does not transfer the original limits' in restriction
+        assert 'Copies use the grouped limits' in warning
+        expect(page.locator('#main .rc-waiting')).to_be_visible()
+        entry = next(e for e in h.get('approver', '/api/rules/catalogue')['entries'] if e['id'] == 'overtime_offers')
+        proposed = entry['proposed']['definition']['rule']['lines']
+        assert {r['id']: r['overtime_pins'] for r in proposed if r['id'] in pins} == pins
+        duplicate_line, = [r for r in proposed if r['id'] not in pins]
+        assert 'overtime_pins' not in duplicate_line
+        assert duplicate_line['settings'] == lines[0]['settings']
+    finally:
+        context.close()

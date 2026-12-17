@@ -32,7 +32,8 @@ from .rule_serialization import stored_definition
 # 57: select eligible spread peers and optimise strict weekly trainee rounds.
 # 58: optimise weekly turns before desired cover and separate hard feasibility.
 # 59: share booked and requested work only, without treating limits as demand.
-COMPILER_VERSION = 'cp-sat-61'
+# 63: bind each overtime line to its approved limits and dated offered-hour shares.
+COMPILER_VERSION = 'cp-sat-63'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

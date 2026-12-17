@@ -2293,7 +2293,19 @@ def duplicate_groups(db, actor):
     from packages.domain.rule_groups import duplicates
     copies = duplicates(rows, held, week_start)
     held |= {c["rule_ids"][0] for c in copies}
-    groups = plan(rows, labels, week_start, held)
+    # Advice and the grouping proof need the approved path, including any
+    # intermediate versions. Retired rows never enter the candidate pool.
+    needed = {i for p in rows if p["kind"] == "allocation_overtime"
+              for i in p["definition"]["rule"].get("required_policy_ids") or []}
+    retired = []
+    if needed:
+        from sqlalchemy import false
+        from apps.api.snapshots import _snapshot_policy_where
+        reachable = _snapshot_policy_where(db, [actor.department_id], false())
+        retired = [record(p) for p in db.scalars(select(m.Policy).where(
+            m.Policy.department_id == actor.department_id, m.Policy.status == "retired",
+            or_(m.Policy.id.in_(needed), reachable)))]
+    groups = plan(rows + retired, labels, week_start, held)
     entries = list(db.scalars(select(m.ProgrammeCalendarEntry).where(m.ProgrammeCalendarEntry.department_id == actor.department_id)))
     protected = re.compile(PROTECTED_TIME, re.I)
     for g in groups:
@@ -2318,9 +2330,6 @@ def duplicate_groups(db, actor):
     # offers switched off by retired limits pointed at the limits in force.
     from packages.domain.rule_groups import goal_conversions, overtime_switch_on
     services = {c.id: {"mode": c.mode} for c in db.scalars(select(m.Service).where(m.Service.department_id == actor.department_id))}
-    needed = {i for p in rows if p["kind"] == "allocation_overtime" for i in p["definition"]["rule"].get("required_policy_ids") or []}
-    retired = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id, m.Policy.status == "retired",
-                                                                  m.Policy.id.in_(list(needed) or [""])))]
     changes = [c for c in goal_conversions(rows, services) + overtime_switch_on(rows + retired, week_start)
                if not set(c["rule_ids"]) & grouped and not (c["shape"] == "overtime" and c["missing"])]
     if not grouped:

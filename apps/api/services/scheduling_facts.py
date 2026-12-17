@@ -219,7 +219,7 @@ def propose(db, actor, command):
     require_role(actor, "coordinator", "admin")
     kinds, _ = _family(command)
     value = s.SchedulingFactInput.model_validate(command.payload)
-    from .rule_catalogue import with_blocks
+    from .rule_catalogue import keep_overtime_pins, with_blocks
     [line] = with_blocks(value.catalogue_id, {}, [value.line.model_dump(mode='json', exclude_unset=True)],
                          independence.today(db, actor.department_id), value.catalogue_version)
     value.line = s.RuleLine.model_validate(line)
@@ -249,6 +249,9 @@ def propose(db, actor, command):
     bindings = value.line.model_dump(mode="json").get("source_bindings") or {}
     require(bindings == ((previous.data["line"].get("source_bindings") or {}) if previous else {}),
             "FACT_SOURCE_IMMUTABLE", "Source bindings are frozen; only a department conversion may create them")
+    # Fact validation omits empty maps when it normalizes the line. Read presence from the request.
+    keep_overtime_pins(value.line, previous.data["line"] if previous else None,
+                       supplied="overtime_pins" in command.payload["line"])
     require(not bindings or set(value.line.numbers) <= set(bindings), "SOURCE_NUMBER_IMMUTABLE",
             "Add a new numeric obligation as a separate fact; this replacement retains its bound source numbers", 409)
     inherited_default = (previous.data["line"].get("source_default") if previous else None)
@@ -466,7 +469,7 @@ def _personal_projection(value, person_id):
         return value
     projected = {}
     for key, item in value.items():
-        if key in ("source_bindings", "source_default", "source_manifest"):
+        if key in ("source_bindings", "source_default", "source_manifest", "overtime_pins"):
             continue
         if key == "person_amounts":
             projected[key] = {person_id: item[person_id]} if person_id in item else {}

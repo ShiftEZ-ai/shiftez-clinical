@@ -540,6 +540,7 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
     from sqlalchemy.orm.attributes import NO_VALUE
     specs = {spec.model: (spec.category, spec.exclusions) for spec in snapshot_input_specs()}
     general, availability, audience, related = set(), set(), set(), {}
+    edited_departments = set()
     publication_id, publishing_workspace = session.info.get('_isolated_publication', (None, None))
     for row in (*session.new, *session.dirty, *session.deleted):
         if publication_id and isinstance(row, m.Publication) and row in session.new and row.id == publication_id:
@@ -556,8 +557,12 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         if _notice_receipt(row):
             continue
         category, exclusions = spec
-        if isinstance(row, m.Workspace) and row in session.new and row.status in (None, 'draft'):
-            continue  # A new draft has no published sessions or settled wish reservation.
+        if isinstance(row, m.Workspace):
+            # Discovery and offered hours also observe other drafts, including copied duties.
+            if row in session.new or inspect(row).attrs.content_revision.history.has_changes():
+                edited_departments.add(row.department_id)
+            if row in session.new and row.status in (None, 'draft'):
+                continue  # A new draft has no published sessions or settled wish reservation.
         state = inspect(row)
         if row in session.dirty and row not in session.deleted:
             changed = [attribute.key for attribute in state.attrs
@@ -580,6 +585,14 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
             audience.update(ids)
         else:
             (availability if category == 'availability' else general).update(ids)
+    if edited_departments:
+        # Historical offers can still be read by captured drafts. Invalidate the cheap hint,
+        # then let the manifest decide whether a measured combination actually changed.
+        D, P, F = m.Department, m.Policy, m.SchedulingFact
+        offers = exists().where(P.department_id == D.id, or_(P.kind == 'allocation_overtime',
+            and_(P.kind == 'catalogue', P.definition['rule']['id'].as_string() == 'overtime_offers')))
+        facts = exists().where(F.department_id == D.id, F.kind == 'overtime_offer')
+        general.update(session.scalars(select(D.organisation_id).where(D.id.in_(edited_departments), offers | facts)))
     availability.update(_role_input_organisations(session, audience))
     if general:
         bump_snapshot_input_revisions(session, general)

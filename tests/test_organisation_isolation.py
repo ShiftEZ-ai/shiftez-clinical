@@ -280,6 +280,27 @@ def test_staffing_proposal_access_is_department_scoped(tenants):
     assert h.get('approver', PENDING)['proposals'][0]['proposal'] == proposal
 
 
+def test_service_free_overtime_observations_stay_in_their_department(tenants):
+    from apps.api.services.overtime_availability import overtime_observations
+
+    h, owner, other, sibling = tenants
+    with transaction(owner, write=True) as db:
+        typ = db.get(m.AssignmentType, h.seed["type"])
+        typ.definition = {**typ.definition, "purpose": "group"}
+    draft = h.workspace()
+    h.command("coordinator", "shift.create", {"workspace_id": draft["id"], "assignment_type_id": h.seed["type"],
+              "location_id": h.seed["locations"][0], "service_ids": [], "start": "2026-10-05T08:00:00+02:00",
+              "end": "2026-10-05T12:00:00+02:00", "participants": []}, revision=draft["revision"])
+    # No service identifier can distinguish the tenants for this duty.
+    with transaction(h.app.state.engine) as db:
+        def observed(department):
+            return overtime_observations(db, department, {"organisation": {"timezone": "UTC"}, "services": {}},
+                                         date(2026, 10, 5), date(2026, 10, 6))
+
+        assert observed(h.seed["department_id"]) == [["2026-10-05", []]]
+        assert observed(sibling["id"]) == observed(other["department_id"]) == []
+
+
 def test_shared_rule_map_body_stays_with_its_rota(tenants):
     h, _, other, _ = tenants
     a = h.seed['people'][0]

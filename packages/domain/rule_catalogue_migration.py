@@ -170,6 +170,11 @@ def who_where(scope, extra_who=(), extra_where=()):
     return ({'match': 'all', 'conditions': who} if who else None), ({'match': 'all', 'conditions': where} if where else None)
 
 
+def legacy_line_id(policy_id, index):
+    """Stable identity shared by catalogue projection and approved lineage checks."""
+    return str(uuid.uuid5(NAMESPACE, f"{policy_id}:{index}"))
+
+
 def lines_of(p, *, validate=True):
     """An old rule as catalogue lines, exactly as `active_rules` reads it (its own line for everyone it matches unless
     it is for its lines only, then one line per row of its table)."""
@@ -196,7 +201,7 @@ def lines_of(p, *, validate=True):
     for n, (s, r, starts, ends, who, types) in enumerate(items):
         numbers, settings = numbers_of(entry, r, d, field)
         line_who, line_where = who_where(s, who, types)
-        out.append({'id': str(uuid.uuid5(NAMESPACE, f"{p['id']}:{n}")), 'who': line_who, 'where': line_where,
+        out.append({'id': legacy_line_id(p['id'], n), 'who': line_who, 'where': line_where,
                     'weekdays': list(s.get('weekdays', range(7))), 'start_time': s.get('start_time', '00:00'), 'end_time': s.get('end_time', '24:00'),
                     'numbers': numbers, 'settings': {r['kind']: settings}, 'starts_on': str(starts) if starts else None,
                     'ends_on': str(ends) if ends else None, 'calendar_entry_id': d.get('calendar_entry_id'),
@@ -305,7 +310,10 @@ def _plan(policies, held, week_start, department_id, in_force):
             for line in lines:  # an overtime offer names the limits in force that hold the ones it needs
                 offer = line['settings'].get('allocation_overtime')
                 if offer and offer.get('required_policy_ids'):
-                    offer['required_policy_ids'] = list(dict.fromkeys(in_force(x) for x in offer['required_policy_ids']))
+                    pins = {x: in_force(x) for x in offer['required_policy_ids']}
+                    if any(source != holder for source, holder in pins.items()):
+                        line['overtime_pins'] = pins
+                    offer['required_policy_ids'] = list(dict.fromkeys(pins.values()))
             if entry_id in waiting:
                 raise Kept('pending_catalogue_proposal')
             by_entry.setdefault(entry_id, []).append((p, lines))

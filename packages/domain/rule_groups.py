@@ -120,7 +120,9 @@ def plan(policies, labels=None, week_start=0, held=()):
     waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
     pool, joinable = [], []
     for p in policies:
-        if p['id'] in held:
+        # Approved volunteer requests identify the exact line. A new
+        # grouped line cannot stand in for the one that was approved.
+        if p['id'] in held or p['definition']['rule'].get('volunteer_required'):
             continue
         into = pool if _groupable(p, waiting) else joinable if _joinable(p, waiting) else None
         if into is not None:
@@ -579,7 +581,17 @@ def _joined(members, vary, ctx):
     rule = dict(first_definition['rule'])
     if quota:
         rule['window_alignment'], rule['window_days'] = _alignment(rule, ctx['week_start'], first_definition['exception_allowed'])
-    rows = [row for p in members for row in _rows(p, vary, field)]
+    rows = []
+    distinct_limits = kind == 'allocation_overtime' and any(
+        set(p['definition']['rule']['required_policy_ids']) != set(rule['required_policy_ids']) for p in members)
+    for member in members:
+        for line, span, number in _rows(member, vary, field):
+            if distinct_limits:
+                # The parent lists all referenced limits for admission. A line keeps
+                # just its own requirements, even when that list is empty.
+                line.setdefault('settings', {}).setdefault(
+                    'required_policy_ids', member['definition']['rule']['required_policy_ids'])
+            rows.append((line, span, number))
     amount = (0 if order else Counter(n for _, _, n in rows).most_common(1)[0][0]) if field else None
     if field:
         rule[field] = amount
@@ -838,7 +850,9 @@ def expanded_copies(copies, id_map=None, week_start=0, select=None):
     spans = {}
     for c in [c for c in copies if c['definition']['rule']['kind'] != 'block_quota'] + quotas:
         d = c['definition']
-        rule = {k: v for k, v in d['rule'].items() if v is not None and k != 'required_policy_ids'}
+        rule = {k: v for k, v in d['rule'].items() if v is not None}
+        if rule.get('required_policy_ids'):
+            rule['required_policy_ids'] = sorted(rule['required_policy_ids'])
         # A supervision limit is checked supervisor by supervisor, so its people read one by one too.
         per_person, offer = rule['kind'] in PER_PERSON_KINDS | {'supervision_limit', 'spread_evenly'}, rule['kind'] == 'allocation_overtime'
         lines, days, start, end = _canonical_scope(d['scope'])
@@ -1190,6 +1204,25 @@ def _covers(rule, old, week_start):
     return True
 
 
+def overtime_series_key(policy):
+    """Only plain, dated copies of the same quota may form one repeating obligation."""
+    definition = policy['definition']
+    rule = definition['rule']
+    if (rule['kind'] != 'block_quota' or definition.get('exception_allowed') or definition.get('calendar_entry_id')
+            or definition.get('overrides') or definition.get('merged_ids') or definition.get('per_person')
+            or rule.get('window_days') or rule.get('window_alignment', 'rolling') != 'rolling'
+            or rule.get('prorate_department_days') or not rule.get('starts_on') or not rule.get('ends_on')
+            or (str(policy.get('starts_on')), str(policy.get('ends_on'))) != _span(policy)):
+        return None
+    return _key(policy.get('department_id'), definition.get('workspace_id'), _canonical_scope(definition['scope']),
+                {k: v for k, v in rule.items() if k not in ('starts_on', 'ends_on')})
+
+
+def overtime_series(blocks, week_start):
+    """The grouping proof must reproduce one uninterrupted run, with no overlapping limits."""
+    return len(blocks) > 1 and len(_runs(blocks)) == 1 and _repeat_lines([blocks], week_start) is not None
+
+
 def overtime_switch_on(policies, week_start=0):
     """Overtime offers switched off because limits they need were retired, pointed at the limits in force that check
     at least as much (the rule that replaced each one: grouped, rebuilt or a new version). Overtime is offered again,
@@ -1197,7 +1230,12 @@ def overtime_switch_on(policies, week_start=0):
     Each: {shape: 'overtime', rule_ids: [offer id], name, payload, mapped: {old: new}, missing: [old ids]}."""
     active = [p for p in policies if p['status'] == 'active' and p.get('active', True)]
     caps = [p for p in active if is_cap(p)]
-    in_force = {p['id'] for p in caps} | {i for p in caps for i in p['definition'].get('merged_ids') or []}
+    from .generation import overtime_authority
+    in_force_by_department = {}
+    rows = {'policies': policies}
+    for department in {p['department_id'] for p in active if p['kind'] == 'allocation_overtime'}:
+        authority, _ = overtime_authority(rows, rows, department, ())
+        in_force_by_department[department] = {pin for entry in authority for pin in entry['pins']}
     by_id = {p['id']: p for p in policies}
     waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
     out = []
@@ -1205,13 +1243,15 @@ def overtime_switch_on(policies, week_start=0):
         rule = p['definition']['rule']
         if rule['kind'] != 'allocation_overtime' or p['id'] in waiting:
             continue
+        in_force = in_force_by_department[p['department_id']]
         off = [i for i in rule.get('required_policy_ids') or [] if i not in in_force]
         if not off:
             continue
         mapped, missing = {}, []
         for i in off:
             old = by_id.get(i)
-            found = next((c for c in caps if old and c['definition']['rule']['kind'] == old['definition']['rule']['kind']
+            found = next((c for c in caps if old and c['department_id'] == p['department_id'] == old['department_id']
+                          and c['definition']['rule']['kind'] == old['definition']['rule']['kind']
                           and _covers(c, old, week_start)), None) if old else None
             if found:
                 mapped[i] = found['id']
@@ -1221,6 +1261,10 @@ def overtime_switch_on(policies, week_start=0):
         required = list(dict.fromkeys(keep + list(mapped.values()) + missing))
         # The switched-off rule is replaced (merged_ids): retiring the new one brings it back, switched off as it was.
         definition = {**normal(p['definition']), 'rule': {**rule, 'required_policy_ids': required}, 'replaces_id': None, 'merged_ids': [p['id']]}
+        for line in definition['per_person']:
+            settings = line.get('settings') or {}
+            if settings.get('required_policy_ids') is not None:
+                settings['required_policy_ids'] = list(dict.fromkeys(mapped.get(i, i) for i in settings['required_policy_ids']))
         payload = {'name': p['name'], 'owner': p['owner'], 'source': 'Overtime switched back on with the limits in force', 'active': True,
                    'starts_on': str(p['starts_on']), 'ends_on': str(p['ends_on']) if p['ends_on'] else None, 'definition': definition}
         names = sorted({by_id[i]['name'] for i in required if i in by_id and i not in missing})

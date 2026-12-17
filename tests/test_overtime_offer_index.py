@@ -145,10 +145,20 @@ def _workload_limit_version(data, ident_value, *, status='active', active=True, 
                                     'on': on, 'settings': {}, 'lines': [line]}}}
 
 
-@pytest.mark.parametrize('reader', [active_rules, overtime_cap_ids, resolved_rule_context],
-                         ids=['active-rules', 'overtime-caps', 'resolved-context'])
+def _read_offers(data):
+    from packages.domain.rule_lines import resolved_overtime_offers
+    duty = probe('2026-10-05')
+    resolved_overtime_offers(data, next(iter(data['people'])), duty['start'], duty['end'])
+
+
+@pytest.mark.parametrize('reader', [active_rules, overtime_cap_ids, resolved_rule_context, _read_offers],
+                         ids=['active-rules', 'overtime-caps', 'resolved-context', 'offers'])
 def test_overtime_readers_leave_the_input_unchanged(reader):
     data, _ = department_offers()
+    pid = next(iter(data['people']))
+    data['tags'] = {ident('tag'): {'name': 'Synthetic', 'members': {'people': [pid]}}}
+    data['_current_safety_scope_inputs'] = {'tags': data['tags'], '_safety_person_tags': {pid: {}}}
+    data.update(_person_dates_cache={}, _scope_interval_cache={}, _line_index_cache={}, _resolver_clock_cache={})
     data['policies'].extend([
         _workload_limit_version(data, ident('read-old'), status='retired', active=False, approved_by=ident('approver')),
         _workload_limit_version(data, ident('read-new')),
@@ -279,3 +289,26 @@ def test_overtime_conversion_lineage_requires_approved_rows_in_the_same_departme
     before = copy.deepcopy(data)
     assert overtime_cap_ids(data) == expected
     assert data == before
+
+
+def test_worker_rechecks_a_changed_department_offer_context_before_reusing_a_job():
+    from apps.worker.main import overtime_limits_unchanged
+
+    prior, _ = department_offers()
+    prior['_overtime_observations'] = []
+    current = {**prior, '_overtime_observations': [['2026-10-05', [ident('service-a'), ident('service-b')]]]}
+    assert not overtime_limits_unchanged(prior, current)
+    assert not overtime_limits_unchanged(current, prior)
+    assert overtime_limits_unchanged(current, copy.deepcopy(current))
+
+
+def test_worker_rechecks_a_converted_offers_group_limit_as_well_as_its_source():
+    from apps.worker.main import overtime_limits_unchanged
+
+    prior, line = department_offers()
+    source, group = ident('source'), ident('group')
+    line['overtime_pins'] = {source: group}
+    line['settings']['allocation_overtime']['required_policy_ids'] = [group]
+    prior['_overtime_authority'] = [{'pins': [source]}, {'pins': [group]}]
+    current = {**prior, '_overtime_authority': [{'pins': [source]}]}
+    assert not overtime_limits_unchanged(prior, current)

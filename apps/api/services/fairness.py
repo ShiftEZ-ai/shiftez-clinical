@@ -54,7 +54,14 @@ def viewer(actor):
     require(sees_everyone(actor) or bool(actor.person_id), "FORBIDDEN", "Your account is not linked to a person", 403)
 
 
-def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False):
+def _service_context_stamp(department_id):
+    """A duty edit can add or remove an observed service combination."""
+    W = m.Workspace
+    return select(func.count(W.id), func.coalesce(func.sum(W.content_revision), 0), func.max(W.created_at)).where(
+        W.department_id == department_id).subquery()
+
+
+def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False, with_offers=False):
     """Revision stamps of a dashboard read; `with_publications` adds the current publications to a named rota's."""
     viewer(actor)
     P, W, L = m.Publication, m.Workspace, m.FairnessLedger
@@ -67,6 +74,9 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False):
     query = (select(*ledger.c, D.revision, O.revision, O.input_revision, O.availability_revision, *published.c)
              .select_from(D).join(O, O.id == D.organisation_id).join(ledger, true()).join(published, true())
              .where(D.id == actor.department_id))
+    if with_offers:
+        stamp = _service_context_stamp(actor.department_id)
+        query = query.add_columns(*stamp.c).join(stamp, true())
     if workspace_id:
         options = (defer(W.validation), defer(W.review_snapshot))
         planner_goals = with_publications and sees_everyone(actor)
@@ -93,6 +103,8 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False):
         revisions = db.execute(query).one()
         target = revisions[8:12]
     inputs = (tuple(target), revisions[:4], *revisions[4:8])
+    if with_offers:
+        inputs = (*inputs, tuple(revisions[12:15]))
     if workspace_id and with_publications:
         inputs = (*inputs, tuple(revisions[8:12]))
     return inputs, workspace
@@ -104,9 +116,9 @@ def _dashboard_tag(kind, actor, values, inputs):
                          sorted(actor.roles), *values, *inputs)
 
 
-def _dashboard_etag(db, actor, kind, *values, workspace_id=None):
+def _dashboard_etag(db, actor, kind, *values, workspace_id=None, with_offers=False):
     """Cheap validator for a fairness dashboard read before its domain projection."""
-    inputs, _ = _dashboard_inputs(db, actor, workspace_id)
+    inputs, _ = _dashboard_inputs(db, actor, workspace_id, with_offers=with_offers)
     return _dashboard_tag(kind, actor, values, inputs)
 
 
@@ -162,7 +174,7 @@ def distribution_etag(db, actor, metric='duties', who=None, type_ids=None, servi
     first, last = period(starts_on, ends_on)
     return _dashboard_etag(db, actor, "fairness-distribution-v2", metric, who, type_ids, service_ids,
                            first, last, group_by, location_ids, within, workspace_id, goal_id,
-                           workspace_id=workspace_id)
+                           workspace_id=workspace_id, with_offers=metric not in f.WISH_METRICS)
 
 
 # ---- writing -------------------------------------------------------------------------------------------------
@@ -778,9 +790,12 @@ def department_data(db, actor, first, last, *, include_offers=False, workspace_i
     from .rule_catalogue import _cache_database
     D, O = m.Department, m.Organisation
     # Read before the build: a commit in between can only file newer records under an older stamp.
-    revisions = tuple(db.execute(select(O.revision, O.input_revision, O.availability_revision, D.revision,
-                                        D.catalogue_revision).select_from(D).join(O, O.id == D.organisation_id)
-                                 .where(D.id == actor.department_id)).one())
+    query = (select(O.revision, O.input_revision, O.availability_revision, D.revision, D.catalogue_revision)
+             .select_from(D).join(O, O.id == D.organisation_id).where(D.id == actor.department_id))
+    if include_offers:
+        stamp = _service_context_stamp(actor.department_id)
+        query = query.add_columns(*stamp.c).join(stamp, true())
+    revisions = tuple(db.execute(query).one())
     key = (_cache_database(db), actor.department_id, first, last, include_offers, workspace_id, include_period_facts,
            revisions)
     shared = _single_flight(_department_data_cache, _department_data_building, key, lambda: _department_data(
@@ -800,6 +815,7 @@ def _department_data(db, department_id, first, last, include_offers, workspace_i
                'date_sets': (m.DateSet, m.DateSet.department_id == department.id)}
     lo, hi = local_midnight(first, org.timezone), local_midnight(last, org.timezone)
     if include_offers:
+        sources['location_types'] = (m.LocationType, m.LocationType.department_id == department.id)
         sources.update(scheduling_sources([department.id]))
         # Current rules and only the retired rows their lineage or a frozen binding still reaches.
         sources['policies'] = (m.Policy, _snapshot_policy_where(db, [department.id], sources['source_bindings'][1]))
@@ -820,11 +836,16 @@ def _department_data(db, department_id, first, last, include_offers, workspace_i
     data['tags'] = tag_data(db, [department.id], acquired=acquired)
     data['date_sets'] = date_set_data(db, [department.id], acquired=acquired['date_sets'])
     if include_offers:
+        from .overtime_availability import overtime_observations
+        data['location_types'] = {r['id']: r for r in acquired['location_types']}
+        data['_overtime_observations'] = overtime_observations(db, department.id, data, first, last)
         data.update(scheduling_inputs(db, [department.id], include_offer_history=True, acquired=acquired))
         from packages.domain.rule_lines import read_quality_for
         data['policies'] = bound_policies(acquired['policies'], data, read_quality=read_quality_for(data))
         data['_catalogue_v2_materialized'] = True
         data['policies'] = [p for p in data['policies'] if p['definition'].get('workspace_id') in (None, workspace_id)]
+        from packages.domain.generation import overtime_authority
+        data['_overtime_authority'], _ = overtime_authority(data, {**data, 'policies': acquired['policies']}, department.id, ())
         from .availability_patterns import expand
         data['availability'] = acquired['availability'] + expand(db, [department.id], list(data['people']), lo, hi,
                                                                  org.timezone)
@@ -1292,17 +1313,7 @@ def _measured_shifts(data, rule, first, last, people, snapshots):
         shifts = [shift for shift in data.get('shifts', [])
                   if not inactive(shift) and f.counts(rule, shift)
                   and aware(shift['end']) > lo and aware(shift['start']) < hi]
-        offered = f.offered_intervals(data, first, last, people=people)
-        for type_id, type_snapshot in sorted(data.get('types', {}).items()):
-            for pid, intervals in offered.items():
-                for n, (start, end) in enumerate(intervals):
-                    shift = {'id': f'offer:{pid}:{type_id}:{n}:{start.isoformat()}',
-                             'start': start.isoformat(), 'end': end.isoformat(),
-                             'assignment_type_id': type_id, 'type_revision': type_snapshot.get('revision', 1),
-                             'type_snapshot': type_snapshot, 'service_ids': [], 'location_id': None,
-                             'participants': []}
-                    if f.counts(rule, shift):
-                        shifts.append(shift)
+        shifts.extend(f.offered_duties(data, first, last, people, rule))
     return shifts
 
 

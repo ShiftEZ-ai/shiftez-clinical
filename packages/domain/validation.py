@@ -49,7 +49,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 66: rank-eligible spread peers and proven weekly trainee rounds.
 # 67: prove weekly turns against actual required staffing and quota shortfalls.
 # 68: bind weekly checks to the requested-work contract.
-ENGINE_VERSION = "manual-core-70"
+# 72: invalidate checks made without per-line overtime limits and dated service combinations.
+ENGINE_VERSION = "manual-core-72"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

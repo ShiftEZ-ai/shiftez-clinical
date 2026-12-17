@@ -498,6 +498,8 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
             add('mandatory_inputs', 'date_sets', key, project(row, ('id', 'department_id', 'active', 'entries')), row)
     for key in ('fairness_history', 'fairness_strengths', 'fairness_semantics', 'fairness_history_start', 'score_context'):
         add('objective_inputs', key, key, data.get(key))
+    if observations := data.get('_overtime_observations'):
+        add('objective_inputs', 'overtime_observations', period['department_id'], {'digest': digest(observations)})
     add('objective_inputs', 'generation_options', 'generation_options', generation_input(data.get('generation_options')),
         {'id': period['department_id']})
     components['toolchain'] = toolchain(data.get('quota_policy_limit'))

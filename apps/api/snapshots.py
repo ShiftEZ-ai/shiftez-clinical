@@ -156,8 +156,8 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         SnapshotInputBaseline('live')),
     SnapshotInputSpec('rotations', m.Rotation, 'general', 'department', None, frozenset(),
         SnapshotInputBaseline('live', ('people',), overlay='qualification')),
-    # Other rotas read only these lifecycle/input fields for external schedule
-    # and wish-budget context; all writer metadata remains excluded.
+    # Other rotas read these fields for external schedule and wish-budget context.
+    # db.stamp_snapshot_inputs also tracks content edits for departments with overtime offers.
     # `validation` stamps only when a settled rota's stored `wishes` reservation
     # changes (db._wish_reservation_changes); other check saves do not.
     SnapshotInputSpec('workspaces', m.Workspace, 'general', 'department', None, frozenset({
@@ -2055,7 +2055,7 @@ def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_pub
     # The override replaces its whole policy, including any local adjustment on it.
     trial = with_tags({'tags': before.get('tags'), 'policies': [policy]})['policies'][0]
     after['policies'] = [p for p in before['policies'] if p['id'] != ident] + [trial]
-    if any(p['definition']['rule']['kind'] == 'balance_goal'
+    if any(p['definition']['rule']['kind'] in ('balance_goal', 'allocation_overtime')
            or 'staffing_role_bindings' not in before and companion_role_trigger(p)
            for p in active_rules([*previous, trial], context=after)):
         return None  # A changed rule can need history or dated role facts.
@@ -2187,6 +2187,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         from .services.fairness import prepare_history_window
         prepare_history_window(db, result)
     availability_lo = lo
+    offer_start = workspace.starts_on
     if include_fairness:
         from packages.domain.conditions import active_rules
         from packages.domain.fairness import history_windows
@@ -2195,6 +2196,11 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
             if rule['kind'] == 'balance_goal' and rule['metric'] in ('overtime_duties', 'overtime_hours'):
                 for first, _ in history_windows(result, policy, preload=True).values():
                     availability_lo = min(availability_lo, local_midnight(first, org.timezone))
+                    offer_start = min(offer_start, first)
+    if has_overtime_offers(result) or any(f['kind'] == 'overtime_offer' for f in result.get('scheduling_facts', ())):
+        from .services.overtime_availability import overtime_observations
+        result['_overtime_observations'] = overtime_observations(
+            db, workspace.department_id, result, offer_start, workspace.ends_on)
     from .services import availability_patterns, events
     absence_hi = hi
     if coverage_window is not None:

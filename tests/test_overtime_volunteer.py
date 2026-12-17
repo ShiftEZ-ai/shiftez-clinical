@@ -414,7 +414,12 @@ def test_duty_service_contexts_are_bounded_to_the_requested_window(database, sta
         db.add(shift)
         db.flush()
         db.add_all(m.ShiftService(shift_id=shift.id, service_id=sid) for sid in h.seed["services"])
-    assert eligibility(h)["eligible"] is eligible
+    result = eligibility(h)
+    assert result["eligible"] is eligible
+    observed = date.fromisoformat(start[:10])
+    week = [date(2026, 10, 4) + timedelta(days=n) for n in range(7)]
+    assert {row["starts_on"] for row in result["offers"]} == {
+        day.isoformat() for day in week if observed <= day <= observed + timedelta(days=365)}
 
 
 @pytest.fixture(scope="module")

@@ -1924,15 +1924,16 @@ def prune_generation_state(engine, *, settings=None):
 
 
 def overtime_limits_unchanged(prior, current):
-    """With identical captured policies, only limits pinned by an offer or request affect reuse."""
+    """Recheck observed duties, current offers and their source and grouped limits before reuse."""
     from packages.domain.conditions import active_rules
 
-    if prior.get('_overtime_current_offers') != current.get('_overtime_current_offers'):
+    if (prior.get('_overtime_observations', []) != current.get('_overtime_observations', [])
+            or prior.get('_overtime_current_offers') != current.get('_overtime_current_offers')):
         return False
     if prior.get('_overtime_authority') == current.get('_overtime_authority'):
         return True
     pins = {pin for p in active_rules(prior, read_quality={}) if p['definition']['rule']['kind'] == 'allocation_overtime'
-            for pin in p['definition']['rule'].get('required_policy_ids', ())}
+            for pin in (*p['definition']['rule'].get('required_policy_ids', ()), *p.get('_overtime_holders', ()))}
 
     def required(snapshot):
         if '_overtime_authority' not in snapshot:
@@ -2002,7 +2003,8 @@ def prepare_deferred_generation(engine, claim, settings):
             hints_match = hint.get('input_revision') == organisation.input_revision and all(
                 hint.get(key) == value for key, value in draft_policy_hint(workspace).items())
             # A prior-version job can have current revision hints but no live cap evidence.
-            if not has_overtime_offers(prior) and (not prior.get('baseline') or 'policies' not in prior or hints_match):
+            if ('_overtime_observations' not in prior and not has_overtime_offers(prior)
+                    and (not prior.get('baseline') or 'policies' not in prior or hints_match)):
                 accept_frozen_scope(guard_generation(db, actor, workspace, None, value,
                                                      retained_population=retained_population))
                 return

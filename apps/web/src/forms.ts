@@ -1637,7 +1637,7 @@ type LineCol=string;
 const LINE_COLS:[LineCol,string][]=[['programme','Programme'],['ranks','Ranks'],['dates','Dates'],['days','Days'],['hours','Hours'],['clinics','Clinics'],['types','Duty types']];
 const EXTRA_COLS:LineCol[]=['ranks','days','hours','clinics','types'];
 /** What a line's own settings are called (which a kind's lines may set: LINE_SETTINGS, generated). Empty: the rule's. */
-export const SETTING_LABELS:Record<string,string>={when_person_ids:'When on duty',supervisor_ids:'Led by',mode:'Supervises',
+export const SETTING_LABELS:Record<string,string>={required_policy_ids:'Required limits',when_person_ids:'When on duty',supervisor_ids:'Led by',mode:'Supervises',
   supervisor_conditions:'Preferred supervisors',
   trainee_category_ids:'Trainee ranks',overflow_maximum:'Extra places',overflow_category_ids:'Extra places for',maximum_amount:'Maximum',target_amount:'Target'};
 /** A quota line's number is its minimum (a range, or a minimum), its maximum or its amount. */
@@ -1724,7 +1724,7 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   const tone=(choices:Choice[],t:string)=>choices.map(c=>({...c,tone:t}));  // chip colours by kind (.rp)
   const people=tone(peopleChoices(ctx),'person'),programmes=options(all(ctx,'programmes')),services=tone(options(all(ctx,'services')),'place'),types=tone(options(all(ctx,'assignment_types')),'place'),ranks=rankOptions(ctx);
   const nameOf=(list:Choice[],id?:string|null)=>id?list.find(c=>c.value===id)?.label||'':'';
-  const setIn=(r:PersonAmount,k:string)=>{const v=(r.settings as Record<string,unknown>|null|undefined)?.[k];return v!=null&&!(Array.isArray(v)&&!v.length);};
+  const setIn=(r:PersonAmount,k:string)=>{const v=(r.settings as Record<string,unknown>|null|undefined)?.[k];return v!=null&&(k==='required_policy_ids'||!Array.isArray(v)||v.length>0);};
   const uses:Record<LineCol,(r:PersonAmount)=>boolean>={programme:r=>!!r.programme_id,ranks:r=>!!r.category_ids?.length,dates:r=>!!(r.starts_on||r.ends_on),days:r=>!!r.weekdays,hours:r=>!!r.start_time,clinics:r=>!!r.service_ids?.length,types:r=>!!r.assignment_type_ids?.length,
     ...Object.fromEntries(settingKeys.map(k=>[k,(r:PersonAmount)=>setIn(r,k)]))};
   const shown=new Set<LineCol>(allCols.map(c=>c[0]).filter(k=>rows.some(uses[k])));
@@ -1780,6 +1780,15 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   /** One of a line's own settings: people, ranks, the kind of limit or a number. Empty: the rule's. */
   function settingCell(r:PersonAmount,k:string,text:string):HTMLElement{
     const s=()=>(r.settings||{}) as Record<string,unknown>,put=(v:unknown)=>{r.settings={...s(),[k]:v} as LineSettings;};
+    if(k==='required_policy_ids'){
+      const policies=all(ctx,'policies'),ids:string[]=ruleNow().required_policy_ids||[];
+      const choices=ids.map(value=>{
+        const policy=policies.find(p=>p.id===value)||policies.find(p=>p.definition?.merged_ids?.includes(value));
+        return {value,label:policy?labelOf(policy):'Earlier limit'};
+      });
+      const p=multiPick(text,choices,r.settings?.required_policy_ids??ids,put,'No required limits');
+      return el('div',{class:'field pp-multi'},el('span',{class:'sr-only'},text),p.wrap);
+    }
     if(k==='supervisor_conditions'){
       const b=conditionBuilder(ruleConditionFields(ctx).filter(f=>!SESSION_FIELDS.includes(f.key)),
         r.settings?.supervisor_conditions,{allOf:true,startEmpty:true,context:'rule'});

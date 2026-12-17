@@ -1329,6 +1329,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           return section(el('span',{},key==='who'?'Who':'Where',heads[key]),b.root);
         };
         const whoSection=side('who'),whereSection=side('where');
+        if(hasConvertedLimits(w))whoSection.append(note('Changing Who does not transfer the original limits. '+convertedLimitNotice,'warning'));
         const bound=Object.keys(w.source_bindings||{}).length>0;
         const mode=e.modes?select('Mode',e.modes.map(v=>({value:v,label:words(v)})),modeText(e,w,draft.settings).toLowerCase().replaceAll(' ','_'),true):null;
         // The section says Mode; its field label stays for assistive technology only.
@@ -3126,15 +3127,20 @@ export function numbersPopover(anchor:HTMLElement,groups:Chosen,done:()=>void){
     inputs[0]?.f.input.focus();
   },{label:'Numbers',placement:'above-start',keep:sameBarButton(anchor)});
 }
+export const hasConvertedLimits=(line:RuleLine)=>Object.keys(line.overtime_pins||{}).length>0;
+export const convertedLimitNotice='While a converted group is selected, only people covered by its original limits can use this offer. Removing the group removes that restriction.';
+
 /** Valid dates… for the selected lines (checked first), or Duplicate…: copies of them, with these dates when given (a
  *  copy is a line to change next: the check marks it until it differs). */
 export function datesDialog(groups:Chosen,done:()=>void,copy=false){
   const n=groups.reduce((a,g)=>a+g.ids.size,0);
-  formDialog(copy?'Duplicate lines':'Valid dates',copy?`Copies of ${plural(n,'line')}; dates left empty keep each line’s own.`:`The same dates for ${plural(n,'line')}.`,form=>{
+  formDialog(copy?'Duplicate lines':'Valid dates',copy?`Copies of ${plural(n,'line')}. Empty dates keep each line’s own dates.`:`The same dates for ${plural(n,'line')}.`,form=>{
+    if(copy&&groups.some(g=>g.draft.lines.some(l=>g.ids.has(l.id)&&hasConvertedLimits(l))))
+      form.append(note('Copies use the grouped limits. The original person restrictions stay on the source line. Review who can use each copy before proposing it.','warning'));
     const v=validEditor({});form.append(v.node);
     return async()=>{const d=v.read();
       // A copy has its line's who, so its specificity until the server checks it.
-      if(copy){for(const g of groups){g.draft.lines.push(...g.draft.lines.filter(l=>g.ids.has(l.id)).map(l=>{const {source_bindings,source_default,...copy}=clone(l),id=crypto.randomUUID();
+      if(copy){for(const g of groups){g.draft.lines.push(...g.draft.lines.filter(l=>g.ids.has(l.id)).map(l=>{const {source_bindings,source_default,overtime_pins,...copy}=clone(l),id=crypto.randomUUID();
         return {...copy,id,starts_on:d.starts_on??l.starts_on,ends_on:d.ends_on??l.ends_on};}));keepDraft(g.e,g.draft);}done();return;}
       const why=await checkedChange(groups,g=>g.draft.lines.map(l=>g.ids.has(l.id)?{...clone(l),starts_on:d.starts_on,ends_on:d.ends_on}:l));
       if(why)throw new Error(why);

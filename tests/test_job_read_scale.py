@@ -44,6 +44,17 @@ def test_result_stale_classifies_obsolete_version_without_current_fingerprint():
      {'generation_scope': 'selected', 'generation_scope_source': 'current'}, True),
     ({'generation_scope': 'selected', 'generation_scope_source': 'obsolete'},
      {'generation_scope': 'selected', 'generation_scope_source': 'obsolete'}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-56'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-57'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-58'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-59'}, {}, False),
+    ({}, {'algorithm_version': 'bounded-greedy-46'}, False),
+    ({}, {'algorithm_version': 'bounded-greedy-47'}, False),
+    ({}, {'algorithm_version': 'bounded-greedy-48'}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-60'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-61'}, {}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-62'}, {}, False),
+    ({}, {'algorithm_version': 'bounded-greedy-49'}, False),
 ])
 def test_history_recheckability_uses_retained_scheduler_evidence(snapshot, result, recheckable):
     from apps.api.services.jobs import application_recheckable
@@ -188,3 +199,18 @@ def test_job_history_postgres_wall_benchmark(job_history_postgres_scale):
     _, expected, _, elapsed, _ = job_history_postgres_scale
     budget = python_budget(len(expected) / 12)
     assert elapsed < budget * 4
+
+
+@pytest.mark.parametrize("component,version", [
+    ("validator", "manual-core-65"), ("validator", "manual-core-66"),
+    ("validator", "manual-core-67"), ("validator", "manual-core-68"),
+    ("validator", "manual-core-69"), ("validator", "manual-core-70"), ("validator", "manual-core-71"),
+    ("fairness", "fairness-v12"), ("fairness", "fairness-v13"), ("score", "score-v13"),
+])
+def test_old_overtime_toolchain_invalidates_retained_job(component, version):
+    from apps.api.services.jobs import application_recheckable
+    from packages.domain.input_manifest import digest, toolchain
+
+    previous = {**toolchain(None), component: version}
+    snapshot = {"input_manifest": {"components": {"toolchain": digest(previous)}}}
+    assert not application_recheckable(snapshot, {})
