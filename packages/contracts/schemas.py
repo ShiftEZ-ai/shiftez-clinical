@@ -2083,6 +2083,7 @@ class PersonInput(Schema):
     values. Explicit empty or null values clear fields that allow them. A new deactivation with no date starts today."""
 
     display_name: Name = Field(json_schema_extra={"bulk": True})
+    is_test: bool = Field(default=False, strict=True)
     given_name: str = Field(default="", max_length=160, json_schema_extra={"bulk": True, "property": True})
     family_name: str = Field(default="", max_length=160, json_schema_extra={"bulk": True, "property": True})
     active: bool = Field(default=True, json_schema_extra={"bulk": True})
@@ -7315,6 +7316,7 @@ class IdentityInput(Schema):
     issuer: str = Field(min_length=3, max_length=500)
     subject: str = Field(min_length=1, max_length=255)
     display_name: Name
+    is_test: bool = Field(default=False, strict=True)
     person_id: ID | None = None
     reason: Reason
 
@@ -7332,10 +7334,16 @@ Password = Annotated[str, StringConstraints(min_length=12, max_length=256, strip
 class AccountInvite(Schema):
     """Invite someone: the app creates their sign-in (disabled until they accept) and a one-time link."""
     display_name: Name
+    is_test: bool = Field(default=False, strict=True)
     email: Email
     username: Username
     person_id: ID | None = None
     roles: list[RoleName] = Field(default_factory=list, max_length=len(ROLE_NAMES))
+    reason: Reason
+
+
+class AccountTestClassification(Schema):
+    is_test: bool = Field(strict=True)
     reason: Reason
 
 
@@ -11068,6 +11076,8 @@ BULK_COLLECTIONS = {key: _bulk_collection(_BULK_CATALOGUE_LABELS[key], cls, cata
 for _field in {entry['legacy_field'] for entry in DEFAULT_CONTACT_TYPES}:
     BULK_COLLECTIONS['people']['columns'].pop(_field, None)
     BULK_COLLECTIONS['people']['fields'].pop(_field, None)
+# The person edit form owns test classification. It is absent from generic table filters and exports.
+BULK_COLLECTIONS['people']['columns'].pop('is_test')
 BULK_COLLECTIONS['people']['children'] = ('eligibilities', 'grants', 'memberships', 'programme_memberships',
     'availability', 'policy_lines', 'scheduling_facts', 'recurring_series', 'mentorships', 'rotations', 'exceptions')
 BULK_COLLECTIONS['people']['actions'].update({name: {'kind': kind, 'destructive': False,

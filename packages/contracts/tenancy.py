@@ -236,6 +236,7 @@ TABLES = {
     "table_views": Table(DEPARTMENT, "definition"),
     "tag_members": Table(DEPARTMENT),
     "tags": Table(DEPARTMENT, "labels"),
+    "test_classifications": Table(platform("Explicit test-account classification for identities and people")),
     "trainee_notes": Table(DEPARTMENT),
     "type_lead_ownership": Table(DEPARTMENT),
     "wish_ledger": Table(DEPARTMENT),

@@ -485,10 +485,13 @@ def access_command(db, actor, command, settings):
             person_access(db, actor, value.person_id)
         require(db.scalar(select(m.Identity).where(m.Identity.issuer == value.issuer, m.Identity.subject == value.subject)) is None,
                 "IDENTITY_EXISTS", "This sign-in already exists. If it was disabled, use Enable sign-in on the Access page", 409)
-        row = m.Identity(**value.model_dump(exclude={"reason"}))
+        from .test_classification import write_classification
+        row = m.Identity(**value.model_dump(exclude={"reason", "is_test"}))
         db.add(row)
         db.flush()
-        return {"record": record(row, exclude=("password_hash",))}
+        if value.is_test:
+            write_classification(db, row, True)
+        return {"record": {**record(row, exclude=("password_hash",)), "is_test": value.is_test}}
     if command.kind in {"role.grant", "role.restore"}:
         restoring = command.kind == "role.restore"
         if restoring:

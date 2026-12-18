@@ -64,6 +64,9 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         search.fill("Shared Profile")
         picker.get_by_role("option", name=re.compile("Fictional Shared Profile")).click()
         expect(profile).to_have_value(shared)
+        test_account = form.get_by_role("checkbox", name="Test account", exact=True)
+        expect(test_account).not_to_be_checked()
+        test_account.check()
         form.get_by_label("Reason", exact=True).fill("Fictional invitation for a test account")
         form.get_by_role("button", name="Create invitation", exact=True).click()
         shown = page.get_by_role("dialog").filter(has_text="Invitation link")
@@ -73,12 +76,25 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         row = page.locator(".dt-table tbody tr:not(.dt-group)").filter(has_text="Invited Person (test)").first
         expect(row).to_contain_text("Invited")
         expect(row).to_contain_text("invited.person")
+        expect(row).to_contain_text("Test account")
+        row.locator(".dt-more").click()
+        page.get_by_role("menuitem", name="Change test account status", exact=True).click()
+        classification = page.get_by_role("dialog", name="Change test account status")
+        test_account = classification.get_by_role("checkbox", name="Test account", exact=True)
+        expect(test_account).to_be_checked()
+        test_account.uncheck()
+        classification.get_by_label("Reason", exact=True).fill("Clear synthetic test classification")
+        classification.get_by_role("button", name="Save", exact=True).click()
+        expect(classification).to_have_count(0)
+        expect(row).not_to_contain_text("Test account")
         # maintenance: the history reads the contract's words, never the raw action ("invite account", chip "account").
         navigate(page, "system/audit")
         entry = page.locator(".audit-row").filter(has_text="Fictional invitation for a test account")
         expect(entry).to_contain_text("invited “Fictional Shared Profile · Staff”")
         expect(entry).not_to_contain_text("invited an account")
         expect(entry.locator(".audit-kind")).to_have_text("Accounts")
+        expect(page.locator(".audit-row").filter(has_text="Clear synthetic test classification")).to_contain_text(
+            "changed the test status of")
     finally:
         context.close()
     assert json.loads(users_file.read_text(encoding="utf-8"))["users"]["invited.person"]["disabled"] is True

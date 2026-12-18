@@ -869,7 +869,7 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
         from .services.departments import require_test_administrator, require_test_deployment
         require_test_deployment(settings)
         if db is not None:
-            require_test_administrator(db.get(m.Identity, result['first_admin_binding']['identity_id']))
+            require_test_administrator(db, db.get(m.Identity, result['first_admin_binding']['identity_id']))
     from .services import bulk_staged
     result = (bulk_staged.receipt_reply(db, actor, result, receipt=receipt) if db is not None else
               bulk_staged.receipt_result(result))

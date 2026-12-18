@@ -117,7 +117,7 @@ import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
-import type {CalendarFeedChangeInput,CalendarFeedSettingsInput,SelectionPreview,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
+import type {AccountTestClassification,CalendarFeedChangeInput,CalendarFeedSettingsInput,SelectionPreview,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
@@ -11725,7 +11725,8 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
     const choices=peopleChoices(ctx(),await activePeople());
     formDialog('Add an institutional sign-in','Type the user ID exactly as your organisation’s identity service gives it. The sign-in has no access until it is given a role.',form=>{
     const issuer=field('Sign-in provider','url',cfg.issuer!,{required:true,readonly:true}),subject=field('User ID (subject)','text','',{required:true}),display=field('Name shown in the app','text','',{required:true}),person=select('Their staff profile',choices,'',false,'None (not on rotas)'),reason=area('Reason');reason.input.required=true;
-    form.append(issuer.wrap,...(!cfg.enabled?[note('Institutional sign-in is switched off in the sign-in settings: this person can sign in once it is on.','info')]:[]),subject.wrap,display.wrap,person.wrap,reason.wrap);return async()=>{await command('identity.bind',{issuer:cfg.issuer,subject:subject.input.value,display_name:display.input.value,person_id:person.input.value||null,reason:reason.input.value});await refresh();};
+    const test=check('Test account');
+    form.append(issuer.wrap,...(!cfg.enabled?[note('Institutional sign-in is switched off in the sign-in settings: this person can sign in once it is on.','info')]:[]),subject.wrap,display.wrap,person.wrap,test.wrap,reason.wrap);return async()=>{await command('identity.bind',{issuer:cfg.issuer,subject:subject.input.value,display_name:display.input.value,person_id:person.input.value||null,is_test:test.input.checked,reason:reason.input.value});await refresh();};
   });}
   // Every role of the contract, in this page's order; one this person may not give is shown disabled with why (maintenance).
   const roleChoices=(roles:readonly RoleName[]):Choice[]=>[...roles].sort((a,b)=>ROLE_ORDER.indexOf(a)-ROLE_ORDER.indexOf(b))
@@ -11802,6 +11803,11 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   };
   const enabledStatus=fullAccess&&!admin?'Enabled':'Active';
   const accountState=(i:Row)=>{const a=accounts[i.id];return i.disabled?'Disabled':a&&!a.accepted_at?(a.invite_open?'Invited':a.invite_expires_at?'Invitation expired':'No active invitation'):enabledStatus;};
+  const testAccountAction=(i:Row):RowAction=>({label:'Change test account status',icon:'edit',run:()=>formDialog('Change test account status','',form=>{
+    const test=check('Test account',i.is_test===true),reason=area('Reason');
+    reason.input.required=true;form.append(test.wrap,reason.wrap);
+    return async()=>{await command('account.test_classification',{is_test:test.input.checked,reason:reason.input.value} satisfies AccountTestClassification,i.id,i.revision);await refresh();};
+  })});
   const accountActions=(i:Row):RowAction[]=>{const a=accounts[i.id],who=String(i.display_name),acts:RowAction[]=[];
     const link=(kind:string,title:string,said:string)=>async()=>{const r=await command(kind,{reason:said},i.id);await refresh();linkDialog(title,who,r);};
     if(a&&!i.disabled&&!a.accepted_at){
@@ -11820,7 +11826,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
       :undefined,
     bulk:fullAccess?accessActions:undefined,
     columns:[
-      {key:'name',label:'Person',text:i=>signInPersonText(i,accounts[i.id]),sort:i=>String(i.display_name||''),cell:i=>el('strong',{},i.display_name)},
+      {key:'name',label:'Person',text:i=>signInPersonText(i,accounts[i.id]),sort:i=>String(i.display_name||''),cell:i=>el('span',{},el('strong',{},i.display_name),admin&&i.is_test?el('small',{class:'muted'},' · Test account'):null)},
       ...(admin?[{key:'issuer',label:'Signs in with',text:(i:Row)=>signInDetailsText(i,accounts[i.id]),facet:(i:Row)=>accounts[i.id]?'Sign-in name':String(i.issuer||''),
         cell:(i:Row)=>signInCell(i,accounts[i.id])}]:[]),
       {key:'roles',label:'Access roles',text:i=>rolesOf(i).map((b:Row)=>roleLabel(b.role)+' '+grantState(b)).join(' '),facet:i=>rolesOf(i).length?rolesOf(i).map((b:Row)=>roleLabel(b.role)):fullAccess?['No current role']:[],sort:i=>rolesOf(i).length,
@@ -11829,7 +11835,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
         return el('span',{class:'status-dot '+(state===enabledStatus?'on':'off'),'data-tip':a&&!a.accepted_at&&a.invite_expires_at?(a.invite_open?'Link expires ':'Link expired ')+formatDate(a.invite_expires_at,zone()):''},state);}},
       ...(admin?[{key:'last',label:'Last sign-in',text:(i:Row)=>String(i.last_sign_in_at||''),sort:(i:Row)=>String(i.last_sign_in_at||''),cell:(i:Row)=>i.last_sign_in_at?el('span',{},dateUnits([formatDate(i.last_sign_in_at,zone())]),el('small',{class:'muted'},' '+formatTime(i.last_sign_in_at,zone()))):el('span',{class:'muted'},'Never')}]:[]),
     ],
-    rowActions:i=>i.id===me!.identity_id?removeRoles(i):!admin?(i.disabled||!canManageRoles?removeRoles(i):[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)},...removeRoles(i)]):[...(!i.disabled?[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)}]:[]),{label:i.person_id?'Change linked person':'Link to a person',icon:'people' as const,run:()=>linkPerson(i)},...removeRoles(i),...accountActions(i),...(!i.disabled?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:()=>confirmAction(TERMS.disableSignIn,'Existing sessions lose access on their next request. You can enable sign-in again later. Cross-department sign-ins need the institutional operator.',async reason=>{await command('identity.disable',{reason},i.id,i.revision);await refresh();},TERMS.disableSignIn)}]
+    rowActions:i=>i.id===me!.identity_id?[...removeRoles(i),...(admin?[testAccountAction(i)]:[])]:!admin?(i.disabled||!canManageRoles?removeRoles(i):[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)},...removeRoles(i)]):[...(!i.disabled?[{label:'Give a role',icon:'plus' as const,run:()=>giveRole(i)}]:[]),{label:i.person_id?'Change linked person':'Link to a person',icon:'people' as const,run:()=>linkPerson(i)},...removeRoles(i),testAccountAction(i),...accountActions(i),...(!i.disabled?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:()=>confirmAction(TERMS.disableSignIn,'Existing sessions lose access on their next request. You can enable sign-in again later. Cross-department sign-ins need the institutional operator.',async reason=>{await command('identity.disable',{reason},i.id,i.revision);await refresh();},TERMS.disableSignIn)}]
       :[{label:TERMS.enableSignIn,icon:'check' as const,run:()=>confirmAction(TERMS.enableSignIn,'They can sign in again with the access roles they still hold.',async reason=>{await command('identity.enable',{reason},i.id,i.revision);await refresh();},TERMS.enableSignIn)}])]});
   function history(){
     const bindings:Row[]=access.bindings;

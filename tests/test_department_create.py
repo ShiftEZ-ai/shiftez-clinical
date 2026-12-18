@@ -12,6 +12,7 @@ from apps.api.auth import current_roles, held_roles
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import departments
+from apps.api.services.test_classification import write_classification
 from packages.contracts import schemas as s
 from packages.domain.leave_types import DEFAULT_LEAVE_TYPES
 from tests.conftest import TEST_PASSWORD
@@ -27,7 +28,9 @@ def department_h(request):
 def name_test_administrators(h):
     with transaction(h.app.state.engine, write=True) as db:
         for role in ('admin', 'coordinator'):
-            db.get(m.Identity, h.seed['identities'][role]).display_name += ' (test)'
+            identity = db.get(m.Identity, h.seed['identities'][role])
+            identity.display_name += ' (test)'
+            write_classification(db, identity, True)
 
 
 def payload(h, **changes):
@@ -111,10 +114,9 @@ def test_creator_cannot_be_the_first_administrator(department_h):
 
 @pytest.mark.parametrize('mode', ['new', 'existing', 'receipt'])
 @pytest.mark.parametrize(('name', 'allowed'), [
-    ('Real administrator', False), ('Administrator (Test)', False),
-    ('Administrator (test) trailing', False), ('(test)', False), ('Administrator (test)', True),
+    ('Administrator (test)', False), ('Administrator', True), ('Administrator (test)', True),
 ])
-def test_first_administrator_requires_a_test_name_without_writing_rows(department_h, mode, name, allowed):
+def test_first_administrator_requires_explicit_test_account_without_writing_rows(department_h, mode, name, allowed):
     h = department_h
     value, key = payload(h), str(uuid4())
     h.client('operator')
@@ -124,7 +126,9 @@ def test_first_administrator_requires_a_test_name_without_writing_rows(departmen
         h.command('operator', 'department.create', value, key=key, expected_fingerprint=fingerprint)
     models = (m.Department, m.RoleBinding, m.DefinitionHistory, m.CommandReceipt, m.AuditEvent)
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Identity, value['first_admin_identity_id']).display_name = name
+        identity = db.get(m.Identity, value['first_admin_identity_id'])
+        identity.display_name = name
+        write_classification(db, identity, allowed)
     with transaction(h.app.state.engine) as db:
         counts = [db.scalar(select(func.count()).select_from(model)) for model in models]
         revision = db.get(m.Organisation, h.seed['organisation_id']).revision
@@ -139,7 +143,7 @@ def test_first_administrator_requires_a_test_name_without_writing_rows(departmen
         assert reply['created'] is (mode != 'existing')
     else:
         assert reply['error']['code'] == 'FIRST_ADMIN_NOT_TEST'
-        assert '(test)' in reply['error']['message']
+        assert reply['error']['message'] == 'The first administrator must have a test account'
         with transaction(h.app.state.engine) as db:
             assert [db.scalar(select(func.count()).select_from(model)) for model in models] == counts
             assert db.get(m.Organisation, h.seed['organisation_id']).revision == revision
@@ -305,6 +309,7 @@ def test_preview_lists_org_settings_holders_lost_before_confirmation(department_
                                   password_hash=db.get(m.Identity, admin).password_hash, person_id=new_person['id'])
             db.add(identity)
             db.flush()
+            write_classification(db, identity, True)
             db.add(m.Account(identity_id=identity.id, username='new-admin', email='new@example.test', accepted_at=m.now()))
             value['first_admin_identity_id'] = identity.id
     h.command('operator', 'role.grant', {'identity_id': admin, 'role': s.INSTALLATION_ADMIN_ROLE,

@@ -733,8 +733,8 @@ def test_default_successors_require_verified_replacement_lineage(invalid):
 
 # ---- 1. Migrations: destructive operations need an explicit review ---------------------------------------------
 
-def test_score_check_gate_upgrade_retains_existing_settings_and_defaults_off(swap_upgrade_url):
-    url = swap_upgrade_url
+def test_score_check_gate_upgrade_retains_existing_settings_and_defaults_off(migration_upgrade_url):
+    url = migration_upgrade_url
     config = manage.alembic_config(url)
     command.upgrade(config, '0121_score_check_period')
     engine = make_engine(url)
@@ -785,7 +785,7 @@ def test_disposable_confirmation_inventory_tracks_future_reviewed_migrations(tmp
 
 
 @pytest.fixture(params=['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)])
-def swap_upgrade_url(request, tmp_path):
+def migration_upgrade_url(request, tmp_path):
     if request.param == 'sqlite':
         yield 'sqlite:///' + str(tmp_path / 'swap-settings.db')
         return
@@ -804,12 +804,52 @@ def swap_upgrade_url(request, tmp_path):
         admin.dispose()
 
 
-def test_swap_settings_migration_preserves_existing_department_and_guards(swap_upgrade_url):
+def test_test_classification_backfill_copies_exact_suffix_matches_and_cascades(migration_upgrade_url):
+    path = safety.VERSIONS / '0172_test_classification.py'
+    assert safety.classification(path) == 'fill_only'
+    assert safety.declaration_errors(path) == []
+    assert not safety.needs_confirmation(path)
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+    import importlib
+
+    revision = importlib.import_module('migrations.versions.0172_test_classification')
+    engine = make_engine(migration_upgrade_url)
+    names = ['Synthetic (test)', 'Synthetic (Test)', 'Synthetic (test) extra', 'Synthetic (test) ', 'Synthetic']
+    names += ['Synthetic profile(test)'] * 1001
+    rows = [(f'synthetic-{i:04}', name, 7) for i, name in enumerate(names)]
+    fixtures = {'identities': rows, 'people': rows[1:]}
+    try:
+        with engine.begin() as db:
+            for table, records in fixtures.items():
+                db.exec_driver_sql(f'CREATE TABLE {table} (id VARCHAR(36) PRIMARY KEY, display_name TEXT, revision INTEGER)')
+                db.execute(text(f'INSERT INTO {table} (id, display_name, revision) VALUES (:id, :name, :revision)'),
+                           [{'id': key, 'name': name, 'revision': number} for key, name, number in records])
+            with Operations.context(MigrationContext.configure(db)):
+                revision.upgrade()
+            cases = {'identities': 'identity_id', 'people': 'person_id'}
+            expected = {(key, None) for key, name, _ in fixtures['identities'] if name.endswith('(test)')}
+            expected |= {(None, key) for key, name, _ in fixtures['people'] if name.endswith('(test)')}
+            query = 'SELECT identity_id, person_id FROM test_classifications'
+            assert {tuple(row) for row in db.exec_driver_sql(query)} == expected
+            for table, key_column in cases.items():
+                assert [tuple(row) for row in db.exec_driver_sql(f'SELECT * FROM {table} ORDER BY id')] == fixtures[table]
+                copied = next(key for key, name, _ in fixtures[table] if name.endswith('(test)'))
+                db.execute(text(f'DELETE FROM {table} WHERE id = :id'), {'id': copied})
+                db.execute(text(f"INSERT INTO {table} (id, display_name, revision) VALUES (:id, 'New (test)', 1)"),
+                           {'id': copied})
+                assert db.execute(text(f'SELECT id FROM test_classifications WHERE {key_column} = :id'),
+                                  {'id': copied}).scalar_one_or_none() is None
+    finally:
+        engine.dispose()
+
+
+def test_swap_settings_migration_preserves_existing_department_and_guards(migration_upgrade_url):
     from alembic import command
     from sqlalchemy import create_engine, inspect, MetaData, Table, text
     from sqlalchemy.exc import DBAPIError
     from alembic.script import ScriptDirectory
-    url = swap_upgrade_url
+    url = migration_upgrade_url
     config = manage.alembic_config(url)
     graph = ScriptDirectory.from_config(config)
     head, = graph.get_heads()
@@ -2167,6 +2207,7 @@ ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 
                 'AgentConsent',  # bounded pruning of expired single-use consent state; grant audit events are retained
                 'EventStreamLease',  # disposable per-identity SSE stream admission leases released on close or pruned after expiry
                 'Session', 'LoginAttempt',  # worker pruning of expired security state: it authorises nothing
+                'TestClassification',  # an admin clears an explicit test mark; the audited command or person snapshot keeps the change
                 'AuthLoginEvent'}  # explicit owner-approved security review: bounded authentication-only retention, at least one day; other audit evidence never expires
 ALLOWED_ROW = {'apps/api/services/catalogue.py': 2,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained
                'apps/api/services/jobs.py': 1,           # applying a draft replacement suggestion

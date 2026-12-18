@@ -22,6 +22,7 @@ from .access import (department_identities, has_protected_explicit_role, organis
                      require_role_change, require_sign_in, require_unlinked_person)
 from .agent_grants import lock_agent_identity, revoke_identity_grants
 from .common import expected, history
+from .test_classification import write_classification
 
 LINK_HOURS = {"invite": 72, "reset": 24}
 LOCAL_ISSUER = "local-development"
@@ -140,6 +141,18 @@ def account_command(db, actor, command, settings):
     require_role(actor, "admin")
     if kind == "account.invite":
         return invite(db, actor, s.AccountInvite.model_validate(command.payload), settings)
+    if kind == "account.test_classification":
+        value = s.AccountTestClassification.model_validate(command.payload)
+        identity, _ = managed(db, actor, command.target_id, need_account=False)
+        expected(identity, command.expected_revision)
+        previous = write_classification(db, identity, value.is_test)
+        if previous != value.is_test:
+            identity.revision += 1
+            # An author's classification changes what everyone in this department can read.
+            db.execute(update(m.Department).where(m.Department.id == actor.department_id)
+                       .values(catalogue_revision=m.Department.catalogue_revision + 1))
+        return {"record": {**record(identity, exclude=("password_hash",)), "is_test": value.is_test},
+                "previous_is_test": previous}
     s.Decision.model_validate(command.payload)
     identity, account = managed(db, actor, command.target_id, need_account=kind != "account.end_sessions")
     if kind == "account.end_sessions":
@@ -179,7 +192,8 @@ def invite(db, actor, value, settings):
     taken = db.scalar(select(m.Account).where(m.Account.username == value.username)) is not None or \
         db.scalar(select(m.Identity).where(m.Identity.issuer == issuer, m.Identity.subject == subject)) is not None
     require(not taken, "USERNAME_TAKEN", "This sign-in name is already taken", 409)
-    identity = m.Identity(issuer=issuer, subject=subject, display_name=value.display_name, person_id=value.person_id)
+    identity = m.Identity(issuer=issuer, subject=subject, display_name=value.display_name,
+                          person_id=value.person_id)
     db.add(identity)
     try:
         db.flush()
@@ -187,6 +201,8 @@ def invite(db, actor, value, settings):
         if unique_violation(exc) == 'identities_issuer_subject_key':
             raise Problem(409, 'USERNAME_TAKEN', 'This sign-in name is already taken') from None
         raise
+    if value.is_test:
+        write_classification(db, identity, True)
     account = m.Account(identity_id=identity.id, username=value.username, email=value.email)
     db.add(account)
     for role in sorted(set(value.roles)):
@@ -196,7 +212,8 @@ def invite(db, actor, value, settings):
     link = issue_link(db, actor, identity.id, "invite", settings)
     pending_options = {"pending_for": owner} if (owner := db.info.get("staff_onboarding")) else {}
     written(lambda: users.create(value.username, value.display_name, value.email, **pending_options))
-    return {"record": record(identity, exclude=("password_hash",)), "account": record(account), "link": link}
+    return {"record": {**record(identity, exclude=("password_hash",)), "is_test": value.is_test},
+            "account": record(account), "link": link}
 
 
 def session_command(db, actor, command, settings):

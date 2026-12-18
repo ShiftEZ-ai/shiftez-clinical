@@ -10,10 +10,11 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import notification_audience as audience
+from apps.api.services.test_classification import write_classification
 from apps.worker.main import deliver_notifications
 from tests.governance_support import identity
 from tests.test_event_delivery import scheduled
-from tests.test_publish_test_people_guard import enabled, rename
+from tests.test_publish_test_people_guard import classify, enabled, real_demo_sign_ins
 from packages.domain.validation import check_contracts
 
 
@@ -22,15 +23,16 @@ NEW_SOURCES = ("swap_id", "feedback_id", "feedback_report_id", "staged_id", "ava
                "credential_id", "fact_id", "conversion_id")
 
 
+@pytest.mark.usefixtures("real_demo_sign_ins")
 @pytest.mark.parametrize("h", BACKENDS, indirect=True)
 @pytest.mark.parametrize("provenance", ["test_author", "legacy_unknown"])
 @pytest.mark.parametrize("surface", ["content", "catalogue", "history", "inbox"])
 def test_links_share_source_privacy_for_every_reader(h, provenance, surface):
     enabled(h, False)
-    rename(h, h.seed["identities"]["coordinator"], "Synthetic link author (test)")
-    rename(h, h.seed["identities"]["admin"], "Synthetic link viewer (test)")
+    classify(h, h.seed["identities"]["coordinator"], "Synthetic link author (test)", is_test=True)
+    classify(h, h.seed["identities"]["admin"], "Synthetic link viewer (test)", is_test=True)
     identity(h, "real_link_viewer", ["coordinator"])
-    rename(h, h.seed["identities"]["real_link_viewer"], "Synthetic real link viewer")
+    classify(h, h.seed["identities"]["real_link_viewer"], "Synthetic real link viewer", is_test=False)
     value = {"name": "Synthetic private link", "kind": "link", "url": "https://example.test/private-link",
         "starts_on": "2020-01-01", "audience": {"everyone": True}}
     if provenance == "test_author":
@@ -73,12 +75,13 @@ def test_links_share_source_privacy_for_every_reader(h, provenance, surface):
     assert visible("real_link_viewer")
 
 
+@pytest.mark.usefixtures("real_demo_sign_ins")
 @pytest.mark.parametrize("h", BACKENDS, indirect=True)
 @pytest.mark.parametrize("kind", ["announcement", "event"])
 def test_unknown_creator_is_hidden_from_real_people(h, kind):
     enabled(h, False)
-    rename(h, h.seed["identities"]["staff"], "Synthetic real viewer", h.seed["people"][0])
-    rename(h, h.seed["identities"]["approver"], "Synthetic test viewer (test)")
+    classify(h, h.seed["identities"]["staff"], "Synthetic real viewer", h.seed["people"][0], is_test=False)
+    classify(h, h.seed["identities"]["approver"], "Synthetic test viewer (test)", is_test=True)
     if kind == "event":
         source_id, _ = scheduled(h, audience={"everyone": True})
     else:
@@ -103,13 +106,14 @@ def test_unknown_creator_is_hidden_from_real_people(h, kind):
     assert visible("staff")
 
 
+@pytest.mark.usefixtures("real_demo_sign_ins")
 @pytest.mark.parametrize("h", BACKENDS, indirect=True)
 def test_unknown_creator_delivery_fails_closed_and_logs_count(h, caplog):
     enabled(h, True)
     real = h.seed["identities"]["staff"]
     test = h.seed["identities"]["approver"]
-    rename(h, real, "Synthetic real recipient")
-    rename(h, test, "Synthetic test recipient (test)")
+    classify(h, real, "Synthetic real recipient", is_test=False)
+    classify(h, test, "Synthetic test recipient (test)", is_test=True)
     with transaction(h.app.state.engine, write=True) as db:
         row = m.DepartmentContent(department_id=h.seed["department_id"], name="Synthetic legacy source",
             starts_on=date(2020, 1, 1), kind="announcement")
@@ -122,8 +126,13 @@ def test_unknown_creator_delivery_fails_closed_and_logs_count(h, caplog):
         caplog.set_level(logging.INFO, logger=audience.__name__)
         deliver_notifications(db, source, roles={real: {"coordinator"}, test: {"approver"}})
         assert set(db.scalars(select(m.Notification.identity_id).where(m.Notification.outbox_id == source.id))) == {test}
-        assert audience.filter_people(db, source, [m.Person(id="synthetic-real", display_name="Synthetic real person"),
-            m.Person(id="synthetic-test", display_name="Synthetic person (test)")], audit=False)[0].id == "synthetic-test"
+        real_person, test_person = [m.Person(organisation_id=h.seed["organisation_id"], display_name=name)
+                                    for name in ("Synthetic real person", "Synthetic person")]
+        db.add_all([real_person, test_person])
+        db.flush()
+        write_classification(db, test_person, True)
+        assert [p.id for p in audience.filter_people(db, source, [real_person, test_person], audit=False)] == [
+            test_person.id]
         messages = [record.getMessage() for record in caplog.records if record.name == audience.__name__]
         assert any("unknown_source_count=1" in message for message in messages)
         assert all("Synthetic" not in message and row.id not in message for message in messages)
@@ -177,6 +186,7 @@ def authored_source(h, db, key, author, workspace=None):
         plan_hash="synthetic", manifest={}, plan={}, proof={})
 
 
+@pytest.mark.usefixtures("real_demo_sign_ins")
 @pytest.mark.parametrize("h", BACKENDS, indirect=True)
 @pytest.mark.parametrize("key", NEW_SOURCES)
 def test_source_author_blocks_real_delivery_even_with_real_actor(h, key):
@@ -184,9 +194,9 @@ def test_source_author_blocks_real_delivery_even_with_real_actor(h, key):
     author = h.seed["identities"]["coordinator"]
     real = h.seed["identities"]["staff"]
     test = h.seed["identities"]["approver"]
-    rename(h, author, "Synthetic author (test)")
-    rename(h, real, "Synthetic real recipient")
-    rename(h, test, "Synthetic test recipient (test)")
+    classify(h, author, "Synthetic author (test)", is_test=True)
+    classify(h, real, "Synthetic real recipient", is_test=False)
+    classify(h, test, "Synthetic test recipient (test)", is_test=True)
     workspace = (h.shift(h.workspace(name="Synthetic source rota"), people=[h.seed["people"][0]])["workspace"]
                  if key == "swap_id" else None)
     with transaction(h.app.state.engine, write=True) as db:
@@ -200,8 +210,7 @@ def test_source_author_blocks_real_delivery_even_with_real_actor(h, key):
         deliver_notifications(db, source, roles={real: {"coordinator"}, test: {"approver"}})
         delivered = set(db.scalars(select(m.Notification.identity_id).where(m.Notification.outbox_id == source.id)))
         assert delivered == {test}
-        db.get(m.Identity, author).display_name = "Synthetic real author"
-        db.flush()
+        write_classification(db, db.get(m.Identity, author), False)
         assert audience.filter_recipients(db, source, {real, test}, audit=False) == {real, test}
 
 

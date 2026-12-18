@@ -10,17 +10,19 @@ from apps.api.auth import Actor
 from apps.api.db import transaction
 from apps.api.services import announcements, audiences, events
 from apps.api.services import pwa
+from apps.api.services.test_classification import write_classification
 from apps.worker import email_delivery
 from tests.clock_support import freeze_clock
 from tests.governance_support import identity
 from tests.outbox_support import dispatch_batch_after_undo
 from tests.test_email_delivery import configuration, no_account_person
 from tests.test_events import event as calendar_event, input_of, repeat
-from tests.test_publish_test_people_guard import enabled, rename
+from tests.test_publish_test_people_guard import classify, enabled, real_demo_sign_ins
 from tests.test_pwa_push import ready, subscribe
 
 
-pytestmark = pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+pytestmark = [pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True),
+              pytest.mark.usefixtures("real_demo_sign_ins")]
 
 
 def notice(h, *, role="coordinator", **changes):
@@ -38,16 +40,18 @@ def test_system_delivery_uses_source_creator_for_every_channel(ready, monkeypatc
         "push_enabled": True, "event_defaults": {kind: {"email": "on", "push": "on"}
             for kind in ("announcement", "event")}, "reason": "Synthetic source privacy"}, revision=2)
     author = h.seed["identities"]["coordinator"]
-    rename(h, author, "Synthetic author (test)")
-    rename(h, h.seed["identities"]["staff"], "Synthetic real recipient", h.seed["people"][0])
-    rename(h, h.seed["identities"]["approver"], "Synthetic test recipient (test)")
+    classify(h, author, "Synthetic author (test)", is_test=True)
+    classify(h, h.seed["identities"]["staff"], "Synthetic real recipient", h.seed["people"][0], is_test=False)
+    classify(h, h.seed["identities"]["approver"], "Synthetic test recipient (test)", is_test=True)
     for role in ("staff", "approver"):
         subscribe(h, role, endpoint="https://fcm.googleapis.com/source-privacy-" + role, hint="privacy-" + role)
     email_person = no_account_person(h)
     # These unlinked recipients represent ordinary staff in this test.
     with transaction(h.app.state.engine, write=True) as db:
         for number, person_id in enumerate(h.seed["people"][1:], start=2):
-            db.get(m.Person, person_id).display_name = f"Synthetic other recipient {number}"
+            person = db.get(m.Person, person_id)
+            person.display_name = f"Synthetic other recipient {number}"
+            write_classification(db, person, False)
     if path == "announcement_reminder":
         row = notice(h, also_email=True)
         with transaction(h.app.state.engine, write=True) as db:
@@ -93,13 +97,13 @@ def test_system_delivery_uses_source_creator_for_every_channel(ready, monkeypatc
 
 def test_all_shared_readers_hide_test_sources_and_setting_off_restores_them(h):
     enabled(h, False)
-    rename(h, h.seed["identities"]["coordinator"], "Synthetic author (test)")
-    rename(h, h.seed["identities"]["staff"], "Synthetic real recipient", h.seed["people"][0])
-    rename(h, h.seed["identities"]["approver"], "Synthetic test recipient (test)")
+    classify(h, h.seed["identities"]["coordinator"], "Synthetic author (test)", is_test=True)
+    classify(h, h.seed["identities"]["staff"], "Synthetic real recipient", h.seed["people"][0], is_test=False)
+    classify(h, h.seed["identities"]["approver"], "Synthetic test recipient (test)", is_test=True)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Identity, h.seed["identities"]["approver"]).person_id = h.seed["people"][1]
     identity(h, "real_coordinator", ["coordinator"])
-    rename(h, h.seed["identities"]["real_coordinator"], "Synthetic real coordinator")
+    classify(h, h.seed["identities"]["real_coordinator"], "Synthetic real coordinator", is_test=False)
     content = notice(h, importance="must_acknowledge")
     event = calendar_event(h, audience={"everyone": True})
     real_content = notice(h, role="real_coordinator", name="Synthetic real announcement")
@@ -149,6 +153,14 @@ def test_all_shared_readers_hide_test_sources_and_setting_off_restores_them(h):
     check("real_coordinator", False)
     check("staff", False)
     check("approver", True)
+    before = h.client("real_coordinator").get(path)
+    target = h.seed['identities']['coordinator']
+    account = next(row for row in h.get('admin', '/api/access')['identities'] if row['id'] == target)
+    h.command('admin', 'account.test_classification', {'is_test': False, 'reason': 'Clear synthetic classification'},
+              target, account['revision'])
+    refreshed = h.client('real_coordinator').get(path, headers={'if-none-match': before.headers['etag']})
+    assert refreshed.status_code == 200
+    check('real_coordinator', True)
     enabled(h, False)
     for role in ("staff", "approver", "coordinator", "real_coordinator"):
         check(role, True)
@@ -156,7 +168,7 @@ def test_all_shared_readers_hide_test_sources_and_setting_off_restores_them(h):
 
 def test_visibility_query_count_is_constant_for_many_sources(h, record_property):
     enabled(h, True)
-    rename(h, h.seed["identities"]["coordinator"], "Synthetic author (test)")
+    classify(h, h.seed["identities"]["coordinator"], "Synthetic author (test)", is_test=True)
     notice(h)
     calendar_event(h, audience={"everyone": True})
     with transaction(h.app.state.engine, write=True) as db:
@@ -209,8 +221,8 @@ def test_actorless_source_with_creator_column_is_filtered(h):
     from apps.api.services.notification_audience import filter_recipients
     enabled(h, True)
     author = h.seed["identities"]["coordinator"]
-    rename(h, author, "Synthetic author (test)")
-    rename(h, h.seed["identities"]["approver"], "Synthetic recipient (test)")
+    classify(h, author, "Synthetic author (test)", is_test=True)
+    classify(h, h.seed["identities"]["approver"], "Synthetic recipient (test)", is_test=True)
     with transaction(h.app.state.engine, write=True) as db:
         request = m.RequestRecord(department_id=h.seed["department_id"], person_id=h.seed["people"][0],
             start=m.now(), end=m.now() + timedelta(hours=1), private_reason="Synthetic request", created_by=author)
@@ -229,7 +241,7 @@ def test_pending_channel_children_recheck_source_privacy(ready, kind):
     h = ready
     enabled(h, False)
     configuration(h)
-    rename(h, h.seed["identities"]["coordinator"], "Synthetic author (test)")
+    classify(h, h.seed["identities"]["coordinator"], "Synthetic author (test)", is_test=True)
     email_person = no_account_person(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Person, h.seed["people"][0]).work_email = "synthetic-person@example.test"

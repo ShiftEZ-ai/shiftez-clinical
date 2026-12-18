@@ -342,9 +342,10 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       const inactiveFrom=field(dated?'Inactive from':'Inactive from (optional)','date',off?row?.inactive_from||'':'',{required:dated});
       const syncInactive=()=>{inactiveFrom.wrap.hidden=inactiveFrom.input.disabled=active.input.checked;};
       active.input.addEventListener('change',syncInactive);syncInactive();
-      form.append(part('Who they are','',name.wrap,code.wrap,title.wrap,tags.wrap,rotaName.wrap,aliases.wrap,colour.wrap,active.wrap,inactiveFrom.wrap),
+      const test=check('Test person',row?.is_test===true,'Identify this profile as test data for publishing and notifications.');
+      form.append(part('Who they are','',name.wrap,code.wrap,title.wrap,tags.wrap,rotaName.wrap,aliases.wrap,colour.wrap,active.wrap,inactiveFrom.wrap,test.wrap),
         part('Directory & contact','',section.wrap,order.wrap,phone.wrap,extension.wrap,pager.wrap,number.wrap));
-      value=()=>({colour:colour.input.value,display_name:name.input.value,active:active.input.checked,title:title.input.value,directory_section:section.input.value,staff_number:number.input.value,directory_order:Number(order.input.value),short_code:code.input.value,tags:tags.values(),
+      value=()=>({colour:colour.input.value,display_name:name.input.value,is_test:test.input.checked,active:active.input.checked,title:title.input.value,directory_section:section.input.value,staff_number:number.input.value,directory_order:Number(order.input.value),short_code:code.input.value,tags:tags.values(),
         // The list can omit stored contacts. Send an empty value only when clearing a displayed number.
         work_phone:!row||phone.input.value!==initialPhone?phone.input.value:undefined,
         work_extension:!row||extension.input.value!==initialExtension?extension.input.value:undefined,

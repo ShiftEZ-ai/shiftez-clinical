@@ -1,6 +1,7 @@
 """Set-based notification audience computation shared by API previews and the worker."""
 from dataclasses import dataclass
 import logging
+from types import SimpleNamespace
 
 from sqlalchemy import func, null, or_, select
 
@@ -9,6 +10,7 @@ from apps.api.auth import department_roles
 from apps.api.settings import Settings
 from packages.contracts.notification_audiences import audience_definition
 from packages.contracts.schemas import PUBLICATION_AUDIENCE_REASON_LABELS, PublicationAudienceReason
+from .test_classification import is_test_identity, classified_ids
 
 
 # Payload source -> model, creator column, retained creation-history kind when needed.
@@ -56,15 +58,6 @@ class PublicationAudience:
         return set(self.reasons)
 
 
-def is_test_identity(value):
-    # shortcut: "(test)" name suffix; upgrade to an is_test flag (POST-668 item 24) when accounts carry it.
-    suffix = "(test)"
-    name = getattr(value, "display_name", None)
-    if name is None or isinstance(name, str):
-        return bool(name and name.endswith(suffix))
-    return func.substr(name, func.length(name) - len(suffix) + 1) == suffix
-
-
 def source_creator(cls, department_id, object_id=None):
     """Use the creator column or retained creation revision; occurrences inherit their event's author."""
     if cls is m.EventOccurrence:
@@ -94,7 +87,7 @@ def _test_source(creator):
 
 def source_visibility(db, viewer, cls, object_id=None):
     """One SQL author predicate, shared by paged lists, calendar feeds and stored inbox items."""
-    if not _settings(db).publish_test_people_only or is_test_identity(db.get(m.Identity, viewer.identity_id)):
+    if not _settings(db).publish_test_people_only or viewer.identity_id in classified_ids(db, m.Identity, {viewer.identity_id}):
         return True
     creator = source_creator(cls, viewer.department_id, object_id)
     visible = or_(creator == viewer.identity_id, ~_test_source(creator))
@@ -120,20 +113,6 @@ def _publication_people(db, publication, *, person_changes=None):
 
 def _settings(db, settings=None):
     return settings or db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
-
-
-def _test_only_targets(db, targets, *, cause_identity_id=None, identities=None, settings=None, test_source=False):
-    targets = set(targets)
-    settings = _settings(db, settings)
-    if not settings.publish_test_people_only or not targets:
-        return targets
-    if not test_source:
-        cause = ((identities or {}).get(cause_identity_id) or db.get(m.Identity, cause_identity_id)) if cause_identity_id else None
-        if not is_test_identity(cause):
-            return targets
-    if identities is None:
-        identities = {row.id: row for row in db.scalars(select(m.Identity).where(m.Identity.id.in_(targets)))}
-    return {identity_id for identity_id in targets if is_test_identity(identities.get(identity_id))}
 
 
 def _publication_ids(db, event):
@@ -168,7 +147,7 @@ def _publication_ids(db, event):
 def _test_cause(db, event, live_publication_id=None):
     payload = event.payload or {}
     actor_id = payload.get("actor_id")
-    cause = actor_id if actor_id and is_test_identity(db.get(m.Identity, actor_id)) else None
+    cause = actor_id if actor_id and actor_id in classified_ids(db, m.Identity, {actor_id}) else None
     sources = {(spec[0], payload[key]) for key, spec in OUTBOX_SOURCES.items() if payload.get(key)}
     publication_ids = _publication_ids(db, event)
     if live_publication_id is not None:
@@ -204,7 +183,8 @@ def _audit_suppression(db, event, actor_id, count, unknown_source_count=0):
         detail={"kind": event.kind, "count": count}, correlation_id=event.id))
 
 
-def filter_recipients(db, event, targets, identities=None, *, settings=None, audit=True, live_publication_id=None):
+def filter_recipients(db, event, targets, identities=None, *, settings=None, audit=True, live_publication_id=None,
+                      record_type=m.Identity):
     """Apply the deployment privacy gate to one outbox audience."""
     targets = set(targets)
     settings = _settings(db, settings)
@@ -213,7 +193,8 @@ def filter_recipients(db, event, targets, identities=None, *, settings=None, aud
     cause, unknown = _test_cause(db, event, live_publication_id)
     if cause is None and not unknown:
         return targets
-    filtered = _test_only_targets(db, targets, identities=identities, settings=settings, test_source=True)
+    candidates = targets if identities is None else targets.intersection(identities)
+    filtered = classified_ids(db, record_type, candidates)
     suppressed = targets - filtered
     if audit and (suppressed or unknown):
         _audit_suppression(db, event, cause or (event.payload or {}).get("actor_id"), len(suppressed), unknown)
@@ -223,12 +204,12 @@ def filter_recipients(db, event, targets, identities=None, *, settings=None, aud
 def filter_people(db, event, people, *, settings=None, audit=True):
     """Apply the same privacy gate to email-only recipients without identities."""
     people = {person.id: person for person in people}
-    allowed = filter_recipients(db, event, people, people, settings=settings, audit=audit)
+    allowed = filter_recipients(db, event, people, settings=settings, audit=audit, record_type=m.Person)
     return [person for person_id, person in people.items() if person_id in allowed]
 
 
-def publication_audience(db, publication, roles, identities=None, *, exclude_identity_id=None, person_changes=None,
-                         publisher_identity_id=None, event=None):
+def publication_audience(db, publication, roles, identities=None, *, event, exclude_identity_id=None,
+                         person_changes=None, audit=True):
     """Compute the publication audience and each identity's matching reasons.
 
     Stored publications follow the worker's existing PublicationPerson and wish
@@ -254,17 +235,17 @@ def publication_audience(db, publication, roles, identities=None, *, exclude_ide
             current.add('has_wish')
         if current:
             reasons[identity_id] = frozenset(current)
-    cause = getattr(publication, "published_by", None) or publisher_identity_id
-    filtered = (filter_recipients(db, event, reasons, identities) if event is not None else
-                _test_only_targets(db, reasons, cause_identity_id=cause, identities=identities))
+    filtered = filter_recipients(db, event, reasons, identities, audit=audit)
     return PublicationAudience({identity_id: reasons[identity_id] for identity_id in filtered})
 
 
 def preview(db, actor, publication, *, person_changes=None):
     """Project a bounded, privacy-filtered in-app publication audience."""
     roles = department_roles(db, publication.department_id)
-    audience = publication_audience(db, publication, roles, exclude_identity_id=actor.identity_id,
-                                   person_changes=person_changes, publisher_identity_id=actor.identity_id)
+    event = SimpleNamespace(department_id=publication.department_id,
+                            payload={'actor_id': actor.identity_id, 'supersedes_id': publication.supersedes_id})
+    audience = publication_audience(db, publication, roles, event=event, exclude_identity_id=actor.identity_id,
+                                   person_changes=person_changes, audit=False)
     from .people import visible_identity_names
     names = visible_identity_names(db, actor, audience.reasons)
     reason_order = tuple(PUBLICATION_AUDIENCE_REASON_LABELS)
@@ -296,9 +277,7 @@ def preview(db, actor, publication, *, person_changes=None):
 
 
 def non_test_assignee_count(db, workspace_id):
-    people = set(db.scalars(select(m.Assignment.person_id).join(m.Shift, m.Shift.id == m.Assignment.shift_id)
-        .where(m.Shift.workspace_id == workspace_id)))
-    if not people:
-        return 0
-    rows = db.scalars(select(m.Person).where(m.Person.id.in_(people)))
-    return sum(not is_test_identity(person) for person in rows)
+    people = select(m.Assignment.person_id).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(
+        m.Shift.workspace_id == workspace_id)
+    return db.scalar(select(func.count()).select_from(m.Person).where(m.Person.id.in_(people),
+                                                                     ~is_test_identity(m.Person)))

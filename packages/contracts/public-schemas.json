@@ -29592,6 +29592,11 @@
         "title": "Display Name",
         "type": "string"
       },
+      "is_test": {
+        "default": false,
+        "title": "Is Test",
+        "type": "boolean"
+      },
       "given_name": {
         "bulk": true,
         "default": "",
@@ -32077,6 +32082,11 @@
         "minLength": 1,
         "title": "Display Name",
         "type": "string"
+      },
+      "is_test": {
+        "default": false,
+        "title": "Is Test",
+        "type": "boolean"
       },
       "email": {
         "maxLength": 254,
@@ -69794,6 +69804,27 @@
       "expected_fingerprint"
     ],
     "title": "AccountOnboardingApply",
+    "type": "object"
+  },
+  "AccountTestClassification": {
+    "additionalProperties": false,
+    "properties": {
+      "is_test": {
+        "title": "Is Test",
+        "type": "boolean"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "is_test",
+      "reason"
+    ],
+    "title": "AccountTestClassification",
     "type": "object"
   },
   "ObservedRuleEffect": {

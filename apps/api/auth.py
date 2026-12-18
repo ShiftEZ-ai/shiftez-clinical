@@ -71,6 +71,7 @@ class Actor:
     person_id: str | None
     session_id: str
     agent_grant_id: str | None = None
+    is_test: bool = False
 
     def permits(self, *roles: str) -> bool:
         return bool(self.roles.intersection(roles))
@@ -218,8 +219,9 @@ def agent_roles(db, identity_id, department, moment):
 def build_agent_actor(db, identity, department, moment, grant_id):
     roles = agent_roles(db, identity.id, department, moment)
     require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
+    from .services.test_classification import is_test_identity
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
-                  roles, identity.person_id, "", agent_grant_id=grant_id)
+                  roles, identity.person_id, "", agent_grant_id=grant_id, is_test=is_test_identity(identity, db))
     from .services import workspace_access  # registers the shared graph visibility policy
     db.info['workspace_actor'] = actor
     return actor
@@ -287,8 +289,10 @@ def _authorize_session(db, token, csrf, write, settings):
                 "CSRF_FAILED", "Refresh your session before saving", 403)
     roles = _session_roles(db, identity.id, session.department_id, moment)
     require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
+    from .services.test_classification import is_test_identity
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
-                  roles, identity.person_id, session.id)
+                  roles, identity.person_id, session.id,
+                  is_test=settings.publish_test_people_only and is_test_identity(identity, db))
     return actor, department, state, limits
 
 

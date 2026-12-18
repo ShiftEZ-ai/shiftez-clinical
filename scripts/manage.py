@@ -235,6 +235,7 @@ def demo_data(db, passwords=None, empty=False, *, timezone=None):
         label = f"{ROLE_LABELS['staff']} {number:02}(test)"
         row = m.Person(organisation_id=organisation.id, display_name=label)
         db.add(row); db.flush(); people.append(row)
+        db.add(m.TestClassification(person_id=row.id))
     identities = {}
     hashes = {}
     for username, password in credentials.items():
@@ -243,6 +244,7 @@ def demo_data(db, passwords=None, empty=False, *, timezone=None):
         identity = m.Identity(issuer="local-development", subject=username, display_name=username.title() + " · Demo",
                               password_hash=hashes[password], person_id=people[0].id if username == "staff" else None)
         db.add(identity); db.flush(); identities[username] = identity
+        db.add(m.TestClassification(identity_id=identity.id))
         db.add(m.RoleBinding(identity_id=identity.id, department_id=department.id, role=username, starts_on=date(2020, 1, 1)))
     db.flush()
     from apps.api.services.scoring_defaults import seed as seed_scoring_defaults

@@ -1592,6 +1592,10 @@ def create_app(settings: Settings | None = None, engine=None):
             # Rotation choices need labels for authorised trainees even before their first rank.
             query = query.join(m.Person, and_(m.Person.id == cls.person_id,
                 department_person(actor.organisation_id, actor.department_id))).add_columns(m.Person.display_name)
+        show_person_classification = kind == 'people' and actor.permits('admin', 'coordinator')
+        if show_person_classification:
+            from .services.test_classification import is_test_identity
+            query = query.add_columns(is_test_identity(m.Person))
         if kind == 'department_content' and content_stamp is not None:
             from .services.conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
             versions = query.with_only_columns(cls.id, cls.revision).order_by(None).order_by(cls.id)
@@ -1601,13 +1605,15 @@ def create_app(settings: Settings | None = None, engine=None):
             matches = checked[0][1] if checked else content_stamp == EMPTY_ROW_REVISION_STAMP
             require(len(rows) > limit or matches, 'CATALOGUE_BUSY', 'The catalogue is still updating; try again', 503)
         else:
-            rows = list(db.execute(query)) if kind in {'events', 'programme_memberships'} else list(db.scalars(query))
+            rows = (list(db.execute(query)) if kind in {'events', 'programme_memberships'} or show_person_classification
+                    else list(db.scalars(query)))
         require(len(rows) <= limit, "CATALOGUE_LIMIT", "This catalogue exceeds the current bounded UI; pagination upgrade required", 409)
         if kind == 'events':
             return [{'id': row.id, 'name': row.heading, 'active': not row.cancelled} for row in rows]
         if kind == 'programme_memberships':
             return [{**record(row), 'person_name': person_name} for row, person_name in rows]
-        out = [record(r) for r in rows]
+        out = ([{**record(person), 'is_test': marked} for person, marked in rows]
+               if show_person_classification else [record(r) for r in rows])
         if kind == "people":
             from .services.people import current_people, imported_aliases
             from packages.domain.people import person_aliases
@@ -1715,7 +1721,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
             cheap_tag = revision_etag("catalogues-v4", actor.department_id, actor.identity_id, actor.person_id,
-                                      sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
+                                      sorted(actor.roles), settings.publish_test_people_only, actor.display_name, actor.is_test,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
                                       (catalogue_revision, input_revision, organisation_revision, availability_revision,
@@ -2388,7 +2394,8 @@ def create_app(settings: Settings | None = None, engine=None):
             previous = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None
             context = SimpleNamespace(id=None, department_id=workspace.department_id, workspace_id=workspace.id,
                                       snapshot=snapshot, sequence=None, starts_on=workspace.starts_on,
-                                      ends_on=workspace.ends_on, effective_until=previous.effective_until if previous else None)
+                                      ends_on=workspace.ends_on, supersedes_id=workspace.base_publication_id,
+                                      effective_until=previous.effective_until if previous else None)
             changes = published_changes.personal_changes(db, previous, context) if previous else None
             return notification_audience.preview(db, actor, context, person_changes=changes)
 
@@ -4649,13 +4656,15 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.access import role_history_state
             from .services.independence import today
             from .identity_store import store_for
-            identities = {i.id: i for i in db.scalars(identities_query)}
+            from .services.test_classification import is_test_identity
+            rows = db.execute(identities_query.add_columns(is_test_identity(m.Identity))).all()
+            identities = {i.id: i for i, _ in rows}
             account_details = accounts.account_rows(db, list(identities))
             day = today(db, actor.department_id)
             provider = auth_configuration.current(db, settings)
             return {"bindings": [{**record(r), "history_state": role_history_state(
                         r, day, identities.get(r.identity_id), account_details.get(r.identity_id))} for r in bindings],
-                    "identities": [record(i, exclude=("password_hash",)) for i in identities.values()],
+                    "identities": [{**record(i, exclude=("password_hash",)), "is_test": marked} for i, marked in rows],
                     "accounts": account_details,
                     "accounts_enabled": store_for(settings) is not None,
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},

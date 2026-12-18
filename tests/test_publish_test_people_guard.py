@@ -2,13 +2,14 @@
 from datetime import date
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from apps.api import models as m
 from apps.api.auth import department_roles
 from apps.api.db import retry_write, transaction
 from apps.api.settings import Settings
 from apps.api.services import announcements
+from apps.api.services.test_classification import write_classification
 from apps.worker.main import deliver_notifications
 from tests.outbox_support import dispatch_batch_after_undo
 from tests.test_email_delivery import configuration, no_account_person, source
@@ -16,7 +17,8 @@ from tests.test_events import event as calendar_event
 from tests.test_pwa_push import ready, subscribe
 
 
-pytestmark = pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+pytestmark = [pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True),
+              pytest.mark.usefixtures("real_demo_sign_ins")]
 
 
 def enabled(h, value):
@@ -24,11 +26,22 @@ def enabled(h, value):
     h.app.state.engine.update_execution_options(rota_write_settings=h.settings)
 
 
-def rename(h, identity_id, name, person_id=None):
+@pytest.fixture
+def real_demo_sign_ins(h):
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Identity, identity_id).display_name = name
+        db.execute(delete(m.TestClassification).where(
+            m.TestClassification.identity_id.in_(list(h.seed["identities"].values()))))
+
+
+def classify(h, identity_id, name, person_id=None, *, is_test):
+    with transaction(h.app.state.engine, write=True) as db:
+        identity = db.get(m.Identity, identity_id)
+        identity.display_name = name
+        write_classification(db, identity, is_test)
         if person_id:
-            db.get(m.Person, person_id).display_name = name
+            person = db.get(m.Person, person_id)
+            person.display_name = name
+            write_classification(db, person, is_test)
 
 
 def coordinator_approver(h):
@@ -47,10 +60,10 @@ def publish_as(h, draft, role="approver"):
 
 def privacy_draft(h, *, test_person):
     person = h.seed["people"][0]
-    name = "Synthetic roster person (test)" if test_person else "Synthetic roster person"
-    rename(h, h.seed["identities"]["coordinator"], "Synthetic coordinator")
-    rename(h, h.seed["identities"]["approver"], "Synthetic publisher (test)")
-    rename(h, h.seed["identities"]["staff"], name, person)
+    name = "Synthetic roster person" if test_person else "Synthetic roster person (test)"
+    classify(h, h.seed["identities"]["coordinator"], "Synthetic coordinator", is_test=False)
+    classify(h, h.seed["identities"]["approver"], "Synthetic publisher", is_test=True)
+    classify(h, h.seed["identities"]["staff"], name, person, is_test=test_person)
     coordinator_approver(h)
     draft = h.shift(h.workspace(name="Synthetic privacy rota"), people=[person])["workspace"]
     return draft
@@ -59,13 +72,16 @@ def privacy_draft(h, *, test_person):
 def test_test_actor_real_people_publish_is_refused_and_audited(h):
     enabled(h, True)
     draft = privacy_draft(h, test_person=False)
+    with transaction(h.app.state.engine, write=True) as db:
+        # The actual assignee is real even though their linked sign-in is marked as test.
+        write_classification(db, db.get(m.Identity, h.seed['identities']['staff']), True)
     refused = h.lifecycle(draft, "submit", role="coordinator")
     # Submission is allowed; the privacy boundary is the publish command.
     approved = h.lifecycle(refused["workspace"], "approve", role="approver")["workspace"]
     result = h.lifecycle(approved, "publish", role="approver", status=422)
     error = result["error"]
     assert error["code"] == "PUBLISH_TEST_PEOPLE_ONLY"
-    assert error["message"] == "DEV test accounts publish only test people: 1 real-named people assigned"
+    assert error["message"] == "DEV test accounts publish only test people: 1 non-test people assigned"
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(m.Publication.id).where(m.Publication.workspace_id == draft["id"])) is None
         assert not db.scalar(select(m.Outbox.id).where(m.Outbox.kind == "publication"))
@@ -92,7 +108,8 @@ def test_non_test_owner_actor_with_real_people_is_unchanged(h):
     draft = privacy_draft(h, test_person=False)
     with transaction(h.app.state.engine, write=True) as db:
         owner = db.get(m.Identity, h.seed["identities"]["approver"])
-        owner.display_name = "Synthetic owner"
+        owner.display_name = "Synthetic owner (test)"
+        write_classification(db, owner, False)
     draft = h.lifecycle(draft, "submit", role="coordinator")["workspace"]
     draft = h.lifecycle(draft, "approve", role="approver")["workspace"]
     assert h.lifecycle(draft, "publish", role="approver")["publication_id"]
@@ -109,8 +126,8 @@ def test_test_actor_notifications_to_real_identity_are_suppressed_and_audited(h,
     enabled(h, True)
     actor_id = h.seed["identities"]["coordinator"]
     person_id = h.seed["people"][0]
-    rename(h, actor_id, "Synthetic actor (test)")
-    rename(h, h.seed["identities"]["staff"], "Synthetic recipient", person_id)
+    classify(h, actor_id, "Synthetic actor (test)", is_test=True)
+    classify(h, h.seed["identities"]["staff"], "Synthetic recipient (test)", person_id, is_test=False)
     with transaction(h.app.state.engine, write=True) as db:
         event = m.Outbox(department_id=h.seed["department_id"], event_key=f"privacy:{kind}", kind=kind,
             payload={"actor_id": actor_id, "person_id": person_id, "count": 1,
@@ -132,8 +149,8 @@ def test_test_actor_notifications_to_real_identity_are_suppressed_and_audited(h,
 def test_non_test_actor_notification_is_delivered(h):
     enabled(h, True)
     actor_id = h.seed["identities"]["coordinator"]
-    rename(h, actor_id, "Synthetic actor")
-    rename(h, h.seed["identities"]["staff"], "Synthetic recipient", h.seed["people"][0])
+    classify(h, actor_id, "Synthetic actor", is_test=False)
+    classify(h, h.seed["identities"]["staff"], "Synthetic recipient", h.seed["people"][0], is_test=False)
     with transaction(h.app.state.engine, write=True) as db:
         event = m.Outbox(department_id=h.seed["department_id"], event_key="privacy:owner", kind="availability",
             payload={"actor_id": actor_id, "person_id": h.seed["people"][0]})
@@ -149,8 +166,8 @@ def test_non_test_actor_notification_is_delivered(h):
 def test_setting_off_delivers_test_actor_notification(h):
     enabled(h, False)
     actor_id = h.seed["identities"]["coordinator"]
-    rename(h, actor_id, "Synthetic actor (test)")
-    rename(h, h.seed["identities"]["staff"], "Synthetic recipient", h.seed["people"][0])
+    classify(h, actor_id, "Synthetic actor (test)", is_test=True)
+    classify(h, h.seed["identities"]["staff"], "Synthetic recipient", h.seed["people"][0], is_test=False)
     with transaction(h.app.state.engine, write=True) as db:
         event = m.Outbox(department_id=h.seed["department_id"], event_key="privacy:off", kind="availability",
             payload={"actor_id": actor_id, "person_id": h.seed["people"][0]})
@@ -194,14 +211,20 @@ def test_setting_defaults_off_and_reads_environment(h, monkeypatch):
             require_authentication=False)
 
 
-def test_preview_matches_filtered_publication_delivery(h):
+@pytest.mark.parametrize('sign_in_is_test', [True, False])
+def test_preview_matches_filtered_publication_delivery(h, sign_in_is_test):
     enabled(h, True)
     draft = privacy_draft(h, test_person=True)
     draft = h.lifecycle(draft, "submit", role="coordinator")["workspace"]
     draft = h.lifecycle(draft, "approve", role="approver")["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        staff = db.get(m.Identity, h.seed["identities"]["staff"])
+        write_classification(db, staff, sign_in_is_test)
+        staff.display_name = "Renamed synthetic recipient"
+    wanted = {h.seed["identities"]["staff"]} if sign_in_is_test else set()
     preview = h.get("approver", f"/api/workspaces/{draft['id']}/publication-audience")
-    assert {row["identity_id"] for row in preview["recipients"]} == {h.seed["identities"]["staff"]}
-    assert preview["count"] == 1
+    assert {row["identity_id"] for row in preview["recipients"]} == wanted
+    assert preview["count"] == len(wanted)
     published = h.lifecycle(draft, "publish", role="approver")
     retry_write(h.app.state.engine, dispatch_batch_after_undo)
     with transaction(h.app.state.engine) as db:
@@ -220,9 +243,9 @@ def test_non_publication_filters_in_app_email_and_push(ready):
         "reason": "Synthetic privacy channel coverage"}, revision=2)
     for role in ("staff", "approver"):
         subscribe(h, role, endpoint="https://fcm.googleapis.com/privacy-" + role, hint="privacy-" + role)
-    rename(h, h.seed["identities"]["coordinator"], "Synthetic actor (test)")
-    rename(h, h.seed["identities"]["staff"], "Synthetic recipient (test)", h.seed["people"][0])
-    rename(h, h.seed["identities"]["approver"], "Synthetic non-test recipient")
+    classify(h, h.seed["identities"]["coordinator"], "Synthetic actor (test)", is_test=True)
+    classify(h, h.seed["identities"]["staff"], "Synthetic recipient (test)", h.seed["people"][0], is_test=True)
+    classify(h, h.seed["identities"]["approver"], "Synthetic non-test recipient", is_test=False)
     with transaction(h.app.state.engine, write=True) as db:
         event = m.Outbox(department_id=h.seed["department_id"], event_key="privacy:channels", kind="availability",
             payload={"actor_id": h.seed["identities"]["coordinator"], "person_id": h.seed["people"][0]})
@@ -241,12 +264,13 @@ def test_non_publication_filters_in_app_email_and_push(ready):
 def test_bulk_and_email_only_audiences_are_filtered(h, kind):
     enabled(h, True)
     configuration(h)
-    rename(h, h.seed["identities"]["coordinator"], "Synthetic actor (test)")
-    rename(h, h.seed["identities"]["staff"], "Synthetic staff (test)", h.seed["people"][0])
+    classify(h, h.seed["identities"]["coordinator"], "Synthetic actor (test)", is_test=True)
+    classify(h, h.seed["identities"]["staff"], "Synthetic staff (test)", h.seed["people"][0], is_test=True)
     test_person = no_account_person(h, email_address="test-only@example.test")
     real_person = no_account_person(h, email_address="non-test@example.test")
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Person, test_person).display_name = "Synthetic email person (test)"
+        write_classification(db, db.get(m.Person, test_person), True)
+        db.get(m.Person, real_person).display_name = "Synthetic email recipient (test)"
     audience = {"roles": ["staff"], "person_ids": [test_person, real_person]}
     if kind == "announcement":
         _, parent_id = source(h, audience=audience)
@@ -266,7 +290,7 @@ def test_bulk_and_email_only_audiences_are_filtered(h, kind):
 
 def test_announcement_reconciliation_cannot_bypass_filter(h):
     enabled(h, False)
-    rename(h, h.seed["identities"]["coordinator"], "Synthetic actor (test)")
+    classify(h, h.seed["identities"]["coordinator"], "Synthetic actor (test)", is_test=True)
     content_id, parent_id = source(h)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.DepartmentContent, content_id)

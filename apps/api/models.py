@@ -643,6 +643,15 @@ class Person(Record, Base):
     __table_args__ = (Index("uq_people_organisation_id_id", "organisation_id", "id", unique=True),)
 
 
+class TestClassification(Base):
+    __tablename__ = "test_classifications"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    identity_id: Mapped[str | None] = mapped_column(ForeignKey("identities.id", ondelete="CASCADE"))
+    person_id: Mapped[str | None] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
+    __table_args__ = (UniqueConstraint("identity_id"), UniqueConstraint("person_id"),
+        CheckConstraint("(identity_id IS NULL) <> (person_id IS NULL)", name="one_test_classification_target"))
+
+
 class Tag(Record, DepartmentRecord, Base):
     """A department label (e.g. VIP_Clinics) for the kinds in `labels`. Rules, filters and views name the tag, so
     whoever is a member at that moment is included (packages/domain/conditions.with_tags)."""

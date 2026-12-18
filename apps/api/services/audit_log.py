@@ -888,7 +888,12 @@ def subject_detail(db, kind, result, *, department_id=None):
                     m.Person.id == value["person_id"], department_person(dept.organisation_id, department_id)))
         label = person_name or (value.get("display_name") or "").strip() or "Account"
         return {"target_label": f"{label} · {', '.join(s.ROLE_LABELS.get(role, role) for role in roles)}" if roles else label,
-                "roles": roles}
+                "roles": roles, "is_test": value.get("is_test", False)}
+    if kind == "account.test_classification":
+        return {'target_label': _subject(head, value, {}), 'is_test': value['is_test'],
+                'previous_is_test': result['previous_is_test']}
+    if kind == "identity.bind":
+        return {'target_label': _subject(head, value, {}), 'is_test': value.get('is_test', False)}
     if kind == "identity.link_person":
         return {'target_label': _subject(head, value, {}), 'person_id': value.get('person_id'),
                 'previous_person_id': result.get('previous_person_id')}

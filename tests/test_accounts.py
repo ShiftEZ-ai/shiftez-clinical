@@ -72,6 +72,37 @@ def invite(h, username="new.person", roles=("staff",), status=200):
                                                  "username": username, "roles": list(roles), "reason": "Synthetic account invitation"}, status=status)
 
 
+def test_admin_can_set_and_clear_test_account_status(acc):
+    invited = invite(acc)["record"]
+    target, revision = invited["id"], invited["revision"]
+    reason = "Classify synthetic account"
+    kind = "account.test_classification"
+    assert invited["display_name"].endswith("(test)") and invited["is_test"] is False
+
+    def change(role, value, version, status=200):
+        return acc.command(role, kind, {"is_test": value, "reason": reason},
+                           target, version, status=status)
+
+    assert change("coordinator", True, revision, 403)["error"]["code"] == "FORBIDDEN"
+    change("admin", "true", revision, 422)
+    marked = change("admin", True, revision)["record"]
+    assert marked["is_test"] is True
+    with transaction(acc.app.state.engine) as db:
+        assert db.scalar(select(m.TestClassification.id).where(m.TestClassification.identity_id == target)) is not None
+    assert change("admin", False, revision, 409)["error"]["code"] == "STALE_REVISION"
+    cleared = change("admin", False, marked["revision"])["record"]
+    visible = next(row for row in acc.get("admin", "/api/access")["identities"] if row["id"] == target)
+    assert visible["is_test"] is cleared["is_test"] is False
+
+    with transaction(acc.app.state.engine) as db:
+        assert db.scalar(select(m.TestClassification.id).where(m.TestClassification.identity_id == target)) is None
+        audit = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == kind,
+            m.AuditEvent.target_id == target).order_by(m.AuditEvent.seq)))
+        assert [(row.detail["previous_is_test"], row.detail["is_test"]) for row in audit] == [
+            (False, True), (True, False)]
+        assert all(row.actor_id == acc.seed["identities"]["admin"] and row.reason == reason for row in audit)
+
+
 def token_of(result):
     return result["one_time_link"].rsplit("/", 1)[1]
 

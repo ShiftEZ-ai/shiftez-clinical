@@ -168,7 +168,7 @@ def load_department(size='department', timezone='UTC'):
             staff[key] = profile
         spec['people'].update(staff)
         bulk_catalogue(f'{prefix}-staff', 'people', (
-            (key, {'display_name': f"{pack['ranks'][profile['rank']]} {int(key[1:]) + 1:03} (test)",
+            (key, {'display_name': f"{pack['ranks'][profile['rank']]} {int(key[1:]) + 1:03} (test)", 'is_test': True,
                    'tags': profile.get('tags', []),
                    **({'active': False, 'inactive_from': day(profile['last_day'])} if 'last_day' in profile else {})})
             for key, profile in staff.items()))

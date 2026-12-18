@@ -6,6 +6,7 @@ from apps.api import models as m
 from apps.api.auth import authenticate, department_roles
 from apps.api.db import transaction
 from apps.api.services import people
+from apps.api.services.test_classification import write_classification
 from apps.worker import main as worker
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import audience_definition
@@ -165,7 +166,8 @@ def test_preview_has_no_incomplete_conditional_cache(h):
         row['identity_id'] for row in first.json()['recipients']} | {added}
 
 
-def test_amendment_preview_equals_delivered_for_added_removed_and_moved_people(h):
+@pytest.mark.parametrize('guarded', [False, True])
+def test_amendment_preview_equals_delivered_for_added_removed_and_moved_people(h, guarded):
     removed, moved, added = h.seed['people'][:3]
     removed_id = h.seed['identities']['staff']
     moved_id = identity(h, 'moved_staff', ['staff'], moved)
@@ -197,14 +199,23 @@ def test_amendment_preview_equals_delivered_for_added_removed_and_moved_people(h
         }, revision=amendment['revision'])['workspace']
     amendment = h.lifecycle(amendment, 'submit')['workspace']
     amendment = h.lifecycle(amendment, 'approve', 'approver')['workspace']
-    preview = h.get('coordinator', f"/api/workspaces/{amendment['id']}/publication-audience")
-    publisher = h.seed['identities']['coordinator']
+    publisher_role = 'admin' if guarded else 'coordinator'
+    publisher = h.seed['identities'][publisher_role]
     expected = {removed_id, moved_id, added_id,
                 h.seed['identities']['approver'], h.seed['identities']['admin']}
+    if guarded:
+        from .test_publish_test_people_guard import enabled
+        with transaction(h.app.state.engine, write=True) as db:
+            write_classification(db, db.get(m.Identity, publisher), False)
+            write_classification(db, db.get(m.Identity, h.seed['identities']['approver']), False)
+            write_classification(db, db.get(m.Identity, added_id), True)
+        enabled(h, True)
+        expected = {removed_id, added_id, h.seed['identities']['coordinator']}
+    preview = h.get(publisher_role, f"/api/workspaces/{amendment['id']}/publication-audience")
     assert {row['identity_id'] for row in preview['recipients']} == expected
     assert publisher not in expected
     assert unchanged_id not in expected
-    published = h.lifecycle(amendment, 'publish')
+    published = h.lifecycle(amendment, 'publish', publisher_role)
     with transaction(h.app.state.engine, write=True) as db:
         event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == 'publication:' + published['publication_id']))
         publication = db.get(m.Publication, published['publication_id'])

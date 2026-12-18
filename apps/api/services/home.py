@@ -470,9 +470,8 @@ def home(db, actor, *, settings=None):
     now = m.now()
     settings = settings or Settings()
     max_days = settings.workspace_read_max_days
-    from .notification_audience import is_test_identity
     revisions, review_refresh_at, has_pending_acknowledgements = _home_stamp(db, actor, now)
-    stamp = (_HOME_PROJECTION_VERSION, revisions, settings.publish_test_people_only, is_test_identity(actor))
+    stamp = (_HOME_PROJECTION_VERSION, revisions, settings.publish_test_people_only, actor.is_test)
 
     def build():
         return _home_uncached(db, actor, max_days=max_days, now=now,

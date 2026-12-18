@@ -584,9 +584,11 @@ def change_reach(db, actor, publication, workspace, changes, settings):
     # Estimate publication as the requesting coordinator. The eventual publisher may be someone else.
     context = SimpleNamespace(id=None, snapshot={'wishes': wishes.snapshot_wishes(
         db, [department.id], workspace, publication.effective_until)})
-    audiences = {change_ids: notification_audience.publication_audience(db, context, roles, identities,
+    cause = SimpleNamespace(department_id=department.id,
+                            payload={'actor_id': actor.identity_id, 'supersedes_id': publication.id})
+    audiences = {change_ids: notification_audience.publication_audience(db, context, roles, identities, event=cause,
         exclude_identity_id=actor.identity_id, person_changes=person_changes,
-        publisher_identity_id=actor.identity_id).identities for change_ids, person_changes in by_set.items()}
+        audit=False).identities for change_ids, person_changes in by_set.items()}
     audience_ids = set().union(*audiences.values())
     channels = pwa.reach_channels(db, department, audience_ids, settings) if audience_ids else {}
     order = ('inbox_only', 'unknown', 'outside')

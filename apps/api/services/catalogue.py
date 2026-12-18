@@ -16,6 +16,7 @@ from apps.api.serialization import json_strings, record, json_value
 from .common import (CATALOGUES, PROGRAMME_CATALOGUES, scoped, expected, bump_inputs, history, history_many,
                      range_overlaps, batch_input_invalidations, omitted_update_fields)
 from . import independence, announcements, tags
+from .test_classification import is_test_identity, write_classification
 
 
 def person_inactive_from_transition(db, actor, row, active, current):
@@ -412,11 +413,13 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if row and kind in {'tags', 'rotation_types', 'leave_types', 'categories'}:
         fields = ('sort_order',) if kind == 'categories' else ('short_name',)
         value = value.model_copy(update={key: getattr(row, key) for key in fields if key not in payload.value})
+    old_test_flag = kind == 'people' and is_test_identity(row, db)
     if kind == 'people':
         from .contacts import LEGACY_FIELDS, legacy_values, sync_legacy
         supplied = value.model_fields_set
         if row:
-            saved = {key: getattr(row, key) for key in s.PersonInput.model_fields}
+            saved = {key: getattr(row, key) for key in s.PersonInput.model_fields if key != 'is_test'}
+            saved['is_test'] = old_test_flag
             value = value.model_copy(update=omitted_update_fields(value, saved))
         if not row or {'active', 'inactive_from'} & supplied:
             inactive_from = value.inactive_from
@@ -448,7 +451,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         before = record(row)
         if kind == 'people':
             prior_contacts, unshared = legacy_values(db, actor, {row.id: row})
-            before.update(prior_contacts[row.id])
+            before.update(prior_contacts[row.id], is_test=old_test_flag)
             mirror_contacts = row.id in unshared
         previous = {k: before[k] for k in s.CATALOGUE_SCHEMAS[kind].model_fields if k in before}
         if kind == 'recurring_series':
@@ -535,6 +538,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             changes = tags.apply_members(db, actor, row, set(), remove, payload.reason)
     old_name = row.name if row is not None and kind == "tags" else None
     values = value.model_dump()
+    test_flag = values.pop('is_test', None)
     if kind == 'people':
         contact_updates = {field: values[field] for field in LEGACY_FIELDS & payload.value.keys()}
         if not mirror_contacts:
@@ -562,6 +566,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'people':
         if not update or not db.info.get('bulk'):
             db.flush()
+        if old_test_flag != test_flag:
+            write_classification(db, row, test_flag)
         sync_legacy(db, actor, row, contact_updates, payload.reason)
     local_contacts = ({**{field: previous[field] for field in LEGACY_FIELDS}, **contact_updates}
                       if kind == 'people' and previous is not None else {})
@@ -576,6 +582,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                      if conflict['series_id'] is None else conflict for conflict in overlap_preview['conflicts']]
         overlap_preview['conflicts'] = cancel_actions(db, actor, series_conflicts)
     snapshot_extra = local_contacts if local_contacts and not mirror_contacts else None
+    if kind == 'people':
+        snapshot_extra = {**(snapshot_extra or {}), 'is_test': test_flag}
     if overlap_preview is not None:
         snapshot_extra = {
             'overlap_conflicts': json_value(overlap_preview['conflicts']),
@@ -619,7 +627,10 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         undo = {'undo': {'kind': 'catalogue.update', 'target_id': row.id, 'expected_revision': row.revision,
                 'payload': {'catalogue': kind, 'value': previous or {**value.model_dump(mode='json'), 'active': False},
                             'reason': payload.reason}}}
-    return {"record": {**record(row), **local_contacts}, "previous_value": previous, "affected_count": affected,
+    current = {**record(row), **local_contacts}
+    if kind == 'people':
+        current['is_test'] = test_flag
+    return {"record": current, "previous_value": previous, "affected_count": affected,
             **undo, **(changes if kind == "tags" else {}),
             **conflict_details,
             **({'staffing_approval_required': True} if preview_only and staffing_reduction else {}),
@@ -1369,8 +1380,10 @@ def _require_unreferenced(db, row, *, owned_tag_members=(), reference_cache=None
     for obj in set(db.new) | set(db.dirty) | set(db.deleted):
         pending[obj.__table__].append(obj)
     # The rotation lifecycle removes its own link and preserves independently maintained mentorships.
+    # A person's own test classification is removed with it by its cascading foreign key.
     tables = tuple(entry for entry in _referencing_tables(type(row))
-                   if not (isinstance(row, m.Rotation) and entry[0] is m.RotationAttachment.__table__))
+                   if not (isinstance(row, m.Rotation) and entry[0] is m.RotationAttachment.__table__)
+                   and not (isinstance(row, m.Person) and entry[0] is m.TestClassification.__table__))
     references = None
     if bulk is not None:
         if reference_cache is None and not db.info.get('creation_reference_events'):

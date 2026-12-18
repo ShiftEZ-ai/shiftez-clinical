@@ -14,6 +14,7 @@ from .access import live_role_holder, require_sign_in, sign_in_identities
 from .common import history_many
 from .independence import person_key, today
 from .leave_types import seed as seed_leave_types
+from .test_classification import is_test_identity
 
 
 def require_test_deployment(settings):
@@ -23,10 +24,9 @@ def require_test_deployment(settings):
     require(allowed, 'TEST_DEPLOYMENT_REQUIRED', 'Test departments can only be created on DEV, STG or test deployments', 403)
 
 
-def require_test_administrator(identity):
-    name = identity.display_name.strip() if identity is not None else ''
-    require(name.endswith('(test)') and bool(name[:-6].strip()), 'FIRST_ADMIN_NOT_TEST',
-            'The first administrator display name must include a name ending with (test)', 409)
+def require_test_administrator(db, identity):
+    require(is_test_identity(identity, db), 'FIRST_ADMIN_NOT_TEST',
+            'The first administrator must have a test account', 409)
 
 
 def prepare(db, actor, command, settings):
@@ -40,7 +40,7 @@ def prepare(db, actor, command, settings):
         m.Identity.id == value.first_admin_identity_id, sign_in_identities(actor, settings)))
     require(identity is not None and not identity.disabled, 'NOT_FOUND', 'Active sign-in not found', 404)
     require_sign_in(identity)
-    require_test_administrator(identity)
+    require_test_administrator(db, identity)
     account = db.scalar(select(m.Account).where(m.Account.identity_id == identity.id))
     require(account is None or account.accepted_at is not None, 'FIRST_ADMIN_NOT_ACTIVE',
             'The first administrator must accept their existing invitation before department creation', 409)

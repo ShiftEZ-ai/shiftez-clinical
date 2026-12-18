@@ -3261,10 +3261,10 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         from .notification_audience import is_test_identity, non_test_assignee_count
         settings = db.get_bind().get_execution_options().get("rota_write_settings")
         publisher = db.get(m.Identity, actor.identity_id)
-        if settings and settings.publish_test_people_only and is_test_identity(publisher):
+        if settings and settings.publish_test_people_only and is_test_identity(publisher, db):
             real_people = non_test_assignee_count(db, workspace.id)
             require(real_people == 0, "PUBLISH_TEST_PEOPLE_ONLY",
-                    f"DEV test accounts publish only test people: {real_people} real-named people assigned", 422)
+                    f"DEV test accounts publish only test people: {real_people} non-test people assigned", 422)
         swap_request = swaps.validate_publication(db, workspace)
         # Publication mutates duties, availability and ledgers, never these raw configuration rows.
         # Each transaction acquires them independently; post-publication snapshots still read current history.

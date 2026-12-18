@@ -154,9 +154,10 @@ export function inviteDialog(choices:Choice[],refresh:()=>Promise<void>,roles:Ch
     const person=people.picker('Their staff profile',{required:false,emptyLabel:'None (not on rotas)'});
     void people.load();
     const picked=multi('Access roles',roles,[roleForCapability(CAPABILITY.STAFF)]),reason=area('Reason');reason.input.required=true;
-    form.append(name.wrap,email.wrap,username.wrap,person.wrap,people.status,picked.wrap,reason.wrap);
+    const test=check('Test account');
+    form.append(name.wrap,email.wrap,username.wrap,person.wrap,people.status,picked.wrap,test.wrap,reason.wrap);
     return async()=>{
-      const result=await command('account.invite',{display_name:name.input.value,email:email.input.value.trim(),username:username.input.value,person_id:person.input.value||null,roles:picked.values(),reason:reason.input.value.trim()});
+      const result=await command('account.invite',{display_name:name.input.value,email:email.input.value.trim(),username:username.input.value,person_id:person.input.value||null,roles:picked.values(),is_test:test.input.checked,reason:reason.input.value.trim()});
       await refresh();linkDialog('Invitation link',name.input.value,result);
     };
   },'Create invitation');
