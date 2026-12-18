@@ -1,4 +1,5 @@
 """Protect the main fast guard's admission, toolchain and checks."""
+import json
 import os
 from pathlib import Path
 import re
@@ -161,26 +162,36 @@ def test_main_guard_runs_the_fast_integration_and_hard_limit_tests(steps, split_
     assert sorted(FAST_FILES + SPLIT_FILES) == sorted(required)
 
 
-def test_main_guard_parts_collect_every_selected_test_exactly_once():
+def test_main_guard_parts_collect_every_selected_test_exactly_once(tmp_path):
     """The fast job and each split part together collect the single-run selection, with no test in two jobs."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT / ".github/scripts"), env.get("PYTHONPATH"))))
-
-    def collect(*arguments):
-        return subprocess.Popen(
-            [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-m", MARKERS,
-             *arguments], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        )
-
-    runs = [collect(*FAST_FILES, *SPLIT_FILES), collect(*FAST_FILES)]
-    runs += [collect("-p", "main_guard", "--main-guard-part", str(part), *SPLIT_FILES) for part in range(1, PARTS + 1)]
-    selections = []
-    for run in runs:
-        output, _ = run.communicate(timeout=300)
-        assert run.returncode == 0, output
-        # Only the node listing before the first blank line; summary sections (expired quarantine) also name nodes.
-        listing, _, _ = output.partition("\n\n")
-        selections.append([line for line in listing.splitlines() if "::" in line])
+    report = tmp_path / "selections.json"
+    invocations = [
+        [*FAST_FILES, *SPLIT_FILES],
+        [*FAST_FILES],
+        *[["-p", "main_guard", "--main-guard-part", str(part), *SPLIT_FILES] for part in range(1, PARTS + 1)],
+    ]
+    collector = (
+        "import json, pathlib, sys, pytest\n"
+        "markers, raw, out = sys.argv[1:4]\n"
+        "selections = []\n"
+        "class Collect:\n"
+        "    def __init__(self): self.nodes = []\n"
+        "    def pytest_collection_finish(self, session): self.nodes = [item.nodeid for item in session.items]\n"
+        "for args in json.loads(raw):\n"
+        "    plugin = Collect()\n"
+        "    code = pytest.main(['--collect-only', '--assert=plain', '-qq', '-p', 'no:cacheprovider', '-p', 'no:cov', '-p', 'no:xdist', '-m', markers, *args], plugins=[plugin])\n"
+        "    if code != 0: raise SystemExit(code)\n"
+        "    selections.append(plugin.nodes)\n"
+        "pathlib.Path(out).write_text(json.dumps(selections), encoding='utf-8')\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", collector, MARKERS, json.dumps(invocations), str(report)],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=300,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    selections = json.loads(report.read_text(encoding="utf-8"))
     everything, *jobs = selections
     assert all(jobs) and len(everything) == len(set(everything))
     assert sorted(node for job in jobs for node in job) == sorted(everything)

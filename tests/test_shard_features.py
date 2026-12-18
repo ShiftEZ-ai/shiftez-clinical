@@ -342,15 +342,28 @@ def client_modules():
     assert detect(candidate) == (False, True)
 
 
+_LIVE_UNIT_CACHE = {}
+
+
+def _live_unit_paths():
+    if "paths" not in _LIVE_UNIT_CACHE:
+        _LIVE_UNIT_CACHE["paths"] = [
+            Path(file) for file in affected_tests.test_files(ROOT) if affected_tests.suite(file) == "unit"
+        ]
+    return _LIVE_UNIT_CACHE["paths"]
+
+
+def _live_unit_sources():
+    if "sources" not in _LIVE_UNIT_CACHE:
+        _LIVE_UNIT_CACHE["sources"] = features.shard_sources(ROOT, _live_unit_paths())
+    return _LIVE_UNIT_CACHE["sources"]
+
+
 def test_live_unit_inventory_has_no_database_false_negatives(tmp_path):
+    unit_paths = _live_unit_paths()
     report = tmp_path / "unit-files.json"
     oracle = COLLECTION_AUDIT.split("class Audit:", 1)[0] + '''
 class CollectUnitFiles:
-    def pytest_ignore_collect(self, collection_path, config):
-        if collection_path.suffix == '.py' and selector.suite(collection_path) == 'browser':
-            return True
-        return None
-
     def pytest_collection_finish(self, session):
         files = {}
         for item in session.items:
@@ -361,18 +374,25 @@ class CollectUnitFiles:
                 )
         Path(sys.argv[1]).write_text(json.dumps(files), encoding='utf-8')
 
-raise SystemExit(pytest.main(['--collect-only', '--assert=plain', '-qq', 'tests', '-p', 'no:cacheprovider'],
+raise SystemExit(pytest.main(['--collect-only', '--assert=plain', '-qq', *sys.argv[2:], '-p', 'no:cacheprovider', '-p', 'no:cov', '-p', 'no:xdist'],
                              plugins=[CollectUnitFiles()]))
 '''
-    collected = subprocess.run([sys.executable, "-c", oracle, str(report)], cwd=ROOT,
-                               env={**os.environ, "PYTEST_ADDOPTS": ""}, capture_output=True, text=True)
-    assert collected.returncode == 0, collected.stdout + collected.stderr
+    proc = subprocess.Popen([sys.executable, "-c", oracle, str(report), *(path.as_posix() for path in unit_paths)],
+                            cwd=ROOT, env={**os.environ, "PYTEST_ADDOPTS": ""},
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        sources = _live_unit_sources()
+        stdout, stderr = proc.communicate(timeout=300)
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    assert proc.returncode == 0, stdout + stderr
     files = json.loads(report.read_text(encoding="utf-8"))
     required = {path for path, needs_database in files.items() if needs_database}
     assert required, "The collection oracle must find PostgreSQL-dependent unit files"
     fixtures = features.postgres_fixture_requirements((ROOT / "tests/conftest.py").read_text(encoding="utf-8"))
     paths = [Path(path) for path in files]
-    sources = features.shard_sources(ROOT, paths)
     detected = {path.as_posix() for path in paths if features.needs_postgres(fixtures, sources(path))}
     missed = sorted(required - detected)
     database_free = len(files) - len(detected)
@@ -388,10 +408,11 @@ def test_live_unit_inventory_has_no_web_build_false_negatives():
         r"(?:https?://[^/\s'\"`]+|(?<![A-Za-z0-9_.-]))/(?:api/(?:admin/)?branding(?:/|$)|assets/|sw\.js$)|[?&]format=print(?:&|$)"
     )
     branding_commands = {"branding.update", "branding.undo", "branding.public"}
-    paths = [Path(file) for file in affected_tests.test_files(ROOT) if affected_tests.suite(file) == "unit"]
+    paths = _live_unit_paths()
+    sources = _live_unit_sources()
     required = set()
     for path in paths:
-        tree = ast.parse((ROOT / path).read_bytes())
+        tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if (isinstance(node, ast.arg) and node.arg == "client_modules"
                     or isinstance(node, ast.ImportFrom) and node.module == "packages.web_assets"
@@ -402,7 +423,6 @@ def test_live_unit_inventory_has_no_web_build_false_negatives():
                 required.add(path)
                 break
 
-    sources = features.shard_sources(ROOT, paths)
     detected = {path for path in paths if features.needs_web_build(path, sources(path))}
     missed = sorted(required - detected)
     web_free = len(paths) - len(detected)

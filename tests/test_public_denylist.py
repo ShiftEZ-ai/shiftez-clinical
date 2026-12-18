@@ -124,17 +124,21 @@ def _tracked():
     return sorted(paths)
 
 
-def _hits():
+def _hits(tracked=None):
     data = _load()
+    tracked = _tracked() if tracked is None else tracked
     exclude = set(data["exclude"])
     regexes = [
         {"id": r["id"], "class": r["class"], "rx": re.compile(r["pattern"], re.IGNORECASE if r["case"] == "insensitive" else 0),
          "allow": [glob_rx(g) for g in r.get("allow_paths", [])]}
         for r in data["regex"]
     ]
+    combined = re.compile("|".join(
+        f"(?{'i' if r['case'] == 'insensitive' else '-i'}:{r['pattern']})" for r in data["regex"]
+    ))
     binary_allow = [(glob_rx(g.split("#")[0]), g.split("#")[1] if "#" in g else None) for g in data["binary_allow"]]
     found = []
-    for path in _tracked():
+    for path in tracked:
         raw = (ROOT / path).read_bytes()
         targets = [("name", path)]
         if path not in exclude:
@@ -143,9 +147,11 @@ def _hits():
                                      for rx, sha in binary_allow):
             found.append(("BIN", "binary-not-allowed", "body", path))
         for where, text in targets:
-            for r in regexes:
-                if not allowed(path, r["allow"]) and r["rx"].search(unescape(text)):
-                    found.append((r["id"], r["class"], where, path))
+            unescaped = unescape(text) if ("&" in text or "\\u" in text or "\\x" in text or "%" in text) else text
+            if combined.search(unescaped):
+                for r in regexes:
+                    if not allowed(path, r["allow"]) and r["rx"].search(unescaped):
+                        found.append((r["id"], r["class"], where, path))
             if where == "body":
                 for wid, _why in workflow_hits(path, text):
                     found.append((wid, "workflow", where, path))
@@ -154,10 +160,11 @@ def _hits():
 
 
 def test_no_forbidden_token_or_path():
-    data, found = _hits()
+    tracked = _tracked()
+    data, found = _hits(tracked)
     forbid = [(f["id"], glob_rx(f["glob"], nocase=True), [glob_rx(x, nocase=True) for x in f.get("except", [])])
               for f in data["forbid_paths"]]
-    for path in _tracked():
+    for path in tracked:
         for fid, rx, exc in forbid:
             if rx.match(path) and not any(x.match(path) for x in exc):
                 found.append((fid, "forbidden-path", "name", path))

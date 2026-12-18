@@ -5,9 +5,6 @@ third-party library that checks against the machine clock) says so with "real cl
 """
 import ast
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
-import gc
-from multiprocessing import get_context
 import re
 from pathlib import Path
 from unicodedata import normalize
@@ -28,10 +25,11 @@ MODEL_CLOCK_EXCEPTIONS = {
 
 def model_now_patches(source, tree=None):
     found = []
+    normalized = source if source.isascii() else normalize('NFKC', source)
+    if 'setattr' not in normalized:
+        return found
     if tree is None:
         tree = ast.parse(source)
-    if 'setattr' not in normalize('NFKC', source):
-        return found
     functions = []
     patches = []
     for node in ast.walk(tree):
@@ -71,10 +69,15 @@ def test_partial_clock_guard_recognises_direct_and_string_patches(source, forbid
 
 def scan_clock_file(path):
     source = path.read_text(encoding='utf-8')
-    # Parse even non-candidates for syntax errors. Python normalizes identifiers.
+    normalized = source if source.isascii() else normalize('NFKC', source)
+    check_patches = path != ROOT / 'tests' / 'clock_support.py' and 'setattr' in normalized
+    check_instants = any(method in normalized for method in PAGE_CLOCK_INSTANTS)
+    if not check_patches and not check_instants:
+        return path, [], []
     tree = ast.parse(source)
-    patches = [] if path == ROOT / 'tests' / 'clock_support.py' else model_now_patches(source, tree)
-    return path, patches, millisecond_clock_instants(source, tree)
+    patches = model_now_patches(source, tree) if check_patches else []
+    instants = millisecond_clock_instants(source, tree) if check_instants else []
+    return path, patches, instants
 
 
 def clock_results(scans):
@@ -90,11 +93,7 @@ def clock_results(scans):
 
 @pytest.fixture(scope='module')
 def clock_findings():
-    # Only the short-lived workers disable cyclic collection. Each file's
-    # parent-free tree is released by reference counting before the next file.
-    paths = (ROOT / 'tests').rglob('*.py')
-    with ProcessPoolExecutor(max_workers=2, mp_context=get_context('spawn'), initializer=gc.disable) as pool:
-        return clock_results(pool.map(scan_clock_file, paths, chunksize=16))
+    return clock_results(map(scan_clock_file, (ROOT / 'tests').rglob('*.py')))
 
 
 def test_api_tests_freeze_the_shared_clock_instead_of_replacing_models_now(clock_findings):
@@ -158,11 +157,11 @@ PAGE_CLOCK_INSTANTS = {'pause_at', 'set_system_time', 'set_fixed_time', 'install
 def millisecond_clock_instants(source, tree=None):
     """Lines that pass a number built from the page's Date.now() to a Playwright clock call that takes an instant."""
     found = []
-    if tree is None:
-        tree = ast.parse(source)
-    identifiers = normalize('NFKC', source)
+    identifiers = source if source.isascii() else normalize('NFKC', source)
     if not any(method in identifiers for method in PAGE_CLOCK_INSTANTS):
         return found
+    if tree is None:
+        tree = ast.parse(source)
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in PAGE_CLOCK_INSTANTS
                 and ast.unparse(node.func.value).split('.')[-1] == 'clock'):

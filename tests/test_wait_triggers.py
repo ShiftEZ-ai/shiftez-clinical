@@ -8,9 +8,11 @@ below by file and function, with its reason.
 """
 import ast
 from pathlib import Path
+from unicodedata import normalize
 
 WAITS = {'expect_request', 'expect_response', 'expect_request_finished', 'expect_navigation', 'expect_event',
          'expect_popup', 'expect_download', 'expect_websocket'}
+CANDIDATES = WAITS | {'wait_for_event'}
 NETWORK_EVENTS = {'request', 'response', 'requestfinished', 'requestfailed'}
 ALLOWED = {
     ('test_browser_score_check.py', 'test_coordinator_sees_where_files_go_before_uploading_and_a_pdf_or_photo_is_read'):
@@ -22,25 +24,35 @@ ALLOWED = {
 
 
 def _untriggered(tree):
-    for fn in ast.walk(tree):
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for node in ast.walk(fn):
+    def walk(node, functions):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions = (*functions, node.name)
+        elif functions:
             if isinstance(node, ast.With) and any(
                     isinstance(i.context_expr, ast.Call) and getattr(i.context_expr.func, 'attr', None) in WAITS
                     for i in node.items) and all(
                     isinstance(s, ast.Pass) or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
                     for s in node.body):
-                yield fn.name, node.lineno
+                for name in functions:
+                    yield name, node.lineno
             if isinstance(node, ast.Call) and getattr(node.func, 'attr', None) == 'wait_for_event' and node.args and \
                     isinstance(node.args[0], ast.Constant) and node.args[0].value in NETWORK_EVENTS:
-                yield fn.name, node.lineno
+                for name in functions:
+                    yield name, node.lineno
+        for child in ast.iter_child_nodes(node):
+            yield from walk(child, functions)
+
+    yield from walk(tree, ())
 
 
 def test_request_waits_wrap_their_trigger():
     found, used = [], set()
     for p in sorted(Path(__file__).parent.glob('test_browser*.py')):
-        for name, line in _untriggered(ast.parse(p.read_text(encoding='utf-8'))):
+        source = p.read_text(encoding='utf-8')
+        normalized = source if source.isascii() else normalize('NFKC', source)
+        if not any(token in normalized for token in CANDIDATES):
+            continue
+        for name, line in _untriggered(ast.parse(source)):
             if (p.name, name) in ALLOWED:
                 used.add((p.name, name))
             else:

@@ -414,6 +414,7 @@ def run_node(client_modules, body):
         + f"\nconst picker = await import({json.dumps((client_modules / 'picker.js').as_uri())});"
         + "\n"
         + body
+        + "\nprocess.exit(0);\n"
     )
     out = subprocess.run(
         ['node', '--input-type=module', '-e', script],

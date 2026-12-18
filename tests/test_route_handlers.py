@@ -3,6 +3,7 @@ with an attribute, which a builtin cannot take (AttributeError, #624). A lambda 
 import ast
 from pathlib import Path
 from types import SimpleNamespace
+from unicodedata import normalize
 
 import pytest
 
@@ -12,6 +13,9 @@ BUILTIN_METHODS = {'append', 'add', 'extend', 'insert', 'setdefault', 'update', 
 
 
 def builtin_handlers(source, name='<test>'):
+    normalized = source if source.isascii() else normalize('NFKC', source)
+    if 'route' not in normalized or not any(method in normalized for method in BUILTIN_METHODS):
+        return []
     found = []
     for call in ast.walk(ast.parse(source)):
         if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == 'route'):
@@ -71,7 +75,10 @@ def test_browser_regexes_have_no_backspaces_and_busy_class_matches():
 
     busy = None
     for path in sorted(Path(__file__).parent.glob('test_browser*.py')):
-        for call in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+        source = path.read_text(encoding='utf-8')
+        if 'compile' not in (source if source.isascii() else normalize('NFKC', source)):
+            continue
+        for call in ast.walk(ast.parse(source)):
             if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
                     and isinstance(call.func.value, ast.Name) and call.func.value.id == 're'
                     and call.func.attr == 'compile' and call.args and isinstance(call.args[0], ast.Constant)):
