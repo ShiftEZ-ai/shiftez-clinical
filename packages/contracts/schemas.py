@@ -4166,7 +4166,7 @@ class CatalogueRule(Schema):
                         raise ValueError(f'Line {n}: a staffing combination needs more people than the maximum')
                 if self.catalogue_version == 2 and line.source_bindings.get(key) and line.source_bindings[key].exception_allowed and chosen['kind'] in NEVER_OVERRIDDEN:
                     raise ValueError('Safety source bindings cannot grant person exceptions')
-            if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots)):
+            if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots, line.numbers)):
                 path, message = issue
                 _setting_errors([(path, 'invalid_apply_max_deficit', message)], ('lines', n - 1))
             if not (info.context or {}).get('historical'):
@@ -5352,16 +5352,26 @@ class AllocationQualityScope(Schema):
     count_bucket: list[list[str]] | None = None
 
 
+class AllocationRoundScope(Schema):
+    week_start: date
+    location_id: ID | None
+    rank: int
+    trainee_place: int | None
+    available: int
+    filled: int
+    count_bucket: list[list[str]] | None = None
+
+
 class AllocationQualityReceipt(Schema):
     policy_id: ID
     policy_revision: int
     policy_name: str
     line_id: ID
-    metric: WorkloadMeasure
+    metric: WorkloadMeasure | Literal['allocation_places', 'trainee_places', 'distinct_trainees']
     apply_max_deficit: float
     worst_deficit: float | None
-    scope: Literal['person_window'] = 'person_window'
-    worst_row: AllocationQualityScope | None
+    scope: Literal['person_window', 'allocation_round'] = 'person_window'
+    worst_row: AllocationQualityScope | AllocationRoundScope | None
     decision: Literal['passed', 'over_limit', 'missing_measurement']
 
 

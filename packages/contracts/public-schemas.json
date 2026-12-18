@@ -8517,18 +8517,30 @@
             "type": "string"
           },
           "metric": {
-            "enum": [
-              "duties",
-              "session_units",
-              "scheduled_hours",
-              "reserved_hours",
-              "workload_credit",
-              "training_credit",
-              "lead_turns",
-              "weekends"
+            "anyOf": [
+              {
+                "enum": [
+                  "duties",
+                  "session_units",
+                  "scheduled_hours",
+                  "reserved_hours",
+                  "workload_credit",
+                  "training_credit",
+                  "lead_turns",
+                  "weekends"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "allocation_places",
+                  "trainee_places",
+                  "distinct_trainees"
+                ],
+                "type": "string"
+              }
             ],
-            "title": "Metric",
-            "type": "string"
+            "title": "Metric"
           },
           "apply_max_deficit": {
             "title": "Apply Max Deficit",
@@ -8546,8 +8558,11 @@
             "title": "Worst Deficit"
           },
           "scope": {
-            "const": "person_window",
             "default": "person_window",
+            "enum": [
+              "person_window",
+              "allocation_round"
+            ],
             "title": "Scope",
             "type": "string"
           },
@@ -8557,9 +8572,13 @@
                 "$ref": "#/$defs/AllocationQualityScope"
               },
               {
+                "$ref": "#/$defs/AllocationRoundScope"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Worst Row"
           },
           "decision": {
             "enum": [
@@ -8638,6 +8657,79 @@
           "comparison"
         ],
         "title": "AllocationQualityScope",
+        "type": "object"
+      },
+      "AllocationRoundScope": {
+        "additionalProperties": false,
+        "properties": {
+          "week_start": {
+            "format": "date",
+            "title": "Week Start",
+            "type": "string"
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Id"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "integer"
+          },
+          "trainee_place": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trainee Place"
+          },
+          "available": {
+            "title": "Available",
+            "type": "integer"
+          },
+          "filled": {
+            "title": "Filled",
+            "type": "integer"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "week_start",
+          "location_id",
+          "rank",
+          "trainee_place",
+          "available",
+          "filled"
+        ],
+        "title": "AllocationRoundScope",
         "type": "object"
       },
       "ChangedInputFact": {
@@ -71765,18 +71857,30 @@
             "type": "string"
           },
           "metric": {
-            "enum": [
-              "duties",
-              "session_units",
-              "scheduled_hours",
-              "reserved_hours",
-              "workload_credit",
-              "training_credit",
-              "lead_turns",
-              "weekends"
+            "anyOf": [
+              {
+                "enum": [
+                  "duties",
+                  "session_units",
+                  "scheduled_hours",
+                  "reserved_hours",
+                  "workload_credit",
+                  "training_credit",
+                  "lead_turns",
+                  "weekends"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "allocation_places",
+                  "trainee_places",
+                  "distinct_trainees"
+                ],
+                "type": "string"
+              }
             ],
-            "title": "Metric",
-            "type": "string"
+            "title": "Metric"
           },
           "apply_max_deficit": {
             "title": "Apply Max Deficit",
@@ -71794,8 +71898,11 @@
             "title": "Worst Deficit"
           },
           "scope": {
-            "const": "person_window",
             "default": "person_window",
+            "enum": [
+              "person_window",
+              "allocation_round"
+            ],
             "title": "Scope",
             "type": "string"
           },
@@ -71805,9 +71912,13 @@
                 "$ref": "#/$defs/AllocationQualityScope"
               },
               {
+                "$ref": "#/$defs/AllocationRoundScope"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Worst Row"
           },
           "decision": {
             "enum": [
@@ -71886,6 +71997,79 @@
           "comparison"
         ],
         "title": "AllocationQualityScope",
+        "type": "object"
+      },
+      "AllocationRoundScope": {
+        "additionalProperties": false,
+        "properties": {
+          "week_start": {
+            "format": "date",
+            "title": "Week Start",
+            "type": "string"
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Id"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "integer"
+          },
+          "trainee_place": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trainee Place"
+          },
+          "available": {
+            "title": "Available",
+            "type": "integer"
+          },
+          "filled": {
+            "title": "Filled",
+            "type": "integer"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "week_start",
+          "location_id",
+          "rank",
+          "trainee_place",
+          "available",
+          "filled"
+        ],
+        "title": "AllocationRoundScope",
         "type": "object"
       },
       "ChangedInputFact": {
@@ -82777,18 +82961,30 @@
             "type": "string"
           },
           "metric": {
-            "enum": [
-              "duties",
-              "session_units",
-              "scheduled_hours",
-              "reserved_hours",
-              "workload_credit",
-              "training_credit",
-              "lead_turns",
-              "weekends"
+            "anyOf": [
+              {
+                "enum": [
+                  "duties",
+                  "session_units",
+                  "scheduled_hours",
+                  "reserved_hours",
+                  "workload_credit",
+                  "training_credit",
+                  "lead_turns",
+                  "weekends"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "allocation_places",
+                  "trainee_places",
+                  "distinct_trainees"
+                ],
+                "type": "string"
+              }
             ],
-            "title": "Metric",
-            "type": "string"
+            "title": "Metric"
           },
           "apply_max_deficit": {
             "title": "Apply Max Deficit",
@@ -82806,8 +83002,11 @@
             "title": "Worst Deficit"
           },
           "scope": {
-            "const": "person_window",
             "default": "person_window",
+            "enum": [
+              "person_window",
+              "allocation_round"
+            ],
             "title": "Scope",
             "type": "string"
           },
@@ -82817,9 +83016,13 @@
                 "$ref": "#/$defs/AllocationQualityScope"
               },
               {
+                "$ref": "#/$defs/AllocationRoundScope"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Worst Row"
           },
           "decision": {
             "enum": [
@@ -82898,6 +83101,79 @@
           "comparison"
         ],
         "title": "AllocationQualityScope",
+        "type": "object"
+      },
+      "AllocationRoundScope": {
+        "additionalProperties": false,
+        "properties": {
+          "week_start": {
+            "format": "date",
+            "title": "Week Start",
+            "type": "string"
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Id"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "integer"
+          },
+          "trainee_place": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trainee Place"
+          },
+          "available": {
+            "title": "Available",
+            "type": "integer"
+          },
+          "filled": {
+            "title": "Filled",
+            "type": "integer"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "week_start",
+          "location_id",
+          "rank",
+          "trainee_place",
+          "available",
+          "filled"
+        ],
+        "title": "AllocationRoundScope",
         "type": "object"
       },
       "ChangedInputFact": {

@@ -652,6 +652,10 @@ def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, l
         count_row = summary.filter(has_text='Count trainee placements')
         expect(place_row.locator('b')).to_have_text('2')
         expect(count_row.locator('b')).to_have_text('Distinct trainees each week')
+        limit = panel.get_by_label('Apply deficit limit', exact=True)
+        expect(limit).to_have_accessible_description(re.compile('Maximum open places per week'))
+        expect(limit).to_have_accessible_description(re.compile('each location separately and counts shared places together'))
+        limit.fill('0')
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
@@ -662,6 +666,7 @@ def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, l
         proposals = h.get('coordinator', '/api/policies?status=proposed')['policies']
         [saved] = [row for proposal in proposals for row in proposal['definition']['rule'].get('lines', [])
                    if row['id'] == first]
+        assert saved['apply_max_deficit'] == 0
         assert saved['settings']['allocation_preference']['trainee_place'] == 2
         assert saved['settings']['allocation_preference']['count'] == 'distinct_trainees'
     finally:

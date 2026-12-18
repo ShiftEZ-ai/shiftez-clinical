@@ -1788,6 +1788,20 @@ def companion_population(data, rule, shift, a, b, available, supervision):
     return supervisors, trainees
 
 
+def companion_credits(data, policy, shift, a, b, available, supervision, *, include_credit=True):
+    """Only eligible named trainees can satisfy each active supervisor's own minimum."""
+    by_person = {p['person_id']: p for p in available}
+    rule = policy['definition']['rule']
+    supervisors, trainees = companion_population(data, rule, shift, a, b, by_person, supervision)
+    if not include_credit or not supervisors:
+        return dict.fromkeys(supervisors)
+    pairs = defaultdict(dict)
+    for pid in trainees:
+        pairs[by_person[pid].get('supervisor_person_id')][pid] = 1
+    return {pid: staffing_credit(data, policy, shift, a, b, pairs.get(pid, {}))
+            for pid in sorted(supervisors)}
+
+
 def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, available=None, include_credit=True):
     """One line's distinct-person staffing observations, including triggers and permitted overflow."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
@@ -1803,22 +1817,15 @@ def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, ava
             definition = effective_type_definition(data, shift)
             if available is None:
                 available = rule_coverage_people(data, shift, a, b, presence=presence, definition=definition)
-            by_person = {p['person_id']: p for p in available}
-            supervisors, trainees = companion_population(data, rule, shift, a, b, by_person, definition.get('supervision'))
-            if not supervisors:
+            credits = companion_credits(data, policy, shift, a, b, available, definition.get('supervision'),
+                                        include_credit=include_credit)
+            if not credits:
                 return []
             minimum = rule['minimum']
-            required = minimum * len(supervisors)
+            required = minimum * len(credits)
             if not include_credit:
                 return [{'required': required}]
-            pairs = defaultdict(dict)
-            for pid in trainees:
-                pairs[by_person[pid].get('supervisor_person_id')][pid] = 1
-            shortfalls = {}
-            for pid in sorted(supervisors):
-                count = len(staffing_credit(data, policy, shift, a, b, pairs.get(pid, {})))
-                if count < minimum:
-                    shortfalls[pid] = minimum - count
+            shortfalls = {pid: minimum - len(pairs) for pid, pairs in credits.items() if len(pairs) < minimum}
             return [{'required': required, 'available': required - sum(shortfalls.values()),
                      'supervisor_shortfalls': shortfalls}]
         if (rule.get('when_person_ids') or rule.get('when_conditions')) and not any(
@@ -2227,7 +2234,8 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
 
 def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
-             include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None) -> dict:
+             include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None,
+             allocation_round_source=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -3342,8 +3350,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     from .resources import evaluate_resources
     evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, valid_dates,
                        may_reserve=lambda shift: type_may_reserve(data, shift), replay=resource_replay)
-    from .fill_priority import trainee_place_report
-    trainee_places = trainee_place_report(data, {sid: shifts_by_id[sid] for sid in sorted(focus & shifts_by_id.keys())}, add)
+    from .fill_priority import allocation_round_measurements, trainee_place_report
+    focused = {sid: shifts_by_id[sid] for sid in sorted(focus & shifts_by_id.keys())}
+    trainee_places = trainee_place_report(data, focused, add)
+    allocation_rounds = (allocation_round_measurements(data, focused, presence, coverage, staffing, cover_peers,
+                                                       original=allocation_round_source)
+              if partial is None and not data.get('skip_coverage') and not data.get('_skip_staffing_quota') else [])
 
     rounds = None if trial or skip_rounds else round_report(
         data, shifts, weekly, raw_policies, add, check, proof=_round_proof,
@@ -3374,4 +3386,5 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             **({"trainee_places": trainee_places} if trainee_places else {}),
             **({"weekly_rounds": rounds} if rounds else {}),
             **({"_rounds_pending": True} if weekly and rounds is None else {}),
+            **({"allocation_rounds": allocation_rounds} if allocation_rounds else {}),
             **({"planning_population": population} if population is not None else {})}

@@ -1863,10 +1863,13 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
   });
   read.push(()=>{const numbers:RuleLine['numbers']={};for(const x of cells){const v=x.read();if(v)numbers[x.k]=v as RuleLine['numbers'][string];
     else if(w.source_bindings?.[x.k])numbers[x.k]={value:null,level:w.numbers[x.k]?.level??null};}w.numbers=numbers;});
-  const limit=showApplyLimit&&(w.apply_max_deficit!=null||balances(e)&&editable)
+  const order=e.id==='allocation_order'&&!!e.numbers.session_priority;
+  const limit=showApplyLimit&&(w.apply_max_deficit!=null||(balances(e)||order)&&editable)
     ?field('Apply deficit limit','number',w.apply_max_deficit??'',{name:'apply_max_deficit',min:0,step:'any',readOnly:!editable}):null;
   if(limit&&editable){
-    const hint=el('small',{class:'hint',id:limit.input.id+'-hint'},'Only for advisory quota numbers. Leave blank to skip this check.');
+    const hint=el('small',{class:'hint',id:limit.input.id+'-hint'},order
+      ?'Maximum open places per week for this advisory rank. For duty places, Apply checks each location separately and counts shared places together. Leave blank to skip this check.'
+      :'Only for advisory quota numbers. Leave blank to skip this check.');
     limit.wrap.append(hint);
     limit.input.setAttribute('aria-describedby',hint.id);
     read.push(()=>{

@@ -148,7 +148,18 @@ def allocation_quality_limits(data):
                if policy['status'] == 'active' and policy.get('active', True)
                for line in policy['definition']['rule'].get('lines') or ()):
         return {}
+    from .fill_priority import allocation_order_rules, round_metric
+
     limits = {}
+    workspace = data['workspace']
+    for policy in allocation_order_rules(active_rules(data['policies'], context=dict(data))):
+        source = policy.get('_apply_quality')
+        if (not source or policy['department_id'] != workspace['department_id']
+                or policy.get('starts_on') and policy['starts_on'] >= workspace['ends_on']
+                or policy.get('ends_on') and policy['ends_on'] <= workspace['starts_on']):
+            continue
+        metric = round_metric(policy)
+        limits[_quality_key(source, metric)] = {**source, 'metric': metric, 'scope': 'allocation_round'}
     for policy in applicable_policies(dict(data)):
         if (source := policy.get('_apply_quality')) is not None:
             metric = policy['definition']['rule']['metric']
@@ -166,11 +177,12 @@ def _quality_measurements(report):
     return {_quality_key(row, row['metric']): row for row in report.get('_allocation_quality_measurements', ())}
 
 
-def allocation_quality_receipt(limits, report, *, baseline_report=None):
-    """Report the absolute limit for review, or whether Apply worsens an over-limit deficit."""
+def allocation_quality_receipt(limits, report, *, rounds=(), baseline_report=None):
+    """Round limits are absolute. Quotas also allow a later pass that does not worsen the deficit."""
     if not limits:
         return []
     worst = _quality_measurements(report)
+    worst.update((_quality_key(row, row['metric']), row) for row in rounds)
     baseline = None if baseline_report is None else _quality_measurements(baseline_report)
     receipts = []
     for key, limit in limits.items():
@@ -180,7 +192,7 @@ def allocation_quality_receipt(limits, report, *, baseline_report=None):
         if deficit is None:
             decision = 'missing_measurement'
         elif deficit > limit['apply_max_deficit']:
-            if baseline is None:
+            if baseline is None or limit['scope'] == 'allocation_round':
                 decision = 'over_limit'
             elif key not in baseline:
                 decision = 'missing_measurement'

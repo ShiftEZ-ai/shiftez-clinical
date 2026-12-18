@@ -3527,8 +3527,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     'additions': [], 'removals': [], 'optimality_proven': False,
                     'message': 'Strict weekly trainee rounds remain unverified. More search time is needed.'}
         round_proof = {row['name']: -row['value'] for row in tiers if row['name'].startswith('weekly_round:')}
+    original = snapshot.get('_allocation_round_source') or {**snapshot, 'generation_options': data['generation_options']}
     validation = evaluate({**data, '_on_scoped_cover_gap': record_cover_gap, '_round_baseline': snapshot},
-                          _round_proof=round_proof, _skip_rounds=feasibility_only)
+                          _round_proof=round_proof, _skip_rounds=feasibility_only, allocation_round_source=original)
     control.check()
     result['phase_timings']['validation_seconds'] = time.monotonic() - solved
     workspace_id = (data.get('workspace') or {}).get('id')

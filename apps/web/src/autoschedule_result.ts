@@ -1,10 +1,10 @@
-import {el,button,icon,badge,plural,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
+import {el,button,icon,badge,plural,isolate,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
 import {fixRow,mustWords,type FixCause,type FixSummary,type FixHooks} from './fix_list.js';
 import {issueList,type Issue} from './issue_marker.js';
 import {issueKey} from './findings.js';
 import {command,applyWrote,get,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
-import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type GenerationOutcome as Outcome} from './generated.js';
+import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityReceipt,type GenerationOutcome as Outcome} from './generated.js';
 import {shownScore,scoreDelta} from './score.js';
 import {currency} from './planning_context.js';
 import type {Row} from './types.js';
@@ -274,9 +274,39 @@ export const nothingApplied=(reply:Row|null|undefined)=>['content_conflict','unr
  * Revalidation keeps the proposal, so the review must stay visible until a later Apply says `applied`. */
 export const applyNeedsReview=(reply:Row|null|undefined)=>!applyWrote(reply);
 export const allocationQualityHeld=(receipt:Row|null|undefined)=>receipt?.status==='allocation_quality_held';
-export const allocationQualityWords=(quality:unknown)=>!Array.isArray(quality)||!quality.length||quality.some(row=>row?.decision==='missing_measurement')
-  ?'The advisory quota limit could not be checked. Check the quota rules and run auto-schedule again.'
-  :'These changes would take the rota further from an advisory quota and leave it past its Apply deficit limit. Choose other changes or run auto-schedule again.';
+function roundWords(row:AllocationQualityReceipt,location?:(id:string)=>string){
+  const scope=row.worst_row;
+  const label=isolate(row.policy_name);
+  if(!scope||!('week_start' in scope)||row.worst_deficit==null)
+    return `${label} could not be checked. No matching round was measured for the limit of ${row.apply_max_deficit}.`;
+  const where=scope.location_id&&location?isolate(location(scope.location_id)):
+    row.metric==='allocation_places'&&scope.location_id===null?'Shared locations':'';
+  const place=scope.trainee_place?`trainee place ${scope.trainee_place}`:'';
+  const what=row.metric==='distinct_trainees'?'distinct trainees':'places filled';
+  return [label,`rank ${scope.rank}`,place,where,`week of ${formatDate(scope.week_start)}`,
+    `${scope.filled} of ${scope.available} ${what}`,`deficit ${row.worst_deficit}, limit ${row.apply_max_deficit}`].filter(Boolean).join(' · ');
+}
+
+export function allocationQualityWords(quality:unknown,location?:(id:string)=>string){
+  const rows:AllocationQualityReceipt[]=Array.isArray(quality)?quality:[];
+  const failed=rows.find(row=>row?.scope==='allocation_round'&&row.decision!=='passed');
+  if(failed)return roundWords(failed,location)+(failed.decision==='over_limit'
+    ?'. This exceeds the Apply limit. Choose other changes or run auto-schedule again.'
+    :' Check the rule and run auto-schedule again.');
+  return !rows.length||rows.some(row=>row?.decision==='missing_measurement')
+    ?'The advisory quota limit could not be checked. Check the quota rules and run auto-schedule again.'
+    :'These changes would take the rota further from an advisory quota and leave it past its Apply deficit limit. Choose other changes or run auto-schedule again.';
+}
+
+export function allocationReview(quality:AllocationQualityReceipt[]|undefined,location:(id:string)=>string){
+  const rounds=quality?.filter(row=>row.scope==='allocation_round');
+  if(!rounds?.length)return '';
+  const missing=rounds.some(row=>row.decision==='missing_measurement');
+  const over=rounds.some(row=>row.decision==='over_limit');
+  return outcome(over||missing?'warn':'ok',missing?'Allocation round could not be checked'
+    :over?'Allocation round exceeds the Apply limit':'Allocation rounds within Apply limits',
+    ...rounds.map(row=>roundWords(row,location)));
+}
 export const APPLY_NOT_CONFIRMED=['Suggestions were not applied','The rota changed while this proposal was being reviewed. Review the updated proposal before trying again.'] as const;
 export const NOTHING_APPLIED=['Nothing was applied','None of its changes fit the rota as it is now. Run auto-schedule again for the current rota.'] as const;
 /** The safe-subset check reached its time allowance (`reconciliation_allowance_exhausted`): it never showed that none fit. */

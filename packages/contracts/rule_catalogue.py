@@ -273,10 +273,12 @@ def slot_for_number(entry, key, rule, line, keys):
                                      s['kind'] in (rule.get('settings') or {}), -slots.index(s)))
 
 
-def apply_deficit_issue(entry, slots):
+def apply_deficit_issue(entry, slots, numbers):
     if entry['id'] == 'allocation_order':
-        return ('apply_max_deficit',), 'A maximum apply deficit for allocation order or trainee places requires the shared round count.'
-    if not slots or any(slot['kind'] != 'block_quota' for _, slot, _ in slots):
+        rank = numbers.get('session_priority')
+        if not rank or not rank.value:
+            return ('apply_max_deficit',), 'An allocation order limit needs a nonzero session rank to measure its shared round count.'
+    elif not slots or any(slot['kind'] != 'block_quota' for _, slot, _ in slots):
         return ('apply_max_deficit',), 'A maximum apply deficit requires an advisory quota bound or target with a person and period count.'
     for key, slot, level in slots:
         if level not in ADVISORY and not (level is None and slot['advisory']):

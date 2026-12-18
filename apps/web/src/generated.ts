@@ -194,11 +194,11 @@ export type AllocationQualityReceipt = {
   "policy_revision": number;
   "policy_name": string;
   "line_id": string;
-  "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends";
+  "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends" | "allocation_places" | "trainee_places" | "distinct_trainees";
   "apply_max_deficit": number;
   "worst_deficit": number | null;
-  "scope"?: "person_window";
-  "worst_row": AllocationQualityScope | null;
+  "scope"?: "person_window" | "allocation_round";
+  "worst_row": AllocationQualityScope | AllocationRoundScope | null;
   "decision": "passed" | "over_limit" | "missing_measurement";
 };
 
@@ -207,6 +207,16 @@ export type AllocationQualityScope = {
   "starts_on": string;
   "ends_on": string;
   "comparison": "minimum" | "maximum" | "target";
+  "count_bucket"?: Array<Array<string>> | null;
+};
+
+export type AllocationRoundScope = {
+  "week_start": string;
+  "location_id": string | null;
+  "rank": number;
+  "trainee_place": number | null;
+  "available": number;
+  "filled": number;
   "count_bucket"?: Array<Array<string>> | null;
 };
 

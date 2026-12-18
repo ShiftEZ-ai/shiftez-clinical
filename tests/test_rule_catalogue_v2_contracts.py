@@ -390,3 +390,13 @@ def test_strict_weekly_group_requires_a_mandatory_catalogue_line_without_an_ordi
         with pytest.raises(ValueError):
             model = s.CatalogueRule.model_validate(rule(row, id='allocation_order'))
             expand({'id': uid(), 'definition': {'rule': model.model_dump(mode='json')}}, stored_goal=False)
+
+
+@pytest.mark.parametrize('level', ['mandatory', None])
+def test_order_apply_limit_needs_an_explicit_advisory_rank(level):
+    ranked = line(numbers={'session_priority': {'value': 10, 'level': level}}, apply_max_deficit=0)
+    with pytest.raises(ValidationError, match='must be advisory'):
+        s.CatalogueRule.model_validate(rule(ranked, id='allocation_order'))
+    ranked['numbers']['session_priority']['level'] = 'medium'
+    approved = s.CatalogueRule.model_validate(rule(ranked, id='allocation_order'))
+    assert approved.lines[0].apply_max_deficit == 0

@@ -912,3 +912,31 @@ def test_clash_card_omits_empty_pair_and_infeasible_spacing_has_one_clean_gap(cl
     assert '.auto-clash>:last-child{margin-bottom:0}' in css
     assert '.automatic-scheduling .scheduling-result p{' not in css
     assert '.shortfall{margin-bottom:' not in css
+
+
+def test_allocation_round_review_and_held_subset_show_their_own_evidence(client_modules):
+    review, held, missing = run(client_modules, """
+        const location=()=> 'Room A';
+        console.log(JSON.stringify([m.allocationReview([a[0]],location).textContent,
+          m.allocationQualityWords(a.slice(0,2),location),m.allocationQualityWords([a[2]],location)]));
+    """, [{'policy_name': 'Allocation order', 'scope': 'allocation_round', 'decision': decision,
+           'apply_max_deficit': 1, 'worst_deficit': deficit, 'metric': 'trainee_places',
+           'worst_row': None if deficit is None else {'rank': 10, 'week_start': '2026-10-05',
+               'location_id': 'room', 'trainee_place': 2, 'available': 3, 'filled': 3 - deficit}}
+          for decision, deficit in [('passed', 1), ('over_limit', 2), ('missing_measurement', None)]])
+    assert 'within Apply limits' in review and 'deficit 1, limit 1' in review
+    assert 'Room A' in held and 'week of 5 Oct 2026' in held and 'trainee place 2' in held
+    assert 'deficit 2, limit 1' in held and 'exceeds' in held and 'quota' not in held
+    assert 'could not be checked' in missing and 'deficit 0' not in missing
+
+
+def test_shared_allocation_round_names_the_shared_scope_in_review_and_apply(client_modules):
+    review, held = run(client_modules, """
+        console.log(JSON.stringify([m.allocationReview(a,()=> 'Room A').textContent,
+          m.allocationQualityWords(a,()=> 'Room A')]));
+    """, [{'policy_name': 'Allocation order', 'scope': 'allocation_round', 'decision': 'over_limit',
+           'apply_max_deficit': 0, 'worst_deficit': 1, 'metric': 'allocation_places',
+           'worst_row': {'rank': 10, 'week_start': '2026-10-05', 'location_id': None,
+                         'trainee_place': None, 'available': 1, 'filled': 0}}])
+    for words in (review, held):
+        assert 'Shared locations' in words and 'Room A' not in words and '0 of 1 places filled' in words

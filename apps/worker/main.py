@@ -620,7 +620,8 @@ def review_allocation_quality(snapshot, result):
             or 'allocation_quality' in result):
         return result
     limits = allocation_quality_limits(snapshot)
-    quality = allocation_quality_receipt(limits, (result.get('validation') or {}).get('quota_report'))
+    validation = result.get('validation') or {}
+    quality = allocation_quality_receipt(limits, validation.get('quota_report'), rounds=validation.get('allocation_rounds', ()))
     return {**result, 'allocation_quality': quality} if quality else result
 
 
@@ -636,7 +637,7 @@ def recover_checkpoint_candidate(snapshot, result):
     additions = list(range(len(result.get('additions') or [])))
     removals = list(range(len(result.get('removals') or [])))
     candidate = overlay(snapshot, result, additions, removals)
-    validation = evaluate(candidate)
+    validation = evaluate(candidate, allocation_round_source=snapshot)
     status = 'candidate_with_gaps'
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
