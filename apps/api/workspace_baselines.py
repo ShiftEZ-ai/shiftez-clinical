@@ -17,11 +17,13 @@ from .serialization import clear_generation_recovery_marker, generation_defaults
 from .settings import Settings
 from .snapshots import SNAPSHOT_INPUT_BASELINE, checked_policy_shapes, snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
-from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, safety_scope_uses_changes
+from packages.domain.conditions import (FLAT_ONE, SAFETY_SCOPE_DEFINITIONS, active_rules, obligation_slot,
+                                        safety_scope_uses_changes, _requirements)
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.input_manifest import (bound_policy_ids, catalogue_overlay_input, draft_covered_slots,
-                                            multiple_versions, policy_input)
-from packages.domain.rule_lines import fact_policy, seeded_policies
+                                            multiple_versions, policy_input, review_selectors)
+from packages.domain.rule_lines import (binding_strictness, bound_policies, fact_policy, retired_pin,
+                                        scope_revision as _scope_revision, seeded_policies)
 from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
@@ -134,6 +136,54 @@ def _projected_policy_alias(policy, bound_ids, *, role):
     key = json.dumps(["workspace-policy-projection", source_id, role], separators=(",", ":"))
     ident = str(uuid.uuid5(uuid.NAMESPACE_OID, key))
     return {**deepcopy(policy), "id": ident, "_source_policy_id": source_id}
+
+
+def _live_successor(ident, department_id, policies):
+    """The one active row that replaced this retired conversion target, through any retired successors."""
+    successors = {}
+    for row in policies:
+        if row.get("department_id") != department_id:
+            continue
+        definition = row.get("definition") or {}
+        for previous in (row.get("replaces_id"), definition.get("replaces_id"), *(definition.get("merged_ids") or ())):
+            if previous:
+                successors.setdefault(previous, []).append(row)
+    found, seen, pending = {}, set(), [ident]
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        for row in successors.get(current, ()):
+            if row.get("status") == "active" and row.get("active", True):
+                found.setdefault(row["id"], row)
+            else:
+                pending.append(row["id"])
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def _rebound_live_bindings(bindings, ident, recheck):
+    """Bind a revised live conversion target to the same source lines and facts as its captured row.
+
+    Each copy is rebuilt under its own id, so captured and live obligations stay independent, while
+    it still resolves the original source's pins.
+    """
+    rebound = []
+    for row in bindings:
+        binding = row.get("data", row)
+        if (row.get("status", "active") != "active" or not row.get("active", True)
+                or not any(dest["kind"] == "policy" and dest["id"] == ident for dest in binding["destinations"])):
+            continue
+        source_id = binding["source_policy_id"]
+        key = json.dumps(["workspace-policy-projection", source_id, recheck["id"]], separators=(",", ":"))
+        alias = str(uuid.uuid5(uuid.NAMESPACE_OID, key))
+        rebound.append({
+            **binding, "source_policy_id": alias, "pinned_source": [source_id, binding["source_revision"]],
+            "source": {**binding["source"], "id": alias, "_source_policy_id": source_id},
+            "destinations": [{**dest, "id": recheck["id"], **({"revision": recheck["revision"]} if "revision" in dest else {})}
+                             if dest["kind"] == "policy" and dest["id"] == ident else dest
+                             for dest in binding["destinations"]]})
+    return rebound
 
 
 def _ceiling(rule):
@@ -368,12 +418,13 @@ def _catalogue_ancestors(row, current_by_id):
         if not old or old.get("status") != "retired" or old.get("department_id") != row.get("department_id"):
             continue
         old_rule = old["definition"]["rule"]
-        if old_rule.get("kind") == "catalogue" and old_rule.get("id") == rule.get("id"):
-            yield previous
+        if (old_rule.get("kind") == "catalogue" and old_rule.get("id") == rule.get("id")
+                and old_rule.get("catalogue_version", 1) == rule.get("catalogue_version", 1)):
+            yield previous, max(1, _scope_revision(old)[1] - 1)
             pending.extend(predecessors(old))
 
 
-def _draft_rechecks(frozen, current, live, bound_ids, *, saved_seeds, live_seeds, independent_ids):
+def _draft_rechecks(frozen, current, live, bound_ids, *, saved_seeds, live_seeds, independent_ids, saved_masks):
     """Drafts retain captured objectives. Only new mandatory obligations come from live mixed rules."""
     captured = {p["id"]: p for p in frozen if p["status"] == "active" and p.get("active", True)}
     by_id = {p["id"]: p for p in current}
@@ -388,9 +439,8 @@ def _draft_rechecks(frozen, current, live, bound_ids, *, saved_seeds, live_seeds
         if rule["kind"] in ("catalogue", "block_quota"):
             saved = captured.get(policy["id"])
             if saved is None:
-                saved = next((captured[key] for key in _catalogue_ancestors(policy, by_id)
-                              if key in captured and captured[key]["definition"]["rule"].get("catalogue_version", 1)
-                              == rule.get("catalogue_version", 1)), None)
+                saved = next((captured[key] for key, _ in _catalogue_ancestors(policy, by_id)
+                              if key in captured), None)
             bound = policy["id"] in bound_ids or (saved is not None and saved["id"] in bound_ids)
             saved_comparison = seeded_saved.get(saved["id"]) if saved is not None else None
             # A seed pinned to the capture has done its job once its exact line
@@ -406,12 +456,124 @@ def _draft_rechecks(frozen, current, live, bound_ids, *, saved_seeds, live_seeds
             if covered is not None:
                 if saved is not None:
                     retained.add(saved["id"])
-                policy = {**policy, "_draft_exclusions": {"advisory": True, "slots": covered}}
+                    # A captured slot delegated to this revision cannot also cover the live copy.
+                    covered = set(covered).difference(saved_masks.get(_scope_revision(saved), ()))
+                policy = _exclude_draft_slots(policy, covered, advisory=True)
         rechecks.append(policy)
     return rechecks, retained
 
 
-def _overlay_zero_limits(frozen, current, safety_ids=(), *, bound_ids=(), draft=False):
+def _exclude_draft_slots(policy, slots, *, advisory=False):
+    excluded = policy.get("_draft_exclusions") or {}
+    return {**policy, "_draft_exclusions": {"advisory": advisory or excluded.get("advisory", False),
+                                           "slots": dict.fromkeys(set(slots) | set(excluded.get("slots", ())), True)}}
+
+
+def _maximum_scope(copy, copies, cache):
+    """Compare the counted work, original period anchor and all duty-time selectors."""
+    definition = _comparable_definition(copy["definition"])
+    rule = definition["rule"]
+    if (limit := binding_strictness(copy)) is not None and _ceiling(rule) is not None:
+        rule.pop(limit[1])
+    return snapshot_hash([copy.get("starts_on"), copy.get("ends_on"), copy.get("_quota_full_window"),
+                          definition["scope"], definition.get("calendar_entry_id"), rule,
+                          review_selectors(copies, [copy], cache)])
+
+
+def _raised_captured_limits(source, destination):
+    """Keep only positive bounds raised by a converted fact on the same scope."""
+    before, after = active_rules([source]), active_rules([destination])
+    cache, current = {}, {}
+    for copy in after:
+        value = _ceiling(copy["definition"]["rule"])
+        if value is not None and copy["definition"]["severity"] == "mandatory":
+            key = _maximum_scope(copy, after, cache)
+            current[key] = min(current.get(key, value), value)
+    retained = set()
+    for copy in before:
+        value = _ceiling(copy["definition"]["rule"])
+        if (value and copy["definition"]["severity"] == "mandatory"
+                and current.get(_maximum_scope(copy, before, cache), value) > value):
+            retained.add(obligation_slot(copy))
+    if retained:
+        return _exclude_draft_slots(source, {obligation_slot(row) for row in before} - retained, advisory=True)
+    return None
+
+
+def _catalogue_edit_bounds(captured, current, current_scopes, *, include_mandatory, review):
+    """Compare effective mandatory obligations only when the live version will bind."""
+    from packages.domain.rule_lines import captured_maximum_selectors, expand
+
+    def workload(row):
+        rule = row["definition"]["rule"]
+        return rule["kind"] == "catalogue" and any("max" in line["numbers"] for line in rule.get("lines", ()))
+
+    def obligations(row):
+        # One namespace allows the scope comparator to recognize the same selectors across approvals.
+        copies = expand({**row, "_catalogue_source_id": "comparison"})
+        cache = {}
+        for copy in copies:
+            if copy["definition"]["severity"] != "mandatory":
+                continue
+            number = _ceiling(copy["definition"]["rule"])
+            if number is None and copy["kind"] != "restriction":
+                continue
+            key = (row["definition"].get("workspace_id"), copy["definition"].get("exception_allowed"),
+                   _maximum_scope(copy, copies, cache))
+            yield key, (obligation_slot(copy), number)
+
+    before = {_scope_revision(row): row for row in captured
+              if row["status"] == "active" and row.get("active", True) and workload(row)}
+    if not before:
+        return captured, {}, {}
+    versions = {}
+    for key in before:
+        versions.setdefault(key[0], set()).add(key)
+    current_by_id = {row["id"]: row for row in current}
+    saved_masks, live_masks = {}, {}
+    for row in current:
+        if row["status"] != "active" or not row.get("active", True) or not workload(row):
+            continue
+        live_key = _scope_revision(row)
+        if live_key in current_scopes or not (include_mandatory or review or s.safety_rule(row["definition"])):
+            continue
+        ancestors = {key for ancestor, revision in _catalogue_ancestors(row, current_by_id)
+                     for key in versions.get(ancestor, ()) if key[1] <= revision}
+        ancestors.update(key for key in versions.get(live_key[0], ()) if key[1] < live_key[1])
+        if not ancestors & before.keys():
+            continue
+        live_slots = list(obligations(row))
+        for key in ancestors & before.keys():
+            saved = before[key]
+            if saved.get("department_id") != row.get("department_id"):
+                continue
+            if saved["id"] == row["id"] and policy_input(saved, live=True) == policy_input(row, live=True):
+                continue
+            saved = before[key] = captured_maximum_selectors(saved, row)
+            saved_slots = dict(obligations(saved))
+            if not saved_slots and not live_slots:
+                # Nothing here is a comparable bound; the ordinary strictest-limit reader keeps both versions.
+                continue
+            # Distinct scopes still need both revisions, even with no matching slots.
+            saved_masks.setdefault(key, set())
+            live_masks.setdefault(live_key, set())
+            mixed = not review and draft_covered_slots(saved, row, bound=False) is not None
+            for scope, (live_slot, live_number) in live_slots:
+                if scope not in saved_slots:
+                    continue
+                saved_slot, saved_number = saved_slots[scope]
+                # A changed hard bound beside a captured objective remains independently reportable.
+                if mixed and saved_number != live_number:
+                    continue
+                if (saved_number is not None and saved_number < live_number
+                        or saved_number is None and key[0] == live_key[0] and not review):
+                    live_masks[live_key].add(live_slot)
+                else:
+                    saved_masks[key].add(saved_slot)
+    return [before.get(_scope_revision(row), row) for row in captured], saved_masks, live_masks
+
+
+def _overlay_zero_limits(frozen, current, safety_ids=(), *, bound_ids=(), draft=False, converted=()):
     """Overlay live zero ceilings without relaxing frozen draft obligations."""
     # shortcut: a captured zero is suppressed only when its projection or legacy scope equals live, else it binds twice (stricter, never looser); fold into one overlay after v0.1.0 (#1006)
     def newest(rows):
@@ -452,8 +614,11 @@ def _overlay_zero_limits(frozen, current, safety_ids=(), *, bound_ids=(), draft=
 
     out = []
     for policy in frozen:
+        if _scope_revision(policy) in converted:
+            # Its approved successor owns the binding. Only the unpreserved zero remains independent.
+            policy = {**_zero_limit_policy(policy), "_captured_zero": True}
         source_id = policy.get("_source_policy_id", policy.get("id"))
-        candidates = successors.get(source_id, ())
+        candidates = successors.get((source_id, _scope_revision(policy)[1]), ())
         live_id = next(iter(candidates)) if source_id not in live_zeros and len(candidates) == 1 else source_id
         live_zero = live_zeros.get(live_id)
         if live_zero is None or (saved_zero := _zero_limit_policy(policy)) is None:
@@ -638,14 +803,29 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False, bound_ids=
     return [merged]
 
 
+_REQUIREMENT_SCOPE_FIELDS = frozenset({"person_id", "person_ids", "category_id", "category_ids", "service_id",
+                                       "service_ids", *FLAT_ONE.values(), "tags", "capability_ids", "conditions"})
+
+
+def _comparable_definition(definition):
+    """Compare expanded copies by meaning: a one-value scope field and its list form select the same rows."""
+    value = {key: item for key, item in deepcopy(definition).items() if key not in {"merged_ids", "replaces_id"}}
+    if not value.get("per_person"):
+        # An expanded copy already names its people; its parent's listed-only flag selects nothing more.
+        value.pop("listed_only", None)
+    scope = value.get("scope") or {}
+    value["scope"] = {**{key: item for key, item in scope.items() if key not in _REQUIREMENT_SCOPE_FIELDS},
+                      "requirements": sorted(json.dumps(line, sort_keys=True, default=str)
+                                             for line in _requirements(scope))}
+    return value
+
+
 def _catalogue_destination_at_least_as_strict(source, destination):
     """Return whether a catalogue destination preserves every source safety obligation."""
     from packages.domain.conditions import active_rules
 
     def shape(policy, kind):
-        definition = deepcopy(policy.get("definition") or {})
-        definition.pop("merged_ids", None)
-        definition.pop("replaces_id", None)
+        definition = _comparable_definition(policy.get("definition") or {})
         rule = definition.get("rule") or {}
         for field in s.SAFETY_STRICTNESS.get(kind, {}):
             rule.pop(field, None)
@@ -680,6 +860,166 @@ def _catalogue_destination_at_least_as_strict(source, destination):
             if s.safety_merge_policy(kind, None) != "keep_both":
                 return False
     return True
+
+
+def _v1_conversion_sources(policy, current_by_id):
+    """Return the retired same-department ancestors reached solely through conversions.
+
+    A conversion merges at least one legacy rule and may carry forward an earlier catalogue
+    version. A catalogue-only replacement ends the walk so its captured predecessor still binds.
+    """
+    def kind(row):
+        return ((row.get("definition") or {}).get("rule") or {}).get("kind")
+
+    department_id = policy.get("department_id")
+    seen, sources, pending = {_scope_revision(policy)}, set(), [policy]
+    while pending:
+        row = pending.pop()
+        if kind(row) != "catalogue" or not row.get("approved_by"):
+            continue
+        definition = row.get("definition") or {}
+        predecessors = [previous for ident in (
+            *(definition.get("merged_ids") or ()), definition.get("replaces_id"), row.get("replaces_id"))
+            if (previous := current_by_id.get(ident)) is not None and previous.get("status") == "retired"
+            and previous.get("department_id") == department_id]
+        if any(kind(predecessor) != "catalogue" for predecessor in predecessors):
+            for predecessor in predecessors:
+                version = _scope_revision(predecessor)
+                if version not in seen:
+                    seen.add(version)
+                    sources.add((version[0], max(1, version[1] - 1)))
+                    pending.append(predecessor)
+    return sources
+
+
+def _zero_limit_destination_preserves_frozen(source, destination):
+    """Return whether a destination still enforces every frozen mandatory zero ceiling on the same scope and dates."""
+    frozen_zero = _zero_limit_policy(source)
+    if frozen_zero is None:
+        return True
+    if destination is None or (live_zero := _zero_limit_policy(destination)) is None:
+        return False
+
+    def zeros(policy):
+        return [copy for copy in active_rules([policy])
+                if copy.get("kind") in ZERO_LIMIT_KINDS and _ceiling(copy["definition"].get("rule") or {}) == 0
+                and copy["definition"].get("severity", "mandatory") == "mandatory"]
+
+    def covers(target, copy):
+        return (_comparable_definition(target["definition"]) == _comparable_definition(copy["definition"])
+                and (target.get("starts_on") or "") <= (copy.get("starts_on") or "")
+                and (target.get("ends_on") or "\uffff") >= (copy.get("ends_on") or "\uffff"))
+
+    targets, frozen_copies = zeros(live_zero), zeros(frozen_zero)
+    # A frozen zero that does not expand cannot be proven covered.
+    return bool(frozen_copies) and all(any(covers(target, copy) for target in targets) for copy in frozen_copies)
+
+
+def _adopted_source(binding, policies, facts, seeds):
+    """Rebuild one converted source from its destinations, or None when it cannot be rebuilt."""
+    source_id = binding["source_policy_id"]
+    try:
+        rows = bound_policies(deepcopy(policies), deepcopy({"source_bindings": [binding], "scheduling_facts": facts,
+                                                            "policy_seed_lines": seeds}), read_quality={})
+    except (KeyError, TypeError, ValueError):
+        return None
+    return next((row for row in rows if row.get("id") == source_id), None)
+
+
+def _verified_draft_conversion(db, workspace, frozen, current, bindings, approved):
+    """Adopt conversion lineage only with the same approval evidence as a direct replacement."""
+    from .services.rule_catalogue_v2 import activation_payload, approved_receipt
+    from packages.domain.rule_catalogue_migration import source_manifest_entry
+
+    department = workspace.department_id
+    receipt = approved_receipt(db, department, current["organisation"]["input_revision"])
+    if not receipt:
+        return False
+    plan = receipt.plan
+    if (plan["version"] != 2 or plan["department_id"] != department or plan["blocked"]
+            or sorted(bindings, key=lambda row: row["source_order"]) != plan["bindings"]):
+        return False
+    targets = {target["row"]["id"]: target for target in plan["targets"]}
+    if _destination_referenced(workspace, current, set(targets)):
+        return False
+    manifest = {row["id"]: row for row in plan["source_manifest"]}
+    saved = {_scope_revision(row): row for row in seeded_policies(
+        frozen["policies"], frozen.get("policy_seed_lines", ()))}
+    for binding in bindings:
+        key = binding["source_policy_id"], binding["source_revision"]
+        if key in saved and manifest.get(key[0]) != source_manifest_entry(saved[key]):
+            return False
+    for (ident, _), row in approved.items():
+        payload = activation_payload(targets[ident])
+        if (row.get("approved_by") != receipt.approved_by or row.get("created_by") != receipt.proposed_by
+                or (not s.safety_rule(row["definition"]) and any(row.get(k) != v for k, v in payload.items()))):
+            return False
+    return True
+
+
+def _draft_conversions(db, workspace, captured, current, frozen, inputs):
+    """Read the approved policy versions that a draft missed while it was open."""
+    declined = [], {}, {}, {}
+    frozen_bindings = frozen.get("source_bindings") or ()
+    bindings = [row.get("data", row) for row in inputs["source_bindings"] if isinstance(row, dict)]
+    bindings = [binding for binding in bindings if isinstance(binding, dict)
+                and isinstance(binding.get("source"), dict)
+                and binding["source"].get("department_id") == workspace.department_id]
+    if any(type(binding.get("source_order")) is not int or not binding.get("source_policy_id")
+           or type(binding.get("source_revision")) is not int or not isinstance(binding.get("destinations"), list)
+           or any(not isinstance(item, dict) or not item.get("id") or item.get("kind") not in {"policy", "fact"}
+                  for item in binding["destinations"]) for binding in bindings):
+        return declined
+    carried = {(b["source_policy_id"], b["source_revision"]) for b in frozen_bindings}
+    by_id = {row["id"]: row for row in current}
+    adopted, ancestors, revisions = [], {}, {}
+    for binding in bindings:
+        if binding.get("status", "active") != "active" or not binding.get("active", True):
+            continue
+        source_id, revision = binding["source_policy_id"], binding["source_revision"]
+        predecessor = by_id.get(source_id)
+        if predecessor is None or predecessor["status"] != "retired":
+            continue
+        lineage = _v1_conversion_sources(predecessor, by_id) & captured.keys()
+        source = captured.get((source_id, revision))
+        if lineage:
+            ancestors[source_id, revision] = lineage
+        if (source_id, revision) not in carried and (source is not None or lineage):
+            adopted.append(binding)
+            if source is not None:
+                revisions[source_id, revision] = _scope_revision(source)[1]
+
+    if not adopted:
+        return declined
+    destinations = {(item["id"], 1) for binding in adopted for item in binding["destinations"]
+                    if item["kind"] == "policy"}
+    known = {_scope_revision(row): row for row in current if row["status"] == "active"} | captured
+    approved = {key: known[key] for key in destinations & known.keys()}
+    if missing := destinations - approved.keys():
+        H = m.DefinitionHistory
+        for row in db.scalars(select(H.snapshot).where(
+                H.department_id == workspace.department_id, H.kind == "policy",
+                H.object_id.in_(sorted(ident for ident, _ in missing)), H.object_revision == 1)):
+            approved[_scope_revision(row)] = {key: value for key, value in row.items() if key != "approval_transition"}
+    approved = {_scope_revision(row): row for row in checked_policy_shapes(list(approved.values()))
+                if row.get("department_id") == workspace.department_id and row["status"] == "active"
+                and row.get("active", True)}
+    require(destinations <= approved.keys(), "BASELINE_CONVERSION_MISSING",
+            "A converted rule version is unavailable for this draft", 409)
+    try:
+        if not _verified_draft_conversion(db, workspace, frozen, inputs, bindings, approved):
+            return declined
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        # A damaged receipt cannot authorize substitution. The original and live rules bind separately.
+        return declined
+    if missing:
+        # A historical version can replace a current row only along its recorded revision chain.
+        persisted = dict(db.execute(select(m.Policy.id, m.Policy.revision).where(
+            m.Policy.department_id == workspace.department_id,
+            m.Policy.id.in_([ident for ident, _ in missing]))).tuples().all())
+        if any(ident in by_id and by_id[ident]["revision"] != persisted.get(ident) for ident, _ in missing):
+            return declined
+    return adopted, ancestors, revisions, approved
 
 
 def _live_safety_snapshot(db, workspace):
@@ -791,10 +1131,6 @@ def safety_selector_currency(db, actor):
         ident: _safety_scope_values(key, row) for ident, row in current[key].items()
         if row.get("department_id") == actor.department_id
     } for key in {*SAFETY_SCOPE_DEFINITIONS.values(), "tags"}})
-
-
-def _scope_revision(row):
-    return row["id"], row.get("revision", 1)
 
 
 def _current_safety_scopes(frozen, current, policies):
@@ -1184,6 +1520,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     current_policies = checked_policy_shapes(current_policies)
     live_rows = current["policies"]
     check_conversion = policies_captured and not current_mandatory and not prospective_policies and not prospective_facts
+    conversion = None
     if check_conversion:
         conversion = _equivalent_conversion(db, workspace, organisation.input_revision, frozen, current)
         if conversion:
@@ -1192,8 +1529,42 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
             current_policies = [p for p in current_policies if p["id"] not in targets]
             replaced = targets | {p["id"] for p in sources}
             live_rows = sources + [p for p in live_rows if p["id"] not in replaced]
+    captured = {_scope_revision(policy): policy for policy in frozen_policies
+                if policy["status"] == "active" and policy.get("active", True)
+                and policy.get("department_id") == workspace.department_id}
+    adopted, v2_ancestors, adopted_revisions, approved = [], {}, {}, {}
+    if policies_captured and not conversion and current.get("source_bindings"):
+        adopted, v2_ancestors, adopted_revisions, approved = _draft_conversions(
+            db, workspace, captured, current_policies, frozen, current)
+        frozen_policies = [*frozen_policies, *(row for key, row in approved.items() if key not in captured)]
+    # A new binding that could not be authenticated must not retire a captured
+    # obligation indirectly through review or native fact projection.
+    adopted_keys = {(row["source_policy_id"], row["source_revision"]) for row in adopted}
+    binding_ids = {row.get("source_policy_id") for row in current.get("source_bindings", ())
+                   if isinstance(row, dict) and isinstance(row.get("source_policy_id"), str)}
+    unverified = {key for key in captured.keys() - adopted_keys if not conversion and key[0] in binding_ids}
     active_current_policies = [policy for policy in current_policies
                                if policy.get("status") == "active" and policy.get("active", True)]
+    facts = (current.get("scheduling_facts", result.get("scheduling_facts", []))
+             if prospective_facts is None else prospective_facts)
+    protection = [fact for fact in facts if fact["kind"] == "protected_time"
+                  and fact.get("status", "active") == "active" and fact.get("on", True)]
+    scope_inputs, current_scopes = _current_safety_scopes(
+        frozen, current, chain(active_current_policies, map(fact_policy, protection)))
+    fact_scopes = {_scope_revision(fact) for fact in protection if _scope_revision(fact) in current_scopes}
+    for version in fact_scopes:
+        del current_scopes[version]
+    if current_scopes or fact_scopes:
+        result["_current_safety_scope_inputs"] = scope_inputs
+    saved_masks, live_masks = {}, {}
+    if policies_captured:
+        frozen_policies, saved_masks, live_masks = _catalogue_edit_bounds(
+            frozen_policies, current_policies, current_scopes,
+            include_mandatory=include_mandatory, review=current_mandatory)
+    if live_masks:
+        current_policies = [_exclude_draft_slots(row, live_masks[key]) if (key := _scope_revision(row)) in live_masks
+                            else row for row in current_policies]
+        active_current_policies = [row for row in current_policies if row["status"] == "active" and row.get("active", True)]
     current_safety_ids = {policy["id"] for policy in active_current_policies
                           if s.safety_rule(policy.get("definition") or {})}
     current_by_id = {policy["id"]: policy for policy in active_current_policies}
@@ -1205,6 +1576,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                        | bound_policy_ids(current, include_seed_lines=False))
     independent_ids.update(row["policy_id"]
                            for row in chain(workspace.rule_adjustments or (), workspace.target_overrides or ()))
+    conversion_target_ids = set()
     for binding in chain(frozen.get("source_bindings", ()), current.get("source_bindings", ())):
         if (not isinstance(binding, dict) or not isinstance(binding.get("source_policy_id"), str)
                 or not isinstance(binding.get("destinations"), list)
@@ -1215,12 +1587,15 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
             break
         independent_ids.add(binding["source_policy_id"])
         independent_ids.update(dest["id"] for dest in binding["destinations"])
+        conversion_target_ids.update(dest["id"] for dest in binding["destinations"] if dest.get("kind") == "policy")
     bound_ids = independent_ids | {seed["policy_id"] for seed in chain(saved_seeds, live_seeds)}
     # checked_policy_shapes may return the original list from the stored snapshot.
     frozen_policies = list(frozen_policies)
     equivalent = set()
     for index, row in enumerate(frozen_policies):
         ident = row["id"]
+        if _scope_revision(row) in saved_masks:
+            continue
         live_row = current_by_id.get(ident)
         if ident in bound_ids or live_row is None or live_row.get("revision", 1) == row.get("revision", 1):
             continue
@@ -1250,9 +1625,14 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                 and not s.safety_rule(policy["definition"])}
         live_rule_ids = set(live) | current_safety_ids
         safety_only_versions = set()
+        unverified_ids = {ident for ident, _ in unverified}
         result["source_bindings"] = [
             *(binding for binding in frozen.get("source_bindings", []) if not mandatory(binding["source"])),
-            *(binding for binding in current.get("source_bindings", []) if mandatory(binding["source"])),
+            *(binding for binding in current.get("source_bindings", [])
+              if isinstance(binding, dict) and isinstance(binding.get("source"), dict)
+              and isinstance(binding.get("destinations"), list)
+              and all(isinstance(dest, dict) and dest.get("id") for dest in binding["destinations"])
+              and binding.get("source_policy_id") not in unverified_ids and mandatory(binding["source"])),
         ]
         if workspace.status == "draft":
             changed = {p["id"] for p in current_policies if p["id"] in captured_active_rules
@@ -1264,6 +1644,31 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         retained = []
         for policy in frozen_policies:
             ident = policy["id"]
+            if _scope_revision(policy) in unverified:
+                retained.append(policy)
+                live.pop(ident, None)
+                continue
+            if _scope_revision(policy) in saved_masks:
+                # The same governed edit supplies review objectives and any additional live bounds.
+                projected = _exclude_draft_slots(policy, saved_masks[_scope_revision(policy)], advisory=True)
+                if ident in current_by_id and ident not in conversion_target_ids:
+                    projected = _projected_policy_alias(projected, bound_ids, role="captured-workload")
+                elif ident in conversion_target_ids:
+                    # The conversion root owns its captured binding. Check a revised live row separately.
+                    newer = live.get(ident)
+                    if newer is not None and _scope_revision(newer) != _scope_revision(policy):
+                        recheck = _projected_policy_alias(newer, bound_ids, role="mandatory-recheck")
+                        # An approved successor replaces a retired target under its own id.
+                        target = (recheck if newer.get("status") == "active" and newer.get("active", True)
+                                  else _live_successor(ident, newer.get("department_id"), current_policies))
+                        rebound = (_rebound_live_bindings(result["source_bindings"], ident, target)
+                                   if target is not None else [])
+                        if rebound:
+                            # The live copy keeps its personal facts' precedence and supplies the objectives.
+                            result["source_bindings"] = [*result["source_bindings"], *rebound]
+                        live[ident] = recheck
+                retained.append(projected)
+                continue
             if s.safety_rule(policy["definition"]):
                 current_version = current_by_id.get(ident)
                 if (policy["kind"] == "catalogue" and policy["status"] == "active" and policy.get("active", True)
@@ -1284,18 +1689,21 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
             elif ident not in captured_ids:
                 retained.append(policy)
         frozen_policies = retained + list(live.values())
-    frozen_ids = {(policy.get("id"), policy.get("revision"), policy.get("status"), policy.get("active", True))
-                  for policy in frozen_policies}
+    def version_state(policy):
+        return _scope_revision(policy), policy["status"], policy.get("active", True)
+
+    frozen_ids = {version_state(policy) for policy in frozen_policies}
     live_policies = [policy for policy in active_current_policies
                      if policy["id"] not in equivalent
                      and (policy["id"] in current_safety_ids or include_mandatory and not current_mandatory
                          and (policy.get("definition") or {}).get("severity") == "mandatory") and
-                     (policy.get("id"), policy.get("revision"), policy.get("status"), policy.get("active", True)) not in frozen_ids]
+                     version_state(policy) not in frozen_ids]
     retained_objectives = set()
     if policies_captured and not current_mandatory and live_policies:
         live_policies, retained_objectives = _draft_rechecks(
             frozen_policies, current_policies, live_policies, bound_ids,
-            saved_seeds=saved_seeds, live_seeds=live_seeds, independent_ids=independent_ids)
+            saved_seeds=saved_seeds, live_seeds=live_seeds, independent_ids=independent_ids, saved_masks=saved_masks)
+    retained_objectives.update(ident for ident, _ in saved_masks)
     if include_mandatory and not current_mandatory:
         filtered = [(policy, policy if policy["id"] in current_safety_ids else _mandatory_recheck_policy(policy))
                     for policy in live_policies]
@@ -1308,34 +1716,101 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         frozen_policies = [policy for policy in frozen_policies
                            if (policy.get("id") not in replaced or s.safety_rule(policy.get("definition") or {})
                                or _zero_limit_policy(policy) is not None)]
-    facts = (current.get("scheduling_facts", result.get("scheduling_facts", []))
-             if prospective_facts is None else prospective_facts)
-    protection = [fact for fact in facts if fact["kind"] == "protected_time"
-                  and fact.get("status", "active") == "active" and fact.get("on", True)]
-    scope_inputs, current_scopes = _current_safety_scopes(
-        frozen, current, chain(active_current_policies, map(fact_policy, protection)))
-    fact_scopes = {_scope_revision(fact) for fact in protection if _scope_revision(fact) in current_scopes}
-    for version in fact_scopes:
-        del current_scopes[version]
-    if current_scopes or fact_scopes:
-        result["_current_safety_scope_inputs"] = scope_inputs
+    # A conversion replaces only the captured versions that its effective destination covers.
+    lineage = {policy["id"]: policy for policy in current_policies}
+    represented = {(policy.get("_source_policy_id", policy["id"]), _scope_revision(policy)[1]): policy
+                   for policy in frozen_policies + live_policies}
+    converted, retained_zeros = set(), set()
+    # A draft captured after the conversion holds the safety source at its retired revision; the
+    # conversion's lineage still names the revision it converted.
+    replaceable = {**{retired_pin(row): row for row in frozen_policies
+                      if retired_pin(row) is not None and s.safety_rule(row.get("definition") or {})
+                      and row.get("department_id") == workspace.department_id}, **captured}
+    for policy in active_current_policies:
+        key = _scope_revision(policy)
+        sources = _v1_conversion_sources(policy, lineage) & replaceable.keys()
+        if not sources or key in current_scopes:
+            continue
+        destination = represented.get(key)
+        if destination is None and _zero_limit_policy(policy) is not None and _mandatory_recheck_policy(policy) is None:
+            destination = policy  # The zero overlay emits this entire destination.
+        if destination is None:
+            continue
+        for source_key in sources:
+            source = replaceable[source_key]
+            if (source["id"] in retained_objectives
+                    or not _catalogue_destination_at_least_as_strict(source, destination)
+                    or _raised_captured_limits(source, policy) is not None):
+                continue
+            copies = active_rules([source])
+            if (destination.get("_draft_exclusions", {}).get("advisory")
+                    and any(row["definition"]["severity"] == "advisory" for row in copies)):
+                # The live conversion supplies the hard bounds, but the draft still owns its target.
+                if _zero_limit_destination_preserves_frozen(source, policy):
+                    saved_masks[source_key] = {obligation_slot(row) for row in copies
+                                               if row["definition"]["severity"] == "mandatory"}
+            elif _zero_limit_destination_preserves_frozen(source, policy):
+                converted.add(source_key)
+            else:
+                retained_zeros.add(source_key)
+    def binding_key(row):
+        binding = row.get("data", row)
+        return binding["source_policy_id"], binding["source_revision"]
 
-    # A reviewed catalogue conversion replaces its source only when the destination
-    # is itself present and at least as strict in the same overlay.
-    frozen_by_id = {policy.get("id"): policy for policy in frozen_policies}
-    overlay_keys = {(policy.get("id"), policy.get("revision"), policy.get("status"), policy.get("active", True))
-                    for policy in frozen_policies + live_policies}
-    converted_source_ids = {source_id
-                            for policy in active_current_policies
-                            if ((policy.get("definition") or {}).get("rule") or {}).get("kind") == "catalogue"
-                            and _scope_revision(policy) not in current_scopes
-                            and s.safety_rule(policy.get("definition") or {})
-                            and (policy.get("id"), policy.get("revision"), policy.get("status"), policy.get("active", True)) in overlay_keys
-                            for source_id in (policy.get("definition") or {}).get("merged_ids") or ()
-                            if source_id not in retained_objectives and source_id in frozen_by_id and s.safety_rule(
-                                frozen_by_id[source_id].get("definition") or {})
-                            and _catalogue_destination_at_least_as_strict(frozen_by_id[source_id], policy)}
-    frozen_policies = [policy for policy in frozen_policies if policy.get("id") not in converted_source_ids]
+    if adopted:
+        bindings = {binding_key(row): row for row in result.get("source_bindings") or ()}
+        bindings.update((binding_key(row), row) for row in adopted)
+        result["source_bindings"] = list(bindings.values())
+        if adopted_revisions:
+            result["_conversion_source_revisions"] = adopted_revisions
+    if adopted or v2_ancestors:
+        pinned_facts = {}
+        for fact in facts:
+            pins = (fact.get("data") or {}).get("line", {}).get("source_bindings") or {}
+            for key in {(pin["policy_id"], pin.get("revision", 1)) for pin in pins.values()}:
+                pinned_facts.setdefault(key, []).append(fact)
+        for row in result["source_bindings"]:
+            binding = row.get("data", row)
+            source_id, revision = binding["source_policy_id"], binding["source_revision"]
+            key = source_id, revision
+            source = captured.get((source_id, adopted_revisions[key])) if key in adopted_revisions else None
+            ancestors = v2_ancestors.get(key, ())
+            if not (ancestors or source is not None):
+                continue
+            roots = {(item["id"], 1) for item in binding["destinations"] if item["kind"] == "policy"}
+            if key in adopted_keys:
+                policies = [approved[version] for version in roots]
+            else:
+                policies = frozen_policies + live_policies
+            source_facts = pinned_facts.get(key, ())
+            rebuilt = _adopted_source(binding, policies, source_facts, live_seeds)
+            same_scope = not roots & current_scopes.keys() and not any(
+                _scope_revision(fact) in fact_scopes for fact in source_facts)
+            for ancestor in ancestors:
+                previous = captured[ancestor]
+                if (rebuilt is not None
+                        and (not s.safety_rule(previous["definition"]) or same_scope)
+                        and _catalogue_destination_at_least_as_strict(previous, rebuilt)
+                        and _zero_limit_destination_preserves_frozen(previous, rebuilt)
+                        and _raised_captured_limits(previous, rebuilt) is None):
+                    converted.add(ancestor)
+            if source is not None:
+                if rebuilt is None:
+                    retained = source
+                elif (s.safety_rule(source["definition"]) and (not same_scope
+                        or not _catalogue_destination_at_least_as_strict(source, rebuilt))):
+                    retained = (_captured_safety_numbers(source) if source["kind"] == "catalogue" else source)
+                elif not _zero_limit_destination_preserves_frozen(source, rebuilt):
+                    retained = _zero_limit_policy(source)
+                else:
+                    retained = _raised_captured_limits(source, rebuilt)
+                if retained is not None:
+                    frozen_policies.append(_distinct_live_policy(retained))
+    frozen_policies = [policy for policy in frozen_policies
+                       if _scope_revision(policy) not in converted and retired_pin(policy) not in converted]
+    if not current_mandatory and saved_masks:
+        frozen_policies = [_exclude_draft_slots(row, saved_masks[key]) if (key := _scope_revision(row)) in saved_masks
+                           else row for row in frozen_policies]
     if current_scopes:
         def ordinary_scopes(policies):
             ordinary = []
@@ -1439,9 +1914,14 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                  if (seed["policy_id"], seed["policy_revision"]) not in safety_only_versions}
         seeds.update((seed["id"], seed) for seed in live_seeds if seed["policy_id"] in live_rule_ids)
         saved_seeds = list(seeds.values())
+    if approved:
+        seeds = {seed["id"]: seed for seed in saved_seeds}
+        seeds.update((seed["id"], seed) for seed in live_seeds
+                     if (seed["policy_id"], seed["policy_revision"]) in approved)
+        saved_seeds = list(seeds.values())
     result["policies"] = _overlay_zero_limits(seeded_policies(merged, saved_seeds),
         seeded_policies(current_policies, live_seeds), current_safety_ids, bound_ids=bound_ids,
-        draft=policies_captured and not current_mandatory)
+        draft=policies_captured and not current_mandatory, converted=retained_zeros)
     if result.get("policy_seed_lines") or saved_seeds:
         result["policy_seed_lines"] = []
     if "team_lead_requirement" in kinds:
@@ -1467,8 +1947,16 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                 aliases.setdefault((source_id, policy["revision"]), []).append(policy["id"])
     result["exceptions"] += [{**row, "policy_id": alias} for row in live_exceptions
                              for alias in aliases.get((row.get("policy_id"), row.get("policy_revision")), ())]
-    result["scheduling_facts"] = [({**fact, "_current_safety_scope": True} if _scope_revision(fact) in fact_scopes else fact)
-                                  for fact in facts]
+    def projected_fact(fact):
+        if _scope_revision(fact) in fact_scopes:
+            return {**fact, "_current_safety_scope": True}
+        if unverified:
+            pins = (fact["data"].get("line") or {}).get("source_bindings") or {}
+            if any((pin["policy_id"], pin.get("revision", 1)) in unverified for pin in pins.values()):
+                return {**fact, "_independent_fact": True}
+        return fact
+
+    result["scheduling_facts"] = [projected_fact(fact) for fact in facts]
     result["people"] = {ident: dict(row) for ident, row in (current.get("people") or {}).items()}
     result["_live_safety_staleness"] = {
         key: sorted_rows(current.get(key, []))

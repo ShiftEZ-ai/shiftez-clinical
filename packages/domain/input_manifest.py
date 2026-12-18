@@ -142,7 +142,7 @@ def policy_input(row, *, keep_revision=False, live=False):
     return value
 
 
-def _review_selectors(policies, mandatory, cache):
+def review_selectors(policies, mandatory, cache):
     """Only applicability and inherited levels feed a mandatory copy from other lines."""
     sources, inherited = {}, set()
     for row in mandatory:
@@ -171,7 +171,7 @@ def catalogue_overlay_input(row, *, include_mandatory):
     required = [copy for copy in copies
                 if (safety_rule(copy['definition']) and not copy.get('_advisory_catalogue_slot'))
                 or (include_mandatory and copy['definition']['severity'] == 'mandatory')]
-    return [policy_input(copy) for copy in required], _review_selectors(copies, required, {})
+    return [policy_input(copy) for copy in required], review_selectors(copies, required, {})
 
 
 def draft_covered_slots(saved, live, *, bound):
@@ -211,7 +211,7 @@ def draft_covered_slots(saved, live, *, bound):
         for copy in copies:
             if copy['definition']['severity'] == 'mandatory':
                 slots.setdefault(obligation_slot(copy), []).append(
-                    (policy_input(copy), _review_selectors(copies, [copy], cache)))
+                    (policy_input(copy), review_selectors(copies, [copy], cache)))
         return slots
 
     captured = obligations(before)
@@ -229,7 +229,7 @@ def live_safety_input(data, live, *, review=False):
                       else {**p, 'status': 'active', 'active': True} for p in policies]
         copies = active_rules(candidates, overrides=False)
         mandatory = [p for p in copies if p['definition']['severity'] == 'mandatory']
-        live = {**live, 'selectors': _review_selectors(copies, mandatory, {})}
+        live = {**live, 'selectors': review_selectors(copies, mandatory, {})}
         by_version = {}
         for copy in mandatory:
             by_version.setdefault((copy['id'], copy.get('revision', 1)), []).append(policy_input(copy))
@@ -527,7 +527,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         review_inputs = {key: value for key, value in components['mandatory_inputs'].items()
                          if not key.startswith('rule_lines:')}
         mandatory = (row for row in policies if row['definition']['severity'] == 'mandatory')
-        review_inputs['selectors'] = digest(_review_selectors(active_policies, mandatory, selector_cache))
+        review_inputs['selectors'] = digest(review_selectors(active_policies, mandatory, selector_cache))
         if live is not None:
             review_inputs['live_safety:live_safety'] = digest(live_safety_input(data, live, review=True))
         base['review_token'] = digest({'purpose': 'rota_review', 'content': hashes['content'],

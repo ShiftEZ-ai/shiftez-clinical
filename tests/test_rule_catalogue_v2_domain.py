@@ -503,3 +503,70 @@ def test_a_bound_quota_line_stored_past_its_authoring_bounds_is_never_read(edite
         with pytest.raises(ValidationError, match='366'):
             read(after)
     assert after == stored
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('personal', [False, True])
+def test_concurrent_destination_revisions_use_the_exact_source_pin(personal, reverse):
+    scope = {'person_id': next(iter(PERSON.values()))} if personal else {}
+    source = rule('Weekly limit', {'kind': 'max_duties', 'maximum': 5}, scope)
+    _, after, _ = converted([source])
+    rows = after['scheduling_facts' if personal else 'policies']
+    [original] = rows
+    other = copy.deepcopy(original)
+    other['revision'] += 1
+    line = other['data']['line'] if personal else other['definition']['rule']['lines'][0]
+    line['source_bindings']['max']['revision'] += 1
+    line['numbers']['max']['value'] = 9
+    rows.append(other)
+    if reverse:
+        rows.reverse()
+    assert {(row['id'], row['revision'], row['definition']['rule']['maximum']) for row in effective(after)} == {
+        (source['id'], source['revision'], 5), (other['id'], other['revision'], 9)}
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('matched', [False, True])
+def test_native_fact_never_replaces_another_source_revision(matched, reverse):
+    source = rule('Weekly limit', {'kind': 'max_duties', 'maximum': 5}, {'person_id': next(iter(PERSON.values()))})
+    _, after, _ = converted([source])
+    [fact] = after['scheduling_facts']
+    fact['data']['line']['numbers']['max']['value'] = 9
+    policies = [{**source, 'revision': source['revision'] + 1}]
+    if matched:
+        policies.append(source)
+    if reverse:
+        policies.reverse()
+    rows = effective({'policies': policies, 'scheduling_facts': [fact]})
+    assert sorted((row['id'], row['revision'], row['definition']['rule']['maximum']) for row in rows) == sorted([
+        (source['id'], source['revision'] + 1, 5),
+        (source['id'], source['revision'], 9) if matched else (fact['id'], fact['revision'], 9)])
+
+
+@pytest.mark.parametrize('state,revision', [('active', 0), ('retired', 1), ('retired', 2)])
+def test_active_safety_fact_binds_once_whatever_the_state_of_its_source(state, revision):
+    source = rule('Protected teaching', {'kind': 'restriction'}, {'person_id': PERSON['Carla']})
+    _, after, _ = converted([source])
+    [fact] = after['scheduling_facts']
+    base = {**source, 'revision': source.get('revision', 1) + revision}
+    if state == 'retired':
+        base.update(status='retired', active=False)
+    rows = active_rules([base], context={'scheduling_facts': [fact]})
+    # An identical active source carries the line; a retired one never hides the active fact.
+    assert [(row['kind'], row['definition']['severity']) for row in rows] == [('restriction', 'mandatory')]
+    assert all(PERSON['Carla'] in json.dumps(row['definition']['scope']) for row in rows)
+
+
+@pytest.mark.parametrize('excluded', [False, True])
+def test_converted_mixed_quota_honours_the_draft_advisory_exclusion(excluded):
+    source = rule('Weekly sessions', quota('2026-10-05', '2026-10-12', 2, comparison='range', maximum_amount=4,
+                                           target_amount=3))
+    _, after, _ = converted([source])
+    policies = copy.deepcopy(after['policies'])
+    if excluded:
+        for policy in policies:
+            policy['_draft_exclusions'] = {'advisory': True, 'slots': {}}
+    rows = active_rules(policies, context={'source_bindings': after['source_bindings']})
+    assert sorted((row['definition']['rule']['comparison'], row['definition']['severity'],
+                   row['definition']['rule']['amount']) for row in rows) == [
+        ('maximum', 'mandatory', 4), ('minimum', 'mandatory', 2), *([] if excluded else [('target', 'advisory', 3)])]

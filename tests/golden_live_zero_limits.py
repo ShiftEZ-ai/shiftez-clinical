@@ -44,3 +44,35 @@ def check_live_zero_limits(data, ids, spec):
 
     return {'assertions': {*expected['binding_rules'], 'greedy_status', 'cp_sat_status', 'seed_robustness'},
             'bindings': bindings}
+
+
+@register_check
+def check_captured_mixed_zero_ceiling(data, ids, spec):
+    expected = spec['expect']
+    session = ids['session']
+    binding_ids = {ids[key] for key in expected['binding_rules']}
+    seeds = expected['seed_robustness']['seeds']
+    bindings = {}
+    for key in expected['binding_rules']:
+        witness = expected[key]
+        person = ids[witness['person']]
+        placed = deepcopy(data)
+        place(placed, session, [person])
+        findings = [row for row in finding_observations(evaluate(placed))
+                    if row.get('rule_id') in binding_ids]
+        finding, = findings
+        assert (finding['code'], finding['person_id'], finding['severity'], finding['rule_id']) == (
+            witness['code'], person, 'error', ids[key])
+        if 'maximum' in witness:
+            assert finding['detail']['maximum'] == witness['maximum']
+        bindings[key] = len(findings)
+
+        capped = {**data, 'planning_population': {session: [person]}}
+        control = {**capped, 'policies': [row for row in capped['policies'] if row['id'] not in binding_ids]}
+        filled = feasible(control, solve(control, seeds[0]))
+        assert [row['person_id'] for row in shift(filled, session)['participants']] == [person]
+        for seed in seeds:
+            blocked = solve(capped, seed, feasibility_only=True)
+            assert blocked['status'] == expected['cp_sat_status'] and not blocked['additions']
+
+    return {'assertions': {*bindings, 'seed_robustness'}, 'bindings': bindings}

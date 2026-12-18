@@ -37,6 +37,16 @@ def read_quality_for(value):
     return quality if quality is not None else {}
 
 
+def scope_revision(row):
+    return row['id'], row.get('revision', 1)
+
+
+def retired_pin(row):
+    """The revision a retired row was pinned at: retiring advances the revision once and changes nothing else."""
+    ident, revision = scope_revision(row)
+    return (ident, revision - 1) if row.get('status') == 'retired' else None
+
+
 def department_catalogue_version(policies, *, default_actor_id=None, lineage=()):
     """Legacy catalogues require conversion; verified default replacement lineages stay exempt."""
     policies = list(policies)
@@ -175,25 +185,33 @@ def _safety_fact(data):
 def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozenset()):
     """Personal Fair-share amounts amend their exact approved goal, never create another goal."""
     policies = list(policies)
-    positions = {p['id']: n for n, p in enumerate(policies)}
+    positions = {scope_revision(p): n for n, p in enumerate(policies)}
+    versions = {ident for ident, _ in positions}
     source_all = {}
-    source_history = set()
 
     for fact in facts:
         data = fact.get('data') or {}
         pins = data.get('line', {}).get('source_bindings') or {}
-        source = next(iter(pins.values()), None)
-        if (source and source.get('policy_id') in positions
-                and not (fact.get('kind') == 'target' and data.get('catalogue_id') == 'fair_share')):
+        identities = {(pin['policy_id'], pin.get('revision', 1)) for pin in pins.values()}
+        source_key = next(iter(identities)) if len(identities) == 1 else None
+        if source_key is not None and source_key not in positions:
+            # Only the lone retirement of the exact pinned revision still carries the fact.
+            later = [key for key in positions if key[0] == source_key[0]]
+            if len(later) == 1 and retired_pin(policies[positions[later[0]]]) == source_key:
+                source_key = later[0]
+        if source_key not in positions or fact.get('_independent_fact'):
+            source_key = None
+        if (source_key is not None and not (fact.get('kind') == 'target' and data.get('catalogue_id') == 'fair_share')):
             if fact.get('status', 'active') != 'active' or not fact.get('on', True):
                 continue
-            source_id = source['policy_id']
-            if safety_rule(policies[positions[source_id]]['definition']):
-                if fact.get('_current_safety_scope') or not _has_identical_person_line(policies[positions[source_id]], fact):
+            base = policies[positions[source_key]]
+            if safety_rule(base['definition']):
+                # Only an active source still enforces the identical line; otherwise the fact binds alone.
+                live = base.get('status', 'active') == 'active' and base.get('active', True)
+                if fact.get('_current_safety_scope') or not live or not _has_identical_person_line(base, fact):
                     policies.append(fact_policy(fact))
                 continue
-            source_history.add(source_id)
-            source_all.setdefault(source_id, []).append(fact)
+            source_all.setdefault(source_key, []).append(fact)
             continue
         if fact.get('status', 'active') != 'active' or not fact.get('on', True):
             continue
@@ -201,17 +219,17 @@ def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozen
         if fact['kind'] != 'target' or data['catalogue_id'] != 'fair_share' or not goal:
             policies.append(fact_policy(fact))
             continue
-        position = positions.get(goal['policy_id'])
+        position = positions.get((goal['policy_id'], goal['revision']))
         # A captured basis can coexist with live amounts approved for a later goal.
         match_captured = (match_goal_sources and fact.get('id') not in strict_goal_ids
                           and goal['policy_id'] not in strict_goal_ids)
-        if match_captured and (position is None or policies[position].get('revision', 1) != goal['revision']):
+        if match_captured and position is None:
             continue
         if position is None:
+            if goal['policy_id'] in versions:
+                raise ValueError('Personal Fair-share target source revision is stale')
             raise ValueError('Personal Fair-share target has no active source goal')
         policy = deepcopy(policies[position])
-        if policy.get('revision', 1) != goal['revision']:
-            raise ValueError('Personal Fair-share target source revision is stale')
         d, rule = policy['definition'], policy['definition']['rule']
         number = (data['line'].get('numbers') or {}).get('target')
         if not number:
@@ -245,7 +263,7 @@ def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozen
         body['person_amounts'] = amounts
         policy['_v2_source'] = True
         policies[position] = policy
-    if not source_history:
+    if not source_all:
         return policies
     # A projection can arrive before its conversion binding rows. Reuse the immutable
     # fact lines under the source policy id so independent bounds are not replaced by
@@ -253,14 +271,25 @@ def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozen
     # Rewrites: base scope/projection-only marker (184-197), identical lines merged
     # into one person_ids=any line (199-234), default facts narrowed with
     # person_ids=none (242-248), and replacements spliced under source id (255-257).
-    for source_id in source_history:
-        position = positions[source_id]
+    for identity, all_facts in source_all.items():
+        source_id, revision = identity
+        position = positions[identity]
         base = policies[position]
-        all_facts = source_all[source_id]
         has_default = any(next(iter((fact.get('data') or {}).get('line', {}).get('source_bindings', {}).values()), {}).get('line_index') is None
                           for fact in all_facts)
         listed = bool((base.get('definition') or {}).get('listed_only'))
-        if has_default or listed:
+        rule = (base.get('definition') or {}).get('rule') or {}
+        if rule.get('kind') == 'catalogue':
+            # Catalogue lines bind by identity. Keep only the lines no live fact replaced.
+            pins = [next(iter((fact.get('data') or {}).get('line', {}).get('source_bindings', {}).values()), {})
+                    for fact in all_facts]
+            line_ids = {pin.get('line_id') for pin in pins} - {None}
+            indexes = {pin.get('line_index') for pin in pins if pin.get('line_id') is None} - {None}
+            kept = [line for n, line in enumerate(rule.get('lines') or [])
+                    if line.get('id') not in line_ids and n not in indexes]
+            policies[position] = ({**base, '_v2_source_projection_only': True} if not kept else
+                                  {**base, 'definition': {**base['definition'], 'rule': {**rule, 'lines': kept}}})
+        elif has_default or listed:
             policies[position] = {**base, '_v2_source_projection_only': True}
         else:
             row_people = sorted({fact['person_id'] for fact in all_facts if fact.get('person_id')})
@@ -277,7 +306,7 @@ def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozen
             policies[position] = {**base, 'definition': {**definition, 'scope': scope}}
         replacements = []
         grouped = {}
-        for fact in source_all.get(source_id, ()):
+        for fact in all_facts:
             line = (fact.get('data') or {}).get('line') or {}
             key = json.dumps({k: v for k, v in line.items() if k not in ('id', 'who', 'source_bindings')},
                              sort_keys=True, default=str)
@@ -332,7 +361,7 @@ def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozen
                 replacement['_v2_template_line'] = {**deepcopy(rows[index]), 'line': index}
             else:
                 replacement['_v2_template_line'] = None
-            replacements.append({**replacement, 'id': source_id, 'revision': base.get('revision', 1),
+            replacements.append({**replacement, 'id': source_id, 'revision': revision,
                                  'name': base.get('name') or replacement.get('name')})
         policies[position + 1:position + 1] = replacements
         shift = len(replacements)
@@ -791,41 +820,73 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids):
     facts = context.get('scheduling_facts') or []
     if not bindings:
         return _native_facts(policies, facts, match_goal_sources=match_goal_sources, strict_goal_ids=strict_goal_ids)
-    # Current safety copies already carry an independent scope. Treating them as
-    # additional lineage successors can make one approved replacement ambiguous.
-    safety_scopes = [policy for policy in policies if policy.get('_current_safety_scope')]
-    policies = [policy for policy in policies if not policy.get('_current_safety_scope')]
+    # Projected obligations already bind independently of conversion lineage.
+    independent, lineage = [], []
+    # A rebound live copy is itself a binding destination, so it resolves like the row it revises.
+    destination_ids = {dest['id'] for binding in bindings for dest in binding['destinations'] if dest['kind'] == 'policy'}
+    rebound_sources = {tuple(binding['pinned_source']) for binding in bindings if binding.get('pinned_source')}
+    for policy in policies:
+        extra = (policy.get('_current_safety_scope') or policy.get('_captured_zero')
+                 or policy.get('_source_policy_id', policy['id']) != policy['id'] and policy['id'] not in destination_ids)
+        (independent if extra else lineage).append(policy)
+    policies = lineage
+
+    line_indexes = {}
+
+    def policy_line(row, ident):
+        key = scope_revision(row)
+        if key not in line_indexes:
+            line_indexes[key] = {line['id']: line for line in row['definition']['rule'].get('lines') or []}
+        return line_indexes[key].get(ident)
 
     def versions(rows, fact=False):
-        by_id, successors = {r['id']: r for r in rows}, {}
+        keys, successors = {}, {}
+        by_version = {scope_revision(row): row for row in rows}
         for row in rows:
+            keys.setdefault(row['id'], set()).add(scope_revision(row))
             for previous in ([row.get('replaces_id')] if fact else
                              [row.get('replaces_id'), row.get('definition', {}).get('replaces_id'),
                               *(row.get('definition', {}).get('merged_ids') or [])]):
                 if previous:
-                    successors.setdefault(previous, []).append(row['id'])
+                    successors.setdefault(previous, set()).add(scope_revision(row))
 
-        def current(key):
-            seen, found, queue = set(), [], [key]
+        def current(destination, source):
+            ident = destination['id']
+            roots = keys.get(ident, {(ident, 1)})
+            if 'revision' in destination:
+                roots = {(ident, destination['revision'])}
+            seen, found, queue = set(), [], list(roots)
             while queue:
                 item = queue.pop()
                 if item in seen:
                     continue
                 seen.add(item)
-                row = by_id.get(item)
+                row = by_version.get(item)
                 enabled = row and row.get('status', 'active') == 'active' and (row.get('on', True) if fact else True)
                 if enabled:
-                    found.append(row)
+                    line = row['data']['line'] if fact else policy_line(row, destination['line_id'])
+                    pins = {(pin['policy_id'], pin.get('revision', 1))
+                            for pin in ((line or {}).get('source_bindings') or {}).values()}
+                    if line and (not pins or pins == {source}):
+                        found.append(row)
                 else:
-                    queue.extend(successors.get(item, ()))
+                    queue.extend(successors.get(item[0], ()))
             if len(found) > 1:
                 raise ValueError('Ambiguous catalogue source replacement')
-            return found[0] if found else None
+            if not found:
+                return None, None
+            row = found[0]
+            if row['id'] == ident:
+                return row, scope_revision(row)
+            if len(roots) != 1:
+                raise ValueError('Ambiguous catalogue source revision')
+            return row, next(iter(roots))
+
         deltas = {}
-        def delta(key):
-            if key in deltas:
-                return deltas[key]
-            visited, path, total, queue = set(), set(), 0, [(key, False)]
+        def delta(root):
+            if root in deltas:
+                return deltas[root]
+            visited, path, total, queue = set(), set(), 0, [(root, False)]
             while queue:
                 item, leaving = queue.pop()
                 if leaving:
@@ -838,24 +899,31 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids):
                     continue
                 path.add(item)
                 queue.append((item, True))
-                row = by_id.get(item)
+                row = by_version.get(item)
                 if row and (row.get('status', 'active') == 'active' or
-                            row.get('status') == 'retired' and (item == key or row.get('approved_by'))):
-                    total += max(0, row.get('revision', 1) - 1)
-                queue.extend((successor, False) for successor in successors.get(item, ()))
-            deltas[key] = total
+                            row.get('status') == 'retired' and (item == root or row.get('approved_by'))):
+                    total += max(0, item[1] - 1)
+                queue.extend((successor, False) for successor in successors.get(item[0], ()))
+            deltas[root] = total
             return total
         current.delta = delta
         return current
 
     policy_version, fact_version = versions(policies), versions(facts, True)
-    used_lines, used_facts, sources, line_indexes = {}, set(), [], {}
+    used_lines, used_facts, sources = {}, set(), []
     strict_sources = set(strict_goal_ids)
     for binding in sorted(bindings, key=lambda b: b['source_order']):
         destinations = []
-        skip_safety = []
+        skip_safety, advisory_excluded, has_fact = [], [], False
+        # A rebound live copy is rebuilt under its own id but resolves the original source's pins.
+        source_key = tuple(binding.get('pinned_source') or (binding['source_policy_id'], binding['source_revision']))
+        rebound = source_key in rebound_sources and not binding.get('pinned_source')
+        roots = set()
         for destination in binding['destinations']:
-            row = (fact_version if destination['kind'] == 'fact' else policy_version)(destination['id'])
+            version = fact_version if destination['kind'] == 'fact' else policy_version
+            row, root = version(destination, source_key)
+            if root is not None:
+                roots.add((version, root))
             if destination['id'] in strict_goal_ids or row is not None and row['id'] in strict_goal_ids:
                 strict_sources.add(binding['source_policy_id'])
             if row is None:
@@ -867,50 +935,71 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids):
                              or any(item['kind'] == 'policy' for item in binding['destinations']))):
                     # A fact that binds on current authority keeps its own scope.
                     continue
-                used_facts.add(row['id'])
+                used_facts.add(scope_revision(row))
                 line = row['data']['line']
             else:
-                if row['id'] not in line_indexes:
-                    line_indexes[row['id']] = {line['id']: line for line in row['definition']['rule'].get('lines') or []}
-                line = line_indexes[row['id']].get(destination['line_id'])
-                if line is None:
-                    continue
+                key = scope_revision(row)
+                line = policy_line(row, destination['line_id'])
                 rule = row['definition']['rule']
                 line = {**line, 'settings': _settings(rule, line)}
+                if excluded := (row.get('_draft_exclusions') or {}).get('slots'):
+                    numbers = line['numbers']
+                    line_id = line.get('_source_identity', line['id'])
+                    entry = _entry(rule)
+                    kept = {key: value for key, value in numbers.items()
+                            if f"{line_id}:{_slot(entry, key, rule, line, list(numbers))['kind']}:{key}" not in excluded}
+                    if not kept:
+                        used_lines.setdefault(key, set()).add(line['id'])
+                        continue
+                    if kept.keys() != numbers.keys():
+                        line = {**line, 'numbers': kept, 'source_bindings': {
+                            key: pin for key, pin in (line.get('source_bindings') or {}).items() if key in kept}}
                 if line.get('source_default'):
                     default = line['source_default']
                     line['source_default'] = {**default, 'settings': _settings(rule, default)}
                 if not row.get('active', True) or not row['definition']['rule'].get('on', True):
                     line = {**line, '_source_default_only': True}
-                used_lines.setdefault(row['id'], set()).add(line['id'])
+                used_lines.setdefault(key, set()).add(line['id'])
             destinations.append((destination, line))
             skip_safety.append(bool(row.get('_skip_safety_scope')))
+            if destination['kind'] == 'fact':
+                has_fact = True
+            else:
+                advisory_excluded.append(bool((row.get('_draft_exclusions') or {}).get('advisory')))
         if destinations or not binding['destinations']:
             source = source_policy(binding, destinations)
             if source is not None:
                 if skip_safety and all(skip_safety):
                     source['_skip_safety_scope'] = True
-                roots = {(d['kind'], d['id']) for d in binding['destinations']}
-                source['revision'] = binding['source_revision'] + sum(
-                    (fact_version if kind == 'fact' else policy_version).delta(root) for kind, root in roots)
+                if (rebound or (advisory_excluded and not has_fact)) and all(advisory_excluded):
+                    # The live edit supplies these objectives; mandatory bounds still bind from the capture.
+                    # Personal facts' objectives drop only when a rebound live copy reads them again.
+                    source['_draft_exclusions'] = {'advisory': True, 'slots': {}}
+                source['revision'] = (context.get('_conversion_source_revisions') or {}).get(
+                    (binding['source_policy_id'], binding['source_revision']))
+                if source['revision'] is None:
+                    source['revision'] = binding['source_revision'] + sum(
+                        version.delta(root) for version, root in roots)
                 sources.append(source)
     remaining = []
-    old_ids = {b['source_policy_id'] for b in bindings}
+    old_versions = {(b['source_policy_id'], b['source_revision']) for b in bindings}
     for policy in policies:
-        if policy['id'] in old_ids:
+        if scope_revision(policy) in old_versions or retired_pin(policy) in old_versions:
             continue
-        if policy['id'] in used_lines:
+        key = scope_revision(policy)
+        if key in used_lines:
             rule = policy['definition']['rule']
-            lines = [line for line in rule.get('lines') or [] if line['id'] not in used_lines[policy['id']]]
+            lines = [line for line in rule.get('lines') or [] if line['id'] not in used_lines[key]]
             if lines:
                 remaining.append({**policy, 'definition': {**policy['definition'], 'rule': {**rule, 'lines': lines}}})
         else:
             remaining.append(policy)
-    native = [f for f in facts if f['id'] not in used_facts and (
-        not any((f.get('data', {}).get('line', {}).get('source_bindings') or {}).values())
+    native = [f for f in facts if scope_revision(f) not in used_facts and (
+        not any((pin.get('policy_id'), pin.get('revision', 1)) in old_versions
+                for pin in (f.get('data', {}).get('line', {}).get('source_bindings') or {}).values())
         or _safety_fact(f.get('data') or {}))]
-    # With binding rows, source-bound non-safety facts are consumed above; safety facts stay native.
-    return _native_facts([*sources, *remaining, *safety_scopes], native,
+    # Drafts can carry only some bindings. Facts with no matching binding still bind natively.
+    return _native_facts([*sources, *remaining, *independent], native,
                          match_goal_sources=match_goal_sources, strict_goal_ids=strict_sources)
 
 
@@ -1428,6 +1517,55 @@ def outranking_by_number(policy):
             if order_place or level is None or higher is None or (level == 'mandatory') == (higher == 'mandatory'):
                 out.setdefault((n, k), []).append(w)
     return {key: sorted(winners) for key, winners in sorted(out.items())}
+
+
+def captured_maximum_selectors(saved, live):
+    """Let approved, more-specific maxima outrank captured ones at duty time.
+
+    The extra lines select people only. Values still come from the two independently
+    expanded versions, so removing an old personal line cannot broaden its old default.
+    """
+    if not live.get('approved_by'):
+        return saved
+    definition = saved['definition']
+    rule, current = definition['rule'], live['definition']['rule']
+    lines = rule.get('lines') or []
+    if (not current.get('on', True) or not rule.get('on', True)
+            or definition.get('workspace_id') != live['definition'].get('workspace_id')
+            or any(rule.get(key) != current.get(key) for key in ('id', 'catalogue_version', 'settings'))):
+        return saved
+    existing = {line['id']: line for line in lines}
+    selectors = []
+    for line in current.get('lines') or ():
+        maximum = line['numbers'].get('max')
+        if (not maximum or maximum.get('level', 'mandatory') != 'mandatory'
+                or not has_value(line, 'max') or tier(line) == 1):
+            continue
+        start = _later(live.get('starts_on'), line.get('starts_on'))
+        end = _earlier(live.get('ends_on'), line.get('ends_on'))
+        ident = line['id']
+        if ident in existing:
+            old = existing[ident]
+            if (old.get('who') == line.get('who') and old.get('numbers', {}).get('max') and
+                    _where(rule, old) == _where(current, line) and
+                    _later(saved.get('starts_on'), old.get('starts_on')) == start and
+                    _earlier(saved.get('ends_on'), old.get('ends_on')) == end):
+                continue
+            ident = str(uuid.uuid5(uuid.NAMESPACE_OID, f"{live['id']}:{ident}"))
+        selector = {**line, 'id': ident, 'starts_on': start, 'ends_on': end,
+                    'settings': deepcopy(line.get('settings') or {}),
+                    'numbers': {'max': maximum}, '_source_default_only': True}
+        preserve_maximum_kind(current, line, selector)
+        selectors.append(selector)
+    if not selectors:
+        return saved
+    candidate = {**saved, 'definition': {**definition, 'rule': {**rule, 'lines': lines + selectors}}}
+    winners = {w for (n, key), indexes in outranking_by_number(candidate).items()
+               if n < len(lines) and key == 'max' for w in indexes if w >= len(lines)}
+    if not winners:
+        return saved
+    candidate['definition']['rule']['lines'] = lines + [candidate['definition']['rule']['lines'][w] for w in sorted(winners)]
+    return candidate
 
 
 def outranking(policy, *, by_number=None):

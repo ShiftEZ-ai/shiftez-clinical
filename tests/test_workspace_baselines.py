@@ -423,31 +423,29 @@ def test_review_uses_the_current_workload_number_and_keeps_captured_safety(h, mo
             policy.definition = definition
             policy.revision += 1
             db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
-            new = {'id': policy.id}
     else:
-        new = approve(h, propose(h, catalogue, [revised, live_restriction], catalogue_version=2,
-                                policy_id=old['id'], revision=old['revision'])['record'])
+        approve(h, propose(h, catalogue, [revised, live_restriction], catalogue_version=2,
+                            policy_id=old['id'], revision=old['revision'])['record'])
 
     with transaction(h.app.state.engine) as db:
         workspace = db.get(m.Workspace, rota['id'])
         review = domain_snapshot(db, workspace, current_mandatory=True)
     rules = active_rules(review)
-    assert [(rule['id'], rule['definition']['rule']['maximum']) for rule in rules if rule['kind'] == 'max_duties'] == [(new['id'], 3)]
+    # Safety decision on direct and chained edits: the stricter of the captured and current caps binds,
+    # so the draft keeps its captured weekly maximum of 1 after the live rule raises it to 3, and the
+    # raise alone cannot let a rota that breaks the captured cap through review.
+    assert [rule['definition']['rule']['maximum'] for rule in rules if rule['kind'] == 'max_duties'] == [1]
     kept = {tuple(rule['definition']['scope']['weekdays']) for rule in rules if rule['kind'] == 'restriction'}
     assert kept == {(1,), (4,)}
     findings = list(finding_observations(evaluate(review)))
     assert any(row['code'] == 'RESTRICTION' and row['severity'] == 'error' for row in findings) is blocked
-    assert not any(row['code'] == 'MAX_DUTIES' for row in findings)
+    assert any(row['code'] == 'MAX_DUTIES' and row['severity'] == 'error' for row in findings)
 
-    submitted = h.lifecycle(h.detail(rota)['workspace'], 'submit', status=422 if blocked else 200)
-    if blocked:
-        assert submitted['error']['code'] == 'VALIDATION_FAILED'
-        assert any(row['code'] == 'RESTRICTION' and row['person_id'] == restricted
-                   for row in submitted['error']['details']['findings'])
-    else:
-        assert submitted['workspace']['status'] == 'submitted'
-        approved = h.lifecycle(submitted['workspace'], 'approve', role='approver')
-        assert approved['workspace']['status'] == 'approved'
+    submitted = h.lifecycle(h.detail(rota)['workspace'], 'submit', status=422)
+    assert submitted['error']['code'] == 'VALIDATION_FAILED'
+    refused = submitted['error']['details']['findings']
+    assert any(row['code'] == 'MAX_DUTIES' for row in refused)
+    assert any(row['code'] == 'RESTRICTION' and row['person_id'] == restricted for row in refused) is blocked
 
 
 def test_review_keeps_stricter_cover_minimum_and_maximum_from_either_revision(h):

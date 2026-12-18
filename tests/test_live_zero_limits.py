@@ -230,6 +230,40 @@ def test_zero_projection_keeps_only_the_remaining_numbers_source_bindings():
         assert definition_issues(projected['definition'], historical=True) == []
 
 
+@pytest.mark.parametrize('add_live_zero', [False, True], ids=['raised_only', 'another_live_zero'])
+def test_captured_zero_projection_preserves_the_successors_bound_keep_off(add_live_zero):
+    from apps.api.workspace_baselines import _overlay_zero_limits
+    from packages.domain.conditions import active_rules
+    from .test_rule_catalogue_api import line, person
+
+    keep_off = line(numbers={'apply': {}}, settings={'restriction': {}})
+    cap = line(numbers={'max': {'value': 0}}, settings={'max_duties': {'window': 'week'}})
+    captured = policy({'kind': 'catalogue', 'catalogue_version': 2, 'id': 'workload_limit',
+                       'lines': [keep_off, cap]}, id='00000000-0000-4000-8000-000000000010')
+    successor = deepcopy(captured)
+    successor['id'] = '00000000-0000-4000-8000-000000000011'
+    successor['definition']['merged_ids'] = [captured['id']]
+    successor['definition']['rule']['lines'][1]['numbers']['max']['value'] = 2
+    if add_live_zero:
+        successor['definition']['rule']['lines'].append(line(
+            who=person('00000000-0000-4000-8000-000000000013'), numbers=cap['numbers'], settings=cap['settings']))
+
+    original_rule = {'kind': 'catalogue', 'id': 'keep_off', 'lines': [keep_off]}
+    original = policy(original_rule, id='00000000-0000-4000-8000-000000000012')
+    binding = {'source': original, 'source_policy_id': original['id'], 'source_kind': 'catalogue',
+               'source_order': 0, 'source_revision': original['revision'], 'rule_shape': original_rule,
+               'destinations': [{'kind': 'policy', 'id': captured['id'], 'line_id': keep_off['id'],
+                                 'source_line_id': keep_off['id'], 'source_line_index': 0}]}
+    rows = _overlay_zero_limits([successor, captured], [successor], converted={(captured['id'], captured['revision'])})
+    rules = active_rules(rows, context={'source_bindings': [binding]})
+    assert [row['id'] for row in rules if row['kind'] == 'restriction'] == [original['id']]
+    expected = [(captured['id'], 0), (successor['id'], 2)]
+    if add_live_zero:
+        expected.append((successor['id'], 0))
+    assert sorted((row.get('_source_policy_id', row['id']), row['definition']['rule']['maximum'])
+                  for row in rules if row['kind'] == 'max_duties') == sorted(expected)
+
+
 @pytest.mark.parametrize('same_scope', [False, True])
 def test_zero_overlay_preserves_scopes_without_duplicate_ids(same_scope):
     from apps.api.workspace_baselines import _overlay_zero_limits, _zero_limit_policy

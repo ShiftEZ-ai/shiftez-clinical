@@ -638,8 +638,9 @@ def _baseline_inputs_view(payload):
             for key, value in payload.items()}
 
 
-DRAFT_POLICY_BASIS = 'live_mandatory_with_resolved_zero_limits_and_catalogue_safety'
-REVIEW_POLICY_BASIS = 'current_mandatory_with_captured_and_live_catalogue_safety'
+# A converted rule replaces its captured source; the new names retire checks that bound both.
+DRAFT_POLICY_BASIS = 'live_mandatory_with_resolved_zero_limits_catalogue_safety_and_converted_sources'
+REVIEW_POLICY_BASIS = 'current_mandatory_with_captured_and_live_catalogue_safety_and_converted_sources'
 
 
 def draft_policy_hint(workspace, *, current_mandatory=False):
@@ -1724,12 +1725,16 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                 from packages.domain.rule_lines import seeded_policies
 
                 captured = seeded_policies(saved_inputs.get("policies") or [], saved_inputs.get("policy_seed_lines") or [])
-                effective = live_safety_inputs(db, workspace, saved_inputs, current=live_inputs,
+                effective_inputs = live_safety_inputs(db, workspace, saved_inputs, current=live_inputs,
                     include_mandatory=True,
                     current_mandatory=draft_policy_hint(workspace).get('draft_policy_basis') == REVIEW_POLICY_BASIS,
-                    validity_baseline=validity_baseline, policies_captured=policies_captured)["policies"]
+                    validity_baseline=validity_baseline, policies_captured=policies_captured)
+                effective = effective_inputs["policies"]
                 if captured != effective:
                     shared_inputs['_rule_map_policies'] = (captured, effective)
+                    keys = ('source_bindings', 'scheduling_facts', '_conversion_source_revisions')
+                    shared_inputs['_rule_map_policy_contexts'] = tuple(
+                        {key: inputs.get(key) for key in keys} for inputs in (saved_inputs, effective_inputs))
             if live_memberships and workspace.status == 'published':
                 # Rank previews compare current cover under the issued rules.
                 shared_inputs = {**shared_inputs, 'memberships': live_inputs['memberships']}
@@ -1948,9 +1953,12 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         return [p for p in policies if (p.get("definition") or {}).get("workspace_id") in (None, workspace.id)]
 
     if '_rule_map_policies' in result:
-        result['_rule_map_policies'] = [resolve(policies, {}) for policies in result['_rule_map_policies']]
+        contexts = result.pop('_rule_map_policy_contexts')
+        result['_rule_map_policies'] = [resolve(policies, {}, {**result, **inputs})
+                                         for policies, inputs in zip(result['_rule_map_policies'], contexts, strict=True)]
     original_policies = result["policies"]
     result["policies"] = resolve(original_policies, read_quality)
+    result.pop('_conversion_source_revisions', None)
     result["_catalogue_v2_materialized"] = True
     # Tags a rule names read as their members today: whoever is tagged now is included.
     with_tags(result)

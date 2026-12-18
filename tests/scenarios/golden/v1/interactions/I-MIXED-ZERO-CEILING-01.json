@@ -1,0 +1,73 @@
+{
+  "id": "I-MIXED-ZERO-CEILING-01",
+  "check": "check_captured_mixed_zero_ceiling",
+  "revision": 1,
+  "title": "Captured zero ceiling in a mixed workload rule",
+  "intent": "An approved increase to one person's maximum leaves the captured zero binding on the open draft.",
+  "pressure": "Each of two eligible people could fill the duty. The captured zero excludes one and the unchanged keep-off line excludes the other.",
+  "covers": {
+    "kind.max_duties.maximum": ["original"],
+    "kind.restriction": ["raised"]
+  },
+  "commands": [
+    {"key": "rank", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "categories", "value": {"name": "Mixed ceiling clinician", "starts_on": "2027-01-01"}, "reason": "Reviewed synthetic scenario"}},
+    {"key": "service", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "services", "value": {"name": "Mixed ceiling service", "starts_on": "2027-01-01"}, "reason": "Reviewed synthetic scenario"}},
+    {"key": "room_type", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "location_types", "value": {"name": "Mixed ceiling room type", "starts_on": "2027-01-01"}, "reason": "Reviewed synthetic scenario"}},
+    {"key": "room", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "locations", "value": {"name": "Mixed ceiling room", "starts_on": "2027-01-01", "location_type_id": "$room_type", "capacity": 2}, "reason": "Reviewed synthetic scenario"}},
+    {"key": "limited", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "people", "value": {"display_name": "Synthetic clinician with captured ceiling", "tags": ["golden"]}, "reason": "Reviewed synthetic scenario"}},
+    {"key": "limited_rank", "role": "admin", "kind": "membership.create",
+     "payload": {"person_id": "$limited", "category_id": "$rank", "starts_on": "2027-01-01"}},
+    {"key": "limited_eligibility", "role": "admin", "kind": "eligibility.create",
+     "payload": {"person_id": "$limited", "service_id": "$service", "starts_on": "2027-01-01"}},
+    {"key": "restricted", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "people", "value": {"display_name": "Synthetic clinician with keep-off line", "tags": ["golden"]}, "reason": "Reviewed synthetic scenario"}},
+    {"key": "restricted_rank", "role": "admin", "kind": "membership.create",
+     "payload": {"person_id": "$restricted", "category_id": "$rank", "starts_on": "2027-01-01"}},
+    {"key": "restricted_eligibility", "role": "admin", "kind": "eligibility.create",
+     "payload": {"person_id": "$restricted", "service_id": "$service", "starts_on": "2027-01-01"}},
+    {"key": "type", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "assignment_types", "value": {"name": "Mixed ceiling duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "maximum": 1}]}}, "reason": "Reviewed synthetic scenario"}},
+    {"key": "review_workspace", "role": "coordinator", "kind": "workspace.create",
+     "payload": {"name": "Mixed ceiling review context", "starts_on": "2027-04-04", "ends_on": "2027-04-11"}},
+    {"key": "review_session", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-04-05T08:00:00+02:00", "end": "2027-04-05T12:00:00+02:00", "participants": []}},
+    {"key": "original", "role": "coordinator", "kind": "rule.propose",
+     "payload": {"catalogue_id": "workload_limit", "catalogue_version": 2, "reason": "Synthetic ceiling and keep-off",
+       "lines": [
+         {"id": "00000000-0000-4000-8000-000000003209", "who": {"conditions": [{"field": "person_ids", "values": ["$limited"]}]},
+          "numbers": {"max": {"value": 0, "level": "mandatory"}}, "settings": {"max_duties": {"window": "week"}}},
+         {"id": "00000000-0000-4000-8000-000000003210", "who": {"conditions": [{"field": "person_ids", "values": ["$restricted"]}]},
+          "weekdays": [6], "numbers": {"apply": {}}, "settings": {"restriction": {}}}
+       ]}},
+    {"key": "original_active", "role": "approver", "kind": "policy.activate", "target": "$original", "revision": "$original.revision",
+     "payload": {"reason": "Independent synthetic approval", "acknowledge_unresolved": true}},
+    {"key": "draft", "role": "coordinator", "kind": "workspace.create",
+     "payload": {"name": "Draft with a captured mixed ceiling", "starts_on": "2027-04-04", "ends_on": "2027-04-11"}},
+    {"key": "session", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-04-04T08:00:00+02:00", "end": "2027-04-04T12:00:00+02:00", "participants": []}},
+    {"key": "raised", "role": "coordinator", "kind": "rule.propose",
+     "payload": {"catalogue_id": "workload_limit", "catalogue_version": 2, "reason": "Raise the synthetic duty maximum",
+       "expected_policy_id": "$original", "expected_revision": "$original.revision",
+       "lines": [
+         {"id": "00000000-0000-4000-8000-000000003209", "who": {"conditions": [{"field": "person_ids", "values": ["$limited"]}]},
+          "numbers": {"max": {"value": 2, "level": "mandatory"}}, "settings": {"max_duties": {"window": "week"}}},
+         {"id": "00000000-0000-4000-8000-000000003210", "who": {"conditions": [{"field": "person_ids", "values": ["$restricted"]}]},
+          "weekdays": [6], "numbers": {"apply": {}}, "settings": {"restriction": {}}}
+       ]}},
+    {"key": "raised_active", "role": "approver", "kind": "policy.activate", "target": "$raised", "revision": "$raised.revision",
+     "payload": {"reason": "Independent synthetic approval", "acknowledge_unresolved": true}}
+  ],
+  "expect": {
+    "binding_rules": ["original", "raised"],
+    "original": {"person": "limited", "code": "MAX_DUTIES", "maximum": 0},
+    "raised": {"person": "restricted", "code": "RESTRICTION"},
+    "cp_sat_status": "requirements_conflict",
+    "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
+  },
+  "inputs": {"generation_options": {"shortlist_width": 0}, "refresh_baseline": false}
+}

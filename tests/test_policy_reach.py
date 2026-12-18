@@ -15,6 +15,8 @@ from apps.api.db import transaction
 from apps.api.services import policies as service
 from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
 
+from packages.domain.conditions import active_rules
+from packages.domain.rule_catalogue_migration import plan_v2
 from packages.domain.rule_map import reach
 from packages.domain.time import local_midnight
 from packages.domain.validation import evaluate, index_person_rows, person_in_scope
@@ -136,6 +138,36 @@ def test_reach_reads_retired_history_only_beside_an_active_personal_target(h, mo
     decide(h, target, 'retire')
     after, retired_read = bounded_and_unbounded()
     assert (after, retired_read) == (before, 0)
+
+
+def test_active_safety_fact_still_binds_when_its_identical_source_is_retired(h):
+    person, other = h.seed['people'][:2]
+    source = activate(h, propose(h, {'kind': 'restriction'}, {'person_id': person}, name='Protected teaching'))
+    [projected] = plan_v2([source], department_id=h.seed['department_id'])['scheduling_facts']
+    assert projected['kind'] == 'protected_time'
+    # Retiring the source advances its revision once; the projection still pins the earlier one.
+    activate(h, propose(h, {'kind': 'restriction'}, {'person_id': other}, replaces_id=source['id']))
+    workspace = h.shift(h.workspace())['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        assert (db.get(m.Policy, source['id']).status, db.get(m.Policy, source['id']).revision) == (
+            'retired', source['revision'] + 1)
+        fact = m.SchedulingFact(
+            id=m.uid(), department_id=h.seed['department_id'], kind='protected_time', person_id=person,
+            status='active', proposed_by=h.seed['identities']['coordinator'],
+            approved_by=h.seed['identities']['approver'], reason='Synthetic linked protected time',
+            starts_on=projected['starts_on'] and date.fromisoformat(projected['starts_on']),
+            ends_on=projected['ends_on'] and date.fromisoformat(projected['ends_on']), data=projected['data'])
+        db.add(fact)
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    snapshot = h.snapshot(h.refresh_draft_baseline(workspace))
+    restrictions = [row for row in active_rules(snapshot) if row['kind'] == 'restriction']
+    assert [row['definition']['severity'] for row in restrictions] == ['mandatory', 'mandatory']
+    findings = [f for f in evaluate(snapshot)['findings'] if f['code'] == 'RESTRICTION']
+    assert {f['person_id'] for f in findings} == {person}
+    reached = counts(h)
+    assert {f['rule_id'] for f in findings} <= reached.keys()
+    assert all(reached[f['rule_id']] == 1 for f in findings)
 
 
 @pytest.mark.parametrize('role', ROLE_NAMES)

@@ -73,6 +73,13 @@ def test_approved_listed_quota_rows_keep_independent_dates_and_settings(h, same_
     assert model['ready'], model
 
 
+@pytest.mark.postgres
+@pytest.mark.parametrize('same_person', [False, True])
+@pytest.mark.parametrize('change', ['future_block', 'earlier_block', 'rolling_window'])
+def test_converted_quota_dates_on_postgres(pg, same_person, change):
+    test_approved_listed_quota_rows_keep_independent_dates_and_settings(pg, same_person, change)
+
+
 @pytest.mark.parametrize('phase', ['propose', 'activate'])
 def test_fact_edits_validate_the_preserved_exception_flag_before_writing(h, phase):
     person = h.seed['people'][0]
@@ -222,3 +229,9 @@ def test_converted_listed_prorated_target_keeps_operative_header_and_override_ad
     actual = next(row for row in rows if row['policy_id'] == original['id'] and row['person_id'] == second)
     assert actual['metric'] == ('scheduled_hours' if edited_metric else 'duties') and actual['amount'] == amount
     assert actual['target_calculation']['override_amount'] == amount
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('edited_metric', [False, True])
+def test_converted_prorated_target_override_on_postgres(pg, edited_metric):
+    test_converted_listed_prorated_target_keeps_operative_header_and_override_admission(pg, edited_metric)
