@@ -28,7 +28,7 @@ from apps.api.serialization import job_reconciliation_columns, job_result_with_r
 from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapshot,
                                 shift_record, workspace_content, workspace_shifts)
 from .common import scoped, expected, bump_inputs, outbox
-from . import reviews, swaps, schedule
+from . import review_inputs, reviews, swaps, schedule
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
 from .planning_groups import require_change_authority
 from .rule_masks import rule_masks
@@ -272,6 +272,8 @@ def archive(db, actor, command):
         workspace.submitted_fingerprint = state.get('submitted_fingerprint')
         workspace.submitted_at = datetime.fromisoformat(state['submitted_at']) if state.get('submitted_at') else None
         workspace.review_snapshot = state.get('review_snapshot')
+        if workspace.status not in {'submitted', 'approved'}:
+            workspace.review_input_checkpoint = None
         workspace.validation = state.get('validation')
         workspace.return_note = state.get('return_note')
         if workspace.base_publication_id and workspace.status in {'submitted', 'approved'}:
@@ -307,10 +309,14 @@ def archive_workspace(db, actor, workspace, access, reason):
     require(_running_workspace_job(db, workspace.id) is None, 'ROTA_JOB_RUNNING',
             'A check or auto-schedule is running on this rota. Try again when it finishes.', 409)
     state = _archive_state(workspace, access)
+    # The private review checkpoint stays in its own column while archived (leaver erasure still reaches it), so a
+    # restored review keeps judging changes against it. It never enters the archive state.
+    checkpoint = workspace.review_input_checkpoint
     if workspace.status in {'submitted', 'approved'}:
         # Review withdrawal and archive are one transaction; review evidence is retained.
         from . import reviews
         reviews.withdraw(db, actor, workspace, reason)
+    workspace.review_input_checkpoint = checkpoint
     workspace.archive_state = state
     workspace.archived_at, workspace.archived_by = m.now(), actor.identity_id
     workspace.archive_reason = reason
@@ -357,7 +363,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         if store:
             workspace.validation = result
         return result if include_internal else {k: v for k, v in result.items() if k not in INTERNAL_CHECK_KEYS}
-    reviewed_candidate = workspace.status in ('submitted', 'approved') and reviews.inputs_match(workspace, data)
+    reviewed_candidate = workspace.status in ('submitted', 'approved') and reviews.stale_cause(db, workspace, data) is None
     receipt = (workspace.validation or {}).get('wish_receipt') if reviewed_candidate else None
     full_data = data
     data = dict(data)
@@ -3073,9 +3079,10 @@ def read_stamp_holds(db, workspace, stamp):
             and snapshots.occurrences_unchanged_since(db, workspace, since, window))
 
 
-def _publication_approval(db, workspace, data):
+def _publication_approval(db, actor, workspace, data):
     """Check the recorded approval after the final publication validation."""
-    require(reviews.inputs_match(workspace, data), 'STALE_INPUTS', reviews.STALE_APPROVAL_MESSAGE, 409)
+    reason = reviews.stale_reason(db, actor, workspace, data)
+    require(reason is None, 'STALE_INPUTS', reviews.STALE_APPROVAL_MESSAGE, 409, {'resubmit_reason': reason})
     if workspace.review_snapshot:
         reviews.require_complete(db, workspace)
         return
@@ -3226,6 +3233,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.submitted_fingerprint = data['fingerprint']
         workspace.review_snapshot = {**workspace.review_snapshot,
                                      'input_fingerprint': data['input_manifest']['review_token']}
+        workspace.review_input_checkpoint = review_inputs.checkpoint(db, workspace, data)
         workspace.validation = {**workspace.validation, 'fingerprint': workspace.submitted_fingerprint,
                                 'input_manifest': _check_manifest(data['input_manifest'])}
     elif action == "approve":
@@ -3237,8 +3245,10 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             data = acquired[0]
         else:
             result, data = validation
-        require(reviews.inputs_match(workspace, data), "STALE_INPUTS",
-                "The inputs used for submission have changed. Reopen this rota, check it and submit it again before review.", 409)
+        reason = reviews.stale_reason(db, actor, workspace, data)
+        require(reason is None, "STALE_INPUTS",
+                "The inputs used for submission have changed. Reopen this rota, check it and submit it again before review.",
+                409, {'resubmit_reason': reason})
         # This check save stamps a settled rota's wish reservation at flush; keep that own
         # advance after the input lock so the lock compares only other writers' changes.
         with db.no_autoflush:
@@ -3279,7 +3289,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         # newly introduced mandatory finding.
         approval_error = None
         try:
-            _publication_approval(db, workspace, acquired)
+            _publication_approval(db, actor, workspace, acquired)
         except Problem as error:
             if error.code not in {'STALE_APPROVAL', 'STALE_INPUTS'}:
                 raise
@@ -3317,6 +3327,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         if isolated:
             db.info['_isolated_publication'] = publication_id, workspace.id
         workspace.status = "published"
+        workspace.review_input_checkpoint = None
         workspace.context_draft_id = None
         workspace.revision += 1
         snapshot = publication_snapshot(db, workspace, result, own_shifts=own, data=acquired)

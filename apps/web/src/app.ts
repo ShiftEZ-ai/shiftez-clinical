@@ -4069,6 +4069,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // Submitted, but rules, people or availability changed since: approving or publishing would be refused.
     // the window carries the compact detail's review_progress, so Week reads the same server field as the whole rota.
     const outdated=rotaOutdated(w,reviewData);
+    const resubmitReason=reviewData?.review_progress?.resubmit_reason;
     const canDecide=!w.archived_at&&decidesStep(reviewData);
     const mayReopen=!w.archived_at&&['submitted','approved'].includes(w.status)&&permits(CAPABILITY.COORDINATOR);
     // L11: out of date is the rota's one status (rotaStatusPill), not a second pill; the review strip's "?" says why.
@@ -4105,7 +4106,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     else if(w.status==='approved'&&!outdated&&permits(CAPABILITY.APPROVER))workflow.append(compact(button('Publish…',withDraft(publishDialog,'.planner-bar button[aria-label="Publish…"]'),'secondary',{'aria-label':'Publish…','data-busy':'Checking…'}),'send'));
     if(mayReopen)workflow.append(outdated
       // Outdated: the reason is known, so the note is optional.
-      ?button('Reopen as draft',()=>confirmAction('Reopen as draft','Rules, people or availability changed since it was submitted. Reopen it, check it and submit it again. Published rotas are not changed.',async reason=>{await command('workspace.reopen',{reason:reason==='Routine update'?'Rules, people or availability changed since it was submitted':reason},w.id,w.revision);notify('Reopened as a draft. Check it, then submit it again.');await refresh();},'Reopen as draft',undefined,true),'primary')
+      ?button('Reopen as draft',()=>confirmAction('Reopen as draft',(resubmitReason||'Rules, people or availability changed since it was submitted.')+' Reopen it, check it and submit it again. Published rotas are not changed.',async reason=>{await command('workspace.reopen',{reason:reason==='Routine update'?(resubmitReason||'Rules, people or availability changed since it was submitted'):reason},w.id,w.revision);notify('Reopened as a draft. Check it, then submit it again.');await refresh();},'Reopen as draft',undefined,true),'primary')
       :button('Reopen as draft',()=>confirmAction('Reopen as draft','Reopening invalidates review and approval. Published history is not changed.',async reason=>{await command('workspace.reopen',{reason},w.id,w.revision);notify('Reopened as a draft.');await refresh();},'Reopen as draft'),'secondary'));
     // an approved rota out of date waits on its coordinator (only they reopen an approved rota): say so where the actions are.
     if(!w.archived_at&&outdated&&w.status==='approved'&&!mayReopen)workflow.append(el('span',{class:'health-pill info','data-tip':'Rules, people or availability changed after approval. The coordinator reopens it, checks it and submits it again.'},icon('clock'),'Waiting for the coordinator'));
@@ -4324,6 +4325,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       strip.append(...submittedFacts(data));target.append(strip);}
     if(!w.archived_at&&w.urgency==='urgent')target.append(note('Urgent amendment · '+w.urgency_reason+' · Mandatory validation and independent review still apply.','warning'));
   }else side.hidden=true;
+  // Issue 2470: the server names the change that sent this review back, in Week and Day windows as on the whole rota
+  // (a window carries the compact detail's review_progress).
+  const resubmitNote=w&&!w.archived_at&&rotaOutdated(w,reviewData)?reviewData?.review_progress?.resubmit_reason:null;
+  if(resubmitNote)target.append(note(resubmitNote,'warning'));
   if(w?.archived_at)target.append(note(`${archivedLine(w,me!.identity_id)} · ${lifecycleOf(w)==='workspace.restore'?'Read-only until restored.':'Read-only.'}`,'info'));
   // An approver's return stays on the draft (who, when, why) until it is submitted again.
   const back=w?.status==='draft'&&!w.archived_at?w.return_note:null;
@@ -11487,7 +11492,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
 function noteRead(n:Row){return !!(n.read_at||n.acknowledged_at);}
 /** A notification's kind (the server's `kind`, the event it reports): its icon, colour and the one word shown on the
  *  card and offered by the Kind filter. Weekly availability is a request (kind request). */
-const NOTE_KIND:Record<string,[IconName,string,string]>={feedback:['message','teal','Feedback'],publication:['check','violet','Rota published'],review:['shield','indigo','Review'],
+const NOTE_KIND:Record<string,[IconName,string,string]>={feedback:['message','teal','Feedback'],publication:['check','violet','Rota published'],review:['shield','indigo','Review'],review_stale:['shield','indigo','Review'],
   bulk_review:['shield','indigo','Review'],returned:['shield','amber','Returned'],request:['leave','sky','Request'],availability:['leave','amber','Leave or absence'],swap:['swap','pink','Swap'],
   announcement:['bell','teal','Announcement'],self_approval:['shield','slate','Self-approval'],rule:['rules','indigo','Rule'],
   generation_finished:['sparkle','teal',TERMS.autoSchedule],

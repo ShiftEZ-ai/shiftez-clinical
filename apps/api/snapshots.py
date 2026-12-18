@@ -168,9 +168,9 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     # changes (db._wish_reservation_changes); other check saves do not.
     SnapshotInputSpec('workspaces', m.Workspace, 'general', 'department', None, frozenset({
         'access_version_id', 'name', 'origin', 'content_revision', 'created_by', 'last_edited_by',
-        'base_publication_id', 'context_draft_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot', 'urgency',
-        'urgency_reason', 'target_overrides', 'rule_adjustments', 'accepted_issues', 'archived_by',
-        'archive_reason', 'archive_state', 'return_note', 'replaces_publication_id',
+        'base_publication_id', 'context_draft_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot',
+        'review_input_checkpoint', 'urgency', 'urgency_reason', 'target_overrides', 'rule_adjustments',
+        'accepted_issues', 'archived_by', 'archive_reason', 'archive_state', 'return_note', 'replaces_publication_id',
         'id', 'revision', 'created_at', 'department_id', 'validation'}),
         SnapshotInputBaseline('live')),
     SnapshotInputSpec('planning_group_versions', m.PlanningGroupVersion, 'general', 'department', None, frozenset(),

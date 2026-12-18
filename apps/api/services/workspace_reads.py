@@ -85,16 +85,23 @@ def collection_fingerprint_stamp(db, actor):
     from apps.api.workspace_baselines import latest_baseline_id
     from .rota_summary import display_contract
 
+    from sqlalchemy.orm import aliased
+    from .review_inputs import VERDICT
+
     W, B, P = m.Workspace, m.WorkspaceBaseline, m.Publication
     C = m.WorkspaceReadProjection
+    # A review verdict the worker stores later (issue 2470) changes what lists and Home say about a live review.
+    V = aliased(C)
     # As in the rule map, give each projection its own SELECT scope. The workspace
     # visibility predicate refers to the mapped table, which an aliased join hides.
     revision = (func.coalesce(stored_check_stamp(W.id), '') + '|' + func.coalesce(C.stamp, '') + '|'
                 + func.coalesce(B.id, '') + '|' + func.coalesce(B.payload_hash, '') + '|'
-                + func.coalesce(P.id, '') + '|' + func.coalesce(P.effective_until.cast(String), ''))
+                + func.coalesce(P.id, '') + '|' + func.coalesce(P.effective_until.cast(String), '') + '|'
+                + func.coalesce(V.stamp, ''))
     rows = (select(W.id, revision.label('revision')).select_from(W)
             .outerjoin(C, (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE)
                        & (C.kind == 'fingerprint'))
+            .outerjoin(V, (V.workspace_id == W.id) & (V.audience == CANONICAL_AUDIENCE) & (V.kind == VERDICT))
             .outerjoin(B, B.id == latest_baseline_id())
             .outerjoin(P, (P.id == W.base_publication_id) & (P.department_id == W.department_id))
             .where(W.department_id == actor.department_id, W.status.in_(UNPUBLISHED_ROTA_STATES),

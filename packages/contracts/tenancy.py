@@ -40,6 +40,11 @@ Data split
 - Linked scheduling sequence inputs, step bindings and apply receipts belong to the sequence job's department.
   Each referenced draft and generation job is checked in that department.
 - Published cover checks and their alert payloads belong to the duty's department, including the outbox key.
+- A rota's review input checkpoint belongs to the rota (its department). It holds availability facts of active
+  people only, never leaves the rota row (not in records, snapshots, archive state, audit or API replies), stays
+  with an archived rota and is scrubbed with a leaver. The review verdict read projection belongs to the rota and
+  holds neutral cause evidence (no person, no note); each reader's text applies the department's leave disclosure.
+  A stale-review notice belongs to the rota's department; its outbox key carries the rota and its submission.
 - Every new table, stored format, cache namespace and job payload declares its owner in this module.
 
 Placement target
@@ -250,7 +255,7 @@ TABLES = {
     "workspace_merge_proposals": Table(DEPARTMENT, "payload"),
     "workspace_read_projections": Table(WORKSPACE, "value"),
     "workspaces": Table(DEPARTMENT,
-        "validation review_snapshot target_overrides rule_adjustments accepted_issues "
+        "validation review_snapshot review_input_checkpoint target_overrides rule_adjustments accepted_issues "
         "archive_state return_note"),
 }
 
@@ -322,7 +327,7 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 CACHES = {
     **_names("projection", """
         fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
-        publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
+        publication_coverage requests review_currency review_verdict rule_catalogue rule_map score_review stored_check
         summary_check warm workspace_score
     """, scoped("workspace_read_projections")),
     **_names("session", """
@@ -330,7 +335,7 @@ CACHES = {
         _assignment_reply_inputs _baseline_hints
         _baseline_rows _conversion_receipts _hint_blocking_event_dates _input_changes _live_safety_sources
         _planning_group_authority_contexts _preparation_parents _prepared_external_schedule
-        _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
+        _request_authority _request_parents _request_workspace_criteria _review_input_causes _snapshot_department_ids
         _snapshot_input_revisions _verified_baselines announcement_recipient_contexts anonymised_records
         bulk_department_people bulk_relationship_references bulk_staged_authorized condition_contexts
         condition_viewer_facts default_rotas event_recipient_contexts read_projection_inputs read_snapshots

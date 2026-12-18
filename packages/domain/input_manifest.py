@@ -528,11 +528,28 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
                          if not key.startswith('rule_lines:')}
         mandatory = (row for row in policies if row['definition']['severity'] == 'mandatory')
         review_inputs['selectors'] = digest(_review_selectors(active_policies, mandatory, selector_cache))
+        explained = dict(review_inputs)
         if live is not None:
-            review_inputs['live_safety:live_safety'] = digest(live_safety_input(data, live, review=True))
-        base['review_token'] = digest({'purpose': 'rota_review', 'content': hashes['content'],
-                                       'mandatory_inputs': digest(review_inputs), 'toolchain': hashes['toolchain']})
+            review_live = live_safety_input(data, live, review=True)
+            review_inputs['live_safety:live_safety'] = digest(review_live)
+            # A live availability row with the same input hashed row by row above is judged there, where its reach is
+            # known. Any other live row stays in this aggregate, so its change is never explained away.
+            def covered(row):
+                return any(review_inputs.get(f'{kind}:{row.get("id")}') == digest(project(row, FIELDS[kind]))
+                           for kind in ('availability', 'rotation_leave_availability'))
+            explained['live_safety:live_safety'] = digest({**review_live, 'availability': [
+                row for row in review_live.get('availability') or () if not covered(row)]})
+            base['review_live_input'] = review_inputs['live_safety:live_safety']
+        base['review_token'] = review_token(hashes, review_inputs)
+        # The same review inputs one source at a time: a changed review names its change and asks what it reaches.
+        base['review_inputs'] = explained
     return bind_generation_admission(base, data)
+
+
+def review_token(components, review_inputs):
+    """The review currency token: rota content, mandatory review inputs and toolchain."""
+    return digest({'purpose': 'rota_review', 'content': components['content'],
+                   'mandatory_inputs': digest(review_inputs), 'toolchain': components['toolchain']})
 
 
 def bind_generation_admission(base, data):

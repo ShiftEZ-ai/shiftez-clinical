@@ -1,5 +1,5 @@
 """A rota submitted before rules or people changed is marked for resubmission, not offered for approval."""
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 from sqlalchemy import select
@@ -8,11 +8,28 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services.people import CONTACT_FIELDS
-from packages.contracts.schemas import PersonInput
+from apps.api.services.read_projection_warming import warm_all
+from apps.api.services.review_inputs import UNKNOWN_REASON
+from apps.worker.main import dispatch_pending
+from packages.contracts.schemas import PWA_NOTIFICATION_EVENTS, PersonInput
 from packages.domain.input_manifest import feasibility_token, manifest
 from packages.domain.validation import evaluate
 from .test_resources_calendars import update
 from .test_rule_catalogue_api import approve, line, propose
+from .clock_support import freeze_clock
+
+REVIEW_DAY = datetime(2026, 10, 1, 6, tzinfo=timezone.utc)
+
+
+def explain(monkeypatch):
+    """Freeze the review day and activate the review explanation writers for synthetic records only.
+
+    Production keeps REVIEW_EXPLANATION_WRITES off until writer activation (reader first, DELIVERY.md)."""
+    from packages.contracts import schemas
+    monkeypatch.setattr(schemas, 'REVIEW_EXPLANATION_WRITES', True, raising=False)
+    freeze_clock(monkeypatch, REVIEW_DAY)
+MEETING_REASON = 'Approved meeting overlaps a duty on 4 October.'
+PRIVATE_REQUEST_NOTE = 'Synthetic confidential request note'
 
 
 def assert_review_currency(h, workspace, *, stale, fresh):
@@ -295,3 +312,323 @@ def test_stale_approval_explains_recovery_and_keeps_recorded_evidence(h):
     assert h.publish(reopened)['publication_id']
     after = approvals()
     assert all(after[k][key] == row for k, records in before.items() for key, row in records.items())
+
+
+def approve_request(h, day, *, kind='meeting', leave_type_id=None):
+    row = h.command('staff', 'request.create', {
+        'person_id': h.seed['people'][0], 'kind': kind,
+        'start': f'2026-10-{day:02d}T09:00:00+03:00', 'end': f'2026-10-{day:02d}T10:00:00+03:00',
+        'private_reason': PRIVATE_REQUEST_NOTE, **({'leave_type_id': leave_type_id} if leave_type_id else {}),
+    })['record']
+    return decide_request(h, row)
+
+
+def decide_request(h, row):
+    return h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent test decision'},
+                     row['id'], row['revision'])['record']
+
+
+def resubmit_notices(h, role='coordinator'):
+    return [item for item in h.get(role, '/api/notifications')['notifications'] if item['kind'] == 'review_stale']
+
+
+def listed_review(h, w):
+    return next(row for row in h.get('coordinator', '/api/workspaces')['workspaces'] if row['id'] == w['id'])
+
+
+def home_attention(h, role):
+    return {item['key']: item for item in h.get(role, '/api/home')['attention']}
+
+
+@pytest.mark.parametrize('state', ['submitted', 'approved'])
+def test_in_period_meeting_without_reach_keeps_review_and_publish(h, monkeypatch, state):
+    explain(monkeypatch)
+    w = h.lifecycle(h.shift(h.workspace('Unaffected meeting'))['workspace'], 'submit')['workspace']
+    if state == 'approved':
+        w = h.lifecycle(w, 'approve', 'approver')['workspace']
+    reviewed = w['submitted_fingerprint']
+    request = approve_request(h, 5)
+    assert h.get('coordinator', '/api/requests/all?id=' + request['id'])['item']['schedule_impact']['count'] == 0
+    with transaction(h.app.state.engine) as db:
+        absence = db.scalar(select(m.Availability).where(m.Availability.request_id == request['id']))
+        assert absence is not None and absence.counts_as_unavailable and not absence.retracted
+    assert 'resubmit' not in home_attention(h, 'coordinator')
+
+    progress = h.detail(w)['review_progress']
+    assert progress['stale_inputs'] is False and progress['resubmit_reason'] is None
+    assert progress['complete'] is (state == 'approved')
+    warm_all(h.app.state.engine)
+    listed = listed_review(h, w)
+    assert not listed['outdated']
+    if state == 'submitted':
+        assert home_attention(h, 'approver')['reviews']['rota_id'] == w['id']
+        w = h.lifecycle(w, 'approve', 'approver')['workspace']
+    else:
+        assert home_attention(h, 'coordinator')['to_publish']['rota_id'] == w['id']
+    assert w['submitted_fingerprint'] == reviewed
+    with transaction(h.app.state.engine) as db:
+        decisions = list(db.scalars(select(m.ReviewDecision).where(m.ReviewDecision.workspace_id == w['id'])))
+        assert [decision.fingerprint for decision in decisions] == [reviewed]
+    dispatch_pending(h.app.state.engine)
+    assert resubmit_notices(h) == []
+    assert h.lifecycle(w, 'publish')['publication_id']
+
+
+def test_assignable_leave_without_a_rotation_restriction_keeps_approval(h, monkeypatch):
+    explain(monkeypatch)
+    leave = h.configure('leave_types', {'name': 'Assignable study', 'short_code': 'ASSTDY',
+                                        'counts_as_unavailable': False})['record']
+    w = h.lifecycle(h.shift(h.workspace('Assignable leave'))['workspace'], 'submit')['workspace']
+    w = h.lifecycle(w, 'approve', 'approver')['workspace']
+    approve_request(h, 4, kind='leave', leave_type_id=leave['id'])
+    assert h.detail(w)['review_progress']['stale_inputs'] is False
+    assert h.lifecycle(w, 'publish')['publication_id']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_overlapping_approved_meeting_sends_one_named_notice_and_preserves_decision(h, monkeypatch):
+    explain(monkeypatch)
+    w = h.lifecycle(h.shift(h.workspace('Affected meeting'))['workspace'], 'submit')['workspace']
+    w = h.lifecycle(w, 'approve', 'approver')['workspace']
+    before = h.detail(w)
+    request = approve_request(h, 4)
+    detail = h.detail(w)
+    assert detail['review_progress']['stale_inputs'] is True
+    assert detail['review_progress']['resubmit_reason'] == MEETING_REASON
+    assert detail['review_progress']['steps'] == before['review_progress']['steps']
+    assert detail['approvals'] == before['approvals']
+    assert detail['workspace']['status'] == 'approved'
+    refused = h.lifecycle(w, 'publish', status=(409, 422))['error']
+    stale = (refused.get('details') or {}).get('stale_approval', refused)
+    assert stale['code'] in {'STALE_APPROVAL', 'STALE_INPUTS'} and stale['details']['resubmit_reason'] == MEETING_REASON
+    warm_all(h.app.state.engine)
+    assert listed_review(h, w)['outdated']
+    assert home_attention(h, 'coordinator')['resubmit']['resubmit_reason'] == MEETING_REASON
+
+    # A queued notice says nothing when the request is undone before the worker delivers it.
+    undone = h.command('approver', 'request.undo', {'reason': 'Undo the test decision'}, request['id'],
+                       request['revision'])['record']
+    dispatch_pending(h.app.state.engine)
+    assert resubmit_notices(h) == []
+    assert_review(h, w, None)
+    with transaction(h.app.state.engine) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.kind == 'review_stale'))
+        assert event.state == 'available_in_app' and 'reason' not in event.payload
+    settings = next(row for row in PWA_NOTIFICATION_EVENTS if row['id'] == 'review_stale')
+    assert settings['roles'] == ['coordinator'] and not settings['required']
+
+    decide_request(h, undone)
+    warm_all(h.app.state.engine)
+    dispatch_pending(h.app.state.engine)
+    warm_all(h.app.state.engine)
+    dispatch_pending(h.app.state.engine)
+    notice, = resubmit_notices(h)
+    assert notice['message'] == MEETING_REASON and notice['link'] == {'workspace_id': w['id']}
+    assert resubmit_notices(h, 'approver') == []
+    from .test_organisation_isolation import OTHER, second_organisation
+    with transaction(h.app.state.engine, write=True) as db:
+        password_hash = db.get(m.Identity, h.seed['identities']['coordinator']).password_hash
+        second_organisation(db, password_hash)
+    assert resubmit_notices(h, OTHER + 'coordinator') == []
+    assert PRIVATE_REQUEST_NOTE not in str(detail) + str(notice)
+    assert 'review_input_checkpoint' not in str(h.get('auditor', '/api/audit'))
+
+
+def assert_review(h, workspace, reason):
+    progress = h.detail(workspace)['review_progress']
+    assert progress['stale_inputs'] is (reason is not None)
+    assert progress['resubmit_reason'] == reason
+
+
+def record_availability(h, day, *, person=None, kind='actual_absence', hours=('09', '10')):
+    return h.command('coordinator', 'availability.record', {
+        'person_id': person or h.seed['people'][0], 'kind': kind,
+        'start': f'2026-10-{day:02d}T{hours[0]}:00:00+03:00',
+        'end': f'2026-10-{day:02d}T{hours[1]}:00:00+03:00',
+        'private_reason': PRIVATE_REQUEST_NOTE,
+    })['record']
+
+
+def approve_rota(h, workspace):
+    submitted = h.lifecycle(workspace, 'submit')['workspace']
+    return h.lifecycle(submitted, 'approve', 'approver')['workspace']
+
+
+@pytest.mark.parametrize('reaches_duty', [True, False])
+def test_advisory_rule_change_keeps_approval_wherever_it_reaches(h, monkeypatch, reaches_duty):
+    explain(monkeypatch)
+    w = approve_rota(h, h.shift(h.workspace('Advisory rule reach'))['workspace'])
+    person = h.seed['people'][0 if reaches_duty else 1]
+    h.policy({'kind': 'max_hours', 'hours': 2, 'window': 'week'}, {'person_id': person}, severity='advisory')
+    assert h.detail(w)['current_fingerprint'] != w['submitted_fingerprint']
+    assert_review(h, w, None)
+
+
+def test_leave_at_noon_without_duty_overlap_reaches_quota_window(h, monkeypatch):
+    explain(monkeypatch)
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 1,
+              'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': h.seed['people'][0]})
+    w = approve_rota(h, h.shift(h.workspace('Quota reach'))['workspace'])
+    # Local noon is 10:00 UTC in the fixed test zone, so this leave covers it.
+    record_availability(h, 5, kind='recorded_leave', hours=('12', '14'))
+    assert_review(h, w, 'Leave affects a quota window on 5 October.')
+
+
+def staffing_rota(h):
+    typ = h.configure('assignment_types', {'name': 'Rule staffed duty', 'starts_on': '2020-01-01',
+                                            'definition': {'requirements': []}})['record']['id']
+    h.policy({'kind': 'minimum_cover', 'minimum': 1}, {'assignment_type_id': typ})
+    return h.shift(h.workspace('Staffing map reach'), typ=typ)['workspace']
+
+
+def test_absence_of_nonparticipant_reaches_staffing_rule(h, monkeypatch):
+    explain(monkeypatch)
+    w = approve_rota(h, staffing_rota(h))
+    assert len(h.detail(w)['shifts'][0]['participants']) == 1
+    record_availability(h, 4, person=h.seed['people'][1])
+    assert_review(h, w, 'Absence affects a staffing rule on 4 October.')
+
+
+def test_absence_of_qualified_nonparticipant_reaches_staffing_requirements(h, monkeypatch):
+    explain(monkeypatch)
+    typ = h.configure('assignment_types', {'name': 'Requirement staffed duty', 'starts_on': '2020-01-01',
+                                           'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']['id']
+    w = approve_rota(h, h.shift(h.workspace('Requirement reach'), typ=typ)['workspace'])
+    assert len(h.detail(w)['shifts'][0]['participants']) == 1
+    record_availability(h, 4, person=h.seed['people'][1])
+    assert_review(h, w, 'Absence affects staffing requirements on 4 October.')
+
+
+def test_removing_a_prior_absence_reaches_staffing_rule(h, monkeypatch):
+    explain(monkeypatch)
+    draft = staffing_rota(h)
+    absence = record_availability(h, 4, person=h.seed['people'][1])
+    w = approve_rota(h, draft)
+    h.command('coordinator', 'availability.retract', {'reason': 'Correct the synthetic absence'},
+              absence['id'], absence['revision'])
+    assert_review(h, w, 'Absence was removed and affected a staffing rule on 4 October.')
+
+
+def test_absence_without_a_duty_reaches_rotation_leave_policy(h, monkeypatch):
+    from .test_rotation_leave_policy import resident
+
+    explain(monkeypatch)
+    resident(h)
+    w = approve_rota(h, h.shift(h.workspace('Rotation leave reach'))['workspace'])
+    record_availability(h, 5)
+    assert_review(h, w, 'Absence affects the rotation leave policy on 5 October.')
+
+
+def test_external_commitment_has_unknown_review_reach(h, monkeypatch):
+    explain(monkeypatch)
+    w = approve_rota(h, h.shift(h.workspace('External commitment reach'))['workspace'])
+    record_availability(h, 5, kind='external_commitment')
+    assert_review(h, w, UNKNOWN_REASON)
+
+
+@pytest.mark.parametrize('defect', ['unknown kind', 'empty interval', 'retracted interval'])
+def test_unusable_prior_availability_has_unknown_review_reach(h, monkeypatch, defect):
+    explain(monkeypatch)
+    absence = record_availability(h, 5, kind='recorded_leave')
+    w = approve_rota(h, h.shift(h.workspace('Unusable prior reach'))['workspace'])
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = db.get(m.Workspace, w['id'])
+        checkpoint = workspace.review_input_checkpoint
+        sources = {}
+        for key, row in checkpoint['sources'].items():
+            facts = row.get('facts')
+            if facts and facts['id'] == absence['id']:
+                patch = {'unknown kind': {'kind': 'unrecognised'}, 'empty interval': {'end': facts['start']},
+                         'retracted interval': {'retracted': True}}[defect]
+                row = {**row, 'facts': {**facts, **patch}}
+            sources[key] = row
+        workspace.review_input_checkpoint = {**checkpoint, 'sources': sources}
+    h.command('coordinator', 'availability.retract', {'reason': 'Correct the synthetic leave'},
+              absence['id'], absence['revision'])
+    assert_review(h, w, UNKNOWN_REASON)
+
+
+def test_staffing_rule_for_another_person_keeps_approval(h, monkeypatch):
+    explain(monkeypatch)
+    typ = h.configure('assignment_types', {'name': 'Named staffed duty', 'starts_on': '2020-01-01',
+                                           'definition': {'requirements': []}})['record']['id']
+    h.policy({'kind': 'minimum_cover', 'minimum': 1}, {'assignment_type_id': typ, 'person_id': h.seed['people'][0]})
+    w = approve_rota(h, h.shift(h.workspace('Named staffing reach'), typ=typ)['workspace'])
+    record_availability(h, 4, person=h.seed['people'][1])
+    assert h.detail(w)['current_fingerprint'] != w['submitted_fingerprint']
+    assert_review(h, w, None)
+
+
+def test_truncated_quota_reach_sends_approval_back(h, monkeypatch):
+    from packages.domain import validation_scope
+
+    explain(monkeypatch)
+    w = approve_rota(h, h.shift(h.workspace('Truncated quota reach'))['workspace'])
+    record_availability(h, 5, kind='recorded_leave', hours=('11', '13'))
+    monkeypatch.setattr(validation_scope, 'applicable_policies', lambda data: [{}] * (validation_scope.MAX_ROWS + 1))
+    assert_review(h, w, UNKNOWN_REASON)
+
+
+def test_amendment_review_follows_the_checked_issued_duties(h, monkeypatch):
+    from .test_published_changes import change, issued
+
+    explain(monkeypatch)
+    pub, duties = issued(h)
+    changed = change(h, pub, duties[0])['workspace']
+    sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review this published cover'},
+                     target=pub, revision=changed['revision'])['workspace']
+    w = h.lifecycle(sent, 'approve', 'approver')['workspace']
+    person = duties[1]['participants'][0]['person_id']
+    record_availability(h, 7, person=person)
+    assert h.detail(w)['current_fingerprint'] != w['submitted_fingerprint']
+    assert_review(h, w, None)
+    # The amendment check takes in an unchanged issued duty once its participant is absent.
+    record_availability(h, 5, person=person)
+    assert_review(h, w, 'Absence overlaps a duty on 5 October.')
+
+
+def test_submission_checkpoint_is_private_and_cleared_on_reopen_and_publish(h, monkeypatch):
+    explain(monkeypatch)
+    absence = record_availability(h, 5, kind='recorded_leave')
+    w = h.shift(h.workspace('Private checkpoint'))['workspace']
+    w = h.lifecycle(w, 'submit')['workspace']
+    with transaction(h.app.state.engine) as db:
+        checkpoint = db.get(m.Workspace, w['id']).review_input_checkpoint
+        assert checkpoint['sources']['availability:' + absence['id']]['facts']['person_id'] == absence['person_id']
+        event = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == 'workspace.submit',
+                                                      m.AuditEvent.target_id == w['id']))
+        assert 'review_input_checkpoint' not in event.detail and absence['id'] not in str(event.detail)
+    assert 'review_input_checkpoint' not in w and 'review_input_checkpoint' not in str(h.detail(w))
+
+    draft = h.lifecycle(w, 'reopen')['workspace']
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, w['id']).review_input_checkpoint is None
+    record_availability(h, 6, kind='recorded_leave')
+    w = approve_rota(h, draft)
+    with transaction(h.app.state.engine) as db:
+        new_checkpoint = db.get(m.Workspace, w['id']).review_input_checkpoint
+        assert new_checkpoint['review_token'] != checkpoint['review_token']
+        assert new_checkpoint['review_token'] == db.get(m.Workspace, w['id']).review_snapshot['input_fingerprint']
+    h.lifecycle(w, 'publish')
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, w['id']).review_input_checkpoint is None
+
+
+def test_leave_next_day_reaches_mandatory_buffer_without_duty_overlap(h, monkeypatch):
+    explain(monkeypatch)
+    h.policy({'kind': 'restriction', 'weekdays': list(range(7)), 'leave_buffer_days': 1},
+             {'person_id': h.seed['people'][0]})
+    w = h.lifecycle(h.shift(h.workspace('Leave buffer'))['workspace'], 'submit')['workspace']
+    h.command('coordinator', 'availability.record', {
+        'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
+        'start': '2026-10-05T00:00:00+03:00', 'end': '2026-10-06T00:00:00+03:00',
+        'private_reason': PRIVATE_REQUEST_NOTE,
+    })
+    reason = 'Leave affects a leave-buffer restriction on 4 October.'
+    assert h.detail(w)['review_progress']['resubmit_reason'] == reason
+    refused = h.lifecycle(w, 'approve', 'approver', status=409)['error']
+    assert refused['code'] == 'STALE_INPUTS' and refused['details']['resubmit_reason'] == reason
+    warm_all(h.app.state.engine)
+    dispatch_pending(h.app.state.engine)
+    notice, = resubmit_notices(h)
+    assert notice['message'] == reason and notice['link'] == {'workspace_id': w['id']}

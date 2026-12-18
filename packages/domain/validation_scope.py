@@ -3,6 +3,7 @@ from bisect import bisect_left
 from datetime import date, timedelta
 from itertools import accumulate
 from zoneinfo import ZoneInfo
+from .quotas import MAX_ROWS, applicable_policies
 from .time import aware
 
 # The session fields an assignment-only edit may change; any other difference is a session edit.
@@ -93,3 +94,132 @@ def evaluate_assignments(data, scope, *, explain_findings=True, draft_assignment
             'warning_count': sum(f['severity'] == 'warning' for f in findings),
             'findings': findings, 'coverage': parts['coverage'], '_command_scope': scope,
             **({'quota_report': parts['quota_report']} if parts['quota_report'] is not None else {})}
+
+
+# The two manifest views cover blocking duties and rotation leave separately.
+AVAILABILITY_SOURCES = frozenset({'availability', 'rotation_leave_availability'})
+# Availability kinds whose reach is judged here. External work can reach institutional workload and rest checks, and
+# any other kind is unknown: both send a review back.
+AWAY_KINDS = frozenset({'recorded_leave', 'approved_leave', 'actual_absence', 'off_duty'})
+TIME_KINDS = frozenset({'protected_time', 'weekly_unavailable'})
+STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'supervision_limit', 'team_lead_requirement'})
+
+
+def checked_availability(source):
+    """The facts of one saved availability source, or ValueError when its reach cannot be judged."""
+    if source.get('kind') not in AVAILABILITY_SOURCES or not isinstance(source.get('facts'), dict):
+        raise ValueError('Unknown availability source')
+    row = source['facts']
+    if row.get('kind') not in AWAY_KINDS | TIME_KINDS:
+        raise ValueError('Availability kind with unknown reach')
+    if not row.get('person_id') or not row.get('id'):
+        raise ValueError('Availability without a person')
+    a, b = aware(row['start']), aware(row['end'])
+    if a >= b or row.get('retracted'):
+        raise ValueError('Expected active availability with a known interval')
+    return row, a, b
+
+
+def _isolated(data, rows):
+    from .validation import index_person_rows
+    side = {**data, 'availability': rows}
+    side['_person_rows'] = index_person_rows(side)
+    return side
+
+
+def availability_reach(data, changed):
+    """Return (source, day, dependency, on_duty) for the first duty or rule input the changed rows reach, else None.
+
+    `dependency` is None for the person's own duty; `on_duty` says whether `day` is a duty's day. Each check reuses the
+    canonical validator: requirement windows and qualification, rule applicability and the quota proration."""
+    from .conditions import active_rules
+    from .quotas import MAX_SUBJECT_CONTEXTS, quota_context_bounds, quota_window_amount, window_proration
+    from .recurrence import inactive, usual_assignee_ids
+    from .time import overlaps
+    from .validation import (applicable_restriction_intervals, capabilities_for, effective_type_definition,
+                             named_people, policy_applies, qualified, requirement_window, rotation_leave_findings)
+
+    # Every row is checked before any early answer: an unknown kind never hides behind an earlier reach.
+    rows = [(source, *checked_availability(source)) for source in changed]
+    zone = ZoneInfo(data['organisation']['timezone'])
+    scope = set(data['focus_ids'])
+    shifts = [row for row in data['shifts'] if not inactive(row)]
+    own = [row for row in shifts if row['id'] in scope]
+    peers = affected_sessions([row for row in shifts if row['id'] not in scope], own)
+    shifts = [row for row in shifts if row['id'] in scope or row['id'] in peers]
+    rules = active_rules(data['policies'], context=data)
+    staffing = [policy for policy in rules if policy['definition']['rule']['kind'] in STAFFING_RULE_KINDS]
+    quotas = None
+
+    def local(moment):
+        return moment.astimezone(zone).date()
+
+    for source, row, a, b in rows:
+        pid = row['person_id']
+        if source['kind'] == 'rotation_leave_availability':
+            findings = rotation_leave_findings({**data, 'rotation_leave_availability': [row]})
+            if findings:
+                return source, local(aware(findings[0]['start'])), 'the rotation leave policy', False
+            continue
+        hit = affected_sessions(shifts, [row])
+        for duty in shifts:
+            if duty['id'] not in hit:
+                continue
+            lo, hi = max(a, aware(duty['start'])), min(b, aware(duty['end']))
+            if (pid in usual_assignee_ids(duty) or any(p['person_id'] == pid
+                    and overlaps(a, b, aware(p['start']), aware(p['end'])) for p in duty['participants'])):
+                return source, local(lo), None, True
+            if duty['id'] not in scope:
+                continue
+            definition = effective_type_definition(data, duty)
+            for requirement in definition['requirements']:
+                start, end = requirement_window(duty, requirement)
+                start, end = max(lo, start), min(hi, end)
+                if start >= end:
+                    continue
+                seats = {clause['capability_id'] for clause in requirement.get('capabilities') or ()}
+                if seats and not seats & set(capabilities_for(data, pid, duty, start, end)):
+                    continue
+                if qualified(data, pid, duty, definition, start, end):
+                    return source, local(start), 'staffing requirements', True
+            if any(policy_applies(data, policy, pid, duty, lo, hi) for policy in staffing):
+                return source, local(lo), 'a staffing rule', True
+        if row['kind'] in TIME_KINDS:
+            continue
+        one_source, no_source = _isolated(data, [row]), _isolated(data, [])
+        if quotas is None:
+            policies = applicable_policies(data)
+            if len(policies) > MAX_ROWS or (data.get('quota_context') or {}).get('limit_exceeded'):
+                raise ValueError('Quota reach is incomplete')
+            quotas = [p for p in policies if p['definition']['rule']['comparison'] != 'maximum']
+        quota_subjects = data.get('quota_subjects')
+        if quota_subjects is None or pid in quota_subjects:
+            for policy in quotas:
+                lo, hi = quota_context_bounds(policy, zone.key)
+                named = named_people(policy['definition']['scope'])
+                if not overlaps(a, b, lo, hi) or named is not None and pid not in named:
+                    continue
+                amount = quota_window_amount(policy)
+                try:
+                    with_row, without = (window_proration(side, policy, pid, amount, {}, [MAX_SUBJECT_CONTEXTS])
+                                         for side in (one_source, no_source))
+                except Exception as exc:  # an unresolved proration cannot prove the window unchanged
+                    raise ValueError('Quota reach is unresolved') from exc
+                if with_row != without:
+                    return source, max(local(a), local(lo)), 'a quota window', False
+        if row['kind'] not in {'approved_leave', 'recorded_leave'}:
+            continue
+        for policy in rules:
+            rule = policy['definition']['rule']
+            if rule['kind'] != 'restriction' or not rule.get('leave_buffer_days'):
+                continue
+            for duty in shifts:
+                intervals = [(aware(p['start']), aware(p['end'])) for p in duty['participants'] if p['person_id'] == pid]
+                if pid in usual_assignee_ids(duty) or duty['id'] in scope and (
+                        staffing or effective_type_definition(data, duty)['requirements']):
+                    intervals.append((aware(duty['start']), aware(duty['end'])))
+                for start, end in intervals:
+                    blocked = next(applicable_restriction_intervals(one_source, policy, pid, duty, start, end), None)
+                    if blocked is not None:
+                        return source, local(blocked[0]), 'a leave-buffer restriction', True
+    return None

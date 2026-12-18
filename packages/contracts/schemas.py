@@ -333,6 +333,23 @@ class LivePulse(Schema):
     generation_progress: int | None = None
 
 
+class WorkspaceReviewProgress(Schema):
+    route: dict[str, Any] | None
+    steps: list[dict[str, Any]]
+    pending_step: dict[str, Any] | None
+    complete: bool
+    submission: dict[str, Any] | None = None
+    legacy: bool | None = None
+    stale_inputs: bool | None = None
+    resubmit_reason: str | None = None
+    can_decide: bool
+    can_decide_as_self: bool
+    decision_role: RoleName | None
+    delegation_ids: list[ID]
+    decision_delegations: list[dict[str, Any]]
+    decision_reason: str | None
+
+
 class WorkspaceCompactDetail(Schema):
     view: Literal['compact'] = 'compact'
     workspace: dict[str, Any]
@@ -341,7 +358,7 @@ class WorkspaceCompactDetail(Schema):
     current_fingerprint: str
     health: dict[str, Any]
     summary: dict[str, Any] | None
-    review_progress: dict[str, Any]
+    review_progress: WorkspaceReviewProgress
     review_items: list[dict[str, Any]]
     reviewer_involved: bool
     can_change_fixed: bool
@@ -9187,11 +9204,18 @@ PwaDetail = Annotated[Literal['generic', 'event', 'event_date'], BeforeValidator
     lambda value: 'event_date' if value == 'event_and_date' else value)]
 CalendarFeedSettingsInput.model_rebuild()
 PWA_ICON_PROFILE = {'version': 1, 'variants': [('any', 192), ('any', 512), ('maskable', 192), ('maskable', 512), ('apple', 180)]}
+# Reader first for issue 2470 (DELIVERY.md § Rollback-safe stored formats): this release reads review input
+# checkpoints, stale-review notices and their notification settings, and writes none of them. A separate writer
+# activation issue and PR sets this to True once every rollback target reads them. Operators cannot change it.
+REVIEW_EXPLANATION_WRITES = False
+# Events read from stored settings and outbox rows but offered for new settings only after writer activation.
+PWA_PENDING_EVENT_IDS = ('review_stale',)
 PWA_NOTIFICATION_EVENTS = [
     {'id': 'duty_changed', 'label': 'A duty of mine changed', 'audience': audience_definition('duty_changed').description, 'roles': ['staff'], 'required': True},
     {'id': 'absence_reported', 'label': ABSENCE_REPORT_LABEL + " reported", 'audience': audience_definition('absence_reported').description, 'roles': ['coordinator'], 'required': True},
     {'id': 'publication', 'label': 'Rota published', 'audience': audience_definition('publication').description, 'roles': list(ROLE_NAMES), 'required': False},
     {'id': 'review', 'label': 'Rota review', 'audience': audience_definition('review').description, 'roles': ['coordinator', 'approver', 'programme_lead'], 'required': False},
+    {'id': 'review_stale', 'label': 'Rota needs resubmitting', 'audience': audience_definition('review_stale').description, 'roles': ['coordinator'], 'required': False},
     {'id': 'swap', 'label': 'Swap or give-away', 'audience': audience_definition('swap').description, 'roles': ['staff', 'coordinator', 'approver'], 'required': False},
     {'id': 'request', 'label': 'Request decision', 'audience': audience_definition('request').description, 'roles': ['staff', 'coordinator', 'approver', 'programme_lead'], 'required': False},
     {'id': 'availability', 'label': 'Availability changed', 'audience': audience_definition('availability').description, 'roles': ['staff', 'coordinator', 'approver'], 'required': False},

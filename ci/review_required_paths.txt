@@ -45,6 +45,7 @@ apps/api/services/job_reads.py
 apps/api/services/leave_disclosure.py
 apps/api/services/mailboxes.py
 apps/api/services/notifications.py
+apps/api/services/notification_audience.py
 apps/api/services/people.py
 apps/api/services/person_accounts.py
 apps/api/services/person_availability.py
@@ -76,6 +77,8 @@ packages/contracts/tenancy.py
 # Approval separation
 apps/api/services/independence.py
 apps/api/services/reviews.py
+# Keeps or sends back an approval, renders leave under disclosure, and is scrubbed on erasure (issue 2470).
+apps/api/services/review_inputs.py
 
 # Clinical safety
 apps/api/workspace_baselines.py

@@ -9,7 +9,7 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import fingerprints, snapshot_hash
 from .common import scoped, expected, history, history_version, bump_inputs, range_overlaps, outbox
-from . import independence
+from . import independence, review_inputs
 from .independence import person_key
 
 REVIEW_ROLES = {"approver", "programme_lead"}
@@ -322,6 +322,7 @@ def withdraw(db, actor, workspace, reason, *, return_note=None):
     workspace.submitted_fingerprint = None
     workspace.submitted_at = None
     workspace.review_snapshot = None
+    workspace.review_input_checkpoint = None
     workspace.validation = None
     workspace.return_note = return_note
     workspace.content_revision += 1
@@ -345,11 +346,26 @@ def inputs_match(workspace, data):
                          (manifest['token'], manifest['review_token']))
 
 
+def stale_cause(db, workspace, data):
+    """Why the submitted review no longer holds for these inputs (a neutral cause), or None while it does."""
+    if inputs_match(workspace, data):
+        return None
+    return review_inputs.stale_cause(db, workspace, data)
+
+
+def stale_reason(db, actor, workspace, data):
+    """The refusal detail for a command: the cause rendered for its actor, or None while the review holds."""
+    return review_inputs.viewer_reason(db, actor, workspace, stale_cause(db, workspace, data))
+
+
 def read_input_status(db, workspaces, *, checks=None):
-    """Resolve review currency for live reviews only, including cold collection reads."""
+    """Resolve review currency for live reviews only, including cold collection reads.
+
+    Returns the current fingerprints and, for each review that must be resubmitted, its neutral cause; render it
+    for a reader with `review_inputs.viewer_reason`."""
     rows = [w for w in workspaces if w.status in ('submitted', 'approved')]
     if not rows:
-        return {}, set()
+        return {}, {}
     W = m.Workspace
     deferred = [w.id for w in rows if 'review_snapshot' not in w.__dict__]
     submitted = dict(db.execute(select(W.id, W.review_snapshot['input_fingerprint'].as_string())
@@ -358,18 +374,20 @@ def read_input_status(db, workspaces, *, checks=None):
         if w.id not in submitted:
             submitted[w.id] = (w.review_snapshot or {}).get('input_fingerprint')
     current = fingerprints(db, rows, checks=checks, reload=False, review=True)
+    changed = [w for w in rows if not _inputs_match(w, submitted[w.id], current[w.id])]
     return ({wid: value[0] for wid, value in current.items()},
-            {w.id for w in rows if not _inputs_match(w, submitted[w.id], current[w.id])})
+            review_inputs.read_causes(db, changed, {w.id: current[w.id] for w in changed}))
 
 
-def progress(db, workspace, *, stale_inputs=None):
+def progress(db, workspace, *, stale_inputs=None, resubmit_reason=None):
     if stale_inputs is None:
         _, outdated = read_input_status(db, [workspace])
         stale_inputs = workspace.id in outdated
+        resubmit_reason = review_inputs.GENERIC_REASON if stale_inputs else None
+    basis = {"stale_inputs": stale_inputs, "resubmit_reason": resubmit_reason if stale_inputs else None}
     snap = workspace.review_snapshot
     if snap is None:
-        return {"route": None, "steps": [], "pending_step": None, "complete": False, "legacy": True,
-                "stale_inputs": stale_inputs}
+        return {"route": None, "steps": [], "pending_step": None, "complete": False, "legacy": True, **basis}
     all_decisions = decisions(db, workspace)
     started = aware(workspace.submitted_at) if workspace.submitted_at else m.now()
     steps = []
@@ -394,7 +412,7 @@ def progress(db, workspace, *, stale_inputs=None):
     submission = {"note": sent.reason if sent.reason != "Routine update" else None, "by": sent.actor_id,
                   "at": aware(sent.created_at).isoformat()} if sent else None
     return {"route": snap, "steps": steps, "pending_step": pending, "complete": pending is None, "submission": submission,
-            "stale_inputs": stale_inputs}
+            **basis}
 
 
 def delegation_command(db, actor, command):
@@ -618,6 +636,11 @@ def decision_access(db, actor, workspace, progress, *, context=None):
         return {**result, 'decision_reason': exc.code}
 
 
-def viewer_progress(db, actor, workspace, *, stale_inputs=None, context=None):
-    value = progress(db, workspace, stale_inputs=stale_inputs)
+def viewer_progress(db, actor, workspace, *, stale_inputs=None, resubmit_cause=None, context=None):
+    if stale_inputs is None:
+        _, outdated = read_input_status(db, [workspace])
+        stale_inputs, resubmit_cause = workspace.id in outdated, outdated.get(workspace.id)
+    reason = review_inputs.viewer_reason(db, actor, workspace, resubmit_cause) if stale_inputs else None
+    value = progress(db, workspace, stale_inputs=stale_inputs,
+                     resubmit_reason=reason or (review_inputs.GENERIC_REASON if stale_inputs else None))
     return {**value, **decision_access(db, actor, workspace, value, context=context)}

@@ -311,9 +311,9 @@ function dueFact(ctx:Context,step:Row):HTMLElement|string{
 }
 /** Review help ("About this review"): names the changes that require submitting again, and leads with the out-of-date
  *  sentence when `stale_inputs` holds. */
-export const reviewHelpText=(stale?:boolean):string=>[
-  stale?'Rules, people or availability changed after it was submitted, so it can’t be approved. Decisions stay recorded. The coordinator reopens it, checks it and submits it again.':'',
-  'If the rota’s people, their availability or a mandatory rule change after it is submitted, it must be submitted again. A change to an advisory rule keeps the review, and the approver rechecks its scores.',
+export const reviewHelpText=(stale?:boolean|null,reason?:string|null):string=>[
+  stale?`${reason?reason+' It':'Rules, people or availability changed after it was submitted, so it'} can’t be approved. Decisions stay recorded. The coordinator reopens it, checks it and submits it again.`:'',
+  'If a change to the rota’s people, their availability or a mandatory rule reaches its duties or a rule applied to them (such as a quota, a leave buffer or rotation leave) after it is submitted, it must be submitted again. A change that reaches neither, or a change to an advisory rule, keeps the review, and the approver rechecks its scores.',
 ].filter(Boolean).join(' ');
 
 export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
@@ -332,7 +332,7 @@ export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
   const facts=factLine([named?String(progress.route.name):'',mode,progress.steps.length>1?`Step ${progress.steps.indexOf(step)+1} of ${progress.steps.length}`:'',
     selfApproved(step)?badge('Self-approved','warn'):String(step.label||''),`${step.approved_count??0} of ${step.approvals_required??1} approvals`,dueFact(ctx,step)],'review-facts');
   // Out of date, not cancelled: every decision stays recorded; the coordinator's reopen, check and resubmit renews it.
-  const help=helpButton('About this review',reviewHelpText(progress.stale_inputs),'review-help');
+  const help=helpButton('About this review',reviewHelpText(progress.stale_inputs,progress.resubmit_reason),'review-help');
   help.addEventListener('click',e=>e.preventDefault());  // in a multi-step strip's <summary>: opens its help, never toggles the table
   const head=(tag:'div'|'summary')=>el(tag,{class:'review-head'},el('strong',{},'Review'),help,facts);
   const swap=progress.stale_inputs&&data.swap_id?outdatedSwap(ctx,String(data.swap_id)):'';

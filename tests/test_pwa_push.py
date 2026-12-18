@@ -566,6 +566,35 @@ def test_auto_schedule_outcomes_reach_only_the_requester_and_push_is_opt_in(read
                 revision=pref['revision'])
 
 
+def test_stale_review_push_targets_the_coordinator(ready, monkeypatch):
+    from .test_outdated_review import MEETING_REASON, approve_request, approve_rota, explain, resubmit_notices
+    from apps.api.services.read_projection_warming import warm_all
+
+    h = ready
+    explain(monkeypatch)
+    subscribe(h, role='coordinator')
+    subscribe(h, role='approver', endpoint='https://fcm.googleapis.com/reviewer-capability')
+    for role, allowed in (('coordinator', True), ('approver', False)):
+        events = h.get(role, '/api/me/notification-preferences')['events']
+        assert any(event['id'] == 'review_stale' for event in events) is allowed
+    w = approve_rota(h, h.shift(h.workspace('Push review reach'))['workspace'])
+    approve_request(h, 4)
+    warm_all(h.app.state.engine)
+    worker.dispatch_pending(h.app.state.engine)
+    [note] = resubmit_notices(h)
+    assert note['message'] == MEETING_REASON and note['link'] == {'workspace_id': w['id']}
+    assert resubmit_notices(h, 'approver') == []
+    with transaction(h.app.state.engine) as db:
+        assert db.execute(select(m.PushDelivery.identity_id, m.PushDelivery.notification_id).where(
+            m.PushDelivery.event_id == 'review_stale')).all() == [(h.seed['identities']['coordinator'], note['id'])]
+        saved = db.get(m.Notification, note['id'])
+        assert pwa.notification_reaches(db, saved) is True
+        from types import SimpleNamespace
+        assert pwa.notification_reaches(
+            db, SimpleNamespace(outbox_id=saved.outbox_id, identity_id=h.seed['identities']['approver'], source_id=saved.source_id)
+        ) is False
+
+
 def test_no_auth_csrf_cross_origin_and_installation_races(ready):
     from concurrent.futures import ThreadPoolExecutor
     h = ready

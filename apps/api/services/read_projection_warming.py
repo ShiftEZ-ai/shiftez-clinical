@@ -39,6 +39,9 @@ def warm_process(engine):
             prepare_catalogue_rule(record(policy))
 
 
+REVIEW_WARM_VERSION = 3
+
+
 def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
     settings = settings or engine.get_execution_options().get('rota_write_settings') or Settings()
     reader = engine.execution_options(isolation_level='REPEATABLE READ') if engine.dialect.name == 'postgresql' else engine
@@ -50,7 +53,8 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
         fields = {'input': O.input_revision, 'availability': O.availability_revision,
                   'workspace': W.revision, 'content': W.content_revision, 'department': D.revision}
         # Revisit live reviews warmed before the worker stored their review currency.
-        fields['review_fingerprint'] = case((W.status.in_(('submitted', 'approved')), 2))
+        # Version 3 (issue 2470) also stores the review verdict and its notice: existing receipts are revisited.
+        fields['review_fingerprint'] = case((W.status.in_(('submitted', 'approved')), REVIEW_WARM_VERSION))
         # A source digest changes on every deployment, including API-only
         # changes that cannot alter evaluator output.  The release-versioned
         # toolchain is the durable projection contract; keep warm rows across
@@ -97,7 +101,7 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
         under_review = workspace.status in ('submitted', 'approved')
         revisions = {'input': organisation.input_revision, 'availability': organisation.availability_revision,
             'workspace': workspace.revision, 'content': workspace.content_revision, 'department': department.revision,
-            'review_fingerprint': 2 if under_review else None,
+            'review_fingerprint': REVIEW_WARM_VERSION if under_review else None,
             'fingerprint_version': FINGERPRINT_VERSION,
             'baseline_id': baseline_id, 'baseline_hash': baseline_hash,
             'source': source, 'toolchain': compiler}
@@ -113,6 +117,7 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
         from .workspace_reads import stored_checks
         from .rota_summary import summary_check
         from apps.api.snapshots import REVIEW_CURRENCY_PROJECTION, fingerprints
+        from . import review_inputs, reviews
         stage = 'source_identity'
         try:
             # Roll back partial local cache writes, but commit a failed-attempt receipt outside the savepoint.
@@ -131,9 +136,16 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
                     cached(db, [workspace.id], REVIEW_CURRENCY_PROJECTION, {workspace.id: stamp},
                            lambda wid: tokens[wid], audience=CANONICAL_AUDIENCE)
                     cached(db, [workspace.id], 'fingerprint', {workspace.id: stamp}, lambda wid: tokens[wid][0])
+                    stage = 'review_verdict'
+                    # Store why a changed review must be resubmitted.
+                    verdict = reviews.read_input_status(db, [workspace], checks=check)[1].get(workspace.id)
                 stage = 'summary_check'
                 full = tokens[workspace.id][0] if under_review else tokens[workspace.id]
                 summary_check(db, workspace, current_fingerprint=full)
+                if under_review:
+                    # Tell its coordinators once per stale episode (after the caches above are stored).
+                    stage = 'review_notice'
+                    review_inputs.sync_notice(db, workspace, verdict, insert)
         except (SQLAlchemyError, DatabaseWriteDeferred, DatabaseWriteTimeout):
             raise  # Connection/transaction failures belong to the worker's database retry policy.
         except Exception as exc:

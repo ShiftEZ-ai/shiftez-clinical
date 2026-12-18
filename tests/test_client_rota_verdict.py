@@ -6,9 +6,12 @@ import subprocess
 from .test_client_autoschedule_live import FAKE_DOM, GLOBALS
 
 ALWAYS_HELP = (
-    'If the rota’s people, their availability or a mandatory rule change after it is submitted, '
-    'it must be submitted again. A change to an advisory rule keeps the review, and the approver rechecks its scores.'
+    'If a change to the rota’s people, their availability or a mandatory rule reaches its duties or a rule applied '
+    'to them (such as a quota, a leave buffer or rotation leave) after it is submitted, it must be submitted again. '
+    'A change that reaches neither, or a change to an advisory rule, keeps the review, and the approver rechecks '
+    'its scores.'
 )
+NAMED_REASON = 'Approved meeting overlaps a duty on 4 October.'
 OUTDATED_LEAD = (
     'Rules, people or availability changed after it was submitted, so it can’t be approved. '
     'Decisions stay recorded. The coordinator reopens it, checks it and submits it again.'
@@ -47,12 +50,17 @@ def test_review_help_names_people_availability_and_mandatory_rules(client_module
         "const tipOf=node=>node.all().find(n=>n.getAttribute('aria-label')==='About this review')?.getAttribute('data-tip')??null;"
         "const current=gov.reviewPanel(ctx,{...base,review_progress:{...base.review_progress,stale_inputs:false}});"
         "const stale=gov.reviewPanel(ctx,{...base,review_progress:{...base.review_progress,stale_inputs:true}});"
+        "const named=gov.reviewPanel(ctx,{...base,review_progress:{...base.review_progress,stale_inputs:true,"
+        f"resubmit_reason:{json.dumps(NAMED_REASON)}}}}});"
         "console.log(JSON.stringify({fnCurrent:gov.reviewHelpText(false),fnStale:gov.reviewHelpText(true),"
-        "panelCurrent:tipOf(current),panelStale:tipOf(stale)}));"
+        "panelCurrent:tipOf(current),panelStale:tipOf(stale),panelNamed:tipOf(named)}));"
     )
     result = subprocess.run(['node', '--input-type=module', '-e', script],
                             capture_output=True, text=True, check=True, timeout=15)
     got = json.loads(result.stdout)
+    # Issue 2470: a named reason replaces the generic lead; without one the generic lead stays.
+    assert got.pop('panelNamed') == (f'{NAMED_REASON} It can’t be approved. Decisions stay recorded. '
+                                     f'The coordinator reopens it, checks it and submits it again. {ALWAYS_HELP}')
     assert got['fnCurrent'] == ALWAYS_HELP
     assert got['panelCurrent'] == ALWAYS_HELP
     assert got['fnStale'] == f'{OUTDATED_LEAD} {ALWAYS_HELP}'

@@ -141,8 +141,8 @@ def capture_catalogue_sources(db, organisation_id, workspaces, *, captured_at, i
     unissued = m.Workspace.id.not_in(select(m.Publication.workspace_id))
     reservations = m.Workspace.department_id.in_(preview_departments) & m.Workspace.status.in_(SETTLED) & unissued
     workspace_columns = {key: case((candidate, m.Workspace.__table__.c[key]))
-                         for key in ('review_snapshot', 'archive_state', 'target_overrides', 'rule_adjustments',
-                                     'accepted_issues', 'return_note')}
+                         for key in ('review_snapshot', 'review_input_checkpoint', 'archive_state', 'target_overrides',
+                                     'rule_adjustments', 'accepted_issues', 'return_note')}
     workspace_columns['validation'] = case((candidate | reservations, m.Workspace.validation))
     # Read candidate baseline heads alongside the workspace rows in the trial.
     workspace_table = m.Workspace.__table__

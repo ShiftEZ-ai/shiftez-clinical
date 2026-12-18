@@ -92,24 +92,30 @@ def watermark(db, department_id):
     return db.scalar(select(func.max(m.AuditEvent.seq)).where(m.AuditEvent.department_id == department_id)) or 0
 
 
-def changed_facts(db, frozen, current, department_id, since):
-    if not frozen.get('input_manifest'):
-        return []  # Legacy evidence cannot establish which facts changed or who changed them.
-    before, after = (x.get('input_manifest', {}).get('sources', {}) for x in (frozen, current))
+def source_differences(before, after):
     rows = []
     for key in sorted(before.keys() | after.keys()):
         old, new = before.get(key), after.get(key)
         if old and new and old['hash'] == new['hash']:
             continue
         ref = new or old
-        rows.append({**{k: v for k, v in ref.items() if k not in {'hash', 'created_by'}},
+        rows.append({**{k: v for k, v in ref.items() if k not in {'hash', 'created_by', 'component'}},
             'change': 'added' if old is None else 'removed' if new is None else 'changed',
             'before': (old or {}).get('facts'), 'after': (new or {}).get('facts'),
             'actor': None, 'attribution_complete': False})
-    if not rows:
-        return []
-    keys = {(r.get('source_kind', r['kind']), r.get('source_id', r['id'])) for r in rows}
-    actors = {}
+    return rows
+
+
+def source_ref(row):
+    kind = row.get('source_kind', row['kind'])
+    return ('availability' if kind == 'rotation_leave_availability' else kind,
+            row.get('source_id', row['id']))
+
+
+def input_audits(db, keys, department_id, since):
+    if not keys:
+        return {}
+    events = {}
     if db.bind.dialect.name == 'sqlite':
         entries = func.json_each(m.AuditEvent.detail, '$.input_changes').table_valued(column('value', JSON))
         kind, ident = func.json_extract(entries.c.value, '$.kind'), func.json_extract(entries.c.value, '$.id')
@@ -118,19 +124,31 @@ def changed_facts(db, frozen, current, department_id, since):
         source = case((func.json_typeof(source) == 'array', source), else_=literal([], JSON))
         entries = func.json_array_elements(source).table_valued(column('ref', JSON)).render_derived()
         kind, ident = entries.c.ref['kind'].as_string(), entries.c.ref['id'].as_string()
-    ranked = select(kind.label('kind'), ident.label('id'), m.AuditEvent.actor_id,
+    ranked = select(kind.label('kind'), ident.label('id'), m.AuditEvent.actor_id, m.AuditEvent.action,
+        m.AuditEvent.created_at,
         func.row_number().over(partition_by=(kind, ident), order_by=m.AuditEvent.seq.desc()).label('position')).select_from(
             m.AuditEvent).join(entries, true()).where(m.AuditEvent.department_id == department_id,
                 m.AuditEvent.seq > since, ident.in_({key[1] for key in keys})).subquery()
-    for kind, ident, actor in db.execute(select(ranked.c.kind, ranked.c.id, ranked.c.actor_id).where(ranked.c.position == 1)):
-        if (kind, ident) in keys:
-            actors[kind, ident] = actor
+    fields = [ranked.c[key] for key in ('kind', 'id', 'actor_id', 'action', 'created_at')]
+    for row in db.execute(select(*fields).where(ranked.c.position == 1)):
+        if (row.kind, row.id) in keys:
+            events[row.kind, row.id] = row
+    return events
+
+
+def changed_facts(db, frozen, current, department_id, since):
+    if not frozen.get('input_manifest'):
+        return []  # Legacy evidence cannot establish which facts changed or who changed them.
+    before, after = (x.get('input_manifest', {}).get('sources', {}) for x in (frozen, current))
+    rows = source_differences(before, after)
+    actors = {key: event.actor_id for key, event in input_audits(
+        db, {source_ref(row) for row in rows}, department_id, since).items()}
     ids = set(actors.values())
     names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(ids))).all()) if ids else {}
     people = {r['person_id'] for r in rows if r.get('person_id')}
     person_names = dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(people))).all()) if people else {}
     for row in rows:
-        actor = actors.get((row.get('source_kind', row['kind']), row.get('source_id', row['id'])))
+        actor = actors.get(source_ref(row))
         row['actor'] = {'id': actor, 'display_name': names.get(actor)} if actor else None
         row['attribution_complete'] = actor is not None
         if row.get('person_id'):

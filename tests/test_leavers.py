@@ -192,6 +192,39 @@ def test_anonymise_a_leaver(h, tmp_path):
         assert event.reason == "Left the department in 2026; details removed" and "Hospital appointment" not in json.dumps(event.detail)
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_anonymisation_removes_intervals_from_all_open_review_checkpoints(h, monkeypatch):
+    from .test_outdated_review import explain, record_availability
+
+    explain(monkeypatch)
+    leaver = h.seed['people'][1]
+    leaving = record_availability(h, 5, person=leaver, kind='recorded_leave')
+    remaining = record_availability(h, 6, kind='recorded_leave')
+    workspaces = [h.lifecycle(h.shift(h.workspace(f'Synthetic {state} review'))['workspace'], 'submit')['workspace']
+                  for state in ('submitted', 'approved')]
+    workspaces[1] = h.lifecycle(workspaces[1], 'approve', 'approver')['workspace']
+
+    def review_sources(db, workspace):
+        return db.get(m.Workspace, workspace['id']).review_input_checkpoint['sources']
+
+    leaving_keys = [kind + ':' + leaving['id'] for kind in ('availability', 'rotation_leave_availability')]
+    with transaction(h.app.state.engine) as db:
+        for workspace in workspaces:
+            assert all(review_sources(db, workspace)[key]['facts']['person_id'] == leaver for key in leaving_keys)
+
+    person = next(row for row in h.get('admin', '/api/catalogues')['people'] if row['id'] == leaver)
+    person = h.configure('people', {'display_name': person['display_name'], 'active': False},
+                         person['id'], person['revision'])['record']
+    result = h.command('admin', 'person.anonymise', {'reason': 'Remove synthetic former staff details'},
+                       person['id'], person['revision'])
+    assert result['scrubbed']['review_checkpoints'] == 2
+    with transaction(h.app.state.engine) as db:
+        for workspace in workspaces:
+            sources = review_sources(db, workspace)
+            assert all('facts' not in sources[key] for key in leaving_keys)
+            assert sources['availability:' + remaining['id']]['facts']['person_id'] == remaining['person_id']
+
+
 def test_anonymisation_refreshes_cached_published_contacts_without_changing_publication(h):
     person = next(row for row in h.get('admin', '/api/catalogues')['people']
                   if row['id'] == h.seed['people'][0])

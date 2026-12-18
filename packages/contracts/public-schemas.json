@@ -23571,6 +23571,169 @@
     "type": "object"
   },
   "WorkspaceCompactDetail": {
+    "$defs": {
+      "WorkspaceReviewProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "route": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route"
+          },
+          "steps": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "pending_step": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Step"
+          },
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "submission": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission"
+          },
+          "legacy": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Legacy"
+          },
+          "stale_inputs": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stale Inputs"
+          },
+          "resubmit_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resubmit Reason"
+          },
+          "can_decide": {
+            "title": "Can Decide",
+            "type": "boolean"
+          },
+          "can_decide_as_self": {
+            "title": "Can Decide As Self",
+            "type": "boolean"
+          },
+          "decision_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "staff",
+                  "coordinator",
+                  "approver",
+                  "credentialer",
+                  "admin",
+                  "auditor",
+                  "programme_lead",
+                  "operator",
+                  "installation_admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Role"
+          },
+          "delegation_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Delegation Ids",
+            "type": "array"
+          },
+          "decision_delegations": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Decision Delegations",
+            "type": "array"
+          },
+          "decision_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Reason"
+          }
+        },
+        "required": [
+          "route",
+          "steps",
+          "pending_step",
+          "complete",
+          "can_decide",
+          "can_decide_as_self",
+          "decision_role",
+          "delegation_ids",
+          "decision_delegations",
+          "decision_reason"
+        ],
+        "title": "WorkspaceReviewProgress",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "view": {
@@ -23614,9 +23777,7 @@
         "title": "Summary"
       },
       "review_progress": {
-        "additionalProperties": true,
-        "title": "Review Progress",
-        "type": "object"
+        "$ref": "#/$defs/WorkspaceReviewProgress"
       },
       "review_items": {
         "items": {
@@ -88140,7 +88301,7 @@
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 16,
+        "maxProperties": 17,
         "title": "Event Defaults",
         "type": "object"
       },
@@ -88241,7 +88402,7 @@
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 16,
+        "maxProperties": 17,
         "title": "Event Overrides",
         "type": "object"
       },

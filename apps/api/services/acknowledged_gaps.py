@@ -118,6 +118,7 @@ def reject_items(db, actor, workspace, value):
     workspace.submitted_fingerprint = None
     workspace.submitted_at = None
     workspace.review_snapshot = None
+    workspace.review_input_checkpoint = None
     person = db.get(m.Identity, actor.identity_id)
     workspace.return_note = {'by': actor.identity_id, 'by_name': person.display_name,
                             'at': m.now().isoformat(), 'reason': value.recorded_reason}

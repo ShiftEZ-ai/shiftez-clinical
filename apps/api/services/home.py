@@ -20,7 +20,7 @@ from packages.contracts.audit import NON_CHANGE_AUDIT_ACTIONS
 from packages.contracts.schemas import PERMISSIONS
 from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
-from . import audit_log, availability, independence, reviews, schedule, scheduling_facts, published_operational
+from . import audit_log, availability, independence, review_inputs, reviews, schedule, scheduling_facts, published_operational
 from .independence import person_key, my_actions, active_permissions
 from .common import neutral_rota_name, rota_names
 from .conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
@@ -241,7 +241,9 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
                 .join(P, P.id == A.person_id).group_by(A.id, P.display_name, A.start, A.end, W.id, W.name, S.id, S.start)
                 .order_by(S.start, A.id).limit(5))] if n else [])
             stale = [w for w in live if w.id in outdated]
-            add(30, "resubmit", len(stale), **first(stale))
+            add(30, "resubmit", len(stale), **first(stale),
+                **({'resubmit_reason': review_inputs.viewer_reason(db, actor, stale[0], outdated[stale[0].id])}
+                   if stale else {}))
             flags = schedule.flags(db, dept, live)
             overlapping = [w for w in live if (flags.get(w.id) or {}).get("drafts") or (flags.get(w.id) or {}).get("publications")]
             add(35, "overlap", len(overlapping), **first(overlapping))

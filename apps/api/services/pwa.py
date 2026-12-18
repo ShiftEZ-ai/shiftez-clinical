@@ -26,6 +26,18 @@ DETAIL = {value: index for index, value in enumerate(s.PWA_DETAIL_LEVELS)}
 CATALOGUE = {event['id']: event for event in s.PWA_NOTIFICATION_EVENTS}
 
 
+def writable(event_id):
+    """Reader first: a pending event is delivered and read from stored settings, never offered or newly written."""
+    return s.REVIEW_EXPLANATION_WRITES or event_id not in s.PWA_PENDING_EVENT_IDS
+
+
+def _keep_pending(saved, previous):
+    """Write pending events exactly as the previous row stored them, so a settings save never creates the new format."""
+    kept = {key: value for key, value in saved.items() if writable(key)}
+    kept.update({key: value for key, value in previous.items() if not writable(key)})
+    return kept
+
+
 def latest(db, cls, department_id=None, identity_id=None, *, at=None):
     query = select(cls)
     if department_id is not None:
@@ -88,7 +100,7 @@ def effective_events(db, actor):
     email = email_configured(db, actor.department_id)
     events = []
     for event in s.PWA_NOTIFICATION_EVENTS:
-        if not actor.permits(*event['roles']):
+        if not actor.permits(*event['roles']) or not writable(event['id']):
             continue
         ident = event['id']
         defaults = value['event_defaults'].get(ident, {})
@@ -128,6 +140,8 @@ def installation_rows(db, actor, limit=100, offset=0):
 def public_policy(value, revision):
     events = {}
     for event in s.PWA_NOTIFICATION_EVENTS:
+        if not writable(event['id']):
+            continue
         channels = value['event_defaults'].get(event['id'], {})
         events[event['id']] = {**event, 'mandatory': event['required'],
             'push': 'on' if event['required'] else channels.get('push', 'inherit'),
@@ -173,6 +187,9 @@ def update_policy(db, actor, command):
     value = s.NotificationPolicyInput.model_validate(command.payload)
     require(value.department_id == actor.department_id, 'NOT_FOUND', 'Department not found', 404)
     definition = value.model_dump(mode='json', exclude={'department_id', 'expected_revision', 'reason'})
+    stored = latest(db, m.NotificationPolicyVersion, actor.department_id)
+    definition['event_defaults'] = _keep_pending(definition['event_defaults'],
+                                                 (stored.definition if stored else {}).get('event_defaults', {}))
     if not email_configured(db, actor.department_id):
         require(not any(c['email'] == 'on' for c in definition['event_defaults'].values()),
                 'EMAIL_NOT_CONFIGURED', 'Configure department email first', 409)
@@ -188,12 +205,14 @@ def update_preferences(db, actor, command):
     if not email_configured(db, actor.department_id):
         require(not any(c.email == 'on' for c in value.event_overrides.values()), 'EMAIL_NOT_CONFIGURED', 'Configure department email first', 409)
     definition = value.model_dump(mode='json', exclude={'department_id', 'expected_revision', 'reason'})
-    previous = preferences(db, actor.department_id, actor.identity_id)[0]
+    previous, stored = preferences(db, actor.department_id, actor.identity_id)
     for event_id, raw in command.payload.get('event_overrides', {}).items():
         if isinstance(raw, str):
             definition['event_overrides'][event_id] = {**previous['event_overrides'].get(event_id, {}),
                 **definition['event_overrides'][event_id],
                 'email': previous['event_overrides'].get(event_id, {}).get('email', 'inherit')}
+    definition['event_overrides'] = _keep_pending(definition['event_overrides'],
+                                                  (stored.definition if stored else {}).get('event_overrides', {}))
     row = _save_version(db, actor, m.NotificationPreferenceVersion, definition, command, value.reason, personal=True)
     return {'preferences': effective_events(db, actor), 'revision': row.revision, 'version_id': row.id,
             'previous_version_id': row.previous_id}

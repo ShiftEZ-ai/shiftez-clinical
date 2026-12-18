@@ -11,9 +11,10 @@ from playwright.sync_api import expect
 
 from packages.domain.time import now
 from .governance_support import identity, transition
-from .test_browser import browser, live_server, sign_in, navigate, route_fetch, pick_view  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in, navigate, route_fetch, pick_view  # noqa: F401
 from .test_browser_requests import day, published
 from .test_browser_schedule import show
+from .test_outdated_review import MEETING_REASON, approve_request, explain
 
 pytestmark = pytest.mark.browser
 
@@ -242,3 +243,45 @@ def test_swap_review_out_of_date_after_leave_says_so_and_declines_in_one_step(br
         context.close()
     assert h.get('staff', '/api/swaps/' + swap['id'])['swap']['status'] == 'rejected'
     assert h.detail(swap['workspace_id'])['workspace']['archived_at'] is not None
+
+
+@pytest.mark.parametrize('view,scheme', VIEWS)
+def test_named_resubmit_reason_on_rota_reopen_and_inbox(browser, live_server, h, monkeypatch, view, scheme):
+    from apps.api.services.read_projection_warming import warm_all
+    from apps.worker.main import dispatch_pending
+
+    explain(monkeypatch)
+    w = approved_rota(h, 'Meeting and approval')
+    approve_request(h, 5)
+    warm_all(h.app.state.engine)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=view, color_scheme=scheme)
+    try:
+        show(page, f'schedule/week/2026-10-04?edit={w["id"]}')
+        planner_verdict(page, 'Approved', True)
+        expect(page.get_by_text(MEETING_REASON, exact=True)).to_have_count(0)
+        approve_request(h, 4)
+        warm_all(h.app.state.engine)
+        dispatch_pending(h.app.state.engine)
+        # The page keeps the rota it read until a save of its own, so it is opened again after the change made elsewhere.
+        # Day and Week windows (partial views) then name the change as the whole rota does.
+        navigate(page, 'home')
+        page.reload()
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        for window in ('day', 'week'):
+            show(page, f'schedule/{window}/2026-10-04?edit={w["id"]}')
+            expect(page.get_by_text(MEETING_REASON, exact=True)).to_be_visible()
+        show(page, f'schedule/list/2026-10-04?edit={w["id"]}')
+        planner_verdict(page, 'Needs resubmitting', False)
+        expect(page.get_by_text(MEETING_REASON, exact=True)).to_be_visible()
+        page.get_by_role('button', name='Reopen as draft', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Reopen as draft')
+        expect(dialog).to_contain_text(MEETING_REASON)
+        page.keyboard.press('Escape')
+        navigate(page, 'inbox')
+        card = page.locator('.note-item').filter(has_text=MEETING_REASON)
+        expect(card).to_have_count(1)
+        expect(card).to_contain_text('Meeting and approval: needs resubmitting')
+        card.locator('.note-main').click()
+        planner_verdict(page, 'Needs resubmitting', False)
+    finally:
+        context.close()

@@ -6,7 +6,7 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
-from . import audiences, event_delivery, published_cover_alerts
+from . import audiences, event_delivery, published_cover_alerts, review_inputs
 from .common import expected
 
 
@@ -14,7 +14,8 @@ def _scope(db, actor):
     from .notification_audience import source_visibility
     content_id = m.Outbox.payload["content_id"].as_string()
     roles = getattr(actor, 'roles', None)
-    coordinator_only = (m.Outbox.kind.not_in(('generation_finished', published_cover_alerts.KIND)),) if (
+    coordinator_only = (m.Outbox.kind.not_in(
+        ('generation_finished', published_cover_alerts.KIND, review_inputs.NOTICE)),) if (
         roles is not None and 'coordinator' not in roles) else ()
     # Legacy announcement envelopes without a source ID must still fail closed.
     return (m.Notification.identity_id == actor.identity_id, m.Outbox.department_id == actor.department_id,

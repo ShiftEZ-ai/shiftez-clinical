@@ -38,7 +38,8 @@ WORKFLOW = ".github/workflows/checks.yml"
     "apps/api/services/feedback.py", "apps/api/services/github_integrations.py", "apps/api/services/person_record.py",
     "apps/web/src/schedule_export.ts", "packages/contracts/tenancy.py", "apps/api/data_crypto.py",
     # Approval separation
-    "apps/api/services/independence.py", "apps/api/services/reviews.py",
+    "apps/api/services/independence.py", "apps/api/services/reviews.py", "apps/api/services/review_inputs.py",
+    "apps/api/services/notification_audience.py",
     # Clinical safety
     CRITICAL, "packages/domain/solver/constraints.py", "packages/contracts/rule_catalogue.py",
     "packages/contracts/schemas.py", "apps/web/src/conditions.ts",

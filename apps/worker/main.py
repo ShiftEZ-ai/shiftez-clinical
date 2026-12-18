@@ -248,6 +248,10 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         return (f"{actor.display_name if actor else 'Someone'} decided their own work",
                 f"{label} · allowed {allowed}. "
                 "Open the Audit log for the reason and the record.")
+    if event.kind == "review_stale":
+        workspace = db.get(m.Workspace, event.payload["workspace_id"])
+        from apps.api.services.common import neutral_rota_name
+        return f"{neutral_rota_name(workspace.name)}: needs resubmitting", event.payload["reason"]
     if event.kind == "returned":
         workspace = db.get(m.Workspace, event.payload.get("workspace_id"))
         note = (workspace.return_note or {}) if workspace else {}
@@ -338,6 +342,10 @@ def recipients_of(db, event, publication, roles, identities=None):
     """Who is told about an event. Planners hear about everything; staff only about what involves them."""
     if event.kind == published_cover_alerts.KIND:
         return {iid for iid, held in roles.items() if 'coordinator' in held and (identities is None or iid in identities)}
+    if event.kind == "review_stale":
+        # Every channel rechecks the submission, the review and the rota's coordinators before it sends.
+        from apps.api.services.review_inputs import notice
+        return notice(db, event, roles, identities)[1]
     if event.kind == "bulk_review":
         from apps.api.services.bulk_staged import reviewers
         row = db.get(m.BulkStaged, event.payload.get("staged_id"))
@@ -436,7 +444,18 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
     if roles is None:
         roles = department_roles(db, event.department_id)
     publication = db.get(m.Publication, event.payload.get("publication_id")) if event.kind == "publication" else None
-    targets = recipients_of(db, event, publication, roles, identities)
+    if event.kind == "review_stale":
+        from apps.api.services.review_inputs import notice, reason_text
+        cause, targets = notice(db, event, roles, identities)
+        if not targets:
+            return
+        # Coordinators read the department's planning findings, so the reason follows its leave disclosure. The
+        # actors behind every changed input go with it for the test-people guard below.
+        provenance = cause.get('provenance') or {'actor_ids': [], 'unattributed': 1}
+        event.payload = {**event.payload, 'reason': reason_text(db, cause, event.department_id, planning=True),
+                         'actor_ids': provenance['actor_ids'], 'unattributed': provenance['unattributed']}
+    else:
+        targets = recipients_of(db, event, publication, roles, identities)
     if publication is None:
         targets = notification_audience.filter_recipients(db, event, targets, identities,
             live_publication_id=cover_duty.publication_id if cover_duty is not None else None)
@@ -2238,6 +2257,11 @@ def housekeeping(engine, settings):
     return departments
 
 
+# ponytail: a fixed fairness interval for read warming on a busy worker; a setting if operators ever need to tune it.
+WARM_EVERY_SECONDS = 30
+_WARMED_AT = [time.monotonic()]
+
+
 def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, recover_owned=False, kinds=None,
                 recovered=None):
     """One pass of the main loop, or with `kinds` one claim without maintenance.
@@ -2870,8 +2894,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     if claim_first:
         # Maintenance cannot consume the newly claimed job's lease before its heartbeat starts.
         departments |= housekeeping(pass_engine, settings)
-    if not claim:
+    if not claim or time.monotonic() - _WARMED_AT[0] >= WARM_EVERY_SECONDS:
+        # Idle passes warm one rota; a busy worker still warms one at least every WARM_EVERY_SECONDS, so review
+        # verdicts and their notices never starve behind a continuous job queue.
         from apps.api.services.read_projection_warming import warm_one
+        _WARMED_AT[0] = time.monotonic()
         warm_one(engine, settings=settings)
     heartbeat(engine)
     from . import email_delivery

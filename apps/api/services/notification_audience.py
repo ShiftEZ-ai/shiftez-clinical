@@ -44,6 +44,8 @@ NEVER_TEST_AUTHORED = {
     "notification_id": "Transport child; the existing notification parent is reauthorized before sending.",
     "occurrence_ids": "Delivery subset; the owning event_id supplies the source author.",
     "shift_id": "The duty belongs to the publication, whose publisher supplies the source author.",
+    "actor_ids": "Every actor behind a stale review's changed inputs; _test_cause checks each one directly.",
+    "unattributed": "Count of a stale review's changed inputs with no audited actor; _test_cause treats them as unknown.",
 }
 
 
@@ -169,12 +171,17 @@ def _test_cause(db, event, live_publication_id=None):
     payload = event.payload or {}
     actor_id = payload.get("actor_id")
     cause = actor_id if actor_id and is_test_identity(db.get(m.Identity, actor_id)) else None
+    # A notice caused by several changes (a stale review) names every actor; any test actor, or a change no
+    # audit attributes, makes it test-only.
+    for contributor in payload.get("actor_ids") or ():
+        if cause is None and is_test_identity(db.get(m.Identity, contributor)):
+            cause = contributor
     sources = {(spec[0], payload[key]) for key, spec in OUTBOX_SOURCES.items() if payload.get(key)}
     publication_ids = _publication_ids(db, event)
     if live_publication_id is not None:
         publication_ids.add(live_publication_id)
     sources.update((m.Publication, object_id) for object_id in publication_ids)
-    unknown = 0
+    unknown = int(payload.get("unattributed") or 0)
     for cls, object_id in sources:
         creator = source_creator(cls, event.department_id, object_id)
         creator_id, test_source = db.execute(select(creator, _test_source(creator))).one()

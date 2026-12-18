@@ -1106,6 +1106,7 @@ class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
     submitted_fingerprint: Mapped[str | None] = mapped_column(String(64))
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     review_snapshot: Mapped[dict | None] = mapped_column(JSON)
+    review_input_checkpoint: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), deferred=True)
     urgency: Mapped[str] = mapped_column(String(16), default="routine", server_default="routine")
     urgency_reason: Mapped[str] = mapped_column(String(500), default="", server_default="")
     target_overrides: Mapped[list] = mapped_column(JSON, default=list, server_default='[]')

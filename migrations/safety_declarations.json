@@ -774,5 +774,10 @@
     "class": "additive",
     "sha256": "f7e0c2d5f6ddbdce36db19601194586eaf085f14dd40245a745bc56208c03ee4",
     "review": "Adds an empty table and indexes for expiring event stream leases without changing existing rows."
+  },
+  "0172_review_input_checkpoint": {
+    "class": "additive",
+    "sha256": "39f0e7fdeddef82f962707474cb0abf00c218381b0b17bead63a0b8d65b1ffb7",
+    "review": "Adds a nullable private review checkpoint to workspaces without updating existing rows."
   }
 }

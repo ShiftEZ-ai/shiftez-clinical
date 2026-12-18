@@ -724,8 +724,8 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     if reach_only:
         empty = (), {}, 0, None
         reach = (found.get(policy['id'], empty) for policy in policies)
-        return {'rules': [{'sessions': sessions, 'people': masks, 'days': _days(mask)}
-                          for sessions, masks, mask, _ in reach]}
+        return {'rules': [{'id': policy['id'], 'sessions': sessions, 'people': people, 'days': _days(mask)}
+                          for policy, (sessions, people, mask, _) in zip(policies, reach)]}
     # Who follows a line that names no person (a programme's or a rank's line), on which rota days: the planner shows
     # that line's number as theirs. {rule id: {person: [(first day, end day, line index in the rule's per_person)]}}.
     line_people, first_slots = {}, {}
