@@ -103,8 +103,10 @@ def command_write_measurement(h, sample):
     observations['activated'] = activated
     observations['approver'] = h.seed['identities']['approver']
 
-    workspace = h.lifecycle(workspace, 'submit')['workspace']
-    workspace = h.lifecycle(workspace, 'approve', 'approver')['workspace']
+    workspace = h.command('coordinator', 'workspace.submit', {'reason': 'Independent test review decision'},
+                          workspace['id'], workspace['revision'], hydrate_validation=False)['workspace']
+    workspace = h.command('approver', 'workspace.approve', {'reason': 'Independent test review decision'},
+                          workspace['id'], workspace['revision'], hydrate_validation=False)['workspace']
     published = timed('workspace.publish', lambda: post(h, 'workspace.publish',
         {'reason': 'Synthetic scale publication'}, workspace['id'], workspace['revision']))
     observations['published'] = published

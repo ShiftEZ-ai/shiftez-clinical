@@ -8,7 +8,7 @@ from apps.api.db import transaction
 from apps.api.services import person_fairness
 from packages.domain import fairness
 from packages.domain.rule_map import rule_map
-from tests.test_backend_scale import measure, scale_department
+from tests.test_backend_scale import measure, refresh_baseline_fast, scale_department
 from tests.test_performance_budget import python_budget
 from tests.test_rule_map import U, rule
 
@@ -107,7 +107,7 @@ def insert_read_policies(h, policies):
 
 def read_department(h, goals=False, *, quota=False):
     # Write benchmarks share this fixture and require eligible replacements. Read benchmarks opt in to quotas.
-    w, data, _, _ = scale_department(h)
+    w, data, _, _ = scale_department(h, refresh=not quota)
     people = list(data['people'])
     policies = [rule(data, f'Scale read rule {n}', {'kind': 'max_hours', 'hours': 40 + n % 10},
                      {'person_ids': [people[n % len(people)]]} if n < 850 else
@@ -121,7 +121,7 @@ def read_department(h, goals=False, *, quota=False):
                      severity='advisory') for period in ('rota', 'month', 'rolling')
                      for metric in ('duties', 'hours', 'session_units', 'weekends')]
     insert_read_policies(h, policies)
-    return h.refresh_draft_baseline(w) if quota else w
+    return refresh_baseline_fast(h, w) if quota else w
 
 
 def test_full_workspace_does_not_walk_the_projection_in_fastapi(scale_harness, monkeypatch):

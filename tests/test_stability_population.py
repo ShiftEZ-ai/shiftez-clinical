@@ -250,9 +250,25 @@ def test_department_scale_population_apply_preserves_authorised_cover_gap_budget
     unavailable = {row['person_id'] for row in data.get('rotations', []) if not row.get('department_available', True)}
     people = [pid for pid in data['people'] if pid not in assigned_people | unavailable][:4]
     assert len(people) == 4
+    from datetime import datetime
+    from sqlalchemy import insert
+
+    shifts_rows, service_rows, assignment_rows = [], [], []
     for day, assigned in zip(range(25, 31), [people[:3], people[:3], people[:3], people[:3], people[:3], people]):
-        w = fast_shift(h, w, typ=gap_type['id'], people=assigned,
-            start=f'2026-10-{day:02d}T08:00:00+02:00', end=f'2026-10-{day:02d}T12:00:00+02:00')['workspace']
+        shift_id = m.uid()
+        start = datetime.fromisoformat(f'2026-10-{day:02d}T08:00:00+02:00')
+        end = datetime.fromisoformat(f'2026-10-{day:02d}T12:00:00+02:00')
+        shifts_rows.append({'id': shift_id, 'workspace_id': w['id'], 'assignment_type_id': gap_type['id'],
+            'type_revision': gap_type['revision'], 'type_snapshot': gap_type,
+            'location_id': h.seed['locations'][0], 'start': start, 'end': end})
+        service_rows.append({'shift_id': shift_id, 'service_id': h.seed['services'][0]})
+        for pid in assigned:
+            assignment_rows.append({'id': m.uid(), 'shift_id': shift_id, 'person_id': pid, 'start': start, 'end': end})
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Shift), shifts_rows)
+        db.execute(insert(m.ShiftService), service_rows)
+        db.execute(insert(m.Assignment), assignment_rows)
+        db.get(m.Workspace, w['id']).content_revision += 1
     gap_rule = h.policy({'kind': 'minimum_cover', 'minimum': 4}, {'assignment_type_id': gap_type['id']})
     detail = h.detail(w)
     synthetic = sorted([row for row in detail['shifts'] if row['assignment_type_id'] == gap_type['id']],

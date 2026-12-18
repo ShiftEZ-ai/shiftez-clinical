@@ -1,10 +1,14 @@
 """Simulated browser answers are prefetched through the real API without a browser or live socket."""
 import ast
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+
+ROUTE_ATTR = re.compile(r'\.(?:\s|\\)*route\b')
+FETCH_ATTR = re.compile(r'\.(?:\s|\\)*fetch\b')
 
 
 def test_json_route_prefetches_real_answer_and_only_fulfils_at_callback_time(h, monkeypatch):
@@ -33,19 +37,27 @@ def test_json_route_reports_upstream_failure_before_installing_a_handler(h):
 
 
 def route_fetch_bypasses(source):
+    if 'route' not in source or 'fetch' not in source:
+        return set()
+    if not (ROUTE_ATTR.search(source) and FETCH_ATTR.search(source)):
+        return set()
     tree = ast.parse(source)
     callbacks = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'route':
             callbacks.extend(node.args[1:2])
             callbacks.extend(keyword.value for keyword in node.keywords if keyword.arg == 'handler')
+    if not callbacks:
+        return set()
     names = {node.id for node in callbacks if isinstance(node, ast.Name)}
-    handlers = [node for node in ast.walk(tree)
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names]
-    handlers.extend(node for node in callbacks if isinstance(node, ast.Lambda))
-    handlers.extend(node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
-                    and isinstance(node.value, ast.Lambda)
-                    and any(isinstance(target, ast.Name) and target.id in names for target in node.targets))
+    handlers = [node for node in callbacks if isinstance(node, ast.Lambda)]
+    if names:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:
+                handlers.append(node)
+            elif (isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda)
+                  and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)):
+                handlers.append(node.value)
     bypasses = set()
     for handler in handlers:
         parameters = handler.args.posonlyargs + handler.args.args

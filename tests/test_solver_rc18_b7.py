@@ -155,8 +155,16 @@ def test_september_job_payload_explains_the_rule_and_keeps_apply_guard(b7_api, d
         'assignment_type_ids': [typ['id']]}, {'person_id': person})
     booked = {'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
               'end': '2026-10-04T12:00:00+02:00', 'fixed': True}
-    workspace = h.shift(h.workspace(), people=[booked])['workspace']
-    workspace = h.shift(workspace, location=1, people=[booked])['workspace']
+    workspace = h.command('coordinator', 'workspace.create', {'name': 'Independent acceptance fixture',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'base_publication_id': None},
+        hydrate_validation=False)['workspace']
+    for location in (0, 1):
+        workspace = h.command('coordinator', 'shift.create', {'workspace_id': workspace['id'],
+            'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][location],
+            'service_ids': [h.seed['services'][0]], 'start': booked['start'], 'end': booked['end'],
+            'participants': [booked], 'attributes': {},
+            'override_reason': 'Synthetic assignment for independent validation'},
+            revision=workspace['revision'], hydrate_validation=False)['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'],
         'kind': 'generation', 'diagnostic_proposal': diagnostic}, revision=workspace['revision'])['job']
     assert process_one(h.app.state.engine)

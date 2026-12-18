@@ -13,7 +13,7 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
-from sqlalchemy import Date, DateTime, delete, event, func, select
+from sqlalchemy import Date, DateTime, delete, event, func, insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -24,7 +24,20 @@ from tests.scheduler_departments import START, department
 from tests.test_performance_budget import python_budget
 
 
-def scale_department(h, assigned=True):
+def refresh_baseline_fast(h, draft, role='coordinator'):
+    """Refresh a draft's immutable inputs without hydrating unused full-workspace GETs."""
+    preview = h.command(role, 'workspace.baseline.refresh.preview', {}, draft['id'], draft['revision'],
+                        hydrate_validation=False)
+    applied = h.command(role, 'workspace.baseline.refresh.apply', {
+        'expected_baseline_hash': preview['baseline']['snapshot_hash'],
+        'expected_comparison_hash': preview['comparison_hash'],
+        'decisions': {source: 'use_department' for source in preview['conflicts']},
+        'reason': 'Refresh the draft baseline for reviewed fixture inputs',
+    }, draft['id'], preview['revision'], hydrate_validation=False)
+    return applied['workspace']
+
+
+def scale_department(h, assigned=True, *, refresh=True):
     """Reuse the scheduler department's catalogue and people, persisted to the real migrated test DB.
 
     27 daily and three weekly templates give 192 sessions / 576 assignments each week. They use
@@ -41,6 +54,7 @@ def scale_department(h, assigned=True):
         for cls, values in ((m.Person, data['people'].values()), (m.Membership, data['memberships']),
                             (m.Eligibility, data['eligibilities']), (m.CapabilityGrant, data['grants'])):
             known = set(db.scalars(select(cls.id)))
+            rows = []
             for value in values:
                 if value['id'] in known:
                     continue
@@ -51,8 +65,9 @@ def scale_department(h, assigned=True):
                             fields[column.name] = datetime.fromisoformat(fields[column.name])
                         elif isinstance(column.type, Date):
                             fields[column.name] = date.fromisoformat(fields[column.name])
-                db.add(cls(**fields))
-            db.flush()
+                rows.append(fields)
+            if rows:
+                db.execute(insert(cls), rows)
         ids = list(db.scalars(select(m.Shift.id).where(m.Shift.workspace_id == wid)))
         db.execute(delete(m.Assignment).where(m.Assignment.shift_id.in_(ids)))
         db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id.in_(ids)))
@@ -60,32 +75,38 @@ def scale_department(h, assigned=True):
         for location in db.scalars(select(m.Location)):
             location.capacity = 1000
         people = list(data['people'])
-        series_ids, shifts, links, additions = [], [], [], []
+        series_ids, series_rows, shifts, shift_services, assignment_rows, additions = [], [], [], [], [], []
+        location_id = h.seed['locations'][0]
+        service_id = h.seed['services'][0]
         for n in range(30):
-            definition = SeriesDefinition(timezone='Etc/GMT-2', anchor=START, service_ids=[h.seed['services'][0]],
+            definition = SeriesDefinition(timezone='Etc/GMT-2', anchor=START, service_ids=[service_id],
                 days=[{'weekday': day, 'start_time': '08:00', 'end_time': '12:00'}
                       for day in (range(7) if n < 27 else [6])], default_person_ids=people[n * 3:n * 3 + 3])
-            series = m.RecurringSeries(id=m.uid(), department_id=h.seed['department_id'], name=f'Scale template {n}',
-                assignment_type_id=typ['id'], location_id=h.seed['locations'][0], starts_on=START,
-                ends_on=date(2026, 11, 29), definition=definition.model_dump(mode='json'))
-            db.add(series)
-            series_ids.append(series.id)
+            sid = m.uid()
+            series_rows.append({'id': sid, 'department_id': h.seed['department_id'], 'name': f'Scale template {n}',
+                'assignment_type_id': typ['id'], 'location_id': location_id, 'starts_on': START,
+                'ends_on': date(2026, 11, 29), 'definition': definition.model_dump(mode='json')})
+            series_ids.append(sid)
             for occurrence in expand(definition, START, date(2026, 11, 1)):
-                shift = m.Shift(id=m.uid(), workspace_id=wid, assignment_type_id=typ['id'], type_revision=typ['revision'],
-                    type_snapshot=typ, location_id=series.location_id, **occurrence)
-                shifts.append(shift)
-                links.append(m.ShiftService(shift_id=shift.id, service_id=h.seed['services'][0]))
+                shift_id = m.uid()
+                shifts.append({'id': shift_id, 'workspace_id': wid, 'assignment_type_id': typ['id'],
+                    'type_revision': typ['revision'], 'type_snapshot': typ, 'location_id': location_id, **occurrence})
+                shift_services.append({'shift_id': shift_id, 'service_id': service_id})
                 for pid in definition.default_person_ids:
                     participant = {'person_id': pid, 'start': occurrence['start'].isoformat(),
                                    'end': occurrence['end'].isoformat()}
-                    additions.append({'shift_id': shift.id, 'participant': participant})
+                    additions.append({'shift_id': shift_id, 'participant': participant})
                     if assigned:
-                        links.append(m.Assignment(shift_id=shift.id, person_id=pid, **occurrence))
-        db.flush()
-        db.add_all(shifts)
-        db.flush()
-        db.add_all(links)
-    w = h.refresh_draft_baseline({'id': wid, 'revision': h.detail(wid)['workspace']['revision']})
+                        assignment_rows.append({'id': m.uid(), 'shift_id': shift_id, 'person_id': pid, **occurrence})
+        db.execute(insert(m.RecurringSeries), series_rows)
+        db.execute(insert(m.Shift), shifts)
+        db.execute(insert(m.ShiftService), shift_services)
+        if assignment_rows:
+            db.execute(insert(m.Assignment), assignment_rows)
+        revision = db.scalar(select(m.Workspace.revision).where(m.Workspace.id == wid))
+    w = {'id': wid, 'revision': revision}
+    if refresh:
+        w = refresh_baseline_fast(h, w)
     h.policy({'kind': 'min_rest', 'hours': 11})
     data = h.snapshot(w)
     assert len(data['people']) == 163 and len(data['focus_ids']) == 768 and len(additions) == 2304
@@ -188,8 +209,10 @@ def interactive_path_measurement(h, monkeypatch):
     h.get('coordinator', '/api/jobs/' + job_id)
     _, proposal_metrics = measure(h, 'proposal', lambda: h.get('coordinator', '/api/jobs/' + job_id),
         monkeypatch, [(route.dependant, 'call') for route in h.app.routes if route.path == '/api/jobs/{job_id}'])
-    w = h.lifecycle(w, 'submit')['workspace']
-    w = h.lifecycle(w, 'approve', 'approver')['workspace']
+    w = h.command('coordinator', 'workspace.submit', {'reason': 'Independent test review decision'},
+                  w['id'], w['revision'], hydrate_validation=False)['workspace']
+    w = h.command('approver', 'workspace.approve', {'reason': 'Independent test review decision'},
+                  w['id'], w['revision'], hydrate_validation=False)['workspace']
     checks.clear()
     monkeypatch.setattr(planning, 'evaluate', checked)
     ledger_checks, ledger_facts = [], fairness.ledger_facts
@@ -267,7 +290,8 @@ def interactive_path_measurement(h, monkeypatch):
     copy_metrics['work'] = dict(work, validations=len(checks))
     copied_shifts = h.detail(copied['workspace'])['shifts']
     observations['copied_shifts'] = copied_shifts
-    preview_w = h.workspace('Scale preview', start='2026-10-04', end='2026-11-01')
+    preview_w = h.command('coordinator', 'workspace.create', {'name': 'Scale preview', 'starts_on': '2026-10-04',
+        'ends_on': '2026-11-01', 'base_publication_id': None}, hydrate_validation=False)['workspace']
     def preview():
         response = h.client('coordinator').post('/api/planner/preview', json={'kind': 'series.expand',
             'payload': {'workspace_id': preview_w['id'], 'series_ids': series_ids},

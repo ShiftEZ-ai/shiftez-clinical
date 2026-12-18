@@ -452,15 +452,31 @@ def test_merge_requests_queue_without_snapshot_and_worker_keeps_final_authority(
 @pytest.mark.parametrize('amend', [False, True])
 def test_publish_checks_fresh_inputs_inside_writer_with_bounded_acquisitions(backend, monkeypatch, record_property, caplog, amend):
     h = backend
-    w = h.shift(h.workspace())['workspace']
+    def setup_workspace(base=None):
+        return h.command('coordinator', 'workspace.create', {'name': 'Independent acceptance fixture',
+            'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'base_publication_id': base},
+            hydrate_validation=False)['workspace']
+    def setup_lifecycle(w, action, role='coordinator'):
+        return h.command(role, 'workspace.' + action, {'reason': 'Independent test review decision'},
+            w['id'], w['revision'], hydrate_validation=False)
+    w = setup_workspace()
+    w = h.command('coordinator', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'],
+        'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+        'participants': [{'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+02:00',
+                          'end': '2026-10-04T12:00:00+02:00'}],
+        'attributes': {}, 'override_reason': 'Synthetic assignment for independent validation'},
+        revision=w['revision'], hydrate_validation=False)['workspace']
     if amend:
-        issued = h.publish(w)
-        w = h.workspace(base=issued['publication_id'])
+        w = setup_lifecycle(w, 'submit')['workspace']
+        w = setup_lifecycle(w, 'approve', 'approver')['workspace']
+        issued = setup_lifecycle(w, 'publish')
+        w = setup_workspace(base=issued['publication_id'])
         shift = h.detail(w)['shifts'][0]
         people = [{**p, 'overtime': not p['overtime']} for p in shift['participants']]
-        w = edit(h, w, shift, people)['workspace']
-    w = h.lifecycle(w, 'submit')['workspace']
-    w = h.lifecycle(w, 'approve', 'approver')['workspace']
+        w = edit(h, w, shift, people, hydrate_validation=False)['workspace']
+    w = setup_lifecycle(w, 'submit')['workspace']
+    w = setup_lifecycle(w, 'approve', 'approver')['workspace']
     acquisitions, statements, checks = [], [], []
     for name in ('_domain_snapshot', '_snapshot_inputs'):
         original = getattr(snapshots, name)

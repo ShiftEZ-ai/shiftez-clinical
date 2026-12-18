@@ -50,10 +50,16 @@ def missing_postgres_markers(items):
             and any(item.get_closest_marker(name) is None for name in ('postgres', 'postgresql'))]
 
 def core_collection_gaps(items, targets):
+    by_exact, by_prefix = {}, {}
+    for item in items:
+        nodeid = item.nodeid
+        by_exact.setdefault(nodeid, []).append(item)
+        parts = nodeid.split('[', 1)[0].split('::')
+        for index in range(1, len(parts) + 1):
+            by_prefix.setdefault('::'.join(parts[:index]), []).append(item)
     missing, quarantined, excluded = [], [], []
     for target in targets:
-        matches = [item for item in items if item.nodeid == target
-                   or item.nodeid.startswith(target + '[') or item.nodeid.startswith(target + '::')]
+        matches = by_exact.get(target, []) if '[' in target else by_prefix.get(target, [])
         if not matches:
             missing.append(target)
         for item in matches:
@@ -67,39 +73,31 @@ def core_collection_gaps(items, targets):
 class Audit:
     def pytest_collection_finish(self, session):
         dependent = [item for item in session.items if needs_postgres(item)]
-        missing = missing_postgres_markers(dependent)
+        dependent_ids = {item.nodeid for item in dependent}
+        missing = [item.nodeid for item in dependent
+                   if any(item.get_closest_marker(name) is None for name in ('postgres', 'postgresql'))]
         dynamic = [item for item in dependent
                    if not {'pg', 'postgres_worker_url', 'postgres_template'} & set(item.fixturenames)]
         config_only = {item.nodeid: item.get_closest_marker('postgres') is not None
-                       for item in session.items if postgres_parameter(item) and not needs_postgres(item)}
+                       for item in session.items if item.nodeid not in dependent_ids and postgres_parameter(item)}
         targets = (*selector.SAFETY_CORE, *selector.WORK_CORE,
                    *(target for group in selector.SMOKE.values() for target in group))
         core = core_collection_gaps(session.items, targets)
         Path(sys.argv[1]).write_text(json.dumps({'dependent': len(dependent), 'dynamic': len(dynamic),
                                                'config_only': config_only, 'missing': missing, **core}))
 
-raise SystemExit(pytest.main(['--collect-only', '-q', 'tests', '-p', 'no:cacheprovider'], plugins=[Audit()]))
+common = ['--collect-only', '-q', '--assert=plain', '-p', 'no:cacheprovider', '-p', 'no:cov', '-p', 'no:xdist']
+code = pytest.main([*common, 'tests'], plugins=[Audit()])
+if code == 0 and len(sys.argv) > 2:
+    probe = sys.argv[2]
+    code = pytest.main([*common, probe, '-c', str(Path.cwd() / 'pyproject.toml'),
+                        '--confcutdir', probe, '-m', 'not postgresql'])
+raise SystemExit(code)
 """
 
 
 def test_postgres_fixture_dependencies_have_selectable_marker(tmp_path):
     report = tmp_path / 'postgres-markers.json'
-    collected = subprocess.run([sys.executable, '-c', COLLECTION_AUDIT, str(report)], cwd=ROOT,
-                               env={**os.environ, 'PYTEST_ADDOPTS': ''}, capture_output=True, text=True)
-    assert collected.returncode == 0, collected.stdout + collected.stderr
-    result = json.loads(report.read_text())
-    assert result['dependent'] > 0, 'The audit must collect the real PostgreSQL-dependent tests'
-    assert result['dynamic'] > 0, 'The audit must include request.getfixturevalue backend selections'
-    oracle = 'tests/test_signin_oidc_security.py::test_provider_configuration_rejects_nonpublic_host_literals[postgres]'
-    assert result['config_only'].get(oracle) is False, (
-        'A configuration-only PostgreSQL value stays selectable without a database (oracle collected and unmarked): '
-        + oracle)
-    assert result['missing'] == [], 'Tests requiring PostgreSQL need postgres and postgresql markers:\n' + '\n'.join(result['missing'])
-
-    assert result['missing_core'] == [], 'Mandatory safety/work targets were not collected:\n' + '\n'.join(result['missing_core'])
-    assert result['quarantined_core'] == [], 'Mandatory safety/work cases cannot silently quarantine:\n' + '\n'.join(result['quarantined_core'])
-    assert result['excluded_core'] == [], 'Mandatory safety/work cases must match their execution marker:\n' + '\n'.join(result['excluded_core'])
-
     probe = tmp_path / 'probe'
     probe.mkdir()
     (probe / 'conftest.py').write_text('''
@@ -156,11 +154,22 @@ def test_configuration_only(image): pass
 @pytest.mark.parametrize('dialect', [object()], ids=['postgresql'])
 def test_dialect_only(dialect): pass
 ''')
-    collected = subprocess.run([sys.executable, '-m', 'pytest', '--collect-only', '-q', str(probe),
-                               '-c', str(ROOT / 'pyproject.toml'), '--confcutdir', str(probe),
-                               '-p', 'no:cacheprovider', '-m', 'not postgresql'], cwd=ROOT,
-                              env={**os.environ, 'PYTEST_ADDOPTS': ''}, capture_output=True, text=True)
+    collected = subprocess.run([sys.executable, '-c', COLLECTION_AUDIT, str(report), str(probe)], cwd=ROOT,
+                               env={**os.environ, 'PYTEST_ADDOPTS': ''}, capture_output=True, text=True)
     assert collected.returncode == 0, collected.stdout + collected.stderr
+    result = json.loads(report.read_text())
+    assert result['dependent'] > 0, 'The audit must collect the real PostgreSQL-dependent tests'
+    assert result['dynamic'] > 0, 'The audit must include request.getfixturevalue backend selections'
+    oracle = 'tests/test_signin_oidc_security.py::test_provider_configuration_rejects_nonpublic_host_literals[postgres]'
+    assert result['config_only'].get(oracle) is False, (
+        'A configuration-only PostgreSQL value stays selectable without a database (oracle collected and unmarked): '
+        + oracle)
+    assert result['missing'] == [], 'Tests requiring PostgreSQL need postgres and postgresql markers:\n' + '\n'.join(result['missing'])
+
+    assert result['missing_core'] == [], 'Mandatory safety/work targets were not collected:\n' + '\n'.join(result['missing_core'])
+    assert result['quarantined_core'] == [], 'Mandatory safety/work cases cannot silently quarantine:\n' + '\n'.join(result['quarantined_core'])
+    assert result['excluded_core'] == [], 'Mandatory safety/work cases must match their execution marker:\n' + '\n'.join(result['excluded_core'])
+
     assert set(json.loads((probe / 'selected.json').read_text())) == {
         'test_h[sqlite]', 'test_backend[sqlite]', 'test_configuration_only[postgres]', 'test_dialect_only[postgresql]'}
     deselected = json.loads((probe / 'deselected.json').read_text())

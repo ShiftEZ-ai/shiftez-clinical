@@ -21,11 +21,27 @@ DATABASES = ['h', pytest.param('pg', marks=pytest.mark.postgres)]
 
 
 def context(h, bounded):
-    prior = h.shift(h.workspace('Published external context'))['workspace']
-    publication_id = h.publish(prior)['publication_id']
+    prior = h.command('coordinator', 'workspace.create', {'name': 'Published external context',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'base_publication_id': None},
+        hydrate_validation=False)['workspace']
+    prior = h.command('coordinator', 'shift.create', {'workspace_id': prior['id'], 'assignment_type_id': h.seed['type'],
+        'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+        'participants': [{'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+02:00',
+                          'end': '2026-10-04T12:00:00+02:00'}],
+        'attributes': {}, 'override_reason': 'Synthetic assignment for independent validation'},
+        revision=prior['revision'], hydrate_validation=False)['workspace']
+    prior = h.command('coordinator', 'workspace.submit', {'reason': 'Independent test review decision'},
+        prior['id'], prior['revision'], hydrate_validation=False)['workspace']
+    prior = h.command('approver', 'workspace.approve', {'reason': 'Independent test review decision'},
+        prior['id'], prior['revision'], hydrate_validation=False)['workspace']
+    publication_id = h.command('coordinator', 'workspace.publish', {'reason': 'Independent test review decision'},
+        prior['id'], prior['revision'], hydrate_validation=False)['publication_id']
     if bounded:
         quota(h, scope={}, starts_on='2026-01-01', ends_on='2027-01-01', amount=100, severity='advisory')
-    workspace = h.workspace('Creation input phases', start='2026-11-01', end='2026-11-08')
+    workspace = h.command('coordinator', 'workspace.create', {'name': 'Creation input phases',
+        'starts_on': '2026-11-01', 'ends_on': '2026-11-08', 'base_publication_id': None},
+        hydrate_validation=False)['workspace']
     return workspace, prior, publication_id
 
 
