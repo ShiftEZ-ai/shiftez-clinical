@@ -582,7 +582,7 @@ def test_a_rota_list_kept_from_the_release_before_is_read_again(h, store, monkey
     h.shift(h.workspace())
     client, tagged = h.client('coordinator'), workspace_reads.revision_etag
     with monkeypatch.context() as patch:
-        patch.setattr(workspace_reads, 'revision_etag', lambda name, *values: tagged(name.replace('workspace-list-5', 'workspace-list'), *values))
+        patch.setattr(workspace_reads, 'revision_etag', lambda name, *values: tagged(name.replace('workspace-list-6', 'workspace-list'), *values))
         kept = client.get('/api/workspaces').headers['ETag']
     reply = client.get('/api/workspaces', headers={'If-None-Match': kept})
     assert reply.status_code == 200 and reply.json()['workspaces'][0]['rule_notices']

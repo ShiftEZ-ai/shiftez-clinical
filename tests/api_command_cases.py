@@ -200,6 +200,12 @@ def _(h, kind):
     return on_rota(h.workspace())
 
 
+@case('workspace.worked')
+def _(h, kind):
+    published = h.publish(draft(h)[0])['workspace']
+    return on_rota(h.lifecycle(h.detail(published)['workspace'], 'archive')['workspace'], worked=False)
+
+
 def series(h):
     from .test_series_overlap_api import candidate, reviewed
     return reviewed(h, candidate(h))

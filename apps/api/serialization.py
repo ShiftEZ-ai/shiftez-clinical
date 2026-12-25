@@ -276,7 +276,7 @@ def _finish_record(table, value, row=None):
         # expose only lifecycle metadata and keep the full state server-side.
         if isinstance(value.get('archive_state'), dict):
             value['archive_state'] = {key: value['archive_state'][key] for key in (
-                'status', 'content_revision', 'visibility', 'purpose') if key in value['archive_state']}
+                'status', 'content_revision', 'visibility', 'purpose', 'worked', 'taken') if key in value['archive_state']}
     if table == 'departments' and 'generation_defaults' in value:
         value['generation_defaults'] = generation_defaults_record(value['generation_defaults'])
     if table == 'departments' and 'wish_settings' in value:

@@ -1617,8 +1617,8 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
 
 def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None):
     """Neighbouring duties, with the selected draft replacing matched published duties."""
-    from .services.schedule import current_publications, in_force_clause, until
-    publications = [p for p in current_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
+    from .services.schedule import counted_publications, in_force_clause, until
+    publications = [p for p in counted_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
                     if p.workspace_id != workspace.id and p.id != workspace.base_publication_id]
     clauses = {p.workspace_id: in_force_clause(p, zone, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
                for p in publications}

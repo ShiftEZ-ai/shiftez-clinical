@@ -58,7 +58,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "workspace.merge.apply", "workspace.merge.preview", "workspace.reconcile_closures",
         "workspace.redo", "workspace.resolve_overlap", "workspace.restore",
         "workspace.rule_adjust", "workspace.share", "workspace.submit",
-        "workspace.target_override", "workspace.undo", "workspace.validate",
+        "workspace.target_override", "workspace.undo", "workspace.validate", "workspace.worked",
     ), COORD),
     **dict.fromkeys((
         "absence_report.settings", "account.end_sessions", "account.invite", "account.resend",

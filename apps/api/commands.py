@@ -32,7 +32,7 @@ COMMAND_PERMISSIONS = {
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
-    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft'), 'workspace.archive'),
+    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'), 'workspace.archive'),
     **dict.fromkeys(('score.settings', 'score.settings.rollback'), 'planning.configure'),
     **dict.fromkeys(('planning_group.create', 'planning_group.update', 'planning_group.rollback',
                      'planning.settings', 'planning.settings.rollback'), 'planning.configure'),
@@ -181,7 +181,7 @@ def require_workspace_command(db, actor, command):
     if (command.kind.startswith("publication.change") or command.kind == "absence_report.settings"
             or is_department_content_write(command.kind, command.payload)):
         return
-    if command.kind in {'workspace.archive', 'workspace.restore', 'workspace.delete_draft'}:
+    if command.kind in {'workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'}:
         # Lifecycle commands are the one supported path for change-list
         # workspaces; editing still remains behind this guard.
         return
@@ -478,7 +478,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return planning.swap(db, actor, command)
     if kind == 'draft.move':
         return planning.move(db, actor, command)
-    if kind in {"workspace.archive", "workspace.restore", "workspace.delete_draft"}:
+    if kind in {"workspace.archive", "workspace.restore", "workspace.delete_draft", "workspace.worked"}:
         return planning.archive(db, actor, command)
     if kind == "workspace.undo":
         return planning.undo(db, actor, command)
@@ -1013,6 +1013,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     state = {'workspace.submit': 'draft', 'workspace.approve': 'submitted', 'workspace.publish': 'approved'}[command.kind]
                     require(workspace.status == state, 'WORKFLOW_STATE', 'The rota is not ready for this action', 409)
                     planning.require_official_context(db, workspace)
+                    # Before the check is computed; an approval may reject items instead, which its writer tells apart.
+                    if command.kind != 'workspace.approve':
+                        planning.schedule.require_free_days(db, actor, workspace)
                 # Pending drafts go directly to lifecycle so authority and state checks keep their usual order.
                 # Publish keeps the cheap preconditions; only its final writer acquires inputs.
                 if command.kind != 'workspace.publish' and (command.kind == 'workspace.validate'
@@ -1468,6 +1471,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                            if (enterers := db.info.pop("entered_on_behalf_by", None)) else {}),
                                                        **({'assignment_override_blockers': override_blockers}
                                                           if override_blockers else {}),
+                                                       **({'worked': result['worked']} if result.get('worked') is not None else {}),
+                                                       **({'on_duty': result['on_duty']} if result.get('on_duty') else {}),
                                                        **({'rule_changes': result['rule_changes']}
                                                           if result.get('rule_changes') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}

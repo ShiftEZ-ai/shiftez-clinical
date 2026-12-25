@@ -20,7 +20,7 @@ from .test_staff_swaps import source_pair
 ALLOWED = {
     'staff': {'my_swaps'},
     'coordinator': {'blocking', 'resubmit', 'overlap', 'open_places', 'ready_to_submit', 'unchecked', 'to_publish',
-                    'leave_conflicts', 'patterns', 'swaps_to_apply', 'no_rank', 'rule_problems'},
+                    'leave_conflicts', 'patterns', 'swaps_to_apply', 'no_rank', 'rule_problems', 'archived_worked'},
     'approver': {'reviews', 'to_publish', 'requests', 'rules', 'exceptions', 'rule_problems'},
     'programme_lead': {'reviews', 'rotations_soon', 'rule_problems'},
     'credentialer': {'no_eligibility'},

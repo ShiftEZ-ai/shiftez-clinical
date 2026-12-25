@@ -55,7 +55,7 @@ def _recent_change_groups(db, scope, limit):
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 25
+_HOME_PROJECTION_VERSION = 26
 
 
 def _pending_acknowledgements(actor, today):
@@ -272,6 +272,9 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             flags = schedule.flags(db, dept, live)
             overlapping = [w for w in live if (flags.get(w.id) or {}).get("drafts") or (flags.get(w.id) or {}).get("publications")]
             add(35, "overlap", len(overlapping), **first(overlapping))
+            from .archive_effect import unanswered
+            archived = unanswered(db, actor)
+            add(67, "archived_worked", len(archived), sample=archived)
             ready = [w for w in drafts if checked[w.id][0] and not checked[w.id][1] and not checked[w.id][2] and checked[w.id][3]]
             add(70, "ready_to_submit", len(ready), **first(ready))
             unchecked = [w for w in drafts if not checked[w.id][0]]

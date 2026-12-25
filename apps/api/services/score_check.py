@@ -568,14 +568,15 @@ def undo(db, actor, command, settings):
     return view(db, actor, batch)
 
 
-def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked department rota'):
+def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked department rota', trial=False):
     decisions = _decisions(db, batch)
     planner = _planner(actor)
     from .schedule import current_publications
     base = db.scalar(current_publications(db, [actor.department_id], as_query=True).where(
         m.Publication.starts_on == batch.starts_on, m.Publication.ends_on == batch.ends_on))
     workspace = planning.create_workspace(db, planner, s.Command(kind='workspace.create', payload={
-        'name': name or batch.name, 'starts_on': batch.starts_on.isoformat(), 'ends_on': batch.ends_on.isoformat()}), settings)['workspace']
+        'name': name or batch.name, 'starts_on': batch.starts_on.isoformat(), 'ends_on': batch.ends_on.isoformat()}), settings,
+        trial=trial)['workspace']
     workspace = db.get(m.Workspace, workspace['id'])
     workspace.origin, workspace.base_publication_id = 'import', base.id if base else None
     if base:
@@ -664,7 +665,7 @@ def _check_coverage(db, actor, batch, settings):
     alarms = []
     nested = db.begin_nested()
     try:
-        workspace = _materialize(db, actor, batch, settings)
+        workspace = _materialize(db, actor, batch, settings, trial=True)
         shifts = {r['id']: r for r in workspace_shifts(db, workspace.id)}
         policies = {r.id: [r.revision, r.definition] for r in db.scalars(select(m.Policy).where(m.Policy.department_id == batch.department_id))}
         for finding in workspace.validation.get('findings', []):

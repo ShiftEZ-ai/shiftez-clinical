@@ -92,6 +92,8 @@ def test_archive_a_published_rota_hides_it_from_staff_until_restored(browser, li
         page.get_by_role('menu', name='Schedule tools').get_by_role('menuitem', name='Archive…', exact=True).click()
         dialog = page.get_by_role('dialog', name=re.compile('^Archive · October rota'))
         expect(dialog).to_contain_text('Staff will stop seeing this rota.')
+        expect(dialog).to_contain_text('still to come')
+        expect(dialog.get_by_role('list', name='Rotas that stop counting its duties')).to_contain_text('Mid-October draft · Draft')
         # A published rota needs a reason: the empty form does not arm.
         submit = dialog.locator('button[type=submit]')
         submit.click()
@@ -112,6 +114,56 @@ def test_archive_a_published_rota_hides_it_from_staff_until_restored(browser, li
         expect(page.locator('.toast', has_text='October rota restored.')).to_be_visible()
         expect(panel).to_have_count(0)
         assert pid in staff_sources(h)
+    finally:
+        context.close()
+
+
+def test_an_archived_rota_stays_readable_and_labelled_in_published_versions(browser, live_server, h):
+    october(h)
+    w = next(r for r in h.get('coordinator', '/api/workspaces')['workspaces'] if r['name'] == 'October rota')
+    h.lifecycle(w, 'archive')
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 950})
+    try:
+        show(page, 'schedule/week/2026-10-04?edit=none')
+        page.get_by_role('button', name='Schedule tools', exact=True).click()
+        page.get_by_role('menu', name='Schedule tools').get_by_role('menuitem', name=re.compile('^Published versions')).click()
+        version = page.get_by_role('region', name='Published versions').locator('.pub-version-item')
+        expect(version).to_contain_text('October rota')
+        expect(version.locator('.pub-version-badge')).to_have_text('Archived')
+        version.click()
+        # The version itself opens, with its sessions, not the schedule without it.
+        expect(page).to_have_url(re.compile(r'[?&]source='))
+        expect(page.locator('#schedule-view [data-session]').first).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_a_new_rota_on_worked_days_names_the_first_free_day_and_the_way_to_correct_them(browser, live_server, h):
+    w = h.shift(h.workspace('Running rota', '2026-09-28', '2026-10-07'), '2026-10-02T08:00:00+02:00', '2026-10-02T12:00:00+02:00')['workspace']
+    h.lifecycle(h.detail(h.publish(w)['workspace'])['workspace'], 'archive')
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 950})
+    try:
+        show(page, 'schedule/week/2026-10-04?edit=none')
+        page.get_by_role('button', name='New rota', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New rota')
+        name = dialog.get_by_label('Rota name', exact=True)
+        expect(name).not_to_have_value('')
+        name.fill('Planned again')
+        dialog.get_by_label('First day', exact=True).fill('2026-10-03')
+        dialog.get_by_label('Last day', exact=True).fill('2026-10-12')
+        held = dialog.get_by_role('group', name='Archived rota on these days')
+        expect(held).to_contain_text('Running rota · Archived')
+        expect(held).to_contain_text('Keeps 3 Oct 2026 · A new rota can start on 4 Oct 2026')
+        create = dialog.locator('button[type=submit]')
+        expect(create).to_be_disabled()
+        dialog.get_by_label('First day', exact=True).fill('2026-10-04')
+        expect(held).to_have_count(0)
+        expect(create).to_be_enabled()
+        dialog.get_by_label('First day', exact=True).fill('2026-10-03')
+        held.get_by_role('button', name='Change Running rota first', exact=True).click()
+        # The archived rota opens as a draft with its sessions.
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_role('button', name='Switch draft · Running rota', exact=True)).to_be_visible()
     finally:
         context.close()
 

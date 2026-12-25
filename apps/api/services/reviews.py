@@ -5,7 +5,7 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
 from apps.api.auth import current_roles, require_role
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.snapshots import fingerprints, snapshot_hash
 from .common import scoped, expected, history, history_version, bump_inputs, range_overlaps, outbox
@@ -534,6 +534,18 @@ def can_review(db, actor, workspace, *, authority_id=None, context=None):
     if authority_id != actor.identity_id and person_key(db, authority_id) in involved:
         return False
     return independence.can_decide(db, actor, 'rota.approve', independent, context=context)
+
+
+def approves_alone(db, actor, workspace):
+    """Whether this person's approval of their own rota would complete its review by itself: they hold the permission to
+    approve their own work and the role of the only seat. A route with a second seat always needs a second person."""
+    if independence.permission_for(db, actor, 'rota.approve') is None:
+        return False
+    try:
+        steps = resolve_route(db, workspace)['steps']
+    except Problem:
+        return False  # No route covers it: nobody can approve it alone.
+    return len(steps) == 1 and steps[0]['approvals_required'] == 1 and steps[0]['role'] in actor.roles
 
 
 def approve_step(db, actor, workspace, value, *, record_decision=True):

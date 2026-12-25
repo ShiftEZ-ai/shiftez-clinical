@@ -820,8 +820,9 @@ def notification_reaches(db, note, *, viewer=None):
         return bool(occurrence and identity.id in event_delivery.targets(db, occurrence, current_only=True))
     from apps.worker.main import recipients_of
     from apps.api.auth import department_roles
+    from .archive_effect import withheld
     publication_id = source.payload.get('publication_id')
     publication = db.get(m.Publication, publication_id) if source.kind == 'publication' and publication_id is not None else None
-    if source.kind == 'publication' and (publication is None or not publication.current):
+    if source.kind == 'publication' and (publication is None or not publication.current or withheld(db, source)):
         return False
     return identity.id in recipients_of(db, source, publication, {identity.id: roles}, identities={identity.id: identity})

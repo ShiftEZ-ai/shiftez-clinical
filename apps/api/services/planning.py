@@ -158,6 +158,9 @@ def allowed_actions(db, actor, workspace, *, historical=False, published=False, 
         if not coordinator(db, actor):
             return []
     if workspace.archived_at is not None:
+        state = workspace.archive_state or {}
+        if state.get('taken') and state.get('status') == 'superseded':
+            return []  # A newer rota has all of its days (schedule.free_archived_days).
         actions = ['workspace.restore']
         if actor.permits('coordinator') and workspace.status == 'draft' and not published and workspace.context_draft_id:
             actions.append('workspace.context')
@@ -182,10 +185,13 @@ def _restore_conflict(db, workspace, state):
     require(default in (None, workspace.id), 'ROTA_RESTORE_CONFLICT',
             'Another active integrated rota occupies this period or scope; resolve it before restoring', 409)
     access = m.WorkspaceAccessVersion
+    # Days a newer rota took are no longer this one's.
+    ends_on = db.scalar(select(m.Publication.effective_until).where(m.Publication.workspace_id == workspace.id,
+                                                                    m.Publication.current.is_(True))) or workspace.ends_on
     conflict = db.scalar(select(m.Workspace.id).join(access, access.id == m.Workspace.access_version_id).where(
         m.Workspace.department_id == workspace.department_id, m.Workspace.id != workspace.id,
         m.Workspace.archived_at.is_(None), access.purpose == 'integrated',
-        m.Workspace.starts_on < workspace.ends_on, m.Workspace.ends_on > workspace.starts_on).limit(1))
+        m.Workspace.starts_on < ends_on, m.Workspace.ends_on > workspace.starts_on).limit(1))
     require(conflict is None, 'ROTA_RESTORE_CONFLICT',
             'Another active integrated rota occupies this period or scope; resolve it before restoring', 409)
 
@@ -218,7 +224,8 @@ def _delete_draft_data(db, workspace):
 
 def archive(db, actor, command):
     """Archive/restore every rota state, or permanently delete an untouched draft."""
-    s.Decision.model_validate(command.payload)
+    value = {'workspace.restore': s.WorkspaceSubmitInput, 'workspace.archive': s.WorkspaceArchiveInput,
+             'workspace.worked': s.WorkspaceWorkedInput}.get(command.kind, s.Decision).model_validate(command.payload)
     workspace = scoped(db, m.Workspace, command.target_id, actor)
     from .workspace_access import require_edit
     from .planning_groups import admit_private
@@ -229,6 +236,8 @@ def archive(db, actor, command):
                 'Only the Rota Coordinator can change the integrated rota lifecycle', 403)
     expected(workspace, command.expected_revision)
 
+    if command.kind == 'workspace.worked':
+        return say_worked(db, actor, workspace, value.worked)
     if command.kind == 'workspace.delete_draft':
         require_role(actor, 'coordinator', 'admin')
         require(workspace.status == 'draft', 'WORKFLOW_STATE', 'Only a draft can be permanently deleted', 409)
@@ -271,10 +280,17 @@ def archive(db, actor, command):
         require(workspace.archived_at is not None, 'WORKFLOW_STATE', 'This rota is already active', 409)
         state = workspace.archive_state or {'status': 'draft', 'content_revision': workspace.content_revision,
                                             'purpose': access['purpose']}
+        _days_not_taken(workspace)
         _restore_conflict(db, workspace, state)
         if state.get('visibility') == 'private':
             admit_private(db, actor, restoring=workspace.id)
         require_no_override_overlap(db, workspace, workspace.starts_on, workspace.ends_on)
+        restored = db.scalar(select(m.Publication).where(m.Publication.department_id == workspace.department_id,
+                                                         m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
+        if restored is not None:
+            # Back in force at once: the rule of Publish, for what changed while no check counted its duties.
+            from . import restore_check
+            restore_check.require_solved(db, actor, workspace, restored, {a.cause_id: a.reason for a in value.acknowledgements})
         workspace.status = state.get('status', 'draft')
         workspace.content_revision = state.get('content_revision', workspace.content_revision)
         workspace.submitted_fingerprint = state.get('submitted_fingerprint')
@@ -287,13 +303,13 @@ def archive(db, actor, command):
             on_reviewed(db, actor, workspace, command.payload['reason'])
         workspace.archived_at = workspace.archived_by = workspace.archive_reason = workspace.archive_state = None
         workspace.revision += 1
+        db.info.pop('_worked_publications', None)
         db.flush()
-        restored = db.scalar(select(m.Publication).where(m.Publication.department_id == workspace.department_id,
-                                                         m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
         if restored is not None:
             # Later publications rebuilt while this rota was archived left it out of their goal receipts.
             from .fairness import restore_later_goals
             restore_later_goals(db, restored)
+            restore_check.tell(db, actor, workspace, restored)
         if workspace.status == 'draft':
             from apps.api.workspace_baselines import capture_draft_baseline, latest as latest_baseline
             if latest_baseline(db, workspace.id) is None:
@@ -303,13 +319,48 @@ def archive(db, actor, command):
                               'has_baseline': _has_baseline(db, workspace),
                               'allowed_actions': allowed_actions(db, actor, workspace)}}
 
-    archive_workspace(db, actor, workspace, access, command.payload['reason'])
-    return {'workspace': {**record(workspace, exclude=('validation',)),
+    archive_workspace(db, actor, workspace, access, command.payload['reason'], worked=getattr(value, 'worked', True))
+    from .archive_effect import extent
+    # Counted again now for the history: the dialog may have been open for a while.
+    return {**({'worked': value.worked, 'on_duty': extent(db, workspace)['on_duty']} if workspace.status == 'published' else {}),
+            'workspace': {**record(workspace, exclude=('validation',)),
                           'has_baseline': _has_baseline(db, workspace),
                           'allowed_actions': allowed_actions(db, actor, workspace)}}
 
 
-def archive_workspace(db, actor, workspace, access, reason):
+def _days_not_taken(workspace):
+    """An archived rota whose days all belong to a newer one is an earlier version: nothing is left to bring back."""
+    state = workspace.archive_state or {}
+    if state.get('taken') and state.get('status') == 'superseded':
+        require(False, 'ARCHIVED_DAYS_TAKEN', f"“{state['taken']['name']}” was published for all of its days, so it cannot come back. "
+                'It stays readable in Published versions', 409, {'taken': state['taken']})
+
+
+def say_worked(db, actor, workspace, worked):
+    """A coordinator says whether an archived published rota was worked: if not, none of its duties counts for anybody and
+    its days are free. Taken back while no newer rota has a day that would be its own again."""
+    _days_not_taken(workspace)
+    taken = (workspace.archive_state or {}).get('taken')
+    if worked and taken and workspace.archived_at is not None:
+        last = aware(workspace.archived_at).astimezone(ZoneInfo(schedule.zone_of(db, workspace.department_id))).date()
+        require(date.fromisoformat(taken['from']) > last, 'ARCHIVED_DAYS_TAKEN',
+                f"“{taken['name']}” was published for days that would be worked again, from {date.fromisoformat(taken['from']):%-d %b %Y}", 409,
+                {'taken': taken})
+    publication = db.scalar(select(m.Publication.id).where(m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
+    require(workspace.archived_at is not None and publication is not None, 'WORKFLOW_STATE',
+            'Only an archived published rota can be marked as worked or not worked', 409)
+    workspace.archive_state = {**(workspace.archive_state or {}), 'worked': worked}
+    workspace.revision += 1
+    db.info.pop('_worked_publications', None)
+    # The archive state is no check input of its own; what counts for people is.
+    from apps.api.db import bump_snapshot_input_revisions
+    bump_snapshot_input_revisions(db, {actor.organisation_id})
+    db.flush()
+    return {'worked': worked, 'workspace': {**record(workspace, exclude=('validation',)),
+                                            'allowed_actions': allowed_actions(db, actor, workspace)}}
+
+
+def archive_workspace(db, actor, workspace, access, reason, *, worked=True):
     """Archive a live rota (also a closed swap's amendment, services/swaps.py); Restore brings back its captured state."""
     require(workspace.archived_at is None, 'WORKFLOW_STATE', 'This rota is already archived', 409)
     require(_running_workspace_job(db, workspace.id) is None, 'ROTA_JOB_RUNNING',
@@ -322,10 +373,18 @@ def archive_workspace(db, actor, workspace, access, reason):
     workspace.archive_state = state
     workspace.archived_at, workspace.archived_by = m.now(), actor.identity_id
     workspace.archive_reason = reason
+    db.info.pop('_worked_publications', None)
     from .generation_resume import clear_generation_resume
     clear_generation_resume(db, workspace_id=workspace.id)
     workspace.revision += 1
     db.flush()
+    if workspace.status == 'published':
+        # Restore asks nothing while these still stand (restore_check.unchanged): read after this archive's own move.
+        from .restore_check import input_revisions
+        workspace.archive_state = {**state, 'worked': worked, 'inputs': input_revisions(db, workspace.department_id)}
+        db.flush()
+        from .archive_effect import tell_withdrawn
+        tell_withdrawn(db, actor, workspace)
 
 
 def _check_manifest(manifest):
@@ -2329,7 +2388,8 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=
     return assignment_map
 
 
-def create_workspace(db, actor, command, settings):
+def create_workspace(db, actor, command, settings, *, trial=False):
+    """A new draft. `trial`: one the caller rolls back (an import's coverage check), which may lie on days it could not keep."""
     require_role(actor, "coordinator")
     payload = dict(command.payload)
     baseline_scope = payload.pop("baseline", None)
@@ -2361,6 +2421,9 @@ def create_workspace(db, actor, command, settings):
                 "AMENDMENT_SCOPE", "A change to a published rota keeps that rota's dates")
     if value.replaces_publication_id:
         scoped(db, m.Publication, value.replaces_publication_id, actor)
+    if not trial:
+        schedule.require_free_days(db, actor, schedule.candidate(
+            actor.department_id, value.starts_on, value.ends_on, value.base_publication_id, value.replaces_publication_id))
     workspace = m.Workspace(created_at=command_time(db), department_id=actor.department_id, created_by=actor.identity_id,
                             last_edited_by=actor.identity_id, **value.model_dump(exclude={
                                 'source_workspace_id', 'source_revision', 'copy_people', 'copy_alignment', 'series_ids', 'generate_assignments',
@@ -2373,8 +2436,17 @@ def create_workspace(db, actor, command, settings):
         designate(db, actor, workspace, 'Created the department rota')
     elif value.visibility != 'shared' or value.purpose != 'alternative' or 'purpose' in value.model_fields_set:
         append_access(db, actor, workspace, value.visibility, value.purpose, 'Created a planning draft')
+    comes_back = None
     if workspace.replaces_publication_id:
-        schedule.check_replacement(db, workspace)
+        comes_back = schedule.takes_over(db, workspace, schedule.check_replacement(db, workspace))
+    if comes_back:
+        # Changed before it comes back: its sessions, people and adjustments, planned and reviewed like any draft.
+        from .rota_adjustments import inherited_adjustments
+        require(not (value.source_workspace_id or value.series_ids), 'REPLACEMENT_SCOPE',
+                'This draft starts with the archived rota; add other sessions afterwards', 409)
+        workspace.target_overrides = inherited_adjustments(comes_back, 'target_overrides')
+        workspace.rule_adjustments = inherited_adjustments(comes_back, 'rule_adjustments')
+        copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, comes_back))
     if base:
         from .rota_adjustments import inherited_adjustments
         workspace.target_overrides = inherited_adjustments(base, 'target_overrides')
@@ -2457,7 +2529,7 @@ def create_workspace(db, actor, command, settings):
         db.flush()
     template_data = None
     if value.series_ids:
-        own_shifts = [] if not (base or value.source_workspace_id) else None
+        own_shifts = [] if not (base or comes_back or value.source_workspace_id) else None
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
                                         complete_own_shifts=own_shifts is not None,
                                         include_fairness=False, include_objectives=False, include_manifest=False)
@@ -4416,6 +4488,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         require_role(actor, "coordinator")
     if action in {'submit', 'approve', 'publish'}:
         require_official_context(db, workspace)
+        # A reviewer who rejects an item returns the rota to its coordinator: that never needs free days.
+        if action != 'approve' or all(item.accept for item in value.decisions):
+            schedule.require_free_days(db, actor, workspace)
     if action == "reopen":
         require(workspace.status in {"submitted", "approved"}, "WORKFLOW_STATE", "Only a reviewed candidate can be reopened", 409)
         return_note = workspace.return_note
@@ -4547,11 +4622,12 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         result['gap_acknowledgements'] = acknowledged_gaps.audit_rows(workspace)
         result['review_items'] = acknowledged_gaps.review_items(workspace)
         result['review_item_decisions'] = (workspace.validation or {}).get('review_item_decisions', [])
+        freed = schedule.free_archived_days(db, workspace)
         superseded, trimmed, effective_until = schedule.make_room(db, workspace)
         sequence = (db.scalar(select(func.max(m.Publication.sequence)).where(m.Publication.department_id == actor.department_id)) or 0) + 1
         from apps.api.db import bump_snapshot_input_revisions, isolated_publication
         publication_id = command_id(db)
-        isolated = isolated_publication(db, workspace, acquired)
+        isolated = not freed and isolated_publication(db, workspace, acquired)
         if isolated:
             db.info['_isolated_publication'] = publication_id, workspace.id
         workspace.status = "published"
@@ -4569,7 +4645,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.validation = {**checked, 'input_manifest': result['input_manifest']}
         publication = m.Publication(id=publication_id, department_id=actor.department_id, workspace_id=workspace.id,
                                     sequence=sequence, starts_on=workspace.starts_on, ends_on=workspace.ends_on,
-                                    supersedes_id=workspace.base_publication_id, published_by=actor.identity_id,
+                                    supersedes_id=superseded.id if superseded else None, published_by=actor.identity_id,
                                     effective_until=effective_until, calendar_lineage=True,
                                     snapshot=snapshot, validation=result, fingerprint=fp)
         db.add(publication)
@@ -4585,12 +4661,16 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         if trimmed:
             # The replaced rota's ledgers now cover only the days it is still in force.
             wishes.published(db, actor, db.get(m.Workspace, trimmed.workspace_id), trimmed, zone)
-        from .fairness import on_publish
+        from .fairness import on_publish, rebuild
+        for pub in freed:
+            if pub.current:  # It ends earlier now, and so do its ledgers.
+                wishes.published(db, actor, db.get(m.Workspace, pub.workspace_id), pub, zone)
+                rebuild(db, pub, shared_inputs=shared_inputs)
         # With no new availability or changed issued window, final writer-checked inputs remain
         # exact. Ledger rebuilding still refreshes canonical history after removing the predecessor.
         same_window = superseded is None or (superseded.starts_on, superseded.ends_on) == (workspace.starts_on, workspace.ends_on)
         ledger_data = acquired if same_window and not (materialized_absences or workspace.replaces_publication_id
-                                                             or trimmed or effective_until) else None
+                                                             or trimmed or freed or effective_until) else None
         on_publish(db, publication, trimmed, own_shifts=own, data=ledger_data, shared_inputs=shared_inputs)
         swaps.published(db, actor, swap_request, publication.id, value.reason)
         person_changes = on_published(db, actor, workspace, publication, change_row, value.reason)
@@ -4600,7 +4680,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         from .common import neutral_rota_name
         outbox(db, actor, "publication:" + publication.id, "publication",
                {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name),
-                "supersedes_id": workspace.base_publication_id, 'person_changes': person_changes})
+                "supersedes_id": publication.supersedes_id, 'person_changes': person_changes})
         # Other rotas planned for these days are now out of date: they overlap a published rota without a decision.
         outdated = schedule.overlaps(db, workspace.department_id, workspace)["drafts"]
         return {"workspace": record(workspace), "publication_id": publication.id, "sequence": sequence,

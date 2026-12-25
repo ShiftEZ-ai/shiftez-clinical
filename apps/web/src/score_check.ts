@@ -14,6 +14,7 @@ import {columnSizing} from './table_menu.js';
 import {openPicker} from './picker.js';
 import {renderPager} from './table_view.js';
 import * as api from './scoreCheckApi.js';
+import {saidWithRestore} from './rota_lifecycle.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 
 export type Step='upload'|'check'|'compare';
@@ -242,7 +243,7 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
   const effectiveFrom=()=>imp.sources.map(s=>s.period_start).filter((d):d is string=>!!d).sort()[0]?.slice(0,10)||departmentToday();
   const col=el('div',{class:'bm-col'});target.append(col);
   const reload=async()=>{[c,imp]=await Promise.all([api.readCheck(id),api.readImport(id)]);draw();};
-  const save=button('Save as draft',async()=>{const r=await api.saveDraft(c);h.setLeave(null);notify('Saved as a draft of the period.');h.go('compare',{draft:r.workspace_id});},'primary',{'aria-describedby':'bm-alarms'});
+  const save=button('Save as draft',async()=>{const r=await api.saveDraft(c).catch(e=>{if(!saidWithRestore(e))throw e;return null;});if(!r)return;h.setLeave(null);notify('Saved as a draft of the period.');h.go('compare',{draft:r.workspace_id});},'primary',{'aria-describedby':'bm-alarms'});
   const decide=async(item:api.CheckItem,decision:api.ImportDecisionInput|null)=>{c=await api.decide(c,item.id,decision);draw();
     announce(decision?`${item.as_written}: ${c.items.find(x=>x.id===item.id)?.decision?.label||'decided'}.`:`${item.as_written}: undone.`);};
   // From a button (which reports its own errors) and from a picker (act: errors said, Reload on a conflict).

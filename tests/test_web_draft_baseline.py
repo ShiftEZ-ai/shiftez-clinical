@@ -109,9 +109,22 @@ console.log(JSON.stringify({order:m.nearestGaps(gaps,'2026-03-01','2026-03-08').
     assert out['shown'] == 2 and out['same'] == '2026-01-01', out  # never sorts the caller's list
 
 
+def test_days_an_archived_published_rota_keeps_are_cut_out_of_the_uncovered_dates(client_modules):
+    out = node(client_modules, """const m=await mod('draft_baseline.js');
+const gap={starts_on:'2026-10-01',ends_on:'2026-10-20',suggested_name:'Rota 1–19 Oct 2026'},cut=(...t)=>
+  m.withoutDays([gap],t.map(([starts_on,ends_on])=>({starts_on,ends_on}))).map(g=>[g.starts_on,g.ends_on,g.suggested_name||null]);
+console.log(JSON.stringify({none:cut(),beside:cut(['2026-09-20','2026-10-01'],['2026-10-20','2026-10-25']),
+  middle:cut(['2026-10-04','2026-10-11']),start:cut(['2026-09-25','2026-10-05']),two:cut(['2026-10-04','2026-10-06'],['2026-10-15','2026-10-30']),
+  all:cut(['2026-10-01','2026-10-20']),same:gap.ends_on}));""")
+    whole = ['2026-10-01', '2026-10-20', 'Rota 1–19 Oct 2026']
+    assert out == {'none': [whole], 'beside': [whole], 'middle': [['2026-10-01', '2026-10-04', None], ['2026-10-11', '2026-10-20', None]],
+                   'start': [['2026-10-05', '2026-10-20', None]],
+                   'two': [['2026-10-01', '2026-10-04', None], ['2026-10-06', '2026-10-15', None]], 'all': [], 'same': '2026-10-20'}, out
+
+
 def test_draft_dialogs_use_the_shared_controls():
     forms, app = (WEB / 'forms.ts').read_text(encoding='utf-8'), (WEB / 'app.ts').read_text(encoding='utf-8')
-    new_rota = forms[forms.index('Draft creation freezes'):forms.index("'Create draft');")]
+    new_rota = forms[forms.index('Draft creation freezes'):forms.index("'Create draft',e=>")]
     refresh = app[app.index('async function refreshDraftBaseline('):app.index('async function captureDraftBaseline(')]
     for part in (new_rota, refresh):
         assert not re.search(r"class:'[^']*\b(choice|baseline-)", part)  # design-system helpers only
@@ -119,6 +132,7 @@ def test_draft_dialogs_use_the_shared_controls():
     # Routine fields first; the baseline is the last, quiet section, its custom scope behind Advanced.
     assert new_rota.index('form.append(baseline)') > new_rota.index('automate.wrap,context!.wrap);')
     assert "el('summary',{},'Advanced')" in new_rota
+    assert 'withoutDays<' in new_rota and 'list.archived_days' in new_rota
     assert "nearestGaps(" in new_rota and 'GAPS_SHOWN' in new_rota
     # Refresh: no boilerplate description, no hash shown, an empty required reason and the shared select.
     assert "formDialog('Refresh draft baseline',message" in refresh and "previousReason===undefined?'':" in refresh

@@ -150,7 +150,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "system.auth_summary": ("operator",),
     "agent_calls.read": ("admin", "auditor", "operator"),
     "job.cancel": ("coordinator", "operator"),
-    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft'), ('admin', 'coordinator')),
+    **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'), ('admin', 'coordinator')),
     # Bulk item authority shares this map with the command bus, receipts and generated registry.
     **dict.fromkeys((
         'person.anonymise', 'catalogue.create', 'catalogue.undo_create', 'catalogue.update',
@@ -7169,6 +7169,16 @@ class AbsenceReportSettingsInput(Decision):
 class GapAcknowledgement(Schema):
     cause_id: str
     reason: Reason
+
+
+class WorkspaceArchiveInput(Decision):
+    # Of a published rota: False says it was not worked (a test, for one), so none of its duties counts for anybody.
+    worked: bool = True
+
+
+class WorkspaceWorkedInput(Decision):
+    """Whether an archived published rota was worked."""
+    worked: bool
 
 
 class WorkspaceSubmitInput(Decision):

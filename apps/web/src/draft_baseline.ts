@@ -77,6 +77,14 @@ export function nearestGaps<G extends {starts_on:string;ends_on:string}>(gaps:G[
   return [...gaps].sort((x,y)=>away(x)-away(y)||x.starts_on.localeCompare(y.starts_on));
 }
 
+/** The gaps without the `taken` days (all [starts_on, ends_on) in ISO days): what is left of each. A cut gap loses the
+ *  name suggested for the whole of it. */
+export function withoutDays<G extends {starts_on:string;ends_on:string;suggested_name?:string}>(gaps:readonly G[],taken:readonly {starts_on:string;ends_on:string}[]):G[]{
+  return taken.reduce<G[]>((left,t)=>left.flatMap(g=>t.ends_on<=g.starts_on||t.starts_on>=g.ends_on?[g]:[
+    ...(g.starts_on<t.starts_on?[{...g,suggested_name:undefined,ends_on:t.starts_on}]:[]),
+    ...(t.ends_on<g.ends_on?[{...g,suggested_name:undefined,starts_on:t.ends_on}]:[])]),[...gaps]);
+}
+
 // Baseline evidence: the rows a baseline recorded, read page by page (GET …/baseline/dependencies).
 export type EvidenceFilter={source:string;mode:string};
 /** Every group a row can be recorded under: the New rota groups, the two always followed live, and derived inputs. */

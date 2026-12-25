@@ -12,7 +12,7 @@ from packages.domain.input_manifest import manifest
 
 # These handlers have no external side effects; their database preparation always rolls back.
 KINDS = {'workspace.create', 'workspace.context', 'workspace.rule_adjust', 'workspace.target_override', 'workspace.undo', 'workspace.redo',
-         'workspace.publish', 'shift.create', 'shift.update', 'shift.action', 'shift.copy',
+         'workspace.publish', 'workspace.restore', 'shift.create', 'shift.update', 'shift.action', 'shift.copy',
          'draft.move', 'draft.swap', 'series.expand', 'series.reconcile',
          'workspace.merge.preview', 'workspace.merge.apply',
          'publication.change', 'publication.change.undo', 'publication.changes.submit'}

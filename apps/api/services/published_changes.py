@@ -469,6 +469,9 @@ def _disclosed_change(change, db, actor):
 
 def review_payload(db, workspace, actor=None, *, projected_shifts=None):
     publication = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None
+    # An archived rota changed before it comes back is reviewed like any change of a published one.
+    archived = schedule.takes_over(db, workspace) if publication is None else None
+    publication = publication or archived
     sessions = []
     if publication:
         before = schedule.in_force_snapshot(db, publication)['shifts']
@@ -493,6 +496,9 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None):
                 why.setdefault(sid, []).append({'kind': disclosed['kind'], **(
                     {'absence_reason': disclosed['absence_reason']} if disclosed.get('absence_reason') else {})})
     sessions = [{**r, 'changes': why.get((r['after'] or {}).get('id'), [])} for r in sessions]
+    if archived:
+        moment = worked_before(db, archived)
+        sessions = [{**r, 'worked': bool(r['before']) and aware(r['before']['start']) < moment} for r in sessions]
     return {'change_diff': {'base_publication_id': workspace.base_publication_id, 'sessions': sessions,
                             'first_changed_date': first.isoformat() if first else None,
                             'review_week_start': week.isoformat() if week else None} if publication else None,
@@ -761,6 +767,8 @@ def command(db, actor, command, settings):
     row = change_list(db, publication.id)
     if row is None:
         require(command.kind in {'publication.change', 'publication.changes.prepare'}, 'NOT_FOUND', 'No changes have been started', 404)
+        schedule.require_free_days(db, actor, schedule.candidate(
+            publication.department_id, publication.starts_on, publication.ends_on, publication.id))
         workspace = new_workspace(db, actor, publication)
         row = m.PublicationChangeList(department_id=actor.department_id, publication_id=publication.id,
                                      workspace_id=workspace.id, changes=[])
@@ -1016,9 +1024,25 @@ def draft_changes(row):
     return [c for c in row.changes if c['status'] == 'draft'] if row else []
 
 
+def worked_before(db, publication):
+    """The first moment of an archived publication that people had not worked, or had been told is withdrawn."""
+    held = db.get(m.Workspace, publication.workspace_id)
+    zone = schedule.zone_of(db, publication.department_id)
+    kept = local_midnight(schedule.kept_until(publication, held.archived_at, zone, (held.archive_state or {}).get('worked')), zone)
+    return min(kept, aware(held.archived_at))  # Duties later that day had not begun: they were withdrawn too.
+
+
+def _taken_over_changes(db, publication):
+    """An archived rota was changed before it came back: against what each person last knew, its worked days."""
+    previous = db.get(m.Publication, publication.supersedes_id)
+    moment = worked_before(db, previous)
+    known = [row for row in previous.snapshot['shifts'] if aware(row['start']) < moment]
+    return personal_shift_changes(known, publication.snapshot['shifts'], previous.snapshot, publication.snapshot)
+
+
 def on_published(db, actor, workspace, publication, row, reason):
     if not workspace.base_publication_id:
-        return {}
+        return _taken_over_changes(db, publication) if publication.supersedes_id else {}
     person_changes = personal_changes(db, db.get(m.Publication, workspace.base_publication_id), publication)
     if row:
         remaining = draft_changes(row)

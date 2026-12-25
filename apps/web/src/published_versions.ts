@@ -9,6 +9,8 @@ export interface PublishedVersionRow {
   ends_on: string;
   effective_until?: string | null;
   current?: boolean;
+  /** Its rota is archived: still the rota's last version, but no longer what anybody reads on the schedule. */
+  archived?: boolean;
   supersedes_id?: string | null;
 }
 
@@ -35,7 +37,7 @@ export interface OrderedPublishedVersion<T extends PublishedVersionRow = Publish
   endsOn: string;
   currentForRota: boolean;
   match: PublishedVersionMatch;
-  badgeLabel: 'Current for this rota' | 'Superseded';
+  badgeLabel: 'Current for this rota' | 'Superseded' | 'Archived';
   badgeTone: Extract<Tone, 'ok' | 'neutral'>;
   contextLabel: '' | 'In view' | 'Covers today' | 'Viewing now';
 }
@@ -46,6 +48,9 @@ const MATCH_RANK: Record<PublishedVersionMatch, number> = {
   upcoming: 2,
   past: 3,
 };
+
+/** Published now: the rota's current version, and the rota not archived. */
+const inForce = (p: Pick<PublishedVersionRow, 'current' | 'archived'>): boolean => Boolean(p.current) && !p.archived;
 
 const dayOnly = (value: string | null | undefined): string => (value ? String(value).slice(0, 10) : '');
 
@@ -152,7 +157,7 @@ export function orderPublishedVersions<T extends PublishedVersionRow>(
       versions,
       head,
       span,
-      hasCurrent: Boolean(head.current),
+      hasCurrent: inForce(head),
       match,
       coversFocus,
       coversToday,
@@ -198,7 +203,7 @@ export function orderPublishedVersions<T extends PublishedVersionRow>(
     const fallbackName = (group.head.name || '').trim() || 'Published rota';
     group.versions.forEach((p, idx) => {
       const [startsOn, endsOn] = publicationSpan(p);
-      const currentForRota = Boolean(p.current);
+      const currentForRota = inForce(p);
       const contextLabel: OrderedPublishedVersion<T>['contextLabel'] =
         activeId && p.id === activeId && !currentForRota
           ? 'Viewing now'
@@ -217,7 +222,7 @@ export function orderPublishedVersions<T extends PublishedVersionRow>(
         endsOn,
         currentForRota,
         match: group.match,
-        badgeLabel: currentForRota ? 'Current for this rota' : 'Superseded',
+        badgeLabel: currentForRota ? 'Current for this rota' : p.archived ? 'Archived' : 'Superseded',
         badgeTone: currentForRota ? 'ok' : 'neutral',
         contextLabel,
       });

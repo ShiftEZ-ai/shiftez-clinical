@@ -117,3 +117,16 @@ def test_effective_until_period_formatting_active_superseded_and_immutability(cl
         '4 Oct 2026 – 13 Oct 2026',
         '1 Oct 2026 – 14 Oct 2026',
     ]
+
+
+def test_an_archived_rota_stays_in_the_list_and_is_labelled_not_called_current(client_modules):
+    rows = [
+        {'id': 'kept', 'name': 'October rota', 'sequence': 2, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'effective_until': None, 'current': True, 'archived': True, 'supersedes_id': 'first'},
+        {'id': 'first', 'name': 'October rota', 'sequence': 1, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'effective_until': None, 'current': False, 'archived': False, 'supersedes_id': None},
+    ]
+    context = {'today': '2026-10-05', 'displayedDays': ['2026-10-05'], 'displayedDay': '2026-10-05'}
+    ordered = run_order(client_modules, rows, context)
+    assert [(i['publication']['id'], i['badgeLabel'], i['badgeTone'], i['contextLabel'], i['currentForRota']) for i in ordered] == [
+        ('kept', 'Archived', 'neutral', '', False), ('first', 'Superseded', 'neutral', '', False)]
+    # Not current, it can be the version on screen, as any earlier one.
+    assert run_order(client_modules, rows, {**context, 'activePublicationId': 'kept'})[0]['contextLabel'] == 'Viewing now'

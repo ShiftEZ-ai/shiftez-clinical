@@ -286,6 +286,7 @@ HEAD_ROLES = {
     'workspace.approve': ('approver', 'programme_lead'),
     'workspace.archive': ('admin', 'coordinator'),
     'workspace.archive_due': ('coordinator',),
+    'workspace.worked': ('admin', 'coordinator'),
     'workspace.baseline.capture': ('coordinator',),
     'workspace.baseline.refresh.apply': ('coordinator',),
     'workspace.baseline.refresh.preview': ('coordinator',),

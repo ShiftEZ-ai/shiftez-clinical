@@ -27,7 +27,8 @@ from .common import local_date_span, scoped
 from .fairness import READERS, department_data, period_records, viewer
 from .person_record import require_person
 from .planning import adjusted_rules
-from .schedule import acknowledged, current_publications, in_force_shifts, planned_publication_interval, until, window
+from .schedule import (acknowledged, counted_publications, counted_with_archived, current_publications, in_force_shifts,
+                       planned_publication_interval, until, window)
 from apps.api.services.common import neutral_rota_name
 
 
@@ -59,8 +60,11 @@ def department_min_rest_hours(db, department_id: str) -> float | None:
 
 
 def own_published_duties(db, department_id: str, person_id: str, start: date, end: date, zone: str) -> list[dict]:
-    """One person's own active, in-force published duties overlapping [start, end) in this department."""
+    """One person's own published duties that count (`schedule.counted_publications`) and overlap [start, end) in this
+    department: withdrawn ones and those of a rota nobody worked are no rest before or after another duty."""
     lo, hi = local_date_span(start, end, zone)
+    reach = start - timedelta(days=3) if start > date.min + timedelta(days=3) else None  # a duty begun before the window
+    counted = {pub.workspace_id: until(pub) for pub in counted_publications(db, [department_id], reach, end, light=True)}
     query = (
         select(
             m.Assignment.id,
@@ -69,13 +73,11 @@ def own_published_duties(db, department_id: str, person_id: str, start: date, en
             m.Assignment.end,
             m.Assignment.overtime,
             m.Shift.start.label('shift_start'),
-            m.Publication.effective_until,
+            m.Shift.workspace_id,
         )
         .join(m.Shift, m.Shift.id == m.Assignment.shift_id)
-        .join(m.Publication, m.Publication.workspace_id == m.Shift.workspace_id)
         .where(
-            m.Publication.department_id == department_id,
-            m.Publication.current.is_(True),
+            m.Shift.workspace_id.in_(list(counted)),
             m.Shift.cancelled.is_(False),
             m.Assignment.person_id == person_id,
             m.Assignment.start < hi,
@@ -86,9 +88,9 @@ def own_published_duties(db, department_id: str, person_id: str, start: date, en
     if inactive_ids:
         query = query.where(m.Shift.id.not_in(inactive_ids))
     duties = []
-    for aid, sid, a_start, a_end, overtime, shift_start, effective_until in db.execute(
+    for aid, sid, a_start, a_end, overtime, shift_start, workspace_id in db.execute(
             query.order_by(m.Assignment.start, m.Assignment.id)):
-        if effective_until is not None and aware(shift_start) >= local_midnight(effective_until, zone):
+        if aware(shift_start) >= local_midnight(counted[workspace_id], zone):
             continue
         duties.append({
             'id': aid,
@@ -335,11 +337,12 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
     data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
         m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person_id))]
     shifts, planned_intervals = [], []
-    publications = current_publications(db, [actor.department_id], *overlap_dates(start, end, organisation.timezone))
-    for pub in publications:
+    counted = counted_with_archived(db, [actor.department_id], *overlap_dates(start, end, organisation.timezone))
+    publications = [pub for pub, _ in counted]
+    for pub, archived in counted:
         if chosen and pub.id == chosen.base_publication_id:
             continue
-        if chosen and pub.starts_on < chosen.ends_on and chosen.starts_on < until(pub):
+        if chosen and not archived and pub.starts_on < chosen.ends_on and chosen.starts_on < until(pub):
             require(acknowledged(chosen, pub), 'SCHEDULE_OVERLAP',
                     'Resolve this draft\'s overlap with the published schedule before comparing workload', 409)
         before = chosen.starts_on if chosen and pub.id == chosen.replaces_publication_id else None
@@ -384,7 +387,7 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                        'limits': _limits(period_data, person_id, first, last), 'complete': quota['complete'] if quota else True})
     return {'person_id': person_id, 'on': on.isoformat(), 'timezone': organisation.timezone,
             'basis': 'Planned departmental work only. Hours split at local boundaries; duties count at their start. '
-                     'Current publications only; a selected draft replaces its acknowledged publication. '
+                     'Current publications, and archived ones as far as they were worked; a selected draft replaces its acknowledged publication. '
                      'Rota adjustments and target overrides apply only to the rota comparison. '
                      'Limit windows count reserved duty time, and external commitments where a limit does not depend on the kind of work.',
             'rule_basis': 'captured_rota_quotas' if chosen else 'current_rules', 'unsupported_metrics': ['nights'],

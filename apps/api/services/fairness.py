@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from threading import Event, RLock
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, delete, func, literal, select, true, union_all
+from sqlalchemy import and_, case, delete, func, literal, or_, select, true, union_all
 from sqlalchemy.orm import defer
 from sqlalchemy.exc import DBAPIError
 
@@ -39,7 +39,8 @@ from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHED
 from .common import scoped
 from .date_sets import data as date_set_data
 from .people import period_records
-from .schedule import current_publications, in_force_snapshot
+from .schedule import (Worked, counted_publications, current_publications, in_force_snapshot, stream_counted_publications,
+                       worked_publications)
 from apps.api.services.common import neutral_rota_name, rota_names
 
 ALL_ROLES = ("coordinator", "approver", "admin")
@@ -355,10 +356,32 @@ def ledger_measure(keys):
 
 
 def in_force(db, department_id, column):
-    """`column` names a current publication of a non-archived rota (schedule.current_publications): archived rotas'
-    retained rows stay out of every read until Restore. A Boolean test keeps the (department, key, day) index."""
+    """`column` names a publication whose rows count (schedule.counted_publications): those in force, and an archived
+    rota's rows of the days it was worked. Its other rows, and its wishes, stay out until Restore. A Boolean test keeps
+    the (department, key, day) index."""
     ids = current_publications(db, [department_id], as_query=True).with_only_columns(m.Publication.id).order_by(None)
-    return column.in_(ids).is_(True)
+    current = column.in_(ids).is_(True)
+    L = m.FairnessLedger
+    if column.class_ is not L:
+        return current
+    worked = _worked(db, department_id)
+    if not worked:
+        return current
+    whole = [p.id for p in worked if not isinstance(p, Worked)]
+    # A goal's stored score is one number for the whole rota, so a partly worked one has none that is true.
+    # shortcut: rows are kept by the duty's first day, except a day worked: the morning after the last night is left out,
+    # because its row could as well be a withdrawn duty's. Checks and goals read the duties themselves, not these rows.
+    return or_(current, column.in_(whole).is_(True), *(
+        and_(column == p.id, L.bucket < p.effective_until, L.metric_key.not_like('goal:%'))
+        for p in worked if isinstance(p, Worked)))
+
+
+def _worked(db, department_id):
+    """The archived rotas that count, read once per session; archiving or restoring one in it clears them."""
+    known = db.info.setdefault('_worked_publications', {})
+    if department_id not in known:
+        known[department_id] = worked_publications(db, [department_id], light=True)
+    return known[department_id]
 
 
 def sums(db, department_id, keys, start, end, people, pairs=False):
@@ -385,7 +408,7 @@ def clinic_union(keys):
 
 def published_snapshots(db, department_id, start, end):
     return [(publication.id, in_force_snapshot(db, publication))
-            for publication in current_publications(db, [department_id], start, end)]
+            for publication in counted_publications(db, [department_id], start, end)]
 
 
 def publication_facts(db, department_id, keys, start, end, people, snapshots=None, windows=None, policy=None, data=None,
@@ -467,9 +490,21 @@ def prepare_history_window(db, data):
         return
     P = m.Publication
     first, _ = f.rota_dates(data)
-    earliest = db.scalar(current_publications(db, [data['workspace']['department_id']], end=first, as_query=True)
+    department = data['workspace']['department_id']
+    earliest = db.scalar(current_publications(db, [department], end=first, as_query=True)
                          .with_only_columns(func.min(P.starts_on)).order_by(None))
-    data['fairness_history_start'] = str(earliest or first)
+    worked = [p.starts_on for p in _worked(db, department) if p.starts_on < first]
+    data['fairness_history_start'] = str(min([day for day in (earliest, *worked) if day], default=first))
+
+
+def history_start(data, policies, alternations):
+    """The first day of earlier published work these goals and alternation lines read (see `history`), or None."""
+    data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_fair_share_eligibility': {}}
+    until = f.rota_dates(data)[0] - SNAPSHOT_WINDOW_PADDING + timedelta(days=1)
+    goals = [*policies, *(() if f.legacy_semantics(data) else ranked_turns.history_probes(
+        data, [p for p in policies if f.ranked_turns(p)]))]
+    goals += [goal for p in alternations if (goal := alternation_history_goal(data, p, until))]
+    return min((start for goal in goals for start, _ in f.history_windows(data, goal, preload=True).values()), default=None)
 
 
 def add_turns(db, department_id, request, publication, snapshot, context, start, end):
@@ -534,10 +569,8 @@ def history(db, data, policies, alternations=None):
         return {}
     start, end = min(a for a, _ in bounds), max(b for _, b in bounds)
     P = m.Publication
-    query = current_publications(db, [department], start, end, as_query=True)
-    query = query.options(defer(P.validation)).execution_options(yield_per=1)
     spans = []
-    for publication in db.scalars(query):
+    for publication in stream_counted_publications(db, [department], start, end, defer(P.validation)):
         spans.append((publication.starts_on, publication.effective_until or publication.ends_on))
         snapshot = in_force_snapshot(db, publication)
         qualifications = snapshot.get('fairness_qualification') or {}
