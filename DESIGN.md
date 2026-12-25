@@ -460,6 +460,13 @@ and a desktop window narrowed below it gets the same rule at once.
   most services keep are said there too ("Usual hours: …"); a row names only hours that differ. A repeated type is a group heading. The
   columns behind the line stay in Properties, Filter, Group and Sort; Switch off is in the row's menu.
 - **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
+  Until the first opening hours exist, that step asks for the weekend (a week strip with the weekend shaded, Change): a new department
+  starts with Friday and Saturday, whoever it is. **Rules is done only with a mandatory rest, hours or days-in-a-row
+  limit**, never with Fair share alone; otherwise it says, in one calm line, "No rest or hours limit yet" or "Rest and
+  hours limits are advice only". That blocks nothing: with only this left the department is ready, the step sits under
+  **Worth adding**, and no count, badge or Home card asks for it. The auto-schedule result says the same line beside its
+  outcome. Which rules limit work is the server's word (`work_limit` on each rule row).
+- The opening hours form shades the weekend, and its copy button names the days it fills.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the
   first frame, and what replaces it is never faded in from nothing. A read that fails says so in the pane, with Retry.
 - Sign-in (`sign_in_config.ts`) is the

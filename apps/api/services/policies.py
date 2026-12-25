@@ -56,6 +56,45 @@ def _activation_phase(db, name, function, *args, **kwargs):
         activation_phase_timings(db)[name] += time.monotonic() - started
 
 
+# What stands between a person and too much work: rest between duties, hours, and days in a row. Duty counts, weekends
+# and fair shares steer a rota, but leave someone without a break.
+WORK_LIMIT_KINDS = frozenset({'min_rest', 'rest_after_duty_run', 'max_hours', 'max_consecutive_days',
+                              'max_consecutive_duty_days'})
+
+
+def work_limit(row):
+    """{'mandatory', 'starts_on', 'ends_on'} of the rest, hours or days-in-a-row limit this rule sets, else None.
+
+    Read from the copies the checker reads, so a line's strength, dates and switch count as they do there. A rule with
+    both answers for its mandatory limit; `mandatory` False is advice, which no rota has to keep. A rule for one draft
+    only (`workspace_id`) says nothing about the department."""
+    from packages.contracts.rule_catalogue import catalogue_entry, entry_kinds
+    from packages.domain.conditions import active_rules
+    rule = row['definition']['rule']
+    if row['status'] != 'active' or not row.get('active', True) or row['definition'].get('workspace_id'):
+        return None
+    kinds = (entry_kinds(catalogue_entry(rule['id'], rule.get('catalogue_version', 1))) if rule['kind'] == 'catalogue'
+             else [rule['kind']])
+    if not {*WORK_LIMIT_KINDS, 'block_quota', 'run_length'}.intersection(kinds):
+        return None
+
+    def limits_work(made):
+        if made['kind'] == 'block_quota':
+            return made['comparison'] == 'maximum' and made['metric'].endswith('_hours')
+        # Advice on days in a row is a run length with a longest run.
+        return made['kind'] in WORK_LIMIT_KINDS or made['kind'] == 'run_length' and made.get('maximum') is not None
+
+    limits = [copy for copy in active_rules([row], overrides=False) if limits_work(copy['definition']['rule'])]
+    held = [copy for copy in limits if copy['definition']['severity'] == 'mandatory']
+    limits = held or limits
+    if not limits:
+        return None
+    # Open-ended wins on either side.
+    starts, ends = ([copy.get(key) for copy in limits] for key in ('starts_on', 'ends_on'))
+    return {'mandatory': bool(held), 'starts_on': None if None in starts else min(map(str, starts)),
+            'ends_on': None if None in ends else max(map(str, ends))}
+
+
 def policy_versions(db, actor, rows):
     """Approval labels on policy versions; absent historical evidence stays unknown."""
     from packages.domain.conditions import effective_severity
@@ -176,11 +215,13 @@ def policy_versions(db, actor, rows):
                              if overtime_in_force is not None and row.get('status') == 'active'
                              and row.get('active', True) and definition['rule'].get('kind') == 'allocation_overtime'
                              else None)
+        limit = work_limit(row)
         result.append({**row, 'definition': trainee_place_editor_definition(definition),
                        'approved_by_name': identities.get(approval_by, (None, None))[0],
                        'approved_at': at, 'reason': reason,
                        **({'overtime_missing_limits': [i for i in required_overtime if i not in overtime_in_force]}
                           if required_overtime else {}),
+                       **({'work_limit': limit} if limit else {}),
                        **({'effective_severity': severity, 'severity_reason': s.SAFETY_MANDATORY_REASON}
                           if severity != stored else {})})
     return result

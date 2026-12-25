@@ -8,6 +8,7 @@ import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityRe
 import {jobStop} from './job_stops.js';
 import {shownScore,scoreDelta} from './score.js';
 import {currency} from './planning_context.js';
+import {limitWords} from './setup_guide.js';
 import type {Row} from './types.js';
 
 /** A finished auto-schedule run, said as the Fix list says a rota (mockups A3/A4, owner decisions D1, D3, D9):
@@ -390,6 +391,9 @@ export function searchEnded(r:Row|null|undefined):string{
 /** A run continued past a rule conflict (on_conflict continue_flagged): its breaks are must-fixes, said where the result is. */
 export const breaksNote=(r:Row|null|undefined)=>{const n=r?.on_conflict==='continue_flagged'?((r.breaks||[]) as Row[]).length:0;
   return n?el('p',{class:'auto-stale auto-breaks',role:'status'},icon('alert'),`Continued past ${plural(n,'rule conflict')} · each blocks publishing until fixed`):'';};
+/** No mandatory rest, hours or days-in-a-row limit covers this rota: said beside the outcome, which could otherwise read as safe. */
+export const noLimitNote=(rules:readonly Row[],rota:Row,add?:()=>void)=>{const words=limitWords(rules,rota.starts_on,rota.ends_on);
+  return words?el('p',{class:'auto-no-limit',role:'note'},icon('notice'),words,add?button('Open rules',add,'link-button'):''):'';};
 /** A score change as the other tiles say a change: "+3.2", "−1", and "±0" when nothing moved. */
 const scoreChangeWords=(d:number)=>{const r=round(d);return r?`${r>0?'+':'−'}${Math.abs(r)}`:'±0';};
 /** The run in Fix-list terms (A3): one outcome sentence and three numbers. Null when the result has no Fix list yet.

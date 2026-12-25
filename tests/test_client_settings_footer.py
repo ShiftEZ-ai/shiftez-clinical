@@ -266,7 +266,7 @@ const fullCtx = {{
     assignment_types: [{{id: 'at1'}}],
     categories: [{{id: 'c1'}}],
     people: [{{id: 'p1'}}],
-    policies: [{{id: 'pol1'}}],
+    policies: [{{id: 'pol1', work_limit: {{mandatory: true, starts_on: null, ends_on: null}}}}],
     recurring_series: [],
     department_content: [],
   }},
@@ -276,6 +276,12 @@ setupGuidePage(fullPane, setupSteps(fullCtx, open, 1), []);
 liftFooterStatus(fullPane);
 const completeText = pageStatus.textContent.trim();
 
+// A department in use whose only rule limits no rest or hours: worth adding, not counted as setup left to do.
+const worthPane = el('div', {{class: 'config-pane'}});
+setupGuidePage(worthPane, setupSteps({{...fullCtx, catalogues: {{...fullCtx.catalogues, policies: [{{id: 'fair'}}]}}}}, open, 1), []);
+liftFooterStatus(worthPane);
+const worthText = pageStatus.textContent.trim();
+
 // Singular step phrasing edge case.
 const singularText = setupFooterText([{{id: 'only', title: 'Only', why: '', icon: 'grid', count: 1, unit: 'items', goLabel: 'Add'}}]);
 
@@ -283,13 +289,14 @@ const singularText = setupFooterText([{{id: 'only', title: 'Only', why: '', icon
 liftFooterStatus(el('div', {{}}, footerStatus(el('span', {{class: 'muted'}}, '5 ranks'))));
 const afterSwitch = pageStatus.textContent.trim();
 
-console.log(JSON.stringify({{partialText, completeText, singularText, afterSwitch}}));
+console.log(JSON.stringify({{partialText, completeText, worthText, singularText, afterSwitch}}));
 process.exit(0);
 """
     got = _run_node(script)
     assert got == {
         'partialText': '4 of 9 steps done',
         'completeText': '9 of 9 steps done',
+        'worthText': '8 of 8 steps done',
         'singularText': '1 of 1 step done',
         'afterSwitch': '5 ranks',
     }

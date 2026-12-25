@@ -567,6 +567,7 @@ def init_institution(settings, args, invite, confirmed):
                 org = m.Organisation(name=args.organisation, timezone=args.timezone, week_start=args.week_start)
                 db.add(org); db.flush()
                 dept = m.Department(organisation_id=org.id, name=args.department,
+                                    **({} if args.weekend is None else {'weekend_days': sorted(set(args.weekend))}),
                                     display_settings=new_department_display_settings(), **new_department_session_limits())
                 db.add(dept); db.flush()
                 from apps.api.services.event_defaults import seed_department
@@ -612,6 +613,8 @@ def main():
     parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
     parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding the install default")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
+    parser.add_argument("--weekend", type=int, nargs="+", choices=range(7), metavar="DAY",
+                        help="The department's weekend days, Monday=0 through Sunday=6 (without it: 4 5, Friday and Saturday)")
     args = parser.parse_args()
     try:
         refuse_test_flags(os.getenv("ROTA_ENV", "development"))

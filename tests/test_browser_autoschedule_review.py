@@ -237,8 +237,10 @@ def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h):
         expect(review).to_be_visible(timeout=15000)
         # Better or worse in must-fix causes, said once (G-31, A3).
         expect(review.get_by_role('status').first).to_have_text(re.compile(r'^Better: 1 must-fix cause clearedReady to submit once applied\.$'))
+        # Ready, but no rule of this department limits rest or hours: said beside it, with the way to the rules.
+        expect(review.get_by_role('note').filter(has_text='No rest or hours limit yet').get_by_role('button', name='Open rules')).to_be_visible()
         expect(review.get_by_role('region', name='Still to fix')).to_have_count(0)
-        expect(review.get_by_role('note')).to_have_count(0)  # CP-SAT weighs wishes, patterns and fairness
+        expect(review.get_by_role('note')).to_have_count(1)  # that one: CP-SAT weighs wishes, patterns and fairness
         runs = panel.locator('.run-list')
         expect(runs).to_contain_text('Ready for review')
         # One score: the change the run makes to the rota's score (A7: a change between two versions is always valid).
@@ -911,7 +913,7 @@ def test_basic_scheduler_proposal_says_what_it_did_not_weigh(browser, live_serve
         review = panel.get_by_role('region', name='Review')
         # AGENTS §2 (coordinator, D76 follow-up): what changes what the proposal means stays in sight, one line; the plain
         # explanation is one closed "How this was made", last, after the next step.
-        expect(review.get_by_role('note')).to_have_text('Basic scheduler · wishes and most advisory goals are not weighed', timeout=15000)
+        expect(review.get_by_role('note').filter(has_text='Basic scheduler')).to_have_text('Basic scheduler · wishes and most advisory goals are not weighed', timeout=15000)
         must = panel.get_by_role('group', name='Result').locator('.auto-stat').filter(has_text='Must fix')
         expect(must.locator('b')).to_have_text('0')
         expect(must).to_contain_text('−1 from 1')

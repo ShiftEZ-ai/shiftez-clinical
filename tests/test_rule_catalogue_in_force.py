@@ -132,7 +132,7 @@ def test_counts_only_requires_catalogue_read_and_returns_exact_shape(h, role):
     assert response.status_code == 200, response.text
     body = response.json()
     assert set(body) == {'counts', 'rules_in_force'}
-    assert set(body['counts']) == {'policies'}
+    assert set(body['counts']) == ({'policies', 'work_limits', 'advised_limits'} if role in s.PERMISSIONS['rules.read'] else {'policies'})
     assert isinstance(body['rules_in_force'], int)
 
 
@@ -354,3 +354,52 @@ def test_catalogue_supplement_queries_do_not_grow_per_policy_or_cross_department
     assert foreign['id'] not in ids
     assert after <= before + 1, (before, after)
     h.get('coordinator', '/api/rules/catalogue/people_per_session/detail?policy_id=' + foreign['id'], status=404)
+
+
+def catalogue_rule(ident, number, *, level='mandatory', key='max', **line_fields):
+    return {'kind': 'catalogue', 'catalogue_version': 2, 'id': ident, 'lines': [
+        {'id': str(uuid.uuid4()), 'numbers': {key: {'value': number, 'level': level}}, **line_fields}]}
+
+
+HOURS = {'settings': {'max_hours': {'window': 'week'}}}
+
+
+@pytest.mark.parametrize('rule,fields,limit', [
+    ({'kind': 'min_rest', 'hours': 11}, {}, ('2026-01-01', None)),
+    ({'kind': 'max_consecutive_days', 'maximum': 6}, {'ends_on': date(2026, 11, 1)}, ('2026-01-01', '2026-11-01')),
+    (catalogue_rule('duty_spacing', 11, key='min'), {}, ('2026-01-01', None)),
+    (catalogue_rule('days_in_a_row', 6), {}, ('2026-01-01', None)),
+    (catalogue_rule('workload_limit', 48, **HOURS), {}, ('2026-01-01', None)),
+    (catalogue_rule('workload_limit', 48, ends_on='2026-09-01', **HOURS), {}, ('2026-01-01', '2026-09-01')),
+    # Advice is said as advice: no rota has to keep it.
+    (catalogue_rule('workload_limit', 48, level='high', **HOURS), {}, ('2026-01-01', None, False)),
+    (catalogue_rule('days_in_a_row', 6, level='high'), {}, ('2026-01-01', None, False)),
+    # Other subjects, and rules nobody has approved or that are switched off: a person could still work without a break.
+    (catalogue_rule('weekends_in_a_row', 2), {}, None),
+    ({'kind': 'max_duties', 'maximum': 5}, {}, None),
+    ({'kind': 'minimum_cover', 'minimum': 1}, {}, None),
+    ({'kind': 'min_rest', 'hours': 11}, {'status': 'proposed'}, None),
+    ({'kind': 'min_rest', 'hours': 11}, {'active': False}, None),
+], ids=['rest', 'days-in-a-row', 'rest-line', 'days-line', 'hours-line', 'hours-line-over', 'hours-advice', 'days-advice', 'weekends',
+        'duties', 'cover', 'waiting', 'off'])
+def test_rule_rows_say_whether_they_limit_work_and_until_when(h, rule, fields, limit):
+    before = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
+    policy = add_policy(h, rule, **fields)
+    row = next(row for row in h.get('coordinator', '/api/catalogues?include=policies')['policies'] if row['id'] == policy['id'])
+    assert row.get('work_limit') == (limit and {'mandatory': len(limit) == 2, 'starts_on': limit[0], 'ends_on': limit[1]})
+    after = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
+    # A limit whose last day has passed no longer counts (the synthetic clock is 3 Oct 2026).
+    counts = int(bool(limit) and (limit[1] is None or limit[1] > '2026-10-03'))
+    assert [after[kind] - before[kind] for kind in ('work_limits', 'advised_limits')] == (
+        [counts, 0] if limit and len(limit) == 2 else [0, counts])
+
+
+def test_the_built_in_fair_share_is_not_a_work_limit(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        for row in db.scalars(select(m.Policy).where(m.Policy.department_id == h.seed['department_id'])):
+            db.delete(row)
+        db.flush()
+        from apps.api.services.scoring_defaults import seed
+        seed(db, h.seed['department_id'])
+    counts = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
+    assert counts['policies'] >= 1 and counts['work_limits'] == counts['advised_limits'] == 0

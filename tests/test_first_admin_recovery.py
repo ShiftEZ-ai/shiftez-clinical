@@ -40,6 +40,7 @@ def bootstrapped_template(tmp_path_factory):
         department="Department (test)",
         timezone="UTC",
         week_start=6,
+        weekend=[6, 5],
         output=output,
     )
     invite = s.AccountInvite(
@@ -54,6 +55,7 @@ def bootstrapped_template(tmp_path_factory):
     engine = make_engine(settings.database_url, settings=settings)
     try:
         with transaction(engine) as db:
+            assert db.scalar(select(m.Department.weekend_days)) == [5, 6]
             department = db.scalars(select(m.Department)).one()
             account = db.scalars(select(m.Account)).one()
             original = db.scalars(select(m.AccountLink)).one()

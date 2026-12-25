@@ -341,7 +341,7 @@ const catalogues = {
   categories: [{ id: 'cat1', name: 'Rank Alpha', active: true }],
   people: [{ id: 'p1', display_name: 'Staff Member 01', active: true, current_category_ids: ['cat1'] }],
   eligibilities: [{ person_id: 'p1', service_id: 'svc1', starts_on: '2020-01-01', ends_on: null, revoked: false }],
-  policies: [{ id: 'pol1', name: 'Active Rule 01', status: 'active' }],
+  policies: [{ id: 'pol1', name: 'Active Rule 01', status: 'active', work_limit: { mandatory: true, starts_on: null, ends_on: null } }],
   recurring_series: [{
     id: 'rs1', active: true, assignment_type_id: 'at1', location_id: 'loc1',
     starts_on: '2020-01-01', ends_on: null,

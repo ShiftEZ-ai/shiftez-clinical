@@ -20,7 +20,7 @@ def test_structural_edit_cancel_and_escape_guards_preserve_saved_data(browser, l
                 {'weekday': day, 'windows': [{'start_time': '08:00', 'end_time': '16:00' if day == 6 else '12:00'}]}
                 for day in range(7)]}})['record']
         path, title = 'configuration/opening-hours', 'Edit opening hours'
-        action = re.compile('^Copy .* hours to the other working days$')
+        action = re.compile('^Copy .* hours to .*')
     else:
         record = h.configure(kind, {'name': 'Fictional split regression', 'starts_on': '2020-01-01',
             'definition': {'requirements': [{'minimum': 1}], 'maximum_duration_minutes': 480}})['record']

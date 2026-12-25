@@ -1903,6 +1903,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services import rule_catalogue
                 counts = {kind: sum(row.get('active') is not False for row in json.loads(fragments[kind]))
                           for kind in requested_lists}
+                if 'policies' in counts and reads_rules:
+                    # How many of them limit work today or later (policies.work_limit): mandatory, and as advice only.
+                    limits = [limit['mandatory'] for row in json.loads(fragments['policies'])
+                              if (limit := row.get('work_limit')) and (limit['ends_on'] or 'open') > today.isoformat()]
+                    counts |= {'work_limits': sum(limits), 'advised_limits': len(limits) - sum(limits)}
                 dependency = rule_catalogue.in_force_dependency_stamp(today, timezone, input_revision, versions)
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
                                     sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists),

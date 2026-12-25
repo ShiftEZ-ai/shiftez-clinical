@@ -5,7 +5,7 @@ import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
-import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
+import {setupSteps,missingSetupWords,stepDone,setupReady,setupCounts,canActOnSetup} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
 import {turnaroundNode,upcoming,type DutyCalendar} from './agenda.js';
 import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
@@ -268,13 +268,14 @@ function greet(ctx:Context){
 export function setupCard(ctx:Context,counts:Record<string,number>,rotas:number|null,needs:Set<string>,openCatalogue?:(kind:string)=>void){
   const open=ctx.setup||{catalogue:openCatalogue||(()=>{/* no-op */}),page:ctx.navigate||(()=>{/* no-op */})};
   const steps=setupSteps(ctx,open,rotas,counts).filter(s=>!s.optional),done=steps.filter(stepDone).length;
-  if(done===steps.length)return null;
+  // A limit worth adding is said at the Rules step and beside a finished rota, never as setup left to do here.
+  if(setupReady(steps))return null;
   const next=steps.find(s=>!stepDone(s))!;
   if(!next.go)return null;
   const bar=el('span',{class:'setup-bar','aria-hidden':'true'},el('span',{}));
   // One line and the step's own button (H-07); the reasons stay in the Setup guide.
   const asked=next.id==='hours'&&needs.has('no_hours');
-  if(asked&&next.count>0&&done===steps.length-1)return null;
+  if(asked&&next.count>0&&setupReady(steps.filter(s=>s!==next)))return null;
   // The first rota opens its form here too (on a phone the top bar has no New rota).
   const action=next.id==='rota'?formButton('New rota',()=>void workspaceForm(ctx),'secondary')
     :asked?button('Continue setup',()=>ctx.navigate('configuration/setup'),'secondary')

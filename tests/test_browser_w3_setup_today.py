@@ -15,10 +15,11 @@ def no_page_overflow(page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
 
 
-def finish_required_steps(h, clinic_hours):
+def finish_required_steps(h, clinic_hours, limit=True):
     """Every required step gets a record; clinics get opening hours only when asked."""
     cal = calendar(h)
-    h.policy({'kind': 'maximum_participants', 'maximum': 3})
+    # Any other rule than a rest or hours limit leaves Rules open.
+    h.policy({'kind': 'max_consecutive_days', 'maximum': 7} if limit else {'kind': 'maximum_participants', 'maximum': 3})
     h.workspace('Setup guide first rota')  # the coordinator's "Create your first rota" step
     if clinic_hours:
         for service in h.get('admin', '/api/catalogues')['services']:
@@ -64,6 +65,13 @@ def test_setup_guide_new_department_says_set_up(browser, live_server, h, role):
             expect(page.get_by_role('heading', name=gone)).to_have_count(0)
         expect(page.locator('#main kbd')).to_have_count(0)
         people = page.locator('.setup-step').filter(has_text='People & eligibility')
+        # Opening hours asks about the weekend the department was given, of whoever may change it.
+        change = page.get_by_role('button', name='Change the weekend days')
+        expect(change).to_have_count(1 if role == 'admin' else 0)
+        if role == 'admin':
+            expect(page.locator('.setup-step').filter(has=change)).to_contain_text('Weekend: Friday, Saturday?')
+            change.click()
+            expect(page.locator('[data-setting=weekend_days]')).to_be_in_viewport()
         if role == 'coordinator':  # Imports is a coordinator page: bulk onboarding sits on the People step
             expect(people.get_by_role('button', name='Import spreadsheet', exact=True)).to_be_visible()
             people.get_by_role('button', name='Import spreadsheet', exact=True).click()
@@ -89,6 +97,25 @@ def test_setup_guide_ready_with_health_items_counts_them(browser, live_server, h
         # People step is done, so its import shortcut is gone (People has its own).
         expect(page.locator('.setup-step').filter(has_text='People & eligibility')
                .get_by_role('button', name='Import spreadsheet')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_a_department_without_a_rest_limit_is_ready_and_told_once(browser, live_server, h):
+    finish_required_steps(h, clinic_hours=True, limit=False)
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        navigate(page, 'configuration/setup')
+        expect(hero(page)).to_have_text('Ready to plan')
+        worth = page.get_by_role('list', name='Worth adding').get_by_role('listitem')
+        expect(worth).to_have_count(1)
+        expect(worth).to_contain_text('no rest or hours limit yet')
+        expect(worth.get_by_role('button', name='Add rules', exact=True)).to_be_visible()
+        # Nothing counts it as setup left to do, and the weekend is not asked of a department that has its hours.
+        expect(page.locator('.config-nav [data-section=setup]')).to_have_accessible_name('Data health')
+        expect(page.get_by_role('button', name='Change the weekend days')).to_have_count(0)
+        navigate(page, 'home')
+        expect(page.locator('.setup-card')).to_have_count(0)
     finally:
         context.close()
 
