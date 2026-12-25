@@ -364,6 +364,7 @@ CACHES = {
     "api/oidc:_JWKS_CACHE": platform("Sign-in verification keys"),
     "api/main:list_cache": scoped("departments"),
     **_names("api/live", "_events _waiters _versions _changes", scoped("departments")),
+    "api/live:_commits": platform("Commit numbers and their place in this process"),
     "api/services/bulk_selection:_ROWS_CACHE": scoped("departments"),
     "api/services/duty_reminders:_positions": scoped("departments"),
     **_names("api/services/fairness", "_department_data_cache _eligibility_cache _goals_building "

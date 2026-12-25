@@ -26106,6 +26106,18 @@
         ],
         "default": null,
         "title": "Generation Progress"
+      },
+      "cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Cursor"
       }
     },
     "required": [

@@ -380,3 +380,55 @@ console.log(JSON.stringify({
     assert (got['atQuiet1'], got['atQuiet2']) == (2, 3)
     assert got['countAfterReopen'] == got['countBeforeReopen'] + 1
     assert got['maxActive'] == 1
+
+
+def test_only_a_healthy_stream_hands_its_cursor_to_the_next(client_modules):
+    """Issue 4482: a stream replaced to follow a new job goes on from the last pulse that arrived here. Any other new one
+    (a drop, a sign-in, a server that gives no cursor) starts without one, so its first pulse names nothing."""
+    got = _run_stream_harness(client_modules, r"""
+const since = [], note = () => since.push(new URL(opened.at(-1).url, 'http://localhost').searchParams.get('since'));
+const hear = (cursor, changes = null) => opened.at(-1).emit('pulse', new MessageEvent('pulse', {
+  data: JSON.stringify({ activity: 11, input_revision: 1, changes, ...(cursor ? { cursor } : {}) }) }));
+listen(); note();
+watchJob('no-pulse-yet'); note();
+hear('first');
+const kept = opened.at(-1);
+watchJob('job-1'); note();
+kept.emit('pulse', new MessageEvent('pulse', { data: JSON.stringify({ activity: 12, changes: [], cursor: 'late' }) }));  // the stream left
+watchJob('job-2'); note();  // before the last one's first pulse: still from where the page is
+hear('second', []);
+watchJob('job-3'); note();
+hear('');
+watchJob('job-4'); note();
+hear('third');
+opened.at(-1).emit('error', new MessageEvent('error', { data: '{}' }));
+now += 60_000; runDueTimers(); note();
+hear('fourth');
+opened.at(-1).readyState = MockEventSource.CONNECTING; opened.at(-1).emit('error');  // the browser connects it again by itself
+watchJob('job-5'); note();
+hear('fifth');
+window.dispatchEvent(new CustomEvent('session-expired'));
+listen(); note();
+// After a drop the first pulse still redraws what a failed refresh left, whatever it names.
+refreshFailed = true; streamBack = false;
+opened.at(-1).emit('error');
+hear('sixth', []);
+const back = streamBack;
+// A followed check may have started unsaid: every wait reads its status at a stream's first pulse, beside the job that
+// one names (a closed panel hears only its own run's name); later only the one named.
+const told = changes => {
+  dispatched.length = 0;hear('next', changes);
+  return dispatched.filter(d => d.type === 'jobs-changed').map(d => d.detail);
+};
+const end = id => [{ scope: 'jobs', id }];
+listen();
+const waits = [told([]), told([]), told(end('job-5'))];
+listen(); waits.push(told(end('job-5')));
+listen(); waits.push(told(watchedJobs().map(id => end(id)[0])));
+listen(); waits.push(told(null));
+console.log(JSON.stringify({ since, waits, back, resumed: pulses.at(-1).streamResumed, last: streamLost }));
+""")
+    assert got['since'] == [None, None, 'first', 'first', 'second', None, None, None, None]
+    assert got['back'] is True and got['last'] is False
+    assert got['waits'][:4] == [[None], [], [['job-5']], [['job-5'], None]]
+    assert [len(detail) for detail in got['waits'][4]] == [6] and got['waits'][5] == [None]

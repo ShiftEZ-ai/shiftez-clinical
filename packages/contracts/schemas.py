@@ -341,6 +341,8 @@ class LivePulse(Schema):
     department_id: ID
     changes: list[LiveChange] | None
     generation_progress: int | None = None
+    # On the stream only: what a new stream of this sign-in may continue from (/api/events?since=). It grants nothing.
+    cursor: str | None = None
 
 
 class ReviewedRule(Schema):

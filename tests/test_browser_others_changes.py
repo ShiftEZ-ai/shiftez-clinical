@@ -24,11 +24,12 @@ from .test_home import identity
 pytestmark = pytest.mark.browser
 
 # Every pulse the event stream delivers (`came`), as the app receives it (`seen`); while `held`, it waits.
-PULSES = """(() => {const add = EventSource.prototype.addEventListener, live = window.live = {held: false, came: [], waiting: [], seen: [], app: null};
+PULSES = """(() => {const add = EventSource.prototype.addEventListener, live = window.live = {held: false, came: [], waiting: [], seen: [], app: null, streams: 0, heard: 0};
   EventSource.prototype.addEventListener = function (type, listener, options) {
     if (type !== 'pulse') return add.call(this, type, listener, options);
     live.app = data => {live.seen.push(JSON.parse(data)); listener({data});};
-    return add.call(this, type, e => {live.came.push(...(JSON.parse(e.data).changes || [])); if (live.held) live.waiting.push(e.data); else live.app(e.data);}, options);};
+    const stream = ++live.streams;  // `heard`: the newest one that has said something
+    return add.call(this, type, e => {live.heard = stream; live.came.push(...(JSON.parse(e.data).changes || [])); if (live.held) live.waiting.push(e.data); else live.app(e.data);}, options);};
   live.release = () => {live.held = false; live.waiting.splice(0).forEach(live.app);};})()"""
 # A command of the page's own, sent by the page's own code.
 SEND = """async args => (await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, 'api.js'))).command(...args)"""

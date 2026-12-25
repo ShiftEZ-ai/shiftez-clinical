@@ -320,8 +320,10 @@ class Watch:
             for note in notes:
                 if note.payload == barrier:
                     return seen
-                if self.related(json.loads(note.payload).get('department_id')):
-                    seen.append(note.payload)
+                payload = json.loads(note.payload)
+                if self.related(payload.get('department_id')):
+                    assert payload.pop('commit').isdecimal()  # PostgreSQL adds it to what was sent (live.NOTIFY)
+                    seen.append(json.dumps(payload))
         finally:
             notes.close()
         raise AssertionError('The delivery barrier never arrived')

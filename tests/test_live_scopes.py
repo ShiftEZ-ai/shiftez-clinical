@@ -225,7 +225,7 @@ def test_signal_carries_contract_scope_in_compact_notify(scope):
     db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
                          execute=lambda sql, params: calls.append((str(sql), params)))
     live.signal(db, 'department', scope=scope, id=None)
-    assert calls[0][0] == 'SELECT pg_notify(:channel, :payload)'
+    assert calls[0][0] == str(live.NOTIFY)  # the payload below, with its commit added by PostgreSQL
     assert calls[0][1]['channel'] == live.CHANNEL
     value = json.loads(calls[0][1]['payload'])
     assert value == {'department_id': 'department', 'scope': scope, 'id': None}
@@ -360,6 +360,7 @@ def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, reque
                 payload = json.loads(note.payload)
                 if payload.get('department_id') == department:
                     live.receive(note.payload)
+                    assert payload.pop('commit').isdecimal()  # beside the change itself only its commit's number
                     return payload
         finally:
             notes.close()

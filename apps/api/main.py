@@ -46,11 +46,12 @@ from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
-from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
+from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
+from .data_crypto import decrypt_secret, encrypt_secret
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
@@ -1170,10 +1171,12 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/events")
     async def events(request: Request, once: bool = False, workspace_id: s.ID | None = None,
-                     job_id: list[s.ID] = Query(default=[])):
+                     job_id: list[s.ID] = Query(default=[]), since: str | None = Query(None, max_length=200)):
         """Live updates: the pulse is pushed the moment something in the department changes (see apps/api/live.py),
         with a ping every 20 s so the page knows the stream is alive; the same 20 s also re-checks the session and picks
-        up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself."""
+        up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself.
+        `since`: the cursor of the last pulse a page got on the stream this one replaces. The first pulse then names what
+        changed after it; where that cannot be proven it names nothing, and the page reads everything as on any new one."""
         import asyncio
         from .streaming import ClosingStreamingResponse
         job_ids = tuple(dict.fromkeys(job_id)) if isinstance(job_id, list) else ()
@@ -1198,14 +1201,56 @@ def create_app(settings: Settings | None = None, engine=None):
                 "Too many open pages for this sign-in; close some tabs and reload", 429)
         once = once or live_updates.is_draining()
 
+        cursor_key = purpose_key(settings, b'live-stream-position:v1')
+
+        def whose(state):
+            return 'live-stream-position:' + json.dumps([identity, state['department_id'], state['roles']])
+
+        def cursor(place, state):
+            """`place` encrypted for this person, department and roles: nobody else goes on from it, nobody makes one up, and
+            nobody reads it: it counts what every organisation does. Always the same length, as that would tell as well."""
+            return encrypt_secret(place.ljust(live_updates.POSITION_LENGTH), whose(state), settings, cursor_key)
+
+        def continues(topics):
+            """What changed since the cursor. Every stream listens to its department; of any other topic the cursor says
+            nothing, so only the jobs followed may join it: one that has ended is named below, whenever that was."""
+            if not isinstance(since, str):
+                return None
+            try:
+                place = decrypt_secret(since, whose(actor_state), settings, cursor_key).rstrip()
+            except RuntimeError:  # not a cursor, or one of another person, department, role or key
+                return None
+            followed = tuple(live_updates.job_topic(actor_state['department_id'], job) for job in job_ids)
+            if topics != (actor_state['department_id'], *followed):
+                return None
+            changes = live_updates.continued(topics, place)
+            # Access changed meanwhile, if only to what it was: the page starts from what may be read now.
+            return None if changes is None or any(change['scope'] == 'access' for change in changes) else changes
+
+        def with_ended(changes, ended):
+            """`changes` with the ended jobs, which nothing announces any more."""
+            known = {change['id'] for change in changes if change['scope'] == 'jobs'}
+            return [*changes, *({'scope': 'jobs', 'id': job} for job in job_ids if job in ended and job not in known)]
+
         async def updates():
-            nonlocal seen, topics, renewed_at
+            nonlocal seen, topics, renewed_at, initial_version
             # Flush a comment before the pulse transaction so proxies and the
             # browser receive a first byte even when a cold pulse read is slow.
             yield ": connected" + NL + NL
-            state = await run_in_threadpool(pulse_state, request, workspace_id, None, job_ids)
+            for _ in range(3):
+                # Captured together before reading, as in the loop below. A change heard during the read has moved its
+                # counters already: read again, so that a stream that goes on names what they count.
+                changes, place, initial_version = continues(topics), live_updates.position(), live_updates.sequence()
+                heard = live_updates.version(topics)
+                state = await run_in_threadpool(pulse_state, request, workspace_id, changes, job_ids)
+                if changes is None or live_updates.version(topics) == heard:
+                    break
+            if (state['department_id'], state['roles']) != (actor_state['department_id'], actor_state['roles']):
+                state['changes'] = None
             # Finished jobs, which are read no more: their rota may be deleted since.
             ended = set(state.pop('_ended_job_ids', ()))
+            if state['changes'] is not None:
+                state['changes'] = with_ended(state['changes'], ended)
             topics = live_updates.subscription_topics(state, workspace_id, job_ids, ended)
             seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
             last, sent, started = None, 0.0, time.monotonic()
@@ -1226,7 +1271,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 key = {k: v for k, v in state.items() if k not in {"as_of", "changes"}}
                 if key != last or advanced:
                     last, sent = key, time.monotonic()
-                    yield "event: pulse" + NL + "data: " + json.dumps(state) + NL + NL
+                    yield "event: pulse" + NL + "data: " + json.dumps({**state, 'cursor': cursor(place, state)}) + NL + NL
                     if once:  # probes and tests: the current state, then end
                         return
                 elif time.monotonic() - sent > stream_leases.PING_SECONDS:
@@ -1239,7 +1284,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 current_seen = live_updates.version(topics)
                 advanced = current_seen != seen
                 changes = live_updates.changes_since(topics, seen, current_seen) if advanced else None
-                seen = current_seen  # Capture before reading so concurrent commits wake the next wait.
+                seen, place = current_seen, live_updates.position()  # Capture before reading so concurrent commits wake the next wait.
                 try:
                     state = await run_in_threadpool(pulse_state, request, workspace_id, changes,
                                                     tuple(job for job in job_ids if job not in ended), kept=True)
@@ -1251,9 +1296,7 @@ def create_app(settings: Settings | None = None, engine=None):
                         if state['changes'] is not None and eligible == tuple(topic for topic in topics if topic not in left):
                             # Only finished jobs left. One that ended after the changes were captured is named here: its
                             # own event is no longer waited for.
-                            named = {change['id'] for change in state['changes'] if change['scope'] == 'jobs'}
-                            state['changes'] = [*state['changes'], *({'scope': 'jobs', 'id': job} for topic, job in left.items()
-                                                                     if topic in previous and job not in named)]
+                            state['changes'] = with_ended(state['changes'], {job for topic, job in left.items() if topic in previous})
                         else:
                             state['changes'] = None
                         topics, seen = eligible, tuple(previous.get(topic, -1) for topic in eligible)

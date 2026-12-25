@@ -735,7 +735,7 @@ def keep_alive(engine, token: str | None, settings, *, moment: datetime | None =
         log.warning('session_liveness_write_skipped', extra={'error_code': type(exc).__name__})
 
 
-def _signin_key(settings, purpose: bytes) -> bytes:
+def purpose_key(settings, purpose: bytes) -> bytes:
     from .data_crypto import data_key_from_secret
     key = data_key_from_secret(settings.fmuc_data_key)
     if key is None:
@@ -748,7 +748,7 @@ def _signin_key(settings, purpose: bytes) -> bytes:
 
 def login_digest(value: str, settings) -> str:
     """Keyed hash of a sign-in account name or client address: both are low in entropy, so a plain hash reverses."""
-    return hmac.new(_signin_key(settings, b"signin-event-and-limit-keys:v1"), value.encode(), "sha256").hexdigest()
+    return hmac.new(purpose_key(settings, b"signin-event-and-limit-keys:v1"), value.encode(), "sha256").hexdigest()
 
 
 def login_keys(username, peer, settings):
@@ -759,7 +759,7 @@ def login_keys(username, peer, settings):
 
 def login_account_bucket_keys(identifier, settings):
     """Fixed storage and shared admission for colliding known or unknown identifiers."""
-    key = _signin_key(settings, b"fmuc:signin-account-buckets")
+    key = purpose_key(settings, b"fmuc:signin-account-buckets")
     bucket = int.from_bytes(hmac.digest(key, identifier.casefold().encode(), "sha256"), "big") % LOGIN_ACCOUNT_BUCKET_COUNT
     return digest(f"login-account-consecutive-bucket:{bucket}"), digest(f"login-account-delay-bucket:{bucket}")
 
