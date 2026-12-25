@@ -113,7 +113,7 @@ def test_beside_a_damaged_rule_each_one_that_cannot_be_read_is_named_before_what
         context.close()
 
 
-def test_a_damaged_safety_rule_is_the_first_thing_in_the_submit_dialog_and_does_not_block(browser, live_server, h):  # noqa: F811
+def test_a_damaged_safety_rule_is_the_first_thing_in_the_submit_dialog_and_stops_it(browser, live_server, h):  # noqa: F811
     alone(h)
     store(h, DAMAGE['weekdays of the scope as text'], name='Night rest')
     store(h, DAMAGE['overtime as text'], name='Weekly hours', kind='max_hours')
@@ -129,7 +129,7 @@ def test_a_damaged_safety_rule_is_the_first_thing_in_the_submit_dialog_and_does_
         expect(first).to_have_text('1 rule is damaged and may not applyNight rest')
         expect(other).to_have_text('1 rule is damaged and may not applyWeekly hours')
         submit = dialog.get_by_role('button', name='Submit for review', exact=True)
-        expect(submit).to_be_enabled()
+        expect(submit).to_be_disabled()
         order = [part.bounding_box()['y'] for part in (first, dialog.locator('.publish-summary'), other, submit)]
         assert order == sorted(order)
         shot(page, 'damaged-submit', full_page=False)

@@ -1,7 +1,7 @@
 /** A stored rule that does not do what it says (the server's `rule_notices`): its date is compared with the duty itself,
  *  or it is a mandatory limit without a number, or one that the app ends after a year. One
  *  source for every page: the short mark ("1 rule protects no one", a press opens the rule) wherever a page would else
- *  say that all is well, and the whole explanation on the rule itself. It never blocks a rota. */
+ *  say that all is well, and the whole explanation on the rule itself. Only a damaged safety rule stops a rota (damagedSafety). */
 import {button,el,footerAct,formatDate,icon,popover} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
 import type {DutyRelativeDateNotice} from './generated.js';
@@ -15,7 +15,7 @@ type Open=(n:RuleNotice,all:RuleNotice[])=>unknown;
 const unreadable=(n:RuleNotice)=>n.effect==='unreadable';
 /** Its stored form does not match the contract: it is judged as a whole, whether it waits or is in force. */
 export const damagedRule=(n:RuleNotice)=>n.effect==='damaged'||unreadable(n);
-/** One that protects someone, or may: the first thing in the Submit, Approve and Publish dialogs. */
+/** One that protects someone, or may: the first thing in the Submit, Approve and Publish dialogs, which the server refuses beside it. */
 export const damagedSafety=(n:RuleNotice)=>damagedRule(n)&&n.mandatory&&n.status!=='proposed';
 // The strongest first: a rule that cannot be read or is damaged, then a mandatory rule that protects nobody.
 const KINDS:[(n:RuleNotice)=>boolean,(n:number,short?:boolean)=>string][]=[

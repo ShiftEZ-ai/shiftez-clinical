@@ -8,6 +8,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.duty_relative import department_rows
 from apps.api.services.rule_catalogue import with_blocks
+from apps.api.services.scoring_defaults import additions
 from packages.contracts import schemas
 from packages.contracts.rule_catalogue import RULE_CATALOGUE, RULE_CATALOGUE_V2
 from packages.domain import rule_damage
@@ -84,11 +85,11 @@ DAMAGE = {
     'negative weight beside incomplete advice': catalogue('fair_share', goal({}), goal({'metric': 'duties'}, 2), version=2, balance_goal={'weight': -5}),
     'unknown field of an offer': catalogue('overtime_offers', line(key='apply', value=None, level='medium', bogus=1)),
 }
-# Of these this version does not know the kind, the entry of the catalogue or a field: a newer version may have written them.
+# Of these this version does not know the kind, the entry of the catalogue, or a field or its value: a newer version may have written them.
 KIND, ENTRY, FIELD = 'It is not applied.', 'A rota beside it cannot be checked.', 'It may not apply as written.'
 UNKNOWN = {'unknown kind': KIND, 'unknown rule of the catalogue': ENTRY, **dict.fromkeys((
     'unknown field of the rule', 'unknown field', 'unknown field of the scope', 'condition that is a date', 'unknown listed number', 'unknown field of a line',
-    'unknown condition', 'unknown field of an offer'), FIELD)}
+    'unknown condition', 'unknown field of an offer', 'unknown severity', 'unknown level'), FIELD)}
 CANNOT_READ = 'This version cannot read this rule. '
 DATES = [{'starts_on': start, 'ends_on': end} for start, end in (('2026-10-01', None), ('2026-10-01', '2027-10-01'), ('2028-10-01', None), ('2028-10-01', '2029-10-01'))]
 NOTED = {'_source_identity': uid(50)}
@@ -366,7 +367,8 @@ def test_a_damaged_personal_limit_is_named_too(h):
               'line begins on no date': but(FACT, 'line', starts_on='not-a-date'), 'no line': but(FACT, line=None), 'unknown entry': but(FACT, catalogue_id='moon'),
               'empty': None, 'a list': [1], 'exception as text': {**FACT, 'exception_allowed': 'false'}, 'cap as text': {**FACT, 'overtime_duty_cap': '2'},
               'turned dates behind a note': but(FACT, 'line', starts_on='2026-11-01', ends_on='2026-10-01', **NOTED)}
-    unknown = {'unknown entry': ENTRY, 'later version of the catalogue': ENTRY, 'later version of the contract': FIELD, 'unknown field': FIELD, 'unknown field of the line': FIELD, 'unknown condition': FIELD}
+    broken['unknown level'] = but(FACT, 'line', 'numbers', 'max', level='moon')
+    unknown = {'unknown level': FIELD, 'unknown entry': ENTRY, 'later version of the catalogue': ENTRY, 'later version of the contract': FIELD, 'unknown field': FIELD, 'unknown field of the line': FIELD, 'unknown condition': FIELD}
     broken |= {'later version of the catalogue': but(FACT, catalogue_version=3), 'later version of the contract': but(FACT, schema_version=2), 'unknown condition': but(FACT, 'line', who=MOON)}
     for name, data in broken.items():
         with transaction(h.app.state.engine, write=True) as db:
@@ -393,11 +395,16 @@ def test_what_this_version_does_not_know_is_never_called_damaged():
         'unknown field beside a damage': (but(but(REST, 'rule', hours='20'), moon=1), FIELD), 'unknown field beside a null line': (but(but(LISTED, 'rule', lines=[None]), moon=1), FIELD),
         'unknown settings of the rule': (catalogue('rest_between_duties', line(), moon={'a': 1}), FIELD), 'unknown settings of a line': (but(LISTED, *ONE, settings={'moon': {}}), FIELD),
         'unknown field of a setting': (catalogue('fair_share', goal({'metric': 'duties', 'moon': 1}), version=2), FIELD),
+        'version of the catalogue as text': (but(LISTED, 'rule', catalogue_version='3'), FIELD), 'version zero': (but(LISTED, 'rule', catalogue_version=0), FIELD),
+        'version of the contract as text': (but(REST, schema_version='2'), FIELD), 'unknown window': (but(HOURS, 'rule', window='moon'), FIELD),
+        'unknown measure of advice': (catalogue('fair_share', goal({'metric': 'moon'}), version=2), FIELD),
+        'unknown measure of an older goal': (but(stored('balance_goal', 'advisory', metric='duties'), 'rule', metric='moon'), FIELD),
+        'unknown operator of a condition': (but(LISTED, *ONE, who={'match': 'all', 'conditions': [{**PEOPLE['conditions'][0], 'op': 'moon'}]}), FIELD),
+        'switched off, with an unknown field': (but(LISTED, 'rule', on=False, moon=1), FIELD),
         'unknown field of a number': (but(LISTED, *NUMBER, moon=1), FIELD), 'unknown field of a condition': (but(LISTED, *ONE, who={'match': 'all', 'conditions': [{**PEOPLE['conditions'][0], 'moon': 1}]}), FIELD),
     }
     assert {name: said_of(body) for name, (body, _) in unknown.items()} == {name: words for name, (_, words) in unknown.items()}
     known = {
-        'version of the catalogue as text': but(LISTED, 'rule', catalogue_version='3'), 'version zero': but(LISTED, 'rule', catalogue_version=0), 'version of the contract as text': but(REST, schema_version='2'),
         'no kind': but(REST, 'rule', kind=...), 'kind is a number': but(REST, 'rule', kind=5), 'values of a condition are a number': but(LISTED, *ONE, who={'match': 'all', 'conditions': [{**PEOPLE['conditions'][0], 'values': 7}]}),
     }
     assert {name: said_of(body) for name, body in known.items()} == dict.fromkeys(known, 'damaged')
@@ -450,3 +457,31 @@ def test_only_what_protects_someone_or_may_comes_first():
     assert {'empty', 'hours as text', 'line is null', 'a null line beside a good one', 'lines are null', *UNKNOWN} <= first
     assert not first & {'duties as text', 'overtime as text', 'advice to spread without a scope', 'weight is a word'}
     assert notices(row(None, active=False)) == []  # switched off, it applies to nothing
+    severity = [notices(row(but(HOURS, severity=None), kind='max_hours')), notices(row(HIDDEN['switched off with a negative number'], kind='catalogue'))]
+    assert [said['mandatory'] for [said] in severity] == [True, False]
+
+
+def test_the_default_lines_of_a_department_are_healthy():
+    """They are kept beside a rule and read together with it."""
+    types = [{'id': uid(30), 'name': 'Synthetic duty', 'definition': {'lead': {'most_turns': 2, 'most_turns_per': per}}} for per in ('week', 'month')]
+    lines = [(version, entry, made) for version in (1, 2) for typ in types for entry, made in additions(uid(21), [typ], [], catalogue_version=version).items()]
+    assert len(lines) == 8 and all(made for *_, made in lines)
+    assert [(version, entry, dates) for version, entry, made in lines for dates in DATES
+            if damaged(row(catalogue(entry, *made, version=version), kind='catalogue', **dates))] == []
+
+
+def test_a_change_of_one_rota_that_this_version_cannot_read_is_named():
+    dates = {'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    whole = {'id': uid(40), 'policy_id': uid(20), 'policy_name': 'A rule', 'policy_revision': 1, 'mode': 'set', 'amount': 2.0, 'line_id': None, 'number': None,
+             'person_id': None, 'starts_on': None, 'ends_on': None, 'reason': 'Synthetic', 'by': uid(41), 'at': '2026-10-03T06:00:00+00:00'}
+    older = {'policy_id': uid(20), 'policy_revision': 1, 'mode': 'off', 'amount': None, 'by': None, 'at': None}
+    target = {'id': uid(42), 'policy_id': uid(20), 'person_id': uid(7), 'amount': 2, 'reason': 'Synthetic', 'policy_name': 'A rule', 'policy_revision': 1,
+              'rule_fingerprints': ['x'], 'by': uid(41), 'at': '2026-10-03T06:00:00+00:00'}
+    healthy = [whole, older, {**whole, **dates, 'line_id': uid(1), 'number': 'max', 'person_id': uid(7)}, {**whole, 'mode': 'off', 'amount': None, 'inherited_from_publication_id': uid(43)}]
+    assert rule_damage.change_notices(uid(22), healthy, [target, {**target, 'inherited_from_publication_id': uid(43)}]) == []
+    assert rule_damage.change_notices(uid(22), None, None) == []
+    for changes, targets in (([{**whole, 'mode': 'moon'}], []), ([{**whole, 'number': 'moon'}], []), ([{**whole, 'moon': 1}], []), ([but({'x': whole}, 'x', mode=...)['x']], []),
+                             ([], [{**target, 'moon': 1}])):
+        [said] = rule_damage.change_notices(uid(22), changes, targets)
+        assert (said['rule_id'], said['name'], said['effect'], said['mandatory'], said['workspace_id']) == (uid(20), 'A rule', 'unreadable', True, uid(22))
+    assert len(rule_damage.change_notices(uid(22), ['x'], [None])) == 2

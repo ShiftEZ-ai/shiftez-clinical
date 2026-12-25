@@ -919,6 +919,25 @@ def test_publish_refusals_keep_human_approval_and_notify_coordinators(request, d
                for n in notes)
 
 
+def test_a_rule_of_a_newer_version_stops_automatic_publication_and_staff_do_not_read_its_name(h, monkeypatch):
+    result, _ = agree(h)
+    approve = reviews.approve_step
+    def rule_after_review(db, actor, workspace, value, **kwargs):
+        complete = approve(db, actor, workspace, value, **kwargs)
+        db.add(m.Policy(department_id=h.seed["department_id"], name="Newer synthetic rest", kind="min_rest", status="active", active=True,
+                        definition={"severity": "advisory", "rule": {"kind": "synthetic_later_kind"}}, owner="Synthetic owner",
+                        source="Synthetic", created_by=h.seed["identities"]["approver"], starts_on=m.now().date()))
+        db.flush()
+        return complete
+    monkeypatch.setattr(reviews, "approve_step", rule_after_review)
+    w = h.detail(result["swap"]["workspace_id"])["workspace"]
+    assert h.lifecycle(w, "approve", "approver")["workspace"]["status"] == "approved"
+    seen = h.get("staff", "/api/swaps/" + result["swap"]["id"])
+    assert seen["swap"]["publish_refusal"]["code"] == "VALIDATION_FAILED" and seen["swap"]["result_publication_id"] is None
+    assert "Newer synthetic rest" not in str(seen)
+    assert len(h.get("coordinator", "/api/publications")["publications"]) == 1
+
+
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
 def test_refused_publication_rolls_back_partial_publication_and_can_be_published_later(request, database, monkeypatch):
     h = request.getfixturevalue(database)

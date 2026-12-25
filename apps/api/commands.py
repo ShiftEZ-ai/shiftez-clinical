@@ -21,6 +21,7 @@ from .services import table_views, availability_patterns, request_batches
 from .services import duty_staffing, former_staff, staff_import
 from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
+from .services.duty_relative import damaged_safety_rules
 
 
 log = logging.getLogger(__name__)
@@ -1013,10 +1014,12 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     state = {'workspace.submit': 'draft', 'workspace.approve': 'submitted', 'workspace.publish': 'approved'}[command.kind]
                     require(workspace.status == state, 'WORKFLOW_STATE', 'The rota is not ready for this action', 409)
                     planning.require_official_context(db, workspace)
-                # Pending drafts go directly to lifecycle so authority and state checks keep their usual order.
+                # Pending drafts go directly to lifecycle so authority and state checks keep their usual order; so do rotas
+                # beside a damaged safety rule, which it refuses and which this check may not be able to read.
                 # Publish keeps the cheap preconditions; only its final writer acquires inputs.
                 if command.kind != 'workspace.publish' and (command.kind == 'workspace.validate'
-                                                            or not planning.assignment_check_pending(workspace)):
+                                                            or not planning.assignment_check_pending(workspace)
+                                                            and not damaged_safety_rules(db, workspace)):
                     since = m.now()
                     if command.kind == 'workspace.submit':
                         checked, data = planning.review_gate_check(db, workspace, reuse=True)
