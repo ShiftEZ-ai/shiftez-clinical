@@ -179,7 +179,6 @@ def _run_real_uvicorn_sigterm_drain(h):
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
-    sock.close()
     origin = f"http://127.0.0.1:{port}"
     script = textwrap.dedent(
         """
@@ -199,7 +198,7 @@ def _run_real_uvicorn_sigterm_drain(h):
                 yield b'done\\n'
             return StreamingResponse(body(), media_type='text/plain')
 
-        uvicorn.run(app, host='127.0.0.1', port=int(__import__('os').environ['DRAIN_TEST_PORT']),
+        uvicorn.run(app, fd=int(__import__('os').environ['DRAIN_TEST_FD']),
                     log_level='warning', access_log=False, timeout_graceful_shutdown=15)
         """
     )
@@ -209,12 +208,13 @@ def _run_real_uvicorn_sigterm_drain(h):
         "DATABASE_URL": h.settings.database_url,
         "ROTA_SQLITE_SYNCHRONOUS": h.settings.sqlite_synchronous,
         "PUBLIC_ORIGIN": origin,
-        "DRAIN_TEST_PORT": str(port),
+        "DRAIN_TEST_FD": str(sock.fileno()),
         "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
     })
     process = subprocess.Popen([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
                                env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                               start_new_session=True)
+                               start_new_session=True, pass_fds=(sock.fileno(),))
+    sock.close()
     stream_ready = threading.Event()
     stream_done = threading.Event()
     slow_started = threading.Event()
