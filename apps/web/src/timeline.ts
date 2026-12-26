@@ -1,4 +1,4 @@
-import {opens,opensForm,shownName,el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
+import {opens,opensForm,nameByShown,shownName,el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
 import {describePerson,spokenName} from './person_label.js';
 import {observeSize} from './loading.js';
 import {segment} from './segment.js';
@@ -401,10 +401,10 @@ export function timelineAgenda(spec:{label:string;rows:TimelineRow[];start:strin
   /** The view's key: each item is stamped as its bar's entries (every mark has one). */legend?:Legend}):HTMLElement{
   const today=spec.today||departmentToday(),root=el('div',{class:'tl-agenda',role:'region','aria-label':spec.label});
   const on=(b:Bar)=>b.start<=today&&b.end>today;
-  const item=(b:Bar,who?:TimelineRow)=>{const n=el(b.open?'button':'div',{class:`tl-ag-item tl-${b.style}${b.hue?' duty-'+b.hue:''}`,...(b.open?{type:'button','aria-label':b.aria}:{})},
+  const item=(b:Bar,who?:TimelineRow)=>{const n=el(b.open?'button':'div',{class:`tl-ag-item tl-${b.style}${b.hue?' duty-'+b.hue:''}`,...(b.open?{type:'button'}:{})},
     el('b',{},b.external?icon('external'):ICONS[b.style]?icon(ICONS[b.style]!):null,who?who.name:b.label),
     el('span',{},`${who?b.label+' · ':''}${spanWords(b.start,b.end)} · ${lengthWords(b.start,b.end)}`),...(b.marks||[]).map(icon));
-    if(b.open)n.addEventListener('click',b.open);stamp(n,b);return n;};
+    if(b.open)nameByShown(n,b.aria).addEventListener('click',b.open);stamp(n,b);return n;};
   const stamp=(n:Element,b:Bar)=>{if(spec.legend)for(const k of b.keys||[])if(!k.code)spec.legend.mark(n,k.key,swatchOf(k),k.words,k.order);};
   const section=(title:string,items:HTMLElement[])=>items.length?el('section',{class:'tl-ag-sec'},el('h3',{},el('span',{},title),el('span',{class:'muted'},String(items.length))),...items):null;
   if(spec.mine){

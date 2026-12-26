@@ -1,6 +1,6 @@
 /** Year: twelve small months, one question at a time: what is still to fix, how full the days are, or how many people
  *  are away. Every month names its rotas and opens; a day opens its details. */
-import {el,button,withIcon,emptyLine,formatDate,formatTime,plural,hoverCard,badge,statusLabel,LEGEND_ORDER,announce} from './dom.js';
+import {el,button,withIcon,emptyLine,formatDate,formatTime,plural,nameByShown,hoverCard,badge,statusLabel,LEGEND_ORDER,announce} from './dom.js';
 import {segment} from './view_settings.js';
 import {describeDayEntry,openPlacesOf,awayWords,dayTone,type DayEntry} from './schedule.js';
 import {couldWords,mustWords} from './fix_list.js';
@@ -87,8 +87,8 @@ export function yearLayout(host:HTMLElement,b:LayoutBoard,data:YearDays,o:YearOp
       const list=entries(day),unchecked=list.some(e=>{const s=sources.get(e.source)!;return !!e.sessions_waiting||s.kind==='draft'&&!s.checked;}),marks=data.date_set_markers?.[day];
       const of=numbers(day),x=yearDay(of,show,b.away?.(day)||0,unchecked,of.some(e=>sources.get(e.source)!.kind==='published'));
       const state=list.length>1?'both':list.length&&sources.get(list[0].source)!.kind==='draft'?'draft':'',planned=!list.length?'':state==='both'?'two rotas':state||'published';
-      const cell=el('button',{type:'button',class:`wl-yc ${x.tone} l${x.level}${state?' '+state:''}${day===b.today?' today':''}${marks?.length?' marked':''}`,'data-day':day,'data-details':'day:'+day,...(day===b.today?{'aria-current':'date'}:{}),
-        'aria-label':[formatDate(day,b.zone),day===b.today?'today':'',marks?.length?dateMarkWords(marks):'',planned,x.words].filter(Boolean).join(', ')},dayNumber(day),x.count&&(x.tone==='bad'||x.tone==='count'&&x.count>4)?el('i',{'aria-hidden':'true'},x.count>99?'99+':String(x.count)):null);
+      const cell=el('button',{type:'button',class:`wl-yc ${x.tone} l${x.level}${state?' '+state:''}${day===b.today?' today':''}${marks?.length?' marked':''}`,'data-day':day,'data-details':'day:'+day,...(day===b.today?{'aria-current':'date'}:{})},dayNumber(day),x.count&&(x.tone==='bad'||x.tone==='count'&&x.count>4)?el('i',{'aria-hidden':'true'},x.count>99?'99+':String(x.count)):null);
+      nameByShown(cell,[formatDate(day,b.zone),day===b.today?'today':'',marks?.length?dateMarkWords(marks):'',planned,x.words].filter(Boolean).join(', '));
       if(x.tone==='bad')entry(cell,'bad','bad','Day with something to fix',0);
       else if(x.tone==='better')entry(cell,'better','better',`${LEVEL_WORDS.could} or open places`,0.05);
       else if(x.tone==='unchecked')entry(cell,'unchecked','unchecked','Not checked yet',0.4);

@@ -88,7 +88,7 @@ def test_days_around_a_draft_are_published_only_where_a_publication_covers_them(
         shot(page, 'month-around-a-draft', full_page=False)
         show_new(page, f"schedule/coverage/2026-10-14?edit={d['id']}")
         head = lambda n: page.locator(f'.wl-cover .wl-dh[data-details="day:2026-10-{n}"]')
-        expect(head(12)).to_have_accessible_name(re.compile('^12 Oct 2026.*, published, read-only, 1 session$'))
+        expect(head(12)).to_have_accessible_name(re.compile('^Mon 12 Oct 2026.*, published, read-only, 1 session$'))
         cell = page.locator('.wl-cell.published')
         expect(cell).to_have_count(1)
         expect(cell).to_have_accessible_name(re.compile('12 Oct 2026: 2 people, published, read-only$'))
@@ -338,8 +338,8 @@ def test_year_never_says_that_a_published_day_with_somebody_away_is_well(browser
             expect(old.get_by_role('button', name='6 Oct 2026: October rota, published, 1 session', exact=True)).to_be_visible()
             assert not errors, errors
             return
-        expect(day(5)).to_have_accessible_name('5 Oct 2026, published, 1 away, 1 to fix')
-        expect(day(6)).to_have_accessible_name('6 Oct 2026, published, 1 away, 1 to fix')
+        expect(day(5)).to_have_accessible_name('5, 1: 5 Oct 2026, published, 1 away, 1 to fix')
+        expect(day(6)).to_have_accessible_name('6, 1: 6 Oct 2026, published, 1 away, 1 to fix')
         expect(day(4)).to_have_accessible_name('4 Oct 2026, published')
         expect(key).to_contain_text('Published')
         expect(key).not_to_contain_text('Nothing to fix')

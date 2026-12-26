@@ -6,7 +6,7 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {markOpen as markDocked,sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
-import {type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {nameByShown,type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
@@ -1072,7 +1072,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     xs.sort((a,b)=>Number(b.severity==='error')-Number(a.severity==='error'));
     const mark=issueMarker(xs,{title,act:fixList,all:fixList,key});
     // The new look counts sessions to fix, as its other layouts do; its card still lists every finding.
-    if(mark&&fix&&weekView.look&&!weekView.forPrint){mark.querySelector('.iss-n')?.remove();mark.append(el('span',{class:'iss-n','aria-hidden':'true'},String(fix)));}
+    if(mark&&fix&&weekView.look&&!weekView.forPrint){mark.querySelector('.iss-n')?.remove();mark.append(el('span',{class:'iss-n','aria-hidden':'true'},String(fix)));nameByShown(mark,mark.getAttribute('aria-label')!);}
     return mark;
   }
   const unit=period.unit||'week',days=period.days,inWeek=visible.filter(s=>days.includes(dayOf(s))&&(waitsForCheck(w,s)||(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||errorsFor(s.id).length>0)));

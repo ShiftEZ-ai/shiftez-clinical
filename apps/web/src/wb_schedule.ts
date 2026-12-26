@@ -1,7 +1,7 @@
 /** The new Schedule beside today's: the page (app.ts schedulePage) keeps its loading, checks, permissions and commands;
  *  this gives it the tabs and settings of its views and the look its grids are drawn in. Loaded only while
  *  `workbenchOn('schedule')`, so today's page stays as fast as it is. */
-import {el,plural} from './dom.js';
+import {nameByShown,el,plural} from './dom.js';
 import {onSessionReset} from './api.js';
 import {collapsed,weekView,type GridLook} from './planner_week.js';
 import {benchView,choosePlace,peopleBench} from './wb_bench.js';
@@ -61,10 +61,10 @@ const gridLook=(b:Board|null):GridLook=>{
     rows:(x,y)=>{if(!b?.view.sort.length)return 0;
       // A row stands where its first session would by the same sort: its worst, its emptiest, its earliest.
       const first=(l:Row[])=>l.reduce((a,s)=>b.dims.compare(s,a)<0?s:a);return b.dims.compare(first(x),first(y));},
-    person:(chip,p,s)=>{const form=b?.view.rankMark;if(!b||!form||form==='none')return;const key=b.dims.keys('rank',s,p)[0];if(!key)return;
+    person:(chip,p,s)=>{const form=b?.view.rankMark,key=b&&form&&form!=='none'?b.dims.keys('rank',s,p)[0]:'',said=chip.getAttribute('aria-label')||'';if(!b||!key){nameByShown(chip,said);return;}
       const name=b.dims.name('rank',key),icon=form==='icon'?b.dims.icon('rank',key):null;
       chip.prepend(el('span',{class:'wg-rank'+(icon?' duty-'+b.dims.hue('rank',key):''),'aria-hidden':'true'},icon?wbIcon(icon,12):name.slice(0,1)));
-      chip.setAttribute('aria-label',`${chip.getAttribute('aria-label')}, ${name}`);},
+      nameByShown(chip,`${said}, ${name}`);},
     columns:(grid,heads,n)=>{const most=Math.max(...n);if(n.length<2||n.length>7||b?.view.size.column||!n.some(x=>x<most*QUIET_DAY))return;
       heads.forEach((h,i)=>h.classList.toggle('wg-slim',n[i]<most*QUIET_DAY));
       grid.style.setProperty('--wg-days',n.map(x=>x<most*QUIET_DAY?'minmax(96px,.5fr)':'minmax(var(--wk-col),1fr)').join(' '));},

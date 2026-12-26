@@ -1,7 +1,7 @@
 /** What the Schedule's other layouts (Month, Day by the hour, Year, Coverage, two drafts) are drawn from, and the small
  *  pieces they share. The page hands a layout its sessions, already filtered, and how the view names and colours things;
  *  a layout reads them, draws, and asks the page to open what is pressed. */
-import {el,icon,plural,formatDate,LEGEND_ORDER,type Legend} from './dom.js';
+import {el,icon,nameByShown,plural,formatDate,LEGEND_ORDER,type Legend} from './dom.js';
 import {describePerson} from './person_label.js';
 import {issueGlyph} from './issue_marker.js';
 import {scheduleFacts,troubleWords,type ScheduleFacts,type SessionFacts} from './schedule_facts.js';
@@ -118,3 +118,6 @@ export function dayHead(b:LayoutBoard,day:string,n:DayNumbers|null,o:{narrow?:bo
       o.narrow?null:dayCount(b.legend,'away',b.heads.away?b.away?.(day)||0:0),o.narrow?null:dayCount(b.legend,'wish',b.heads.wish?b.wishes?.(day)||0:0))];
 }
 export const dayHeadWords=(b:LayoutBoard,day:string,n:DayNumbers|null)=>[formatDate(day,b.zone),day===b.today?'today':'',outsideWords(b.data,day),n?plural(n.sessions,'session'):'',n?.need?`${n.have} of ${n.need} places filled`:'',n?.fix?`${n.fix} to fix`:'',n?waitWords(b,n.old):''].filter(Boolean).join(', ');
+/** A day's button, named by the weekday and number it shows: "Sun 27 Sep 2026, …", or "Tue 13, 1, 0/1: 13 Oct 2026, …". */
+export const nameDayHead=<E extends HTMLElement>(b:LayoutBoard,button:E,day:string,n:DayNumbers|null):E=>{const words=dayHeadWords(b,day,n);
+  return nameByShown(button,words,{parts:2,words:`${weekdayName(day)} ${words}`});};

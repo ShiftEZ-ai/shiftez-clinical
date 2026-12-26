@@ -200,10 +200,10 @@ button.wg-name:hover{background:var(--hover)}
 .wg-wait{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-3);color:var(--muted);font-size:var(--text-sm)}
 /* People by supervision team: trainees sit under their supervisor; a rotation is named where it starts and each week. */
 .wb-schedule .pg-under>.pg-name{padding-inline-start:calc(var(--space-3) + var(--space-4))}
-.wb-schedule .pg-rot.named{--run:3;position:relative;z-index:1;text-align:start;box-sizing:border-box;width:max-content;max-width:calc(100% * var(--run));padding-inline:var(--space-1);background:var(--surface)}
+.wb-schedule .pg-rot.named{--run:3;position:relative;z-index:1;text-align:start;box-sizing:border-box;width:max-content;max-width:calc(100% * var(--run));padding-inline:0 var(--space-0-5);background:var(--surface)}
 .wb-schedule .pg-cell:where(:not(:has(+.pg-cell+.pg-cell>.pg-rot.on)))>.pg-rot.named{--run:2}
 .wb-schedule .pg-cell:where(:not(:has(+.pg-cell>.pg-rot.on)))>.pg-rot.named{--run:1}
-.wb-schedule .pg-rot.on{font-size:0;height:2px;margin-inline:calc(-1 * var(--space-1));background:var(--line)}
+.wb-schedule .pg-rot.on{font-size:0;height:2px;margin-inline:calc(-1 * var(--space-0-5));background:var(--line);box-shadow:-1px 0 var(--line)}  /* the shadow closes the line over the cell's edge */
 
 /* The view's own options (wb_schedule.ts dressSchedule). */
 .wb-bar{display:flex;align-items:center;gap:var(--space-2)}

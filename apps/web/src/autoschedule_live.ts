@@ -6,7 +6,7 @@
  * Motion is transform and opacity only, through the Web Animations API (the app's reduced-motion CSS does not reach
  * it, so reduced motion is checked here: every change settles at once, nothing moves). A viewer's Still choice (account
  * menu, theme.ts) shows the run as the department's Off does: the grid holds still and the result lands at Done. */
-import {holdOnRefusal,el,icon,button,iconButton,badge,phoneQuery,duration,legend,paintMore} from './dom.js';
+import {holdOnRefusal,nameByShown,saidBeside,el,icon,button,iconButton,badge,phoneQuery,duration,legend,paintMore} from './dom.js';
 import {markOpen,paintOpenGap,CELL_MORE} from './planner_week.js';
 import {carryIssues,issuesIn} from './issue_marker.js';
 import {motionStill} from './theme.js';
@@ -265,7 +265,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
   const chipOf=(cell:HTMLElement,s:string)=>cell.querySelector<HTMLElement>(`:scope>.pg-chip[data-session="${esc(s)}"]:not(.sg-more)`);
   // A number that changed rises into place; its label says the new one.
   const number=(n:HTMLElement,to:string,style:Style,m:Motion)=>{if(n.textContent===to)return;n.textContent=to;enter(n,style==='fade'?style:style==='none'?style:'roll',m);};
-  const said=(n:HTMLElement,words:string)=>{const l=n.getAttribute('aria-label');if(l)n.setAttribute('aria-label',l.replace(/: [^:]*$/,': '+words));};
+  const said=(n:HTMLElement,words:string)=>{const own=saidBeside(n),l=(own??n.getAttribute('aria-label')??'').replace(/: [^:]*$/,': '+words);if(own!==undefined)nameByShown(n,l);else if(l)n.setAttribute('aria-label',l);};
   // Places filled / needed (Staffed / needed, a duty's cells): each session's places follow its live duties.
   const placed=(s:string,sign:number,style:Style,m:Motion)=>{const v=g.cover(s);if(!v)return;avail.set(s,Math.max(0,(avail.get(s)??v.available)+sign));g.open?.(s,Math.max(0,v.required-avail.get(s)!));
     for(const n of tallies.get(s)||[]){

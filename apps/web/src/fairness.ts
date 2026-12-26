@@ -1,6 +1,6 @@
 import {EXPORTS_UNLINKED_LINE} from './terms.js';
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,iconButton,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
+import {el,nameByShown,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,iconButton,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
 import {describePerson,nameText,personName,shownName,fullName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
@@ -1062,8 +1062,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const list=(cls:string,head:string,by:string,rows:Row[],from:(r:Row)=>number,all:HTMLElement|null)=>rows.length?el('section',{class:'fx-side '+cls},el('h3',{},head),
         el('ul',{class:'fx-loads'+(known&&!whole?' with-days':'')},el('li',{class:'fx-load-heads','aria-hidden':'true'},el('span',{},''),known&&!whole?el('span',{},'Days available'):null,el('span',{class:'fx-track-head'},''),el('span',{},What),el('span',{},by)),
           ...rows.slice(0,SHOWN).map(r=>{const who=personName(r.person_id,r.name),past=num(Math.abs(from(r))),days=daysOf(r),free=known&&!whole?days==null?'—':`${days} of ${rotaDays}`:'';
-            const b=el('button',{type:'button',class:'fx-load','aria-label':shownName([who,free,num(r.actual),past],`${who===r.name?'':r.name+', '}${countUnit(r.actual,unit)}, ${countUnit(Math.abs(from(r)),unit)} ${cls==='above'?'over the limit':cls==='below'?'under the minimum':'below the limit'}${days==null?'':`, available ${days} of ${plural(rotaDays,'day')}`}. Show sessions`)},
+            const b=el('button',{type:'button',class:'fx-load'},
               nameOf(r),free?el('span',{class:'fx-load-days'},free):null,load(r),el('span',{class:'fx-val'},num(r.actual)),el('span',{class:'fx-load-past'},past));
+            nameByShown(b,`${who===r.name?'':r.name+', '}${countUnit(r.actual,unit)}, ${countUnit(Math.abs(from(r)),unit)} ${cls==='above'?'over the limit':cls==='below'?'under the minimum':'below the limit'}${days==null?'':`, available ${days} of ${plural(rotaDays,'day')}`}. Show sessions`);
             b.addEventListener('click',()=>sessions(goal,r));return el('li',{},describePerson(b,r.person_id,fullName(r.person_id,r.name)));})),all):null;
       const lists=[list('above','Over the limit','Over by',above,goalExcess,allOut(goal,above,SHOWN)),list('below','Under the minimum','Under by',below,goalExcess,allOut(goal,below,SHOWN)),
         list('light','Lightest loads','Below limit by',light,r=>(r.high??r.expected)-r.actual,null)].filter((x):x is HTMLElement=>!!x);

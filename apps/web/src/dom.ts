@@ -698,6 +698,24 @@ const begins=(text:string,words:string)=>text.startsWith(words)&&!/^[\p{L}\p{N}]
 export const shownName=(shown:unknown[],more='')=>{const words=shown.map(x=>String(x??'').trim()).filter(x=>x&&x!=='—'),seen=words.join(', ');
   if(!seen||!more||begins(more,seen))return more||seen;
   return `${seen}: ${begins(more,words[0])?more.slice(words[0].length).replace(/^[\s,:·]+/,''):more}`;};
+const wordsIn=(text:string)=>text.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[],spoken=new WeakMap<Element,string>();
+/** Names a finished control by what is written on it (shownName), read from the control itself, so the two never part: its
+ *  words in order, then `more`; `more` alone when it begins with them. The space it puts between the parts is what a reader
+ *  hears. `whole`: how many of the first parts are one ("Sun", "27"), and the words to use when nothing else is shown. */
+export function nameByShown<T extends HTMLElement>(n:T,more:string,whole?:{parts:number;words:string}):T{
+  const parts:string[]=[];
+  const read=(at:Node)=>{let before=false,last='';for(const c of [...at.childNodes]){
+    if((c as Element).matches?.('.sr-only,.pchip-alt,[hidden]'))continue;  // a pill's shorter forms stand in for its name, never beside it
+    const had=parts.length;if(c.childNodes?.length)read(c);else{const words=(c.textContent||'').trim();if(wordsIn(words).length)parts.push(words);}
+    const text=c.textContent||'';if(parts.length>had){if(before&&!/\s$/.test(last)&&!/^\s/.test(text))(c as Element).before?.(document.createTextNode(' '));before=true;}last=text||last;}};
+  read(n);spoken.set(n,more);
+  if(whole)parts.splice(0,whole.parts,parts.slice(0,whole.parts).join(' '));
+  const shown=wordsIn(parts.join(' ')),begins=(text:string)=>{const said=wordsIn(text);return shown.every((w,i)=>said[i]===w);};
+  n.setAttribute('aria-label',begins(more)?more:whole&&begins(whole.words)?whole.words:/^\p{L}/u.test(parts[0])&&!whole?shownName(parts,more):`${parts.join(', ')}: ${more}`);
+  return n;
+}
+/** What nameByShown was given beside the shown words, for a control whose words change later; undefined: named otherwise. */
+export const saidBeside=(n:Element)=>spoken.get(n);
 /** The one avatar (audit C19): a person's initials in a disc, beside their name (so hidden from screen readers).
  *  `cls`: its variant (app.css .avatar.duty, .muted, .me). tests/test_name_guard.py keeps it the only one. */
 export const avatar=(name:string,cls='')=>el('span',{class:'avatar'+(cls?' '+cls:''),'aria-hidden':'true'},initials(name));

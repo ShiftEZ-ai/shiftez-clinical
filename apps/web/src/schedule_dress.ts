@@ -2,7 +2,7 @@
  *  card on hover, its issues, and the marks that rules, a selection, a proposal and a running auto-schedule look for.
  *  The Week and People grids have the same from their own renderers; the actions and the words are theirs. */
 import {whoHead} from './person_chips.js';
-import {el,icon,formatDate,formatTime,hoverCard,menu as openMenu,plural,toLocal,LEGEND_ORDER,type Legend} from './dom.js';
+import {nameByShown,el,icon,formatDate,formatTime,hoverCard,menu as openMenu,plural,toLocal,LEGEND_ORDER,type Legend} from './dom.js';
 import {assignmentEntries,attendance,hcHead,line,lockEntries,openAssignment,showAdvisory,whyHere,wishMark,workLines,type Duty,type MenuEntry} from './planner_week.js';
 import {addsToSelection,ruleSummary,selectSession,tag,type Target} from './planner_rules.js';
 import {carryIssues,findingIssue,issueList,issueMarker,type Issue} from './issue_marker.js';
@@ -81,7 +81,7 @@ export function issuesMark(b:LayoutBoard,sessions:readonly Row[],title:string,o:
   const fix=fixList(b,sessions),n=issueMarker(dayIssues(b,sessions,o.person),{title,key:b.legend,...(fix?{act:fix,...(sessions.length>1?{all:fix}:{})}:{}),...(o.inside?{inside:true}:{})});if(!n)return null;
   const must=factsOf(b).toFix(sessions);
   if(must&&!o.inside&&sessions.length>1||must&&o.words){n.querySelector('.iss-n')?.remove();n.append(el('span',{class:'iss-n','aria-hidden':'true'},String(must)));if(o.words)n.append(el('span',{class:'wl-fix-words','aria-hidden':'true'},'to fix'));}
-  return n;
+  return o.inside?n:nameByShown(n,n.getAttribute('aria-label')!);
 }
 
 // ---- menus ---------------------------------------------------------------------------------------------------------

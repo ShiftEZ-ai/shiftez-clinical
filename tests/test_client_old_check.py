@@ -277,20 +277,25 @@ def test_one_edit_of_a_rota_never_checked_does_not_make_the_rest_look_checked(ed
     assert state['bars'] == 0 and state['fine'] == 0, state
 
 
+def of_day(name, day):
+    """Whether a day's button is of this day: "3 Oct 2026, …", "Sat 3 Oct 2026, …" or, with numbers on it, "Sun 4, 1/1: 4 Oct 2026, …"."""
+    return re.match(rf'(?:[A-Z][a-z]{{2}} )?(?:{day}, [^:]*: )?{day} Oct 2026', name)
+
+
 def test_a_day_around_a_draft_is_published_only_where_a_publication_covers_it(client_modules):
     """Every layout with days asks the one rule (planner_logic publishedOn): the day before the publication belongs to no
     rota, and the published day never reads as empty."""
     got = drawn(client_modules, ['grid', 'matrix', 'month', 'coverage', 'coveragePaper'], around=True)
     for layout, state in got.items():
         assert 'error' not in state, state
-        nobody, issued = ([n for n in state['names'] if n.startswith(f'{day} Oct 2026')] for day in (3, 4))
+        nobody, issued = ([n for n in state['names'] if of_day(n, day)] for day in (3, 4))
         if layout != 'matrix':  # its heads name the day alone; the card and the key say the rest
             assert nobody and all('outside this rota' in n for n in nobody[:1]) and not any('published' in n for n in nobody), (layout, nobody)
             assert any('published, read-only' in n for n in issued), (layout, issued)
             assert not any('outside this rota' in n for n in issued), (layout, issued)
         assert state['grey'], layout
     for layout in ('month', 'coverage', 'coveragePaper'):
-        head = next(n for n in got[layout]['names'] if n.startswith('4 Oct 2026'))
+        head = next(n for n in got[layout]['names'] if of_day(n, 4))
         assert '1 session' in head and '0 sessions' not in head, head
 
 

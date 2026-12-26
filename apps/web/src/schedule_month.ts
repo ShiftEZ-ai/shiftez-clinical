@@ -1,6 +1,6 @@
 /** Month: a calendar of day cards. Each day says who leads each group (or what is wrong there), only what stands out, or
  *  one mark per group, as the view chooses. A day opens its details; a line opens the session it is about. */
-import {el,formatDate,formatTime,hoverCard,plural,announce} from './dom.js';
+import {el,formatDate,formatTime,hoverCard,nameByShown,plural,announce} from './dom.js';
 import {overflowMore} from './dom.js';
 import {addDays,isWeekend,outsideWords} from './planner_logic.js';
 import {drawnPeople,markToday,markWeekend,ownDutyNotice,uncountedNote,weekRowLabel} from './planner_week.js';
@@ -57,12 +57,13 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   // A pointer finds every line; the keyboard has one stop per day, then the lines of that day with Tab.
   const line=(shown:Shown|null,words:string,more:string,x:Said):Line=>{
     const locks=lockWords(b,x.sessions),waits=waitWords(b,x.sessions);if(locks)x={...x,tip:`${x.tip} · ${locks}`};if(waits)x={...x,tip:`${x.tip} · ${waits}`,wanting:true};
-    const n=el('button',{type:'button',class:`wl-line ${x.bad?'bad':''} ${x.cls||''}`.trim(),tabindex:-1,...(b.hooks?{'data-ctip':words}:{'data-tip':x.tip}),'aria-label':x.tip},
+    const n=el('button',{type:'button',class:`wl-line ${x.bad?'bad':''} ${x.cls||''}`.trim(),tabindex:-1,...(b.hooks?{'data-ctip':words}:{'data-tip':x.tip})},
       shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,el('b',{class:'truncate'},words),more?el('span',{class:/^\+/.test(more)?'wl-more':'wl-more truncate'},more):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,lockOf(b,x.sessions),waitOf(b,x.sessions));
     n.addEventListener('click',e=>{e.stopPropagation();x.go();});
     dressSessions(b,n,x.sessions,{person:x.person,title:shown?.name});
     // The day says its Could improve once; a view that chose its own properties has them on every line too.
     const issues=b.hooks&&(props||x.sessions.some(s=>facts.of(s).state==='fix'))?issuesMark(b,x.sessions,shown?.name||words,{inside:true,person:x.person}):null;if(issues){n.append(issues);openMarkerFrom(n);}
+    nameByShown(n,x.tip);
     // Two places at once: its own small window, where one of the two can be cancelled.
     const clash=b.hooks&&x.sessions.map(s=>clashMark(s,()=>b.hooks!.refresh(),()=>b.hooks!.live?.().shifts.find(y=>y.id===s.id)||s)).find(Boolean);
     return {node:clash?el('div',{class:'wl-with'},n,clash):n,urgent:!!(x.bad||x.wanting)};};
@@ -113,28 +114,28 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     return out;};
   const groupMarks=(day:string,list:Row[])=>el('div',{class:'wl-marks'},...b.groups(list).map(({shown,sessions})=>{
     const bad=worst(sessions),t=facts.tally(sessions),{closed,live,said}=wrongOn(sessions),wrongs=live.reduce((n,s)=>n+facts.of(s).troubles.length,0),tip=`${shown.name} · ${bad?said:t.need?`${t.have} of ${t.need} places filled`:[live.length?plural(live.length,'session'):'',closed?`${closed} closed`:''].filter(Boolean).join(' · ')}${closed&&(bad||t.need)?` · ${closed} closed`:''}${t.old&&waitWords(b,t.old)?' · '+waitWords(b,t.old):''}`;
-    const n=el('button',{type:'button',class:`wl-mark duty-${shown.hue}${!bad?'':facts.of(bad).state==='fix'?' bad':' short'}`,tabindex:-1,...(b.hooks?{}:{'data-tip':tip}),'aria-label':tip},shown.icon()||shown.name.slice(0,2),wrongs>1?el('span',{class:'iss-n','aria-hidden':'true'},String(wrongs)):null,waitOf(b,t.old));
+    const n=el('button',{type:'button',class:`wl-mark duty-${shown.hue}${!bad?'':facts.of(bad).state==='fix'?' bad':' short'}`,tabindex:-1,...(b.hooks?{}:{'data-tip':tip})},shown.icon()||shown.name.slice(0,2),wrongs>1?el('span',{class:'iss-n','aria-hidden':'true'},String(wrongs)):null,waitOf(b,t.old));nameByShown(n,tip);
     n.addEventListener('click',e=>{e.stopPropagation();if(bad)b.open('session',String(bad.id));else b.open('day',day);});return dressSessions(b,n,sessions,{title:shown.name});}));
   /** The week a row of days is: its number and dates, and a way to open it. */
   const weekHead=(row:(string|null)[])=>{
     const days=row.filter((d):d is string=>!!d);if(!days.length)return el('span',{class:'wl-month-week'});
     const [number,dates]=weekRowLabel(days).split(' · '),list=days.flatMap(d=>byDay.get(d)||[]),idle=list.length?idleOn(list):[],none=list.length||!b.sessions.length?'':b.hooks?.mine||b.hooks?.personOnly?'No duties':'No sessions';
     const tip=[`${number}, ${dates}`,none,idle.length?`${idle.length} without sessions: ${idle.slice(0,6).join(', ')}${idle.length>6?` and ${idle.length-6} more`:''}`:''].filter(Boolean).join(' · ');
-    const n=el(o.whole?'span':'button',{...(o.whole?{}:{type:'button','data-tip':tip+' · open the week','aria-label':tip+'. Open the week'}),class:'wl-month-week'},el('b',{},number),el('small',{},dates),none?el('small',{},none):null);
-    if(!o.whole)n.addEventListener('click',()=>b.go(days[0],'week'));return n;};
+    const n=el(o.whole?'span':'button',{...(o.whole?{}:{type:'button','data-tip':tip+' · open the week'}),class:'wl-month-week'},el('b',{},number),el('small',{},dates),none?el('small',{},none):null);
+    if(!o.whole)nameByShown(n,tip+'. Open the week').addEventListener('click',()=>b.go(days[0],'week'));return n;};
   cells.forEach((day,at)=>{
     if(at%Math.max(1,heads.length)===0)root.append(weekHead(cells.slice(at,at+Math.max(1,heads.length))));
     if(!day){
       // Of the month before or after: said quietly, opens like any other day.
       const out=o.around&&heads.length===7?addDays(b.days[0],at-cells.indexOf(b.days[0])):'';
       if(!out){root.append(el('span',{class:'wl-blank','aria-hidden':'true'}));return;}
-      const list=o.around!(out),n=el('button',{type:'button',class:'wl-day wl-out',tabindex:-1,'data-day':out,'aria-label':`${formatDate(out,b.zone)}, ${list.length?plural(list.length,'session'):'another month'}`},el('b',{class:'wl-day-no'},dayNumber(out)),...keepLines(list.length?groupLines(out,list):[],MONTH_LINES[b.density],()=>false).shown.map(l=>{const line=el('span',{class:'wl-line'},...[...(l.node.matches('.wl-line')?l.node:l.node.querySelector('.wl-line')!).childNodes].filter(x=>!(x instanceof Element&&x.matches('.pchip-more,.iss-mark'))));return line;}));
-      n.addEventListener('click',()=>b.go(out,'month'));root.append(n);return;}
+      const list=o.around!(out),n=el('button',{type:'button',class:'wl-day wl-out',tabindex:-1,'data-day':out},el('b',{class:'wl-day-no'},dayNumber(out)),...keepLines(list.length?groupLines(out,list):[],MONTH_LINES[b.density],()=>false).shown.map(l=>{const line=el('span',{class:'wl-line'},...[...(l.node.matches('.wl-line')?l.node:l.node.querySelector('.wl-line')!).childNodes].filter(x=>!(x instanceof Element&&x.matches('.pchip-more,.iss-mark'))));return line;}));
+      nameByShown(n,`${formatDate(out,b.zone)}, ${list.length?plural(list.length,'session'):'another month'}`).addEventListener('click',()=>b.go(out,'month'));root.append(n);return;}
     const list=byDay.get(day)||[],t=facts.tally(list),fix=facts.toFix(list),marks=b.data.date_set_markers?.[day],away=b.heads.away?b.away?.(day)||0:0,wish=b.heads.wish?b.wishes?.(day)||0:0,outside=outsideDraft(b,day);
     const words=[formatDate(day,b.zone),day===b.today?'today':'',outsideWords(b.data,day),marks?.length?dateMarkWords(marks):'',list.length?plural(list.length,'session'):'nothing planned',t.need?`${t.have} of ${t.need} places filled`:'',fix?`${fix} to fix`:'',waitWords(b,t.old),away?`${away} away`:'',wish?plural(wish,'staff wish','staff wishes'):''].filter(Boolean).join(', ');
-    const head=el('button',{type:'button',class:'wl-day-head','data-day':day,'data-details':'day:'+day,'aria-label':words,...(day===b.today?{'aria-current':'date'}:{})},
+    const head=el('button',{type:'button',class:'wl-day-head','data-day':day,'data-details':'day:'+day,...(day===b.today?{'aria-current':'date'}:{})},
       el('b',{class:'wl-day-no'},dayNumber(day)),b.heads.trouble&&!b.hooks?fixCount(key,fix,true):null,waitOf(b,t.old),el('span',{class:'grow'}),dayCount(key,'away',away),dayCount(key,'wish',wish));
-    buttons.set(day,head);
+    buttons.set(day,nameByShown(head,words));
     const card=el('div',{class:`wl-day${isWeekend(day)&&b.shadeWeekends?' weekend':''}${fix?' bad':''}${day===b.today?' today':''}`},el('div',{class:'wl-day-top'},head,b.heads.trouble?issuesMark(b,list,formatDate(day,b.zone),{words:true}):null),dateMarks(marks));
     if(b.hooks){
       if(!outside)tag(head,{kind:'day',day,days:[day],label:formatDate(day,b.zone),shifts:list.map(s=>String(s.id))},{own:true});
