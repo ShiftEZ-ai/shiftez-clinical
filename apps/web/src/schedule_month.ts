@@ -86,8 +86,10 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   const leads=(bad:Row,open:number)=>facts.of(bad).trouble!.kind==='open'?`${open} open`:troubleOn(b,facts.of(bad));
   const groupLines=(day:string,list:Row[]):Line[]=>b.groups(list).flatMap(({shown,sessions})=>{
     const {live,closed,open,said:wrongs}=wrongOn(sessions),bad=worst(live),must=!!bad&&facts.of(bad).state==='fix',who=people(live),t=facts.tally(live);
+    const ownDuty=!!me&&live.some(s=>(s.participants as Row[]).some(p=>String(p.person_id)===me));
+    const ownNotice=[...new Set(live.map(s=>ownDutyNotice(s,me,!!s.context||b.data.workspace.status==='published')).filter(Boolean))].join(' · ');
     const said=bad?wrongs:live.length?who.map(b.fullName).join(', ')||'No one yet':'Closed';
-    const tip=[shown.name,said,t.need?`${t.have} of ${t.need} places filled`:'',closed&&live.length?`${closed} closed`:''].filter(Boolean).join(' · ');
+    const tip=[shown.name,said,ownNotice,!ownDuty&&t.need?`${t.have} of ${t.need} places filled`:'',closed&&live.length?`${closed} closed`:''].filter(Boolean).join(' · ');
     const go=()=>bad?b.open('session',String(bad.id),list.map(s=>String(s.id))):live.length===1?b.open('session',String(live[0].id)):b.open('day',day);
     const more=[...live.flatMap(s=>proposed(s,shown))];
     if(!live.length)return [line(shown,'Closed','',{tip,go,cls:'closed',sessions})];
@@ -95,7 +97,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     const out=live.reduce((n,s)=>n+Number(s.uncounted_people||0),0);if(out)wrong.marks=[uncountedNote(key,out)];
     if(o.cells==='counts')return [line(shown,shown.name,t.need?`${t.have}/${t.need}`:String(live.length),wrong),...more];
     if(o.cells==='codes')return [line(shown,[...new Set(live.map(s=>dutyCode(s.type_snapshot)))].join(' '),'',wrong),...more];
-    return [bad?line(shown,leads(bad,open),live.length===1?written(bad):'',wrong):namesLine(day,shown,live,who,tip,go,closed,out),...more];
+    return [bad?line(shown,leads(bad,open),live.length===1?[ownNotice,written(bad)].filter(Boolean).join(' · '):'',wrong):namesLine(day,shown,live,who,tip,go,closed,out),...more];
   });
   /** With an auto-schedule proposal shown: who it adds to a session, and who it takes off. */
   const proposed=(s:Row,shown:Shown):Line[]=>{const {adds,gone}=proposedOn(b,s);if(!adds.length&&!gone.size)return [];

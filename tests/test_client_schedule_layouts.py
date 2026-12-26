@@ -28,6 +28,19 @@ def test_a_month_starts_on_the_chosen_weekday_and_steps_over_hidden_ones(client_
     assert working['cells'] == week[:5]
 
 
+def test_own_published_duty_notice_words_are_shared_by_week_month_and_day(client_modules):
+    # Week, Month and Day all call the same client helper, so an approved leave and a weekly conflict cannot drift.
+    got = run_with_listeners(client_modules, 'planner_week.js',
+                             "input.map(x=>m.ownDutyNotice(x.s,'p1',true))",
+                             [{'s': {'participants': [{'person_id': 'p1'}], 'double_booking_conflicts': [
+                                 {'code': 'UNAVAILABLE', 'person_id': 'p1'}], 'approvedLeaveFor': 'p1'}},
+                              {'s': {'participants': [{'person_id': 'p1'}], 'double_booking_conflicts': [
+                                 {'code': 'UNAVAILABLE', 'person_id': 'p1'}]}},
+                              {'s': {'participants': [{'person_id': 'p2'}], 'double_booking_conflicts': [
+                                 {'code': 'UNAVAILABLE', 'person_id': 'p2'}]}}])
+    assert got == ['Leave approved', 'Your duty overlaps unavailability', '']
+
+
 @pytest.mark.parametrize(('entry', 'show', 'unchecked', 'said'), [
     ({'errors': 5, 'sessions_to_fix': 2}, 'fix', False, ['bad', 2, '2 to fix']),
     ({'errors': 5}, 'fix', False, ['bad', 3, '3 to fix']),  # an older server counts findings, never more than sessions
