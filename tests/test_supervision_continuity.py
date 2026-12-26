@@ -254,6 +254,28 @@ def test_three_month_chained_rotation_passes_across_three_windows_and_fails_when
     assert evaluate(data_any)['valid']
 
 
+def test_continuity_checks_a_trainee_who_joins_during_the_rota(h):
+    """A dated membership that starts inside the rota still creates a continuity subject."""
+    rot_type = _uid('rot-type', 'joiner')
+    data, _, _, trainee, _ = _continuity_data(
+        h,
+        rotations=[{'rotation_type_id': rot_type, 'starts_on': '2027-01-04', 'ends_on': '2027-02-01'}],
+        shift_days=['2027-01-10'],
+        pre_pairs={},
+    )
+    membership = next(row for row in data['memberships'] if row['person_id'] == trainee)
+    membership['starts_on'] = '2027-01-04'
+    membership['ends_on'] = '2027-02-01'
+
+    result = evaluate(data)
+
+    assert any(
+        finding['code'] == 'SUPERVISION_CONTINUITY'
+        and finding['person_id'] == trainee
+        for finding in result['findings']
+    ), result['findings']
+
+
 @pytest.mark.parametrize('severity', ['mandatory', 'advisory'])
 def test_cp_sat_enforces_supervision_continuity_across_month_three_with_prior_history(h, severity):
     """Months 1 & 2 already paired the trainee with Supervisor A; Month 3 (31 days, editable)

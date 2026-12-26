@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
-from .conditions import conditions_match, counting_views
+from .conditions import change_points, conditions_match, counting_views
 from .recurrence import inactive
 from .solver_provenance import policy_name
 from .time import aware, local_midnight
@@ -173,18 +173,18 @@ def _continuity_subjects(data, policy, rota_start, rota_end, zone):
     })
     subjects = []
     for pid in members:
-        if department is not None and not department_memberships(data, pid, department, lo, hi):
-            continue
-        if person_in_scope(data, policy['definition']['scope'], pid, lo, hi):
-            subjects.append(pid)
-            continue
-        # Check sub-spans if a person's rank/rotation/tag changes mid-rota.
-        spans = continuing_rotation_spans(data, pid, chain_rotations=bool(
-            policy['definition']['rule'].get('chain_rotations', True)), fallback_span=(rota_start, rota_end))
-        for s_start, s_end in spans:
-            s_lo = max(lo, local_midnight(s_start, zone))
-            s_hi = min(hi, local_midnight(s_end, zone))
-            if s_lo < s_hi and person_in_scope(data, policy['definition']['scope'], pid, s_lo, s_hi):
+        # A membership/rank/rotation change can make the whole-rota check fail even
+        # though the person is in scope for the part of the rota they can work.
+        # Evaluate each stable dated interval instead of requiring one row to cover
+        # the entire rota.
+        points = change_points(data, pid, lo, hi)
+        bounds = [*points, hi]
+        for s_lo, s_hi in zip(bounds, bounds[1:]):
+            if s_lo >= s_hi:
+                continue
+            if department is not None and not department_memberships(data, pid, department, s_lo, s_hi):
+                continue
+            if person_in_scope(data, policy['definition']['scope'], pid, s_lo, s_hi):
                 subjects.append(pid)
                 break
     return subjects
