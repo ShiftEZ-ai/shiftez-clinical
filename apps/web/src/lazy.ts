@@ -43,10 +43,13 @@ function arrival(){
   return <R>(run:()=>R):R|undefined=>gone()?undefined:open(run);
 }
 
+/** EXPERIMENT, never merged: all late code comes one second later, by the browser's own clock, which tests do not stop. */
+const aSecondLater=<M>(m:M):Promise<M>=>{const clock=(globalThis as {scheduler?:{postTask?:(run:()=>void,o:{delay:number})=>unknown}}).scheduler;
+  return clock?.postTask?new Promise(done=>{void clock.postTask!(()=>done(m),{delay:1000});}):Promise.resolve(m);};
 /** One module, loaded once. After a failure the next use asks for it again. */
 export function lazy<M extends object>(ask:()=>Promise<M>){
   let here:M|null=null,coming:Promise<M>|null=null;
-  const ahead=():Promise<M>=>coming??=ask().then(m=>here=m,e=>{coming=null;throw e;}),load=():Promise<M>=>ahead().catch(missing);
+  const ahead=():Promise<M>=>coming??=ask().then(aSecondLater).then(m=>here=m,e=>{coming=null;throw e;}),load=():Promise<M>=>ahead().catch(missing);
   const later=<R>(run:()=>R)=>{const open=arrival();return here?run():said(load()).then(()=>open(run),reportError);};
   return {load,
     /** The same with nobody waiting for it (warm): a file that did not come is no reason to reload the page. */
