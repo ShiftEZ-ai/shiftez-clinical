@@ -302,7 +302,8 @@ def test_lead_context_refreshes_after_governed_qualification_changes_without_dra
     a, b, _ = h.seed['people']
     typ = h.configure('assignment_types', {'name': 'Qualification refresh duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']
-    rule = activate(h, proposal(h, [line(typ['id'], [b])]))
+    # Both may lead when the draft is made. The captured line keeps binding, so only a tighter live line changes the answer.
+    rule = activate(h, proposal(h, [line(typ['id'], [a, b])]))
     w = h.shift(h.workspace('Qualification changes, same draft revision'), typ=typ['id'], people=[a, b])['workspace']
     [shift] = h.detail(w)['shifts']
     gap = f'.pchip.role-gap[data-shift="{shift["id"]}"]'  # the grid's chip, not the legend's lg-mark key
@@ -318,7 +319,9 @@ def test_lead_context_refreshes_after_governed_qualification_changes_without_dra
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
         page.locator(gap).click()
         picker = page.locator('.wk-lead')
-        expect(picker.locator('.wk-cand').filter(has_text='Staff 02(test)').get_by_role('button', name='Make team lead')).to_be_enabled()
+        for name in ('Staff 01(test)', 'Staff 02(test)'):
+            expect(picker.locator('.wk-cand').filter(has_text=name).get_by_role('button', name='Make team lead')).to_be_enabled()
+        assert {p['person_id']: p['can_lead'] for p in contexts[0]['people']} == {a: True, b: True}
         revision = h.detail(w)['workspace']['revision']
         updated = proposal(h, [line(typ['id'], [a])], expected_policy_id=rule['id'], expected_revision=rule['revision'])
         activate(h, updated)

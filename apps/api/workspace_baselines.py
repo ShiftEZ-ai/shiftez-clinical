@@ -22,11 +22,11 @@ from .serialization import clear_generation_recovery_marker, generation_defaults
 from .settings import Settings
 from .snapshots import SNAPSHOT_INPUT_BASELINE, checked_policy_shapes, snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
-from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, safety_scope_uses_changes
+from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, reported_rule_id, safety_scope_uses_changes
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.input_manifest import (bound_policy_ids, catalogue_overlay_input, draft_covered_slots,
                                             multiple_versions, policy_input)
-from packages.domain.rule_lines import fact_policy, seeded_policies
+from packages.domain.rule_lines import fact_policy, seeded_policies, team_lead_line_keys
 from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
@@ -524,6 +524,80 @@ def _strict_value(kind, field, left, right):
     raise ValueError(f"Cannot numerically merge safety slot {kind}.{field}")
 
 
+def _strictest_team_leads(frozen, live, bound_ids):
+    """Merge the limits of each line both versions share, and keep every other captured line beside the live rule.
+
+    The order of eligible groups comes from the live line. Everything else about a captured line still binds.
+    """
+    versions = [policy["definition"]["rule"] for policy in (frozen, live)]
+    try:
+        readable = all(isinstance(rule.get("on", True), bool) and all(line["id"] for line in rule.get("lines") or ())
+                       for rule in versions)
+        frozen_keys, live_keys = (team_lead_line_keys(policy) for policy in (frozen, live))
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+        readable = False
+    if not readable:
+        # Merging a rule this version cannot read could hide it from the checks that refuse it. Keep both whole.
+        return [frozen, _projected_policy_alias(live, bound_ids, role="strictest")]
+    merged = deepcopy(live)
+    # Keep the captured identity for the draft grouping. Conflict targets below name the editable live line.
+    merged["id"], source_id = frozen["id"], reported_rule_id(frozen)
+    frozen_rule, rule = frozen["definition"]["rule"], merged["definition"]["rule"]
+    frozen_lines = (frozen_rule.get("lines") or []) if frozen_rule.get("on", True) else []
+    lines = rule.get("lines") or []
+    frozen_sources = frozen.get("_lead_count_sources") or {}
+    # An earlier merge that found conflicting limits recorded them beside the line, so that line stays whole.
+    unmatched = {index: key for index, key in enumerate(frozen_keys if frozen_lines else ())
+                 if frozen_lines[index]["id"] not in frozen_sources}
+    sources, conflicts, matched = {}, set(), set()
+    for index, key in enumerate(live_keys if rule.get("on", True) else ()):
+        line, old_line = lines[index], {}
+        old_index = next((n for n, old_key in unmatched.items() if old_key == key), None)
+        if old_index is not None:
+            del unmatched[old_index]
+            matched.add(old_index)
+            old_line = frozen_lines[old_index]
+        target = {"policy_id": live["id"], "line_id": line["id"], "line_index": index}
+        bounds = {}
+        for slot, field in (("min", "minimum"), ("max", "maximum")):
+            old_value = ((old_line.get("numbers") or {}).get(slot) or {}).get("value")
+            value = ((line.get("numbers") or {}).get(slot) or {}).get("value")
+            if value is None:
+                continue
+            strict = _strict_value("team_lead_requirement", field, old_value, value)
+            bounds[slot] = ({**target, "revision": live.get("revision", 1), "slot": slot, "value": value} if strict == value else
+                            {"policy_id": source_id, "revision": frozen.get("revision", 1), "line_id": old_line["id"],
+                             "line_index": old_index, "slot": slot, "captured": True, "value": strict})
+        sources[line["id"]] = {slot: {"bound": bound, "target": {**target, "slot": slot}} for slot, bound in bounds.items()}
+        if len(bounds) == 2 and bounds["max"]["value"] < bounds["min"]["value"]:
+            # Keep the authored line valid. Rule expansion reads the two effective bounds separately.
+            conflicts.add(line["id"])
+        else:
+            for slot, bound in bounds.items():
+                line["numbers"][slot]["value"] = bound["value"]
+    kept = [(index, line) for index, line in enumerate(frozen_lines) if index not in matched]
+    if not kept:
+        if conflicts:
+            merged["_lead_count_sources"] = {ident: sources[ident] for ident in conflicts}
+        return [merged]
+    # A kept line can conflict with any live line, and this row carries the captured id: name every line's real source.
+    merged["_lead_count_sources"] = sources
+
+    # The kept lines need their own row: the live rule can have other dates, and an edited line can reuse its id.
+    kept_sources = {}
+    for index, old_line in kept:
+        edited = next((n for n, line in enumerate(lines) if line["id"] == old_line["id"]), None)
+        target = {"policy_id": live["id"], "line_id": old_line["id"] if edited is not None else None, "line_index": edited}
+        kept_sources[old_line["id"]] = frozen_sources.get(old_line["id"]) or {
+            slot: {"bound": {"policy_id": source_id, "revision": frozen.get("revision", 1), "line_id": old_line["id"],
+                             "line_index": index, "slot": slot, "captured": True, "value": number["value"]},
+                   "target": {**target, "slot": slot}}
+            for slot, number in (old_line.get("numbers") or {}).items() if number.get("value") is not None}
+    captured = _distinct_live_policy({**frozen, "definition": {**frozen["definition"], "rule": {
+        **frozen_rule, "lines": _indexed_catalogue_lines(kept)}}})
+    return [merged, {**captured, "_source_policy_id": source_id, "_lead_count_sources": kept_sources}]
+
+
 def _strictest_policy(frozen, live, kind, *, include_mandatory=False, bound_ids=()):
     """Resolve one live safety revision without losing a differently scoped obligation."""
     frozen_active = frozen.get("status") == "active" and frozen.get("active", True)
@@ -537,66 +611,7 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False, bound_ids=
     if kind in s.SAFETY_KEEP_BOTH:
         return [frozen, _projected_policy_alias(live, bound_ids, role="strictest")]
     if kind == "team_lead_requirement":
-        merged = deepcopy(live)
-        # Keep the captured identity for the draft grouping. Conflict targets below name the editable live line.
-        merged["id"] = frozen.get("id", merged.get("id"))
-        frozen_lines = ((frozen.get("definition") or {}).get("rule") or {}).get("lines") or []
-        lines = ((merged.get("definition") or {}).get("rule") or {}).get("lines") or []
-
-        def place_key(line):
-            # The live line supplies Who and group order. Neither changes the place of the safety bounds.
-            settings = dict(line.get("settings") or {})
-            lead_settings = {key: value for key, value in (settings.pop("team_lead_requirement", None) or {}).items()
-                             if key != "selection_order"}
-            if lead_settings:
-                settings["team_lead_requirement"] = lead_settings
-            return line.get("where"), settings
-
-        sources = {}
-        for index, line in enumerate(lines):
-            match = next(((n, old) for n, old in enumerate(frozen_lines)
-                          if place_key(old) == place_key(line)), None)
-            if match is None:
-                continue
-            old_index, old_line = match
-            bound_sources = {}
-            live_values = {}
-            for key in ("min", "max"):
-                old_number = (old_line.get("numbers") or {}).get(key) or {}
-                new_number = (line.get("numbers") or {}).get(key) or {}
-                live_source = {"policy_id": live["id"], "revision": live.get("revision", 1),
-                               "line_id": line["id"], "line_index": index, "slot": key}
-                bound_sources[key] = live_source
-                if "value" in old_number and "value" in new_number:
-                    live_values[key] = new_number["value"]
-                    value = _strict_value(
-                        "team_lead_requirement", "minimum" if key == "min" else "maximum",
-                        old_number.get("value"), new_number.get("value"))
-                    if value != new_number["value"]:
-                        bound_sources[key] = {"policy_id": frozen["id"], "revision": frozen.get("revision", 1),
-                                              "line_id": old_line["id"], "line_index": old_index,
-                                              "slot": key, "captured": True}
-                    new_number["value"] = value
-            old_settings = (old_line.get("settings") or {}).get("team_lead_requirement") or {}
-            new_settings = line.setdefault("settings", {}).setdefault("team_lead_requirement", {})
-            if old_settings.get("continuity") == "continuous" or new_settings.get("continuity") == "continuous":
-                new_settings["continuity"] = "continuous"
-            if old_settings.get("count_scope") == "concurrent_duties" or new_settings.get("count_scope") == "concurrent_duties":
-                new_settings["count_scope"] = "concurrent_duties"
-            numbers = line.get("numbers") or {}
-            minimum = (numbers.get("min") or {}).get("value")
-            maximum = (numbers.get("max") or {}).get("value")
-            if isinstance(minimum, (int, float)) and isinstance(maximum, (int, float)) and maximum < minimum:
-                # Keep the authored line valid. Rule expansion reads the two effective bounds separately.
-                target = {"policy_id": live["id"], "line_id": line["id"], "line_index": index}
-                sources[line["id"]] = {
-                    key: {"bound": {**bound_sources[key], "value": numbers[key]["value"]},
-                          "target": {**target, "slot": key}} for key in ("min", "max")}
-                for key, value in live_values.items():
-                    numbers[key]["value"] = value
-        if sources:
-            merged["_lead_count_sources"] = sources
-        return [merged]
+        return _strictest_team_leads(frozen, live, bound_ids)
 
     if _rule_shape(frozen, kind) != _rule_shape(live, kind):
         return [frozen, _projected_policy_alias(live, bound_ids, role="strictest")]
@@ -1407,15 +1422,15 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                         "after": {field: after.get(field) for field in LIVE_VALIDITY_FIELDS}})
             result[key] = overlaid
     result["_live_validity_changes"] = validity_changes
-    # Leadership qualification is a live fact. If a replacement is active, it
-    # supersedes the frozen qualification; a retirement without replacement
-    # retains the frozen safety obligation.
+    # A person's own qualifications are live facts. The captured rule still says who
+    # may lead: its lines bind beside an active replacement, and alone after a
+    # retirement without one.
     live_leadership = [policy for policy in live_policies
                        if ((policy.get("definition") or {}).get("rule") or {}).get("kind") == "catalogue"
                            and ((policy.get("definition") or {}).get("rule") or {}).get("id") == "team_leads"]
     # Some historical rows remain active while a catalogue replacement is being
-    # materialised. Qualification is a live fact, so use the newest active row
-    # deterministically; the frozen row still supplies the numeric baseline.
+    # materialised. Put the newest active row first, so its lines are the first
+    # to merge with the captured ones.
     latest_leadership = {}
     for policy in sorted(live_leadership, key=lambda row: (row.get("revision", 0), row.get("id", ""))):
         latest_leadership[policy.get("department_id")] = policy

@@ -314,3 +314,235 @@ def test_reader_strictest_team_lead_lines():
     assert merged_line["settings"] == live_line["settings"]
     assert old_line["settings"]["team_lead_requirement"]["selection_order"] == [first, second]
     assert live_line["numbers"]["min"]["value"] == 1
+
+
+DUTY_A, DUTY_B, LEAD_A, LEAD_B = (str(uuid4()) for _ in range(4))
+
+
+def _tree(field, *values):
+    return {"match": "all", "conditions": [{"field": field, "op": "any", "values": list(values)}]}
+
+
+def _lead_line(ident="line", *, duty=DUTY_A, people=(LEAD_A,), minimum=1, maximum=1, **fields):
+    numbers = {key: {"value": value, "level": "mandatory"}
+               for key, value in (("min", minimum), ("max", maximum)) if value is not None}
+    return {"id": ident, "where": _tree("assignment_type_ids", duty),
+            "who": _tree("person_ids", *people) if people else None, "numbers": numbers,
+            "settings": {"team_lead_requirement": {"continuity": "whole_duty"}}, **fields}
+
+
+def _lead_policy(ident, *lines, on=True, **fields):
+    return {"id": ident, "revision": 1, "kind": "catalogue", "name": "Synthetic team leads", "status": "active",
+            "active": True, "department_id": "department", "starts_on": "2020-01-01", "ends_on": None,
+            "definition": {"severity": "mandatory", "scope": {}, "rule": {
+                "kind": "catalogue", "id": "team_leads", "catalogue_version": 1, "on": on, "lines": list(lines)}}, **fields}
+
+
+def _lead_obligations(policies):
+    """Every (scope, dates, settings, minimum, maximum) the checks and the solver read."""
+    from packages.domain.conditions import active_rules
+
+    return [(row["definition"]["scope"], row["starts_on"], row["ends_on"],
+             {key: value for key, value in row["definition"]["rule"].items() if key not in ("minimum", "maximum")},
+             row["definition"]["rule"]["minimum"], row["definition"]["rule"]["maximum"])
+            for row in active_rules(policies) if row["definition"]["rule"]["kind"] == "team_lead_requirement"]
+
+
+def _assert_binds(policies, source):
+    """Each captured obligation still binds with the same reach and with limits at least as strict."""
+    current = _lead_obligations(policies)
+    for *reach, minimum, maximum in _lead_obligations([source]):
+        matching = [row for row in current if list(row[:-2]) == reach]
+        assert max((row[-2] for row in matching), default=0) >= minimum, (reach, current)
+        assert maximum is None or min((row[-1] for row in matching if row[-1] is not None), default=99) <= maximum, (
+            reach, current)
+
+
+@pytest.mark.parametrize("captured,live", [
+    ([_lead_line("kept"), _lead_line("gone", duty=DUTY_B)], [_lead_line("kept")]),
+    ([_lead_line()], [_lead_line(people=(LEAD_B,))]),
+    ([_lead_line()], [_lead_line(people=(LEAD_A, LEAD_B))]),
+    ([_lead_line()], [_lead_line(people=())]),
+    ([_lead_line()], [_lead_line(duty=DUTY_B)]),
+    ([_lead_line()], [_lead_line(settings={"team_lead_requirement": {"continuity": "continuous"}})]),
+    ([_lead_line(settings={"team_lead_requirement": {"count_scope": "concurrent_duties"}})], [_lead_line()]),
+    ([_lead_line()], [_lead_line(weekdays=[0])]),
+    ([_lead_line()], [_lead_line(start_time="10:00", end_time="12:00")]),
+    ([_lead_line()], [_lead_line(starts_on="2030-01-01")]),
+    ([_lead_line()], [_lead_line(maximum=None)]),
+    ([_lead_line("monday", weekdays=[0], minimum=1, maximum=3), _lead_line("tuesday", weekdays=[1], minimum=2, maximum=3)],
+     [_lead_line("tuesday", weekdays=[1], minimum=1, maximum=3), _lead_line("monday", weekdays=[0], minimum=1, maximum=3)]),
+], ids=["removed", "who-changed", "who-widened", "who-everyone", "where-changed", "continuity-changed",
+        "count-scope-changed", "weekdays-changed", "hours-changed", "dates-changed", "maximum-removed", "lines-that-differ-by-weekday"])
+def test_strictest_team_leads_keep_every_captured_and_live_line(captured, live):
+    captured, live = _lead_policy("captured", *captured), _lead_policy("live", *live)
+    before = deepcopy((captured, live))
+    policies = _strictest_policy(captured, live, "team_lead_requirement")
+    _assert_binds(policies, captured)
+    _assert_binds(policies, live)
+    assert len({policy["id"] for policy in policies}) == len(policies)
+    assert (captured, live) == before
+
+
+def test_strictest_team_leads_keep_captured_lines_when_the_live_rule_is_off():
+    captured = _lead_policy("captured", _lead_line())
+    policies = _strictest_policy(captured, _lead_policy("live", _lead_line(), on=False), "team_lead_requirement")
+    _assert_binds(policies, captured)
+    # A rule that was off when captured adds nothing to the live one.
+    live = _lead_policy("live", _lead_line(minimum=1, maximum=3))
+    policies = _strictest_policy(_lead_policy("captured", _lead_line(minimum=2, maximum=2), on=False), live,
+                                 "team_lead_requirement")
+    assert _lead_obligations(policies) == _lead_obligations([live])
+
+
+def test_strictest_team_leads_match_the_same_people_written_differently():
+    captured = _lead_policy("captured", _lead_line(people=(LEAD_A, LEAD_B), minimum=2, maximum=3))
+    same = _lead_line("rewritten", people=(LEAD_B, LEAD_A), minimum=1, maximum=2, weekdays=list(range(7)), settings={})
+    [merged] = _strictest_policy(captured, _lead_policy("live", same), "team_lead_requirement")
+    [line] = merged["definition"]["rule"]["lines"]
+    assert merged["id"] == "captured" and line["id"] == "rewritten"
+    assert (line["numbers"]["min"]["value"], line["numbers"]["max"]["value"]) == (2, 2)
+    assert "_lead_count_sources" not in merged
+
+
+def test_strictest_team_leads_keep_conflicting_limits_through_a_further_live_version():
+    captured = _lead_policy("captured", _lead_line("old", minimum=2, maximum=2))
+    newest = _lead_policy("newest", _lead_line("new", minimum=1, maximum=1))
+    older = _lead_policy("older", _lead_line("older", minimum=1, maximum=3), _lead_line("other", duty=DUTY_B))
+    first, *kept = _strictest_policy(captured, newest, "team_lead_requirement")
+    assert not kept and first["_lead_count_sources"]["new"]["min"]["bound"]["line_id"] == "old"
+    policies = _strictest_policy(first, older, "team_lead_requirement")
+    for source in (captured, newest, older):
+        _assert_binds(policies, source)
+
+
+@pytest.mark.parametrize("newer", [
+    {"on": False},
+    {"numbers": {"min": {"value": 1, "level": "mandatory", "counts": "all"}, "max": {"value": 1, "level": "mandatory"}}},
+    {"numbers": {"min": {"value": 1, "level": "mandatory"}, "max": {"value": 1, "level": "mandatory"}, "peak": {"value": 1}}},
+    {"settings": {"team_lead_requirement": {"continuity": "whole_duty", "handover": True}}},
+], ids=["line-field", "number-field", "number", "setting"])
+@pytest.mark.parametrize("newer_is_captured", [True, False], ids=["captured", "live"])
+def test_strictest_team_leads_never_merge_what_only_one_version_says(newer, newer_is_captured):
+    plain, unknown = _lead_line("plain"), _lead_line("newer", **newer)
+    captured, live = (unknown, plain) if newer_is_captured else (plain, unknown)
+    policies = _strictest_policy(_lead_policy("captured", captured), _lead_policy("live", live), "team_lead_requirement")
+    lines = [{key: value for key, value in line.items() if not key.startswith("_")}
+             for policy in policies for line in policy["definition"]["rule"]["lines"]]
+    assert sorted(lines, key=lambda line: line["id"]) == [unknown, plain]
+
+
+@pytest.mark.parametrize("damage", [{"catalogue_version": 99}, {"catalogue_version": 99, "lines": []}, {"on": None},
+                                    {"lines": [{"id": "line", "numbers": {"min": 1}}]}],
+                         ids=["version", "version-without-lines", "switch", "number"])
+@pytest.mark.parametrize("damaged_is_captured", [True, False], ids=["captured", "live"])
+def test_strictest_team_leads_keep_a_rule_this_version_cannot_read_whole(damage, damaged_is_captured):
+    captured, live = _lead_policy("captured", _lead_line()), _lead_policy("live", _lead_line())
+    (captured if damaged_is_captured else live)["definition"]["rule"].update(damage)
+    first, second = _strictest_policy(captured, live, "team_lead_requirement")
+    assert first == captured
+    assert second["definition"] == live["definition"] and second["_source_policy_id"] == "live" and second["id"] != "live"
+
+
+def _reversed(tree):
+    return {**tree, "conditions": [_reversed(node) if "conditions" in node else {**node, "values": node["values"][::-1]}
+                                   for node in tree["conditions"][::-1]]}
+
+
+def _reordered_people(rule):
+    for line in rule["lines"]:
+        line["who"] = _reversed(line["who"])
+        # The groups themselves keep their places here: who leads first is part of what the rule says.
+        order = line["settings"]["team_lead_requirement"].get("selection_order", [])
+        order[:] = [_reversed(group) for group in order]
+
+
+def _empty_fields(rule):
+    for line in rule["lines"]:
+        line.update(weekdays=[], start_time=None, end_time=None, starts_on=None, ends_on=None, calendar_entry_id=None,
+                    note="", source_bindings={})
+
+
+def _settings_on_the_line(rule):
+    inherited = rule.pop("settings")["team_lead_requirement"]
+    for line in rule["lines"]:
+        line["settings"]["team_lead_requirement"] = {**inherited, **line["settings"]["team_lead_requirement"]}
+
+
+def _older_shape(rule):
+    """What an older version stored: none of the fields that have a default."""
+    del rule["catalogue_version"], rule["on"]
+    for line in rule["lines"]:
+        for tree in (line["who"], line["where"]):
+            if tree["match"] == "all":
+                del tree["match"]
+            for node in tree["conditions"]:
+                node.pop("op", None)
+        for number in line["numbers"].values():
+            del number["level"]
+
+
+def _defaults_written_out(rule):
+    for line in rule["lines"]:
+        line.update(weekdays=list(range(7)), start_time="00:00", end_time="24:00")
+        line["settings"]["team_lead_requirement"].setdefault("count_scope", "duty")
+
+
+REWRITES = {
+    "same": lambda rule: None,
+    "lines reordered": lambda rule: rule["lines"].reverse(),
+    "people and groups reordered": _reordered_people,
+    "empty fields": _empty_fields,
+    "inherited settings written out": _settings_on_the_line,
+    "note": lambda rule: [line.update(note="Synthetic reworded note") for line in rule["lines"]],
+    "dates of the rule": lambda rule: [line.update(starts_on="2020-01-01", ends_on="2030-01-01") for line in rule["lines"]],
+    "older shape": _older_shape,
+    "defaults written out": _defaults_written_out,
+}
+
+
+def test_an_unchanged_lead_rule_written_differently_never_stops_a_draft(h):
+    """A draft whose captured rule means the same as the live one gets exactly the live rule's answer."""
+    a, b, c = h.seed["people"]
+    led, misled = (h.configure("assignment_types", {"name": name, "starts_on": "2020-01-01", "definition": {
+        "requirements": [{"minimum": 1, "maximum": 3}]}})["record"]["id"] for name in ("Well led duty", "Badly led duty"))
+    draft = fast_shift(h, fast_workspace(h), typ=led, people=[a, b])["workspace"]
+    draft = fast_shift(h, draft, typ=misled, people=[c], start="2026-10-05T08:00:00+02:00",
+                       end="2026-10-05T12:00:00+02:00")["workspace"]
+    data = h.snapshot(draft)
+    for shift in data["shifts"]:
+        for participant in shift["participants"]:
+            participant["team_lead"] = participant["person_id"] in (a, c)
+
+    groups = [_tree("person_ids", a, c), _tree("person_ids", b)]
+    lines = [_lead_line("ordered", duty=led, people=(a, b, c), minimum=1, maximum=2,
+                        settings={"team_lead_requirement": {"selection_order": groups}}),
+             _lead_line("grouped", duty=misled, settings={"team_lead_requirement": {}},
+                        who={"match": "any", "conditions": [_tree("person_ids", a), _tree("person_ids", b, a)]})]
+    plain = _lead_policy("captured-policy", *lines, department_id=draft["department_id"], ends_on="2030-01-01")
+    plain["definition"]["rule"]["settings"] = {"team_lead_requirement": {"continuity": "continuous"}}
+
+    def answer(policies):
+        return evaluate(deepcopy({**data, "policies": policies}))["findings"]
+
+    def in_the_draft(captured, live):
+        with transaction(h.app.state.engine) as db:
+            workspace = db.get(m.Workspace, draft["id"])
+            inputs = verify(latest(db, workspace.id))
+            return live_safety_inputs(db, workspace, {**inputs, "policies": [deepcopy(captured)]},
+                                      current={**inputs, "policies": [deepcopy(live)]})["policies"]
+
+    for name, rewrite in REWRITES.items():
+        rewritten = {**deepcopy(plain), "name": "Synthetic other title"}
+        rewrite(rewritten["definition"]["rule"])
+        assert name == "same" or rewritten["definition"] != plain["definition"], name
+        for captured, live in ((rewritten, plain), (plain, rewritten)):
+            live = {**live, "id": "live-policy"}  # An approved change is a new row, so the draft compares the two.
+            policies = in_the_draft(captured, live)
+            assert len(policies) == 1 and "_lead_count_sources" not in policies[0], name
+            assert _lead_obligations(policies) == _lead_obligations([live]), name
+            alone = answer([{**live, "id": captured["id"]}])  # a draft names the rule it captured
+            # The rule is really read: only the badly led duty is found, and the well led one never is.
+            assert {(row["code"], row["shift_id"]) for row in alone if row["code"].startswith("LEAD")} == {
+                (code, data["shifts"][1]["id"]) for code in ("LEAD_GAP", "LEAD_NOT_QUALIFIED")}, name
+            assert answer(policies) == alone, name

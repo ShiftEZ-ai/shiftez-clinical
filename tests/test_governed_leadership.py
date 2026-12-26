@@ -636,6 +636,112 @@ def test_draft_lead_count_conflict_offers_current_line_and_refresh(h, captured, 
     assert not any(f['code'] == leadership.LEAD_COUNT_CONFLICT for f in findings)
 
 
+def change_leads(h, previous, lines):
+    return activate(h, proposal(h, lines, expected_policy_id=previous['id'], expected_revision=previous['revision']))
+
+
+def draft_snapshot(h, workspace):
+    """The draft as it is checked before anyone refreshes its baseline."""
+    from apps.api.snapshots import domain_snapshot
+
+    with transaction(h.app.state.engine) as db:
+        return domain_snapshot(db, db.get(m.Workspace, workspace['id']))
+
+
+def leadership_types(h, count):
+    return [h.configure('assignment_types', {'name': f'Captured leadership duty {n}', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]}})['record'] for n in range(count)]
+
+
+def test_draft_keeps_a_captured_lead_line_removed_from_the_department(h):
+    a, b, _ = h.seed['people']
+    kept_type, removed_type = leadership_types(h, 2)
+    kept, removed = line(kept_type['id'], [a]), line(removed_type['id'], [b])
+    captured = activate(h, proposal(h, [kept, removed]))
+    draft = fast_shift(h, fast_workspace(h), typ=removed_type['id'], people=[b])['workspace']
+    current = change_leads(h, captured, [kept])
+
+    findings = h.lifecycle(draft, 'validate')['validation']['findings']
+    [gap] = [f for f in findings if f['code'].startswith('LEAD')]
+    assert (gap['code'], gap['severity'], gap['rule_id']) == ('LEAD_GAP', 'error', captured['id'])
+    [source] = gap['detail']['lead_sources']
+    assert (source['line_id'], source['line_index']) == (removed['id'], 1)
+
+    data = draft_snapshot(h, draft)
+    for result in (generate(copy.deepcopy(data), 10, workers=1), greedy(copy.deepcopy(data), 20)):
+        assert result['validation']['valid'], result['validation']['findings']
+        assert [r['participant']['person_id'] for r in result['additions'] if r['participant'].get('team_lead')] == [b]
+
+    refreshed = h.refresh_draft_baseline(draft)
+    findings = h.lifecycle(refreshed, 'validate')['validation']['findings']
+    assert not [f for f in findings if f['code'].startswith('LEAD')]
+    assert current['id'] != captured['id']
+
+
+def test_draft_keeps_who_may_lead_when_the_department_changes_it(h):
+    a, b, _ = h.seed['people']
+    [typ] = leadership_types(h, 1)
+    # An editor keeps a line's id when only its people change.
+    requirement = line(typ['id'], [a])
+    captured = activate(h, proposal(h, [requirement]))
+    draft = fast_shift(h, fast_workspace(h), typ=typ['id'], people=[a, b])['workspace']
+    widened = change_leads(h, captured, [{**line(typ['id'], [a, b]), 'id': requirement['id']}])
+
+    data = draft_snapshot(h, draft)
+    solutions = [generate(copy.deepcopy(data), 10, workers=1), greedy(copy.deepcopy(data), 20)]
+    for result in solutions:
+        assert result['validation']['valid'], result['validation']['findings']
+        assert [r['participant']['person_id'] for r in result['additions'] if r['participant'].get('team_lead')] == [a]
+    [duty] = data['shifts']
+    next(p for p in duty['participants'] if p['person_id'] == b)['team_lead'] = True
+    assert {f['code'] for f in errors(data)} == {'LEAD_NOT_QUALIFIED', 'LEAD_GAP'}
+    repair = {**data, 'generation_options': {**data.get('generation_options', {}), 'mode': 'rebalance'}}
+    for result in (generate(copy.deepcopy(repair), 10, workers=1), greedy(copy.deepcopy(repair), 20)):
+        assert result['validation']['valid'], result['validation']['findings']
+        assert [r['participant']['person_id'] for r in result['additions'] if r['participant'].get('team_lead')] == [a]
+
+    # Nobody satisfies both people lists, so Auto-schedule must not name a lead that breaks either one.
+    change_leads(h, widened, [{**line(typ['id'], [b]), 'id': requirement['id']}])
+    data = draft_snapshot(h, draft)
+    assert {f['code'] for f in errors(data)} == {'LEAD_GAP'}
+    for result in (generate(copy.deepcopy(data), 10, workers=1), greedy(copy.deepcopy(data), 20)):
+        assert not [r for r in result['additions'] if r['participant'].get('team_lead')]
+        assert not (result.get('validation') or {}).get('valid')
+
+
+@pytest.mark.parametrize('captured_count,live_count', [(2, 1), (1, 2)])
+def test_draft_lead_count_conflict_cites_a_retained_captured_line(h, captured_count, live_count):
+    a, b, c = h.seed['people']
+    [typ] = leadership_types(h, 1)
+    requirement = line(typ['id'], [a, b], minimum=captured_count, maximum=captured_count)
+    captured = activate(h, proposal(h, [requirement]))
+    draft = fast_shift(h, fast_workspace(h), typ=typ['id'], people=[a, b])
+    edited = {**line(typ['id'], [a, b, c], minimum=live_count, maximum=live_count), 'id': requirement['id']}
+    current = change_leads(h, captured, [edited])
+
+    reply = h.lifecycle(draft['workspace'], 'validate')
+    [conflict] = [f for f in reply['validation']['findings'] if f['code'].startswith('LEAD')]
+    assert (conflict['code'], conflict['rule_id']) == (leadership.LEAD_COUNT_CONFLICT, current['id'])
+    assert conflict['detail']['refresh_baseline'] is True
+    assert conflict['detail']['affected_shift_ids'] == [draft['shift_id']]
+    [bounds] = conflict['detail']['bounds']
+    assert (bounds['minimum']['value'], bounds['maximum']['value']) == (2, 1)
+    old, new = ((bounds['minimum'], bounds['maximum']) if captured_count > live_count else
+                (bounds['maximum'], bounds['minimum']))
+    assert (old['policy_id'], old['line_id'], old['captured']) == (captured['id'], requirement['id'], True)
+    assert (new['line_id'], 'captured' in new) == (edited['id'], False)
+    [target] = conflict['detail']['rule_lines']
+    assert (target['policy_id'], target['line_id'], target['line_index']) == (current['id'], edited['id'], 0)
+    [cause] = [row for row in reply['fix_list']['causes']
+               if any(f['code'] == leadership.LEAD_COUNT_CONFLICT for f in row['evidence'])]
+    assert cause['action']['kind'] == 'open_line'
+    assert [row['href'] for row in cause['action']['scope']['rule_lines']] == [f"#rules?source={current['id']}&line=0"]
+
+    data = draft_snapshot(h, draft['workspace'])
+    for result in (generate(copy.deepcopy(data), 10, workers=1), greedy(copy.deepcopy(data), 20)):
+        assert result['solver_status'] == 'INFEASIBLE' and not result['additions']
+
+
 def test_legacy_and_rule_lead_counts_keep_their_own_cutover_intervals(h):
     from apps.api.services.leadership import conversion_plan
 

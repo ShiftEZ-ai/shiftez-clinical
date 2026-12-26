@@ -279,18 +279,20 @@ LEAD_COUNT_CONFLICT = 'LEAD_COUNT_CONFLICT'
 
 def _count_group(requirement):
     policy = requirement['policy']
+    # A captured line kept beside the department's current lines limits the same count under its own policy id.
+    rule_id = reported_rule_id(policy)
     if not _concurrent(requirement):
-        return policy['id'], 'duty'
+        return rule_id, 'duty'
     from .validation import session_scope
     # Concurrent bounds can be compared only when they count the same duties.
     where = session_scope(policy['definition']['scope'])
-    return (policy['id'], 'concurrent_duties', json.dumps(where, sort_keys=True),
+    return (rule_id, 'concurrent_duties', json.dumps(where, sort_keys=True),
             policy.get('starts_on'), policy.get('ends_on'), requirement['continuity'])
 
 
 def _count_source(requirement, slot):
     policy = requirement['policy']
-    citation = {**source(requirement), 'slot': slot}
+    citation = {**source(requirement), 'policy_id': reported_rule_id(policy), 'slot': slot}
     projected = policy.get('_lead_count_sources', {}).get(citation['line_id'], {}).get(slot)
     if projected:
         return projected['bound'], projected['target']
@@ -302,7 +304,7 @@ def count_conflicts(data, shifts):
     by_rule, blocked = {}, {}
     floors, ceilings = {}, {}
     for policy in _policies(data):
-        rule_id, rule = policy['id'], policy['definition']['rule']
+        rule_id, rule = reported_rule_id(policy), policy['definition']['rule']
         floors[rule_id] = max(floors.get(rule_id, 0), rule['minimum'])
         if rule['maximum'] is not None:
             ceilings[rule_id] = min(ceilings.get(rule_id, rule['maximum']), rule['maximum'])
@@ -314,7 +316,7 @@ def count_conflicts(data, shifts):
         for a, b, requirements in segments(data, shift, shift['start'], shift['end']):
             groups = {}
             for requirement in requirements:
-                if (requirement.get('policy') or {}).get('id') in possible:
+                if requirement.get('policy') and reported_rule_id(requirement['policy']) in possible:
                     groups.setdefault(_count_group(requirement), []).append(requirement)
             for group, rows in groups.items():
                 if len(rows) < 2:
@@ -347,12 +349,15 @@ def count_conflicts(data, shifts):
         bounds = ' '.join(f"{label(pair['minimum'], refresh)} requires at least {pair['minimum']['value']} team leads. "
                           f"{label(pair['maximum'], refresh)} allows at most {pair['maximum']['value']}."
                           for pair in pairs)
+        # A captured line the department removed has no line to open. Cite the rule alone only when nothing else remains.
+        targets = list(evidence['targets'].values())
+        targets = [target for target in targets if target['line_id'] is not None] or targets
         fix = 'Refresh the draft baseline or change the department rule line.' if refresh else 'Change the rule lines.'
         findings.append({'code': LEAD_COUNT_CONFLICT, 'severity': 'error', 'rule_id': rule_id,
                          'shift_id': None, 'person_id': None, 'start': None, 'end': None, 'outside_rota': False,
                          'message': f'Team lead counts conflict. {bounds} {fix}',
                          'detail': {'bounds': pairs, 'affected_shift_ids': sorted(evidence['shift_ids']),
-                                    'rule_lines': list(evidence['targets'].values()), 'refresh_baseline': refresh}})
+                                    'rule_lines': targets, 'refresh_baseline': refresh}})
     return findings, blocked
 
 

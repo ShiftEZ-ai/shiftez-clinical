@@ -1905,6 +1905,39 @@ def duplicates(rule):
     return sorted((p for same in seen.values() if len(same) > 1 for p in _pairs(same, spans)), key=lambda p: (p[1], p[0]))
 
 
+_LEAD_RULE_FIELDS = frozenset({'kind', 'id', 'catalogue_version', 'on', 'settings', 'lines'})
+# Compared by meaning in `team_lead_line_keys`, or saying nothing about what the line requires.
+_LEAD_LINE_FIELDS = frozenset({'id', 'who', 'where', 'weekdays', 'start_time', 'end_time', 'numbers', 'settings', 'starts_on', 'ends_on',
+                               'note', 'source_bindings', 'source_default'})
+
+
+def team_lead_line_keys(policy):
+    """One key per line of a Team leads rule. Equal keys are one obligation: the same duties, people, dates, hours,
+    settings and kinds of limit, so only the numbers can differ. The order of eligible groups is left out. Whatever else
+    is written, such as a field of a newer version, is part of the key. Raises for a rule this version cannot read."""
+    def rest(values, known):
+        return {key: value for key, value in values.items()
+                if key not in known and not key.startswith('_') and value not in (None, {}, [])}
+
+    rule = policy['definition']['rule']
+    if _entry(rule) is None:
+        raise ValueError('This version does not know this rule')
+    lines = rule.get('lines') or []
+    keys = []
+    for line, dates in zip(lines, _spans(rule, lines, policy)):
+        settings, numbers = _settings(rule, line), line.get('numbers') or {}
+        if any(not isinstance(number.get('value'), (int, float, type(None))) for number in numbers.values()):
+            raise ValueError('A team lead limit needs a number')
+        lead = resolved_settings('team_lead_requirement', settings.pop('team_lead_requirement', {}))
+        lead.pop('selection_order', None)
+        keys.append((_canonical_tree(line.get('who')), _where(rule, line)[:-1], dates, lead, settings,
+                     [key for key in ('min', 'max') if has_value(line, key)],
+                     rest({key: number if key not in ('min', 'max') else rest(number, ('value', 'level'))
+                           for key, number in numbers.items()}, ()),
+                     rest(line, _LEAD_LINE_FIELDS), rest(rule, _LEAD_RULE_FIELDS)))
+    return keys
+
+
 def has_value(line, key):
     """Whether a line sets this number: a value (or `apply`); a number with no value is an explicit None."""
     number = (line.get('numbers') or {}).get(key)
@@ -2455,6 +2488,9 @@ def _expand(policy, outrank=True, stored_goal=True):
     for n, line in enumerate(lines):
         settings, groups, keys = _settings(rule, line), {}, list(line.get('numbers') or {})
         lead_bounds = policy.get('_lead_count_sources', {}).get(line.get('_source_identity', line['id']), {})
+        # Two bounds that cannot both hold need a copy each: one rule cannot state a minimum above its maximum.
+        split_bounds = ({'min', 'max'} <= lead_bounds.keys()
+                        and lead_bounds['min']['bound']['value'] > lead_bounds['max']['bound']['value'])
         for key in NUMBER_ORDER:
             if not has_value(line, key):  # blank inherits; an explicit None writes nothing (and outranks the number)
                 continue
@@ -2477,7 +2513,7 @@ def _expand(policy, outrank=True, stored_goal=True):
                                     if 'mandatory' in winner_levels.get((w, key), (strength_of(lines[w]['numbers'][key]),)))
                 bound = lead_bounds.get(key)
                 group = groups.setdefault((slot['kind'], json.dumps(slot['fixed'], sort_keys=True), level, winners, selector,
-                                           key if bound else None), [key, []])
+                                           key if split_bounds else None), [key, []])
                 group[1].append((slot, bound['bound']['value'] if bound else number.get('value'), key))
         plans.append((settings, groups))
     if blank:  # a limit per calendar week takes one strength in each week (conditions._inherited_level)
