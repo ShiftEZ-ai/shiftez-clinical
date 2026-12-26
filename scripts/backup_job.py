@@ -20,6 +20,7 @@ import re
 import stat
 import subprocess
 import sys
+from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from apps.api.settings import secret_from_env
 from scripts.backup import (
@@ -55,11 +56,73 @@ def keep_set(found,keep_daily:int,keep_weekly:int,keep_all_days:int=0):
 def companions(path:Path):
     return [path,path.with_name(path.name+'.manifest.json'),checksum_path(path)]
 
+VALID_ARCHIVE = 'valid'
+INVALID_ARCHIVE = 'invalid'
+UNKNOWN_ARCHIVE = 'unknown'
+
+class StableStat(NamedTuple):
+    st_dev: int
+    st_ino: int
+    st_size: int
+    st_mtime_ns: int
+    st_ctime_ns: int
+
+def stable_stat(path: Path):
+    info = path.lstat()
+    return StableStat(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+def archive_state(path: Path):
+    """Classify an archive without deleting files whose state may be transient."""
+    manifest = path.with_name(path.name + '.manifest.json')
+    marker = checksum_path(path)
+    try:
+        before = tuple(stable_stat(item) for item in (path, manifest, marker))
+        if any(not stat.S_ISREG(item.lstat().st_mode) for item in (path, manifest, marker)):
+            return UNKNOWN_ARCHIVE
+        size = before[0].st_size
+        if not size:
+            return INVALID_ARCHIVE
+        marker_data = marker.read_bytes()
+        manifest_data = manifest.read_bytes()
+        if not marker_data or not manifest_data:
+            return UNKNOWN_ARCHIVE
+        digest = recorded_checksum(path)
+        actual = sha256(path)
+        try:
+            metadata = json.loads(manifest_data)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            metadata = None
+        after = tuple(stable_stat(item) for item in (path, manifest, marker))
+        if before != after:
+            return UNKNOWN_ARCHIVE
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return UNKNOWN_ARCHIVE
+    if actual != digest or digest is None or not isinstance(metadata, dict):
+        return INVALID_ARCHIVE
+    if metadata.get('sha256') != digest or metadata.get('bytes') != size:
+        return INVALID_ARCHIVE
+    return VALID_ARCHIVE
+
+def valid_archive(path: Path):
+    return archive_state(path) == VALID_ARCHIVE
+
+def retention_archives(directory: Path):
+    return [(stamp, path) for stamp, path in archives(directory) if valid_archive(path)]
+
 def prune(directory:Path,keep_daily:int,keep_weekly:int,keep_all_days:int=0,*,current:Path|None=None):
     if keep_daily<1:raise ValueError('Keep at least one daily backup')
-    found=archives(directory);keep=keep_set(found,keep_daily,keep_weekly,keep_all_days);removed=[]
+    found=archives(directory)
+    states={path:archive_state(path) for _,path in found}
+    keep=keep_set([(stamp,path) for stamp,path in found if states[path] == VALID_ARCHIVE],
+                  keep_daily,keep_weekly,keep_all_days)
+    if keep_all_days and found:
+        anchor=found[0][0]
+        keep.update(path for stamp,path in found
+                    if anchor-stamp < timedelta(days=keep_all_days))
+    removed=[]
     for _,path in found:
-        if path != current and path not in keep:
+        if (path != current and path not in keep and
+                states[path] != UNKNOWN_ARCHIVE):
             for item in companions(path):item.unlink(missing_ok=True)
             removed.append(path.name)
     return removed

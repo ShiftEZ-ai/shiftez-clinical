@@ -16,7 +16,10 @@ URL='postgresql+psycopg://rota:s3cret-pw@127.0.0.1:5432/rota'
 
 def touch_archive(directory,stamp):
     path=directory/f"rota-{stamp.strftime(backup_job.STAMP)}.dump"
-    for item in backup_job.companions(path):item.write_text('x')
+    path.write_bytes(b'synthetic archive')
+    digest=backup_job.sha256(path)
+    path.with_name(path.name+'.manifest.json').write_text(json.dumps({'sha256':digest,'bytes':path.stat().st_size}))
+    backup_job.checksum_path(path).write_bytes(backup_job.checksum_line(path,digest))
     return path
 
 def test_retention_keeps_latest_daily_and_weekly_and_ignores_foreign_files(tmp_path):
@@ -30,6 +33,59 @@ def test_retention_keeps_latest_daily_and_weekly_and_ignores_foreign_files(tmp_p
     assert len(removed)==52 and not any((tmp_path/n).exists() or (tmp_path/(n+'.sha256')).exists() for n in removed)
     assert (tmp_path/'notes.dump').exists() and (tmp_path/'rota-bad.dump').exists()
     with pytest.raises(ValueError):backup_job.prune(tmp_path,0,4)
+
+def test_retention_ignores_broken_newest_weekly_archive(tmp_path):
+    older=datetime(2026,9,20,2,tzinfo=timezone.utc)
+    valid=touch_archive(tmp_path,older)
+    broken=touch_archive(tmp_path,older+timedelta(days=7))
+    broken.write_bytes(b'corrupt archive')
+
+    removed=backup_job.prune(tmp_path,1,1)
+
+    assert valid.exists()
+    assert broken.name in removed
+    assert all(not item.exists() for item in backup_job.companions(broken))
+
+def test_retention_preserves_unreadable_archive_on_transient_read_error(tmp_path,monkeypatch):
+    older=datetime(2026,9,20,2,tzinfo=timezone.utc)
+    valid=touch_archive(tmp_path,older)
+    unreadable=touch_archive(tmp_path,older+timedelta(days=1))
+    real_sha256=backup_job.sha256
+
+    def read_archive(path):
+        if path == unreadable:
+            raise OSError('synthetic concurrent read error')
+        return real_sha256(path)
+
+    monkeypatch.setattr(backup_job,'sha256',read_archive)
+    removed=backup_job.prune(tmp_path,1,1)
+
+    assert valid.exists() and unreadable.exists()
+    assert unreadable.name not in removed
+
+def test_retention_preserves_incomplete_archive_in_safety_window(tmp_path):
+    older=datetime(2026,9,20,2,tzinfo=timezone.utc)
+    valid=touch_archive(tmp_path,older)
+    incomplete=touch_archive(tmp_path,older+timedelta(days=1))
+    backup_job.checksum_path(incomplete).unlink()
+
+    removed=backup_job.prune(tmp_path,1,1,keep_all_days=7)
+
+    assert valid.exists() and incomplete.exists()
+    assert incomplete.name not in removed
+
+def test_retention_prunes_stable_malformed_companions(tmp_path):
+    older=datetime(2026,9,20,2,tzinfo=timezone.utc)
+    valid=touch_archive(tmp_path,older)
+    malformed=touch_archive(tmp_path,older+timedelta(days=1))
+    backup_job.checksum_path(malformed).write_text('placeholder checksum')
+    malformed.with_name(malformed.name+'.manifest.json').write_text('placeholder manifest')
+
+    removed=backup_job.prune(tmp_path,1,1)
+
+    assert valid.exists()
+    assert malformed.name in removed
+    assert all(not item.exists() for item in backup_job.companions(malformed))
 
 def fake_utilities(listing='1; 2 TABLE public identities rota\n',fail=None):
     def run(argv,**kw):
