@@ -2,8 +2,8 @@
 import type {PublishedScheduleSource,ScheduleExportPublished} from './generated.js';
 
 /** Convert a generated PublishedScheduleSource (carrying `sequence` and `in_force_until`) into the export source contract. */
-export function publishedExportSource(src:Pick<PublishedScheduleSource,'id'|'sequence'|'in_force_until'>,current=true):ScheduleExportPublished{
-  return {kind:'published',id:src.id,sequence:src.sequence,current,in_force_until:src.in_force_until};
+export function publishedExportSource(src:Pick<PublishedScheduleSource,'id'|'sequence'|'in_force_until'> & {archived?:boolean},current=true):ScheduleExportPublished & {archived?:boolean}{
+  return {kind:'published',id:src.id,sequence:src.sequence,current,in_force_until:src.in_force_until,archived:src.archived};
 }
 /** What a spreadsheet could read as a formula: = + - @ after any white space (JavaScript's \s, as Python's strip reads it),
  *  or a tab or line break. Read on the NFKC form, so full-width and small forms count too. */

@@ -218,6 +218,20 @@ def test_archived_published_rota_is_hidden_from_staff_until_restore(h):
     assert publication_id in {row["id"] for row in h.get("staff", "/api/publications")["publications"]}
 
 
+def test_publication_reads_include_archive_state_from_owning_rota(h):
+    workspace = _make_status(h, "published")
+    publication_id = next(row["id"] for row in h.get("coordinator", "/api/publications")["publications"]
+                           if row["workspace_id"] == workspace["id"])
+    assert next(row for row in h.get("coordinator", "/api/publications")["publications"]
+                if row["id"] == publication_id)["archived"] is False
+    archived = h.command("coordinator", "workspace.archive", {"reason": REASON}, workspace["id"], workspace["revision"])
+    assert next(row for row in h.get("coordinator", "/api/publications")["publications"]
+                if row["id"] == publication_id)["archived"] is True
+    detail = h.get("coordinator", f"/api/publications/{publication_id}")
+    assert detail["publication"]["archived"] is True
+    assert archived["workspace"]["archived_at"]
+
+
 def test_archived_publication_golden_history(golden_case):
     # The archive lifecycle suite is selected on pull requests that defer the full golden pack.
     receipt = golden_case('A-ARCHIVED-HISTORY-01')

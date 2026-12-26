@@ -9,7 +9,13 @@ export interface PublishedVersionRow {
   ends_on: string;
   effective_until?: string | null;
   current?: boolean;
+  /** The rota owning this publication was archived. */
+  archived?: boolean;
   supersedes_id?: string | null;
+}
+
+export function publishedVersionState(p: Pick<PublishedVersionRow, 'current' | 'archived'>): 'archived' | 'published' | 'superseded' {
+  return p.archived ? 'archived' : p.current ? 'published' : 'superseded';
 }
 
 export interface PublishedVersionsContext {
