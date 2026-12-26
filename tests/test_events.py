@@ -795,9 +795,8 @@ def test_nonblocking_event_create_edit_and_rsvp_leave_rota_inputs_current(h):
     edited = h.command('coordinator', 'event.occurrence.update', {'value': input_of(occurrence['data'],
         heading='Updated nonblocking occurrence'), 'reason': 'Synthetic occurrence edit'}, occurrence['id'], occurrence['revision'])['occurrence']
     h.command('staff', 'event.rsvp', {'response': 'going', 'reason': 'Optional response'}, edited['id'], edited['revision'])
-    # maintenance's registry contract conservatively stamps each writer transaction;
-    # semantic checks remain current and occurrence reads remain read-only.
-    assert input_revisions(h) == (before[0] + 4, before[1] + 4)
+    # Event configuration and occurrence writes still stamp the registry, while a nonblocking RSVP receipt does not.
+    assert input_revisions(h) == (before[0] + 3, before[1] + 3)
     assert semantic_fingerprints(h, workspace) == semantic
 
 

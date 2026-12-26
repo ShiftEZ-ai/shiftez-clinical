@@ -199,10 +199,20 @@ def _snapshot_input_parent_paths(cls):
 
 
 def _notice_receipt(row):
-    """An announcement's receipt (delivered, read, acknowledged) is no scheduling input; only an event's reply is.
+    """An announcement's receipt (delivered, read, acknowledged) is no scheduling input.
     A person's first read of a notice moved the availability revision, and every open page read everything again."""
     from . import models as m
     return isinstance(row, m.AnnouncementReceipt) and row.content_id is not None
+
+
+def _nonblocking_event_receipt(session, row):
+    """An RSVP receipt changes scheduling inputs only when its event takes people off duties."""
+    from . import models as m
+    if not isinstance(row, m.AnnouncementReceipt) or not row.event_occurrence_id:
+        return False
+    with session.no_autoflush:
+        occurrence = session.get(m.EventOccurrence, row.event_occurrence_id)
+    return occurrence is not None and not (occurrence.data or {}).get('type', {}).get('blocks_duties', False)
 
 
 def _snapshot_input_scope_columns(cls):
@@ -612,7 +622,7 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         # A proposal does not change operative inputs or invalidate its own conversion proof.
         if isinstance(row, m.CatalogueConversion) and row in session.new and row.status == 'proposed':
             continue
-        if _notice_receipt(row):
+        if _notice_receipt(row) or _nonblocking_event_receipt(session, row):
             continue
         category, exclusions = spec
         if isinstance(row, m.Workspace):

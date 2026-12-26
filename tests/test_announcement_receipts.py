@@ -861,10 +861,10 @@ def test_years_of_distinct_audiences_keep_count_queries_within_postgres_paramete
     assert all(value == {"audience": 75, "delivered": 1, "read": 1, "acknowledged": 0} for value in result.values())
 
 
-def test_a_notice_receipt_is_no_scheduling_input_but_an_event_reply_still_is(h):
+def test_a_notice_receipt_and_nonblocking_event_reply_are_no_scheduling_inputs(h):
     """A notice delivered, read and acknowledged leaves the rota's inputs, fingerprints and revisions alike, unchanged:
-    a person's first read used to move the availability revision, so every open page read everything again. An event
-    reply still moves the availability revision (its fingerprints stay: tests/test_events.py)."""
+    a person's first read used to move the availability revision, so every open page read everything again. A reply
+    to a blocking event still moves the availability revision, while a nonblocking reply does not."""
     from tests.test_events import event, event_type, input_revisions, occurrences, semantic_fingerprints
     workspace = h.shift(h.workspace())['workspace']
     row = notice(h, {'roles': ['staff']}, importance='must_acknowledge')
@@ -880,4 +880,4 @@ def test_a_notice_receipt_is_no_scheduling_input_but_an_event_reply_still_is(h):
     occurrence = next(item for item in occurrences(h, 'staff') if item['event_id'] == made['id'])
     before = input_revisions(h)
     h.command('staff', 'event.rsvp', {'response': 'going', 'reason': 'Optional response'}, occurrence['id'], occurrence['revision'])
-    assert input_revisions(h)[1] == before[1] + 1
+    assert input_revisions(h) == before
