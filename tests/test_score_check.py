@@ -625,6 +625,23 @@ def test_inferred_period_fully_contains_overnight_duties(h):
     assert shift['end'].startswith('2026-10-05T02:00:00')
 
 
+def test_overnight_import_refusal_becomes_an_actionable_cell_finding(h):
+    typ = next(t for t in h.get('coordinator', '/api/catalogues')['assignment_types']
+               if t['id'] == h.seed['type'])
+    batch = csv_upload(h, [
+        ['Staff 01(test)', '2026-10-04', typ['name'], 'Continuity clinic', '20:00', '04:00'],
+        ['Staff 02(ttest)', '2026-10-04', typ['name'], 'Continuity clinic', '08:00', '12:00'],
+    ], starts_on='2026-10-04', ends_on='2026-10-05')['batch']
+    checked = decide(h, batch, gap_for(batch, 'Continuity clinic'), 'match',
+                     target_id=h.seed['services'][0], location_id=h.seed['locations'][0])
+    findings = [g for g in checked['gaps'] if g['kind'] == 'unreadable' and g['entity_kind'] == 'cell']
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding['cell_refs'] and finding['reason'] == (
+        'The full session, including its overnight end, must lie inside the workspace')
+    assert checked['counts']['unreadable'] >= 1
+
+
 @pytest.mark.parametrize('undo_resolution', [False, True])
 def test_resolve_unrecognized_layout_after_group_edit_introduces_labels_and_supports_undo(h, undo_resolution):
     batch = restore_scenario(h, 'unrecognized_layout', _build_unrecognized_layout)

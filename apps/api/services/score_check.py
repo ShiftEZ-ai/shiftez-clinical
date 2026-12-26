@@ -31,6 +31,9 @@ from .score_check_parser import (
 )
 
 
+_ROW_REFUSAL_CODES = {'OUTSIDE_WORKSPACE', 'CONFIGURED_DURATION_REQUIRED', 'DURATION_LIMIT'}
+
+
 def require_enabled(db, department_id):
     require(db.get(m.Department, department_id).score_check_enabled,
             'SCORE_CHECK_DISABLED', 'Score checking is off for this department', 404)
@@ -583,7 +586,7 @@ def undo(db, actor, command, settings):
     return view(db, actor, batch)
 
 
-def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked department rota'):
+def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked department rota', refusal_sink=None):
     decisions = _decisions(db, batch)
     planner = _planner(actor)
     from .schedule import current_publications
@@ -597,7 +600,7 @@ def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked
         workspace.target_overrides = copy.deepcopy(base.snapshot['workspace'].get('target_overrides', []))
         workspace.rule_adjustments = copy.deepcopy(base.snapshot['workspace'].get('rule_adjustments', []))
     zone = db.get(m.Organisation, actor.organisation_id).timezone
-    rows, mappings = [], []
+    rows, mappings, row_items = [], [], []
     for source in _sources(db, batch):
         extraction = _effective_extraction(source, decisions)
         by_entity = {}
@@ -644,42 +647,69 @@ def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked
                 'overtime': str(item.get('overtime', False)).lower(), 'team_lead': str(item.get('team_lead', False)).lower()})
             mappings.append({'row_number': row_no, 'assignment_type_id': typ, 'location_id': location,
                              'service_id': service, 'person_id': person})
+            row_items.append((source, item))
     require(rows, 'EMPTY_IMPORT', 'No resolved duty assignments remain to save')
     # Keep each complete session in one legacy import batch, including when files share the session.
     groups = {}
-    for row, mapping in zip(rows, mappings):
+    for row, mapping, row_item in zip(rows, mappings, row_items):
         key = tuple(row[k] for k in ('assignment_type', 'location', 'service', 'start', 'end'))
         group = groups.setdefault(key, [])
-        require(not any(old_mapping['person_id'] == mapping['person_id'] for _, old_mapping in group),
+        require(not any(old_mapping['person_id'] == mapping['person_id'] for _, old_mapping, _ in group),
                 'IMPORT_DUPLICATE_ASSIGNMENT', 'A person is listed twice for one session; resolve the overlapping files')
-        group.append((row, mapping))
-    chunks = [[]]
-    for group in groups.values():
-        require(len(group) <= 100, 'IMPORT_SESSION_LIMIT', 'One session supports at most 100 people')
-        if len(chunks[-1]) + len(group) > 1000:
-            chunks.append([])
-        chunks[-1].extend(group)
+        group.append((row, mapping, row_item))
+    if refusal_sink is not None:
+        # A coverage trial must isolate each session so one writer refusal names only its own rows.
+        chunks = list(groups.values())
+    else:
+        chunks = [[]]
+        for group in groups.values():
+            require(len(group) <= 100, 'IMPORT_SESSION_LIMIT', 'One session supports at most 100 people')
+            if len(chunks[-1]) + len(group) > 1000:
+                chunks.append([])
+            chunks[-1].extend(group)
     for index, chunk in enumerate(chunks):
+        require(len(chunk) <= 100, 'IMPORT_SESSION_LIMIT', 'One session supports at most 100 people')
         out = io.StringIO()
         writer = csv.DictWriter(out, fieldnames=list(rows[0]))
         writer.writeheader()
-        writer.writerows(row for row, _ in chunk)
-        preview = imports.preview_import(db, planner, s.Command(kind='import.preview', expected_revision=workspace.revision,
-            payload={'workspace_id': workspace.id, 'source_name': f'{batch.name[:120]} {index + 1}', 'csv_text': out.getvalue()}))
-        imports.apply_import(db, planner, s.Command(kind='import.apply', expected_revision=workspace.revision,
-            payload={'workspace_id': workspace.id, 'batch_id': preview['batch']['id'],
-                'mappings': [{**row, 'row_number': number + 2} for number, (_, row) in enumerate(chunk)],
-                'reason': reason}))
+        writer.writerows(row for row, _, _ in chunk)
+        try:
+            preview = imports.preview_import(db, planner, s.Command(kind='import.preview', expected_revision=workspace.revision,
+                payload={'workspace_id': workspace.id, 'source_name': f'{batch.name[:120]} {index + 1}', 'csv_text': out.getvalue()}))
+            imports.apply_import(db, planner, s.Command(kind='import.apply', expected_revision=workspace.revision,
+                payload={'workspace_id': workspace.id, 'batch_id': preview['batch']['id'],
+                    'mappings': [{**row, 'row_number': number + 2} for number, (_, row, _) in enumerate(chunk)],
+                    'reason': reason}))
+        except Problem as error:
+            if error.code not in _ROW_REFUSAL_CODES or refusal_sink is None:
+                raise
+            refusal_sink.extend((source.id, copy.deepcopy(item), error.message)
+                                for _, _, (source, item) in chunk)
     return workspace
+
+
+def _persist_row_refusals(db, refusals):
+    for source_id, item, message in refusals:
+        source = db.get(m.ImportSource, source_id)
+        extraction = copy.deepcopy(source.extraction or {})
+        unparsed = extraction.setdefault('unparsed', [])
+        if any(row['cell_ref'] == item['cell_ref'] and row['reason'] == message for row in unparsed):
+            continue
+        unparsed.append({'file_ref': source.file_ref, 'cell_ref': item['cell_ref'],
+                         'value': item.get('duty_code') or item.get('session') or item.get('date', ''),
+                         'reason': message})
+        source.extraction = extraction
+        source.status = 'needs_review'
+        source.revision += 1
 
 
 def _check_coverage(db, actor, batch, settings):
     if batch.status != 'check' or not batch.starts_on or not batch.ends_on or (batch.ends_on - batch.starts_on).days > 93:
         return
-    alarms = []
+    alarms, refusals = [], []
     nested = db.begin_nested()
     try:
-        workspace = _materialize(db, actor, batch, settings)
+        workspace = _materialize(db, actor, batch, settings, refusal_sink=refusals)
         shifts = {r['id']: r for r in workspace_shifts(db, workspace.id)}
         policies = {r.id: [r.revision, r.definition] for r in db.scalars(select(m.Policy).where(m.Policy.department_id == batch.department_id))}
         for finding in workspace.validation.get('findings', []):
@@ -700,6 +730,9 @@ def _check_coverage(db, actor, batch, settings):
             raise
     finally:
         nested.rollback()
+    if refusals:
+        _persist_row_refusals(db, refusals)
+        refresh(db, batch)
     batch.gaps = [g for g in batch.gaps if g.get('entity_kind') != 'coverage'] + alarms
     db.flush()
 
