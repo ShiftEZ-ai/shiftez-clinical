@@ -394,16 +394,19 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         AP = m.AvailabilityPattern
         add(45, "patterns", count(AP, AP.status == "proposed", availability.decision_scope(db, actor, AP)))
         S = m.SwapRequest
-        agreed = (S.status.in_(("accepted", "reviewing")), S.expires_at > now)
+        from . import swaps
+        agreed = (S.status.in_(swaps.AGREED_STATES), swaps.live_until_clause() > now,
+                  S.publication_id.in_(schedule.current_ids(db, dept)))
         if review_workspace_id:
             # The review row opens its first amendment. Other swaps still need their own entry.
             agreed += (or_(S.workspace_id.is_(None), S.workspace_id != review_workspace_id),)
         add(50, "swaps_to_apply", count(S, *agreed), sample=swap_sample(db, dept, agreed))
     if actor.person_id:
-        # shortcut: open, unexpired swaps by stored status; a swap made stale by a newer publication still counts until opened.
+        # shortcut: open, unexpired swaps by stored status; one whose colleague lost access still counts until opened.
         S = m.SwapRequest
-        for_me = (S.expires_at > now, or_(and_(S.status == "offered", S.recipient_person_id == actor.person_id),
-                                          and_(S.status == "counteroffered", S.proposer_person_id == actor.person_id)))
+        for_me = (S.expires_at > now, S.publication_id.in_(schedule.current_ids(db, dept)),
+                  or_(and_(S.status == "offered", S.recipient_person_id == actor.person_id),
+                      and_(S.status == "counteroffered", S.proposer_person_id == actor.person_id)))
         add(15, "my_swaps", count(S, *for_me), sample=swap_sample(db, dept, for_me))
 
     if has_pending_acknowledgements:

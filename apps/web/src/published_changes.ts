@@ -492,10 +492,14 @@ export function changedSessions(diff:ChangeDiff|null|undefined,h:{zone:string;na
   return el('section',{class:'span-2 pc-diff','aria-label':'What changes'},el('div',{class:'decide-head'},el('h3',{},'What changes'),badge(n===rows.length?plural(n,'change'):`${plural(n,'change')} · ${plural(rows.length,'session')}`,'neutral')),
     allRows(rows.map(({before,after,changes})=>()=>{const s=(after||before)!;
       const was=people(before),now=people(after),gone=was.filter(x=>!now.includes(x)),came=now.filter(x=>!was.includes(x));
+      // Who supervises somebody who joins the session: the approver decides the pair too.
+      const had=new Set(((before?.participants||[]) as Row[]).map(p=>String(p.person_id))),
+        led=before&&after&&!after.cancelled?((after.participants||[]) as Row[]).filter(p=>p.supervisor_person_id&&!had.has(String(p.person_id)))
+          .map(p=>[bidi(h.name(String(p.person_id))),': supervised by ',bidi(h.name(String(p.supervisor_person_id)))]):[];
       const what:Child[]=!before?['Added session']:!after||after.cancelled||after.closed&&!before.closed?['Closes the session']:gone.length||came.length?[...names(gone,'Open place'),' → ',...names(came,'open place')]:['Changed'];
       // Why, as the coordinator gave it (Sick, Leave…), beside who left, as the change list says it.
       const why=[...new Set((changes||[]).map(c=>absenceWords(c.absence_reason)).filter(Boolean))].join(', ').toLowerCase();
-      return el('li',{},needText([...what,why?el('span',{class:'muted'},` · ${why}`):''],`${sessionWhen(s,h.zone)} · ${String(s.type_snapshot?.name||'Session')} · ${h.place(s)}`),(changes||[]).some(c=>c.session_changed)?changedSince():'');}),LIMIT,'home-needs-list pc-changes'));
+      return el('li',{},needText([...what,why?el('span',{class:'muted'},` · ${why}`):'',...led.map(words=>el('span',{class:'muted'},' · ',...words))],`${sessionWhen(s,h.zone)} · ${String(s.type_snapshot?.name||'Session')} · ${h.place(s)}`),(changes||[]).some(c=>c.session_changed)?changedSince():'');}),LIMIT,'home-needs-list pc-changes'));
 }
 /** On a change that went on after another one of this rota was published: for its planner before sending, for the approver
  *  before deciding. */

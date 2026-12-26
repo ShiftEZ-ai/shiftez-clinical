@@ -67,7 +67,15 @@ def contributors(db, workspace):
         identities.update({swap.proposer_id, swap.recipient_id})
     identities.discard(None)
     people = dict(db.execute(select(m.Identity.id, m.Identity.person_id).where(m.Identity.id.in_(identities))).all())
-    return {'person:' + people[i] if people.get(i) else 'identity:' + i for i in identities}
+    keys = {'person:' + people[i] if people.get(i) else 'identity:' + i for i in identities}
+    if swap:
+        # Its change can have been prepared anew, after a publication or an Undo: whoever worked on any of them still did.
+        # The one before is followed here, and what came before that by its own turn.
+        from .swaps import earlier_forms
+        earlier = next((row.workspace_id for row in earlier_forms(db, swap) if row.workspace_id), None)
+        if earlier:
+            keys |= contributors(db, db.get(m.Workspace, earlier))
+    return keys
 
 
 def contributed(db, workspace, identity_id):
@@ -534,6 +542,20 @@ def can_review(db, actor, workspace, *, authority_id=None, context=None):
     if authority_id != actor.identity_id and person_key(db, authority_id) in involved:
         return False
     return independence.can_decide(db, actor, 'rota.approve', independent, context=context)
+
+
+def deciders(db, workspace, roles, identities):
+    """The sign-ins that can take the next decision on this rota now, by the rule of the review itself (decision_access)."""
+    from apps.api.auth import Actor, held_roles
+    department, state = db.get(m.Department, workspace.department_id), progress(db, workspace)
+    shared = {"permissions": independence.active_permissions(db, department.id), "now": m.now()}
+
+    def decides(identity):
+        actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
+                      frozenset(roles.get(identity.id, ())), identity.person_id, "")
+        return bool(actor.roles & REVIEW_ROLES) and decision_access(db, actor, workspace, state, context={
+            **shared, "held": held_roles(db, identity.id, department.id)})["can_decide"]
+    return {identity.id for identity in identities.values() if decides(identity)}
 
 
 def approve_step(db, actor, workspace, value, *, record_decision=True):

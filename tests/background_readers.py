@@ -19,7 +19,7 @@ from apps.api import models as m
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / 'apps/worker'
 SERVICES = [ROOT / 'apps/api/services' / name for name in ('generation_sequence.py', 'read_projection_warming.py')]
-PATHS = [*WORKER.glob('*.py'), *SERVICES, ROOT / 'apps/api/services/swaps.py']
+PATHS = [*WORKER.glob('*.py'), *SERVICES, *(ROOT / 'apps/api/services' / name for name in ('swaps.py', 'published_changes.py'))]
 
 READERS = {
     'main.process_one': 'main loop',
@@ -61,6 +61,8 @@ READERS = {
     'main.end_lease': 'lost run',
     'main.hand_over_job': 'orderly stop',
     'main.resume_refused_offers': 'refused offers',
+    'main.watch_agreed_swaps': 'agreed swaps',
+    'main.tell_swaps_ended_earlier': 'swaps ended earlier',
     'score_check.score_check_pending': 'file reading',
     'score_check.process_one': 'file reading',
     'score_check._run': 'file reading',
@@ -89,6 +91,14 @@ WITHIN = {
     'swaps.organisations_with_refused_automation': 'refused offers',
     'swaps.refused_automation': 'refused offers',
     'swaps.resume_audience': 'refused offers',
+    'swaps.check_agreed': 'agreed swaps',
+    'swaps.settle_agreed': 'agreed swaps',
+    'swaps.organisations_with_agreed': 'agreed swaps',
+    'swaps.agreed_to_watch': 'agreed swaps',
+    'swaps.watch_agreed': 'agreed swaps',
+    'published_changes.organisations_with_ended_earlier': 'swaps ended earlier',
+    'published_changes.ended_earlier': 'swaps ended earlier',
+    'published_changes.tell_ended_earlier': 'swaps ended earlier',
     'catalogue_proof.run': 'catalogue_proof',
     'workspace_merge.execute': 'merge_apply',
     'score_check.claim_job': 'file reading',

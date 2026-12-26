@@ -1174,8 +1174,8 @@ def requests_etag(db, actor, representation):
         stamp.append(independence.today(db, actor.department_id).isoformat())
     now = clock_now()
     expiry_count, next_expiry = db.execute(select(
-        func.count(m.SwapRequest.id).filter(m.SwapRequest.expires_at <= now),
-        func.min(m.SwapRequest.expires_at).filter(m.SwapRequest.expires_at > now)
+        func.count(m.SwapRequest.id).filter(swaps.live_until_clause() <= now),
+        func.min(swaps.live_until_clause()).filter(swaps.live_until_clause() > now)
     ).where(m.SwapRequest.department_id == actor.department_id,
             m.SwapRequest.status.in_(tuple(swaps.OPEN_STATES)))).one()
     # The count advances whenever any open offer crosses its expiry; the next timestamp
@@ -1325,7 +1325,7 @@ def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), o
     reads_swaps = team or bool(own and "staff" in actor.roles and swaps.staff_identity(db, actor.identity_id, own, actor.department_id))
     if want("swap") and reads_swaps:
         S, first = m.SwapRequest, m.Assignment
-        live = and_(S.status.in_(swaps.OPEN_STATES), S.expires_at > m.now())
+        live = and_(S.status.in_(swaps.OPEN_STATES), swaps.live_until_clause() > m.now())
         # "Expired" is decided per row (effective_status): its candidates are the open states.
         mapping = {**SWAP_STAGE, **({k: "expired" for k in swaps.OPEN_STATES} if stages and "expired" in stages else {})}
         participant = or_(S.proposer_person_id == who, S.recipient_person_id == who)
@@ -1632,7 +1632,7 @@ def _pending_queries(db, actor, open_swap_ids=None):
     if actor.permits("coordinator"):
         pending.extend((
             ("pattern", select(P).where(P.department_id == actor.department_id, P.status == "proposed", decision_scope(db, actor, P)), P.id),
-            ("swap", select(S).where(S.department_id == actor.department_id, S.status == "accepted", S.expires_at > m.now()), S.id),
+            ("swap", select(S).where(S.department_id == actor.department_id, S.status == "accepted", swaps.live_until_clause() > m.now()), S.id),
         ))
     if actor.person_id and "staff" in actor.roles:
         if open_swap_ids is None:
@@ -1795,7 +1795,7 @@ def _stage_counts(db, actor, team, person_id, types, q=None, person_ids=(), open
         elif source == "scheduling_fact":
             stage = case(scheduling_facts.FACT_STAGES, value=m.SchedulingFact.status, else_="withdrawn")
         else:
-            stage = case((and_(m.SwapRequest.status.in_(swaps.OPEN_STATES), m.SwapRequest.expires_at <= now), "expired"),
+            stage = case((and_(m.SwapRequest.status.in_(swaps.OPEN_STATES), swaps.live_until_clause() <= now), "expired"),
                          else_=case(SWAP_STAGE, value=m.SwapRequest.status, else_="expired"))
         projected.append(query.with_only_columns(stage.label("stage"), maintain_column_froms=True))
     if projected:
@@ -1856,13 +1856,14 @@ def _decision_time(source):
             E.target_id == F.id).correlate(F).scalar_subquery()
         return case((F.status != "proposed", event), else_=empty)
     if source == "swap":
+        from . import swaps
         S, E = m.SwapRequest, m.SwapEvent
         event = select(func.max(E.created_at)).where(E.swap_id == S.id,
-            E.action.in_(("published", "reject", "withdraw"))).correlate(S).scalar_subquery()
+            E.action.in_(("published", "reject", "withdraw", "ended"))).correlate(S).scalar_subquery()
         undone = select(func.max(E.created_at)).where(E.swap_id == S.id, E.action == "undo").correlate(S).scalar_subquery()
         event = case((S.status == "withdrawn", func.coalesce(event, undone)), else_=event)
         return case((S.status.in_(("published", "rejected", "withdrawn")), event),
-                    (and_(S.status.in_(("offered", "counteroffered", "accepted", "reviewing")), S.expires_at <= m.now()), S.expires_at),
+                    (and_(S.status.in_(swaps.OPEN_STATES), swaps.live_until_clause() <= m.now()), swaps.live_until_clause()),
                     else_=empty)
     cls = m.Availability if source == "availability" else m.StaffWish
     E = m.AuditEvent

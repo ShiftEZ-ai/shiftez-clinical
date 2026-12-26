@@ -232,6 +232,46 @@ process.exit(0);
     assert diff['anyAriaDescription'] == 0
 
 
+def test_the_approver_reads_who_supervises_somebody_who_joins(client_modules):
+    """Somebody takes a trainee's duty: whom they are named to there is part of what the approver decides."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('published_changes.js');
+const at={id:'sh-1',start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',location_id:'lo',type_snapshot:{name:'Clinic'}};
+const seat=(person_id,supervisor_person_id=null)=>({person_id,supervisor_person_id});
+const words=(was,now)=>m.changedSessions({sessions:[{before:{...at,participants:was},after:{...at,participants:now}}]},
+  {zone:'UTC',name:id=>'Staff '+id,place:()=>'Room'}).querySelector('li').textContent;
+const taken=words([seat('A'),seat('T','A')],[seat('A'),seat('X','A')]);
+assert.match(taken,/Staff T → Staff X/);
+assert.match(taken,/Staff X: supervised by Staff A/);
+assert.doesNotMatch(words([seat('A')],[seat('B')]),/supervised/);
+""")
+
+
+def test_the_approver_of_an_outdated_swap_reads_that_it_is_being_prepared_again(client_modules):
+    """The same words beside the review and as the server's answer: never the advice to decline what comes back by itself."""
+    from apps.api.services.swaps import BEING_PREPARED
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('governance.js');
+assert.equal(m.SWAP_BEING_PREPARED,%s);
+""" % __import__('json').dumps(BEING_PREPARED))
+
+
+def test_an_ended_swap_shows_the_reason_it_was_recorded_with(client_modules):
+    """Also one that ended because its first duty began: why nobody could approve it, if there is a reason."""
+    from apps.api.services.swaps import NOT_READY, PERSON_UNAVAILABLE
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('governance.js');
+const next=(effective_status,action,reason)=>m.swapNext({kind:'exchange',confirmed_at:'2026-10-01T08:00:00Z',effective_status},undefined,
+  [{action:'swap.offered',actor:'Staff A'},{action,reason}]);
+assert.equal(next('expired','swap.expired',%s),%s);
+assert.equal(next('withdrawn','swap.ended',%s),%s);
+assert.match(m.swapNext({kind:'exchange',confirmed_at:'2026-10-01T08:00:00Z',effective_status:'expired'}),/Not approved before the first duty began/);
+""" % tuple(__import__('json').dumps(words) for words in (NOT_READY, NOT_READY, PERSON_UNAVAILABLE, PERSON_UNAVAILABLE)))
+
+
 def test_a_change_that_ended_shows_why_and_yours_beside_now(client_modules):
     """Another change was published first: the reason, what was prepared and who is on the session now."""
     from tests.test_client_set_password import SET_PASSWORD_DOM

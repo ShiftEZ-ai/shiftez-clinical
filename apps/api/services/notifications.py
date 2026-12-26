@@ -73,8 +73,8 @@ def _rows(db, actor, *filters, limit=100, offset=0):
             | (m.AnnouncementReceipt.event_occurrence_id == m.EventOccurrence.id))
             & (m.AnnouncementReceipt.identity_id == N.identity_id))
         .where(*_scope(db, actor), *filters).order_by(N.created_at.desc(), N.seq.desc()).limit(limit).offset(offset)).all()
-    cover_refs = {published_cover_alerts.duty_reference(payload) for _, kind, payload, *_ in rows
-                  if kind == published_cover_alerts.KIND}
+    about_duty = lambda kind, payload: kind == published_cover_alerts.KIND or (payload or {}).get("notice") == "ended_earlier"
+    cover_refs = {published_cover_alerts.duty_reference(payload) for _, kind, payload, *_ in rows if about_duty(kind, payload)}
     cover_links = {}
     if cover_refs:
         from .notification_audience import source_visibility
@@ -106,7 +106,7 @@ def _rows(db, actor, *filters, limit=100, offset=0):
             if kind == 'credential_impact' and actor.permits('coordinator', 'approver', 'credentialer') else None,
         "link": (reminder_duties[row.id].link() if row.id in reminder_duties else {}) if kind == duty_reminders.KIND
             else cover_links.get(published_cover_alerts.duty_reference(payload), {})
-            if kind == published_cover_alerts.KIND else {
+            if about_duty(kind, payload) else {
                 **{key: (payload or {}).get(key) for key in links if (payload or {}).get(key)
                    and not (key == "swap_id" and (payload or {}).get("open_offer_step")
                        and not ((payload or {}).get("open_offer_step") == "taken" and actor.person_id is not None

@@ -194,7 +194,7 @@ def test_swap_automatic_gates_check_edited_duties_and_replay_once(request, datab
                            {f["code"] for f in result["findings"]}))
         return result
 
-    def at_gate(db, actor, row, action):
+    def at_gate(db, actor, row, action, **more):
         w = db.get(m.Workspace, row.workspace_id)
         assert planning.background_checks_available(db)
         assert not db.scalar(select(m.Job.id).where(m.Job.workspace_id == w.id, m.Job.kind == "validation"))
@@ -215,7 +215,7 @@ def test_swap_automatic_gates_check_edited_duties_and_replay_once(request, datab
             db.add(m.Availability(department_id=row.department_id, start=duty.start, end=duty.end,
                 person_id=other if absence == "unrelated_after_approval" else second, kind="actual_absence",
                 private_reason="Synthetic late absence", recorded_by=actor.identity_id))
-        return automatic(db, actor, row, action)
+        return automatic(db, actor, row, action, **more)
 
     monkeypatch.setattr(planning, "evaluate", observe)
     monkeypatch.setattr(swaps, "automatic_lifecycle", at_gate)
@@ -469,16 +469,19 @@ def test_preparation_refusals_preserve_consent_and_leave_no_half_amendment(reque
         assert reopened["status"] == "counteroffered"
 
 
-@pytest.mark.parametrize("change,code", [("withdraw", "SWAP_WITHDRAWN"), ("expiry", "SWAP_EXPIRED"),
+@pytest.mark.parametrize("change,code", [("withdraw", "SWAP_WITHDRAWN"), ("expiry", "SWAP_EXPIRED"), ("reply deadline", None),
                                        ("access", "SWAP_ACCESS_REVOKED"), ("route", "STALE_REVIEW_ROUTE")])
 def test_automatic_publication_keeps_current_consent_and_route_checks(h, monkeypatch, change, code):
     dedicated = swap_route(h)
     settings(h, swap_review_route_id=dedicated["id"])
-    result, _ = agree(h)
+    result, source = agree(h)
     if change == "withdraw":
         transition(h, result["swap"], "withdraw", "staff_two")
-    elif change == "expiry":
-        later = m.now() + timedelta(days=1, seconds=1)
+    elif change in {"expiry", "reply deadline"}:
+        # Both have agreed: the deadline of the offer is over, but the swap waits until its first duty begins.
+        begins, deadline = min(aware(shift["start"]) for shift in source["shifts"]), aware(result["swap"]["expires_at"])
+        later = (begins if change == "expiry" else deadline) + timedelta(seconds=1)
+        assert (later < begins) == (change == "reply deadline")
         freeze_clock(monkeypatch, lambda: later)
     elif change == "access":
         h.command("admin", "identity.disable", {"reason": "Revoke consent authority"}, h.seed["identities"]["staff_two"], 1)
@@ -490,6 +493,10 @@ def test_automatic_publication_keeps_current_consent_and_route_checks(h, monkeyp
         assert h.lifecycle(w, "approve", "approver", status=409)["error"]["code"] == "WORKFLOW_STATE"
         w = h.command("coordinator", "workspace.restore", {"reason": "Restore the withdrawn swap change"},
                       w["id"], w["revision"])["workspace"]
+    if code is None:
+        h.lifecycle(w, "approve", "approver")
+        assert h.get("staff", "/api/swaps/" + result["swap"]["id"])["swap"]["status"] == "published"
+        return
     assert h.lifecycle(w, "approve", "approver", status=409)["error"]["code"] == code
     assert len(h.get("coordinator", "/api/publications")["publications"]) == 1
 
@@ -576,13 +583,14 @@ def test_system_actor_creation_recovers_from_a_raced_unique_insert(request, data
 @pytest.mark.parametrize("action", ["submit", "approve", "publish"])
 def test_expired_swap_can_be_checked_but_cannot_advance(h, monkeypatch, action):
     settings(h, swap_auto_prepare=False, swap_auto_publish=False)
-    result, _ = agree(h)
+    result, source = agree(h)
     w = transition(h, result["swap"], "prepare", "coordinator")["workspace"]
     if action in {"approve", "publish"}:
         w = h.lifecycle(w, "submit")["workspace"]
     if action == "publish":
         w = h.lifecycle(w, "approve", "approver")["workspace"]
-    expired = m.now() + timedelta(days=1, seconds=1)
+    expired = min(aware(shift["start"]) for shift in source["shifts"]) + timedelta(seconds=1)
+    assert expired > aware(result["swap"]["expires_at"])
     freeze_clock(monkeypatch, lambda: expired)
     checked = h.lifecycle(w, "validate")["validation"]
     assert checked["valid"] and "score" not in checked and checked["scope"] == "published_changes"
@@ -878,7 +886,9 @@ def test_publish_refusals_keep_human_approval_and_notify_coordinators(request, d
     h = request.getfixturevalue(database)
     result, source = agree(h)
     approve = reviews.approve_step
-    expired = m.now() + timedelta(days=1, seconds=1)
+    expired = min(aware(shift["start"]) for shift in source["shifts"]) + timedelta(seconds=1)
+    # Days later by this clock the worker would also remove the sign-ins that this test reads with.
+    monkeypatch.setattr("apps.worker.main.prune_security_state", lambda _engine, **_settings: 0)
     def change_after_review(db, actor, workspace, value, **kwargs):
         complete = approve(db, actor, workspace, value, **kwargs)
         if change == "expiry":
@@ -915,8 +925,23 @@ def test_publish_refusals_keep_human_approval_and_notify_coordinators(request, d
         if not process_one(h.app.state.engine):
             break
     notes = h.get("coordinator", "/api/notifications")["notifications"]
-    assert any(n["title"] == "Swap needs coordinator attention" and "approved but could not be published" in n["message"]
-               for n in notes)
+    refusals = [n for n in notes if n["title"] == "Swap needs coordinator attention"]
+    if change != "withdraw":  # the worker ends the swap before it sends anything: only its end is news, with the real reason
+        ended, = [n for n in notes if n["title"] == "A swap ended"]
+        reason = {"expiry": "It was not approved and published before its first duty began.",
+                  "access": "One of the two people can no longer take part in swaps."}[change]
+        assert reason in ended["message"] and refusals == []
+        # Each of the two people hears it once as well. The one whose access ended has no sign-in to read it with.
+        for role in ("staff", "staff_two") if change == "expiry" else ("staff",):
+            told, = [n for n in h.get(role, "/api/notifications")["notifications"] if n["title"].endswith(" ended")]
+            assert (reason in told["message"]) == (change == "expiry")
+            assert change == "expiry" or "This swap can't go ahead any more. Please ask your coordinator." in told["message"]
+        with transaction(h.app.state.engine) as db:
+            assert len(list(db.scalars(select(m.Notification.id).where(m.Notification.identity_id == h.seed["identities"]["staff_two"],
+                                                                       m.Notification.title.like("% ended"))))) == (change == "expiry")
+        assert len(h.get("coordinator", "/api/publications")["publications"]) == 1  # nothing of the swap is published
+    else:
+        assert any("approved but could not be published" in n["message"] for n in refusals)
 
 
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])

@@ -13,6 +13,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from apps.api import models as m
 from apps.api import auth
 from apps.api.db import transaction
+from apps.api.services import published_changes
 from tests.outbox_support import process_one_after_undo as process_one
 from packages.contracts.schemas import AssignmentSource, ROLE_NAMES
 from packages.domain.time import aware
@@ -544,11 +545,13 @@ def test_consent_is_rechecked_before_preparation_without_saving_half_amendment(h
     row, source = accepted(h, kind)
     if state == "stale":
         other = h.workspace("Concurrent ordinary amendment", base=row["publication_id"])
-        h.publish(other)
+        with monkeypatch.context() as earlier:  # an earlier release left it so; now it goes on or ends (issue 4801)
+            earlier.setattr(published_changes, "continue_swaps", lambda *_args: None)
+            h.publish(other)
     elif state == "access_revoked":
         h.command("admin", "identity.disable", {"reason": "Recipient access revoked"}, h.seed["identities"]["staff_two"], 1)
     else:
-        expired_now = m.now() + timedelta(days=1, seconds=5)
+        expired_now = min(aware(shift["start"]) for shift in source["shifts"]) + timedelta(seconds=5)
         freeze_clock(monkeypatch, lambda: expired_now)
     count = len(h.get("coordinator", "/api/workspaces")["workspaces"])
     assert h.get("coordinator", "/api/swaps/" + row["id"])["swap"]["effective_status"] == state

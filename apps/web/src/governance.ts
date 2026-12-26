@@ -564,11 +564,14 @@ function prepareForm(ctx:Context,row:Row){
   },'Prepare draft amendment');
 }
 
-export type SwapHistoryEvent={action:string;actor?:string|null;actor_person_id?:string|null};
+export type SwapHistoryEvent={action:string;reason?:string|null;actor?:string|null;actor_person_id?:string|null};
 /** What happens next on a swap and who it waits on (the status tip and the side panel). */
 export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=>{
   const declined=swapDeclinedBy(r,history);
   if(declined)return ctx?.me.person_id&&r.recipient_person_id===ctx.me.person_id?'You declined this swap offer':`Declined by ${declined}`;
+  // Its end as it was recorded: the real reason, not one read from the clock.
+  const end=({withdrawn:'swap.ended',expired:'swap.expired'} as Record<string,string>)[r.effective_status],ended=end&&history?.find(e=>e.action===end);
+  if(ended&&ended.reason)return ended.reason;
   if(r.effective_status==='offered'&&r.open_offer&&!r.recipient_person_id){
     if(r.audience_failed)return 'Withdraw this offer and offer it again to retry';
     // F12: the server found nobody to tell; never "waiting" for a colleague who cannot exist.
@@ -586,7 +589,7 @@ export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=
   counteroffered:r.kind==='give'?'Confirm the hand-over':'Confirm the pair',
   accepted:r.prepare_refusal?`Could not be prepared automatically (${r.prepare_refusal.message}); a coordinator prepares it`:'Both agreed; a coordinator prepares the rota change',
   reviewing:r.publish_refusal?`Approved, but not published automatically (${r.publish_refusal.message}); a coordinator publishes it`:'The rota change is waiting for independent approval',
-  published:'Published in the rota',expired:'Nobody acted before it expired',stale:'The rota changed since this was offered',
+  published:'Published in the rota',expired:r.confirmed_at?'Not approved before the first duty began; the published rota counts':'Nobody acted before it expired',stale:'The rota changed since this was offered',
   access_revoked:'One person no longer has access',withdrawn:'Withdrawn before it was published',rejected:'Closed by a coordinator or approver',
 } as Record<string,string>)[r.effective_status]||'');};
 /** The next steps on a swap for this person: a button for what waits on them, the rest in the row menu. Both people must
@@ -630,12 +633,12 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
 const declineSwap=(ctx:Context,row:Row)=>confirmAction('Decline swap request','Close this request without changing published duties. Both people are told.',async reason=>{
   await command('swap.reject',{reason},row.id,row.revision);notify('Swap declined.');await ctx.refresh();},'Decline swap');
 /** Issue 2740: a swap's rota change whose review went out of date (approved leave, say) is said in words, not only in
- *  the "?" help, with its one way out beside it for those who may decline it. A coordinator may still reopen and resubmit
- *  it unchanged when it still fits; any edit stops it matching what both people agreed. */
+ *  the "?" help. The worker makes it anew within minutes, or ends the swap (issue 4801); declining it stays possible. */
+export const SWAP_BEING_PREPARED='Something changed after this swap was sent, such as approved leave. Its rota change is being prepared again: look again in a few minutes. If the swap no longer fits, it ends and both people are told.';
 function outdatedSwap(ctx:Context,swapId:string):HTMLElement{
   const decline=permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
     ?formButton('Decline swap',async()=>declineSwap(ctx,(await get<{swap:Row}>('/api/swaps/'+encodeURIComponent(swapId))).swap),'secondary small'):null;
-  const said=note('Something changed after this swap was sent, such as approved leave, so it can’t be approved as it is. Decline the swap to close it and archive this change; both duties stay as published and the two people can agree a new swap.','warning');
+  const said=note(SWAP_BEING_PREPARED,'warning');
   if(decline)said.append(' ',decline);
   return said;
 }
