@@ -270,6 +270,7 @@ def _bulk_role(page, people, start, last):
     page.get_by_role('toolbar', name='Bulk actions', exact=True).get_by_role('button', name='Give a role', exact=True).click()
     form = page.get_by_role('dialog', name=re.compile('^Give a role to'))
     # Admin is never granted in bulk: one at a time, through its own approval path (fe-audit decision).
+    expect(form.get_by_label('Role', exact=True).locator('option[value=credentialer]')).to_have_count(1)
     expect(form.get_by_label('Role', exact=True).locator('option[value=admin]')).to_have_count(0)
     form.get_by_label('Role', exact=True).select_option('credentialer')
     form.get_by_label('From', exact=True).fill(start)

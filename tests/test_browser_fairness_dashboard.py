@@ -102,6 +102,7 @@ def october(page):
     page.get_by_label('Until (included)', exact=True).fill('2026-10-31')  # stored end OCTOBER[1]
     page.get_by_label('Until (included)', exact=True).blur()  # leaving the field applies the dates at once
     expect(page.get_by_label('From', exact=True)).to_have_value('Thu 1 Oct 2026')  # the date picker shows the day in full
+    expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true')
 
 
 def group_by(page, label):

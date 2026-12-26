@@ -233,6 +233,7 @@ def test_change_a_rule_in_four_steps_with_exceptions_then_approve(browser, live_
         expect(dialog.locator('.rl-exc')).to_have_count(1)
         # A new person, with dates; "Same" (empty) keeps the rule's number.
         dialog.get_by_role('button', name='Add a person').click()
+        expect(dialog.locator('.rl-exc.open')).to_be_visible()
         expect(dialog.get_by_role('button', name='Add a programme')).to_have_count(0)   # people only: the rule is for everyone it matches
         new = dialog.locator('.rl-exc.open')
         new.get_by_label('Person').select_option(a)

@@ -68,6 +68,7 @@ def test_session_form_allows_several_leads_up_to_the_maximum(browser, live_serve
         open_session(page)
         page.get_by_role('button', name='Edit session', exact=True).click()
         form = page.locator('.dock-panel')
+        expect(form.locator('form')).to_be_visible()
         expect(form.get_by_role('radio', name='No team lead')).to_be_hidden()
         expect(form.get_by_text('Choose “Team lead” on up to 2 people below.', exact=True)).to_be_visible()
         leads = form.get_by_role('checkbox', name=re.compile('^Team lead'))

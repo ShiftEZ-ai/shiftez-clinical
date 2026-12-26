@@ -50,6 +50,7 @@ def test_coordinator_proposes_approver_approves_from_needs_you_then_undo(browser
         panel = facts_panel(page, person)
         panel.get_by_role('button', name='Add a personal quota', exact=True).click()
         dialog = page.get_by_role('dialog', name='Add a personal quota', exact=True)
+        expect(dialog).to_be_visible()
         expect(dialog.get_by_label('Apply deficit limit', exact=True)).to_have_count(0)
         dialog.get_by_label('Maximum', exact=True).fill('3')
         choose(page, dialog, 'Period', 'Calendar week')

@@ -833,8 +833,9 @@ def test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustmen
         # The same contextual entry point permits stricter numbers but never Off or weaker safety limits.
         if not context_row.get_by_role('form', name='Make stricter for this rota').count():
             rule_action(context_row, 'Make stricter for this rota')
-        expect(context_row.get_by_role('button', name='Switch off for this rota', exact=True)).to_have_count(0)
         context_number = context_row.get_by_role('spinbutton')
+        expect(context_number).to_be_visible()  # the form stands: what it leaves out is left out
+        expect(context_row.get_by_role('button', name='Switch off for this rota', exact=True)).to_have_count(0)
         context_number.fill('8')
         context_row.get_by_role('button', name='Use for this rota', exact=True).click()
         assert not context_number.evaluate('(input) => input.checkValidity()')

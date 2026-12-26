@@ -103,6 +103,7 @@ def test_a_retired_rank_still_records_its_history(browser, live_server, h):
         row(page, scoped_person["display_name"]).get_by_role("button", name=re.compile("^Open ")).click()
         page.locator(".dock-panel.person-panel").get_by_role("button", name="Add rank", exact=True).click()
         form = page.get_by_role("dialog", name="Add rank")
+        expect(form).to_be_visible()
         expect(form.locator(".missing-setup")).to_have_count(0)
         form.get_by_label("Rank", exact=True).select_option(label="Retired grade · inactive")
         form.get_by_label("From", exact=True).fill("2021-03-01")

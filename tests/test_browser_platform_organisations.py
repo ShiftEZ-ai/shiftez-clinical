@@ -55,6 +55,7 @@ def test_the_operator_sets_up_pauses_and_reactivates_an_organisation(users_file,
         expect(row).to_contain_text("Active")
         row.get_by_role("button", name="Harbour Logistics (test)", exact=True).click()
         panel = page.get_by_role("region", name=re.compile("Harbour Logistics"))
+        expect(panel.get_by_role("button", name="Pause", exact=True)).to_be_visible()
         expect(panel.get_by_role("button", name="New invitation link")).to_have_count(0)  # the link was used
         panel.get_by_role("button", name="Pause", exact=True).click()
         reason(page, "Synthetic agreement ended")
@@ -86,6 +87,7 @@ def test_the_operator_adds_a_test_department_to_their_own_organisation(browser, 
         row = page.get_by_role("row").filter(has_text="yours")
         row.get_by_role("button").first.click()
         panel = page.locator("aside.dock, aside").filter(has_text="Week starts on")
+        expect(panel.get_by_role("button", name="New department", exact=True)).to_be_visible()
         expect(panel.get_by_role("button", name="Pause", exact=True)).to_have_count(0)
         panel.get_by_role("button", name="New department", exact=True).click()
         form = page.get_by_role("dialog")

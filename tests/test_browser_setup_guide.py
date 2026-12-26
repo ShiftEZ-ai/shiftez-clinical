@@ -142,6 +142,7 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
     context, page = sign_in(browser, live_server, 'fresh-setup-admin')
     try:
         navigate(page, 'configuration/setup')
+        expect(page.locator('.setup-step .setup-title strong').first).to_be_visible()
         titles = page.locator('.setup-step .setup-title strong').all_inner_texts()
         assert titles.index('Location types') == 0
         assert (titles.index('Location types') < titles.index('Locations') < titles.index('Services')
@@ -170,6 +171,7 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         navigate(page, 'configuration/locations')
         page.locator('.config-pane[data-kind=locations]').get_by_role('button', name='New location', exact=True).click()
         dialog = page.get_by_role('dialog', name='New location', exact=True)
+        expect(dialog).to_be_visible()
         expect(dialog.locator('.missing-setup')).to_have_count(0)
         dialog.get_by_label('Name', exact=True).fill('Room 1')
         dialog.get_by_label('Location type', exact=True).select_option(label='Clinic room')
@@ -219,6 +221,7 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         navigate(page, 'configuration/assignment_types')
         page.locator('.config-pane[data-kind=assignment_types]').get_by_role('button', name='New duty type', exact=True).click()
         dialog = page.get_by_role('dialog', name='New duty type', exact=True)
+        expect(dialog).to_be_visible()
         expect(dialog.locator('.missing-setup')).to_have_count(0)
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(dialog).to_have_count(0)

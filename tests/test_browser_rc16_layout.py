@@ -82,6 +82,7 @@ def test_forms_have_no_layout_toggle(browser, live_server, h):
         navigate(page, 'people')
         page.get_by_role('button', name='New person', exact=True).click()
         dialog = page.get_by_role('dialog', name='New person')
+        expect(dialog).to_be_visible()
         expect(dialog.get_by_role('radiogroup', name='Form layout')).to_have_count(0)
     finally:
         context.close()

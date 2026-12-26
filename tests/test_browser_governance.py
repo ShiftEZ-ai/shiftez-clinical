@@ -816,6 +816,7 @@ def test_no_internal_vocabulary(browser, live_server, h):
         page.get_by_role('menuitem', name='Link rota', exact=True).click()
         related = page.get_by_label('Related rota', exact=True)
         expect(related).to_be_visible()  # the dialog opens after its rota list is read; all_text_contents() does not wait
+        expect(related.locator('option')).not_to_have_count(0)
         labels = related.locator('option').all_text_contents()
         assert labels and not [x for x in labels if re.search(r'\d{4}-\d{2}-\d{2}| · draft$', x)], labels
         assert any(' · Draft' in x and '4 Oct 2026' in x for x in labels), labels

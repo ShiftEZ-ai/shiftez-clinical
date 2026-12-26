@@ -266,7 +266,6 @@ export const goalOptionLabel=(goal:Row,label:string,all:Row[])=>{
 };
 
 type Saved={fairness:View};
-let drawSerial=0;
 // maintenance: answers are kept per URL across rebuilds of the page (api.ts keptRead). The rota list and the goals follow the
 // rota in focus, a draft too, and so do a goal's own figures: any change drops them. Every other answer counts published rotas only: a draft's own change
 // (scope workspace, an auto-schedule's jobs) keeps it. shortcut: 24 newest answers in each; past that, the oldest read again.
@@ -730,7 +729,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   // Answers (fairnessRead, kept across rebuilds): a Measure or Group change asks again only for the sections that depend on it. A draw
   // cancels the reads still on their way that it no longer needs (typing dates), and a late answer from an older draw
   // is ignored.
-  let wanted=new Set<string>();
+  // Counted for this page alone: an update can build the page again while an earlier build still waits for its versions, and
+  // that one, drawn last and never shown, must not make the shown page ignore its answers.
+  let wanted=new Set<string>(),drawSerial=0;
   const read=(path:string)=>{wanted.add(path);return fairnessRead(path);};
   /** The month whose rota the score and goals show: as chosen, else the rota in focus's, else this month (R-3). */
   const monthInView=()=>rotaMonth||String(links.focus?.()?.starts_on||'').slice(0,7)||today.slice(0,7);

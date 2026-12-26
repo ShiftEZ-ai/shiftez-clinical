@@ -22,6 +22,7 @@ def test_versions_are_named_by_rota_and_dates_and_superseded_is_marked(browser, 
     try:
         navigate(page, 'insights/workload')
         # Grouped by the month each version starts in (I-15); the shared picker searches long lists.
+        expect(source(page).locator('option')).not_to_have_count(0)
         assert source(page).locator('optgroup').evaluate_all('gs => gs.map(g => g.label)') == ['Oct 2026']
         labels = source(page).locator('option').all_text_contents()
         assert [l for l in labels if l.endswith(' · Superseded')] == [next(l for l in labels if l.startswith(old['name']))], labels

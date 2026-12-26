@@ -99,9 +99,19 @@ def test_new_line_picker_disambiguates_same_named_people_and_kinds(browser, live
         # 1. Same-named people with distinct short codes: told apart by code and kind, with rank shown once.
         main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         search = page.get_by_role('combobox', name='Search New line')
+        rows = page.locator('.picker .picker-row')
+
+        def picker_labels(search_text):
+            expect(rows.filter(has_text=search_text)).not_to_have_count(0)
+            return rows.locator('.picker-label').all_text_contents()
+
+        def picker_hints():
+            expect(rows.first).to_be_visible()
+            return rows.locator('.picker-hint').all_text_contents()
+
         search.fill('Staff Shared Code (test)')
-        labels = page.locator('.picker .picker-row .picker-label').all_text_contents()
-        hints = page.locator('.picker .picker-row .picker-hint').all_text_contents()
+        labels = picker_labels('Staff Shared Code (test)')
+        hints = picker_hints()
         assert dict(zip(labels, hints)) == {
             'Staff Shared Code (test) · SC1 · Person': rank_a['name'],
             'Staff Shared Code (test) · SC2 · Person': rank_b['name'],
@@ -113,7 +123,7 @@ def test_new_line_picker_disambiguates_same_named_people_and_kinds(browser, live
 
         # 2. Same-named people without codes: told apart by rank and kind (never bare numbers).
         search.fill('Staff Shared Rank (test)')
-        rank_labels = page.locator('.picker .picker-row .picker-label').all_text_contents()
+        rank_labels = picker_labels('Staff Shared Rank (test)')
         assert set(rank_labels) == {
             f"Staff Shared Rank (test) · {rank_a['name']} · Person",
             f"Staff Shared Rank (test) · {rank_b['name']} · Person",
@@ -124,7 +134,7 @@ def test_new_line_picker_disambiguates_same_named_people_and_kinds(browser, live
 
         # 3. Same-named people tied on rank with no codes: numbered per kind (1..2, never 1..4).
         search.fill('Staff Shared Tied (test)')
-        tied_labels = page.locator('.picker .picker-row .picker-label').all_text_contents()
+        tied_labels = picker_labels('Staff Shared Tied (test)')
         assert tied_labels == [
             'Staff Shared Tied (test) · 1 · Person',
             'Staff Shared Tied (test) · 2 · Person',
@@ -134,13 +144,13 @@ def test_new_line_picker_disambiguates_same_named_people_and_kinds(browser, live
 
         # 4. Clinic vs Location sharing a name, and people tag vs Usual assignee tag: clearly labelled by kind.
         search.fill('Continuity clinic')
-        place_labels = page.locator('.picker .picker-row .picker-label').all_text_contents()
+        place_labels = picker_labels('Continuity clinic')
         assert 'Continuity clinic · Clinic' in place_labels
         assert 'Continuity clinic · Location' in place_labels
         assert 'Can work at Continuity clinic' in place_labels
 
         search.fill('#Priority')
-        tag_labels = page.locator('.picker .picker-row .picker-label').all_text_contents()
+        tag_labels = picker_labels('#Priority')
         assert tag_labels == ['#Priority · Tags', '#Priority · Usual assignee']
 
         # 5. Picking SC2 as Person scopes Who to SC2; reopening still keeps Everyone first even with Recent picks.

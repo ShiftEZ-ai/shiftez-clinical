@@ -240,8 +240,6 @@ def test_catalogue_exception_count_independent_approval_reload_and_person_source
             expect(panel).to_be_visible()
             if page == author:
                 expect(panel.get_by_role('button', name='Request exception', exact=True)).to_be_visible()
-            else:
-                expect(panel.get_by_role('button', name='Request exception', exact=True)).to_have_count(0)
             panel.get_by_role('searchbox', name='Search exceptions', exact=True).fill(proposed['reason'])
             record = panel.locator(f'[data-row="{proposed["id"]}"]')
             expect(record).to_be_visible()
@@ -259,6 +257,8 @@ def test_catalogue_exception_count_independent_approval_reload_and_person_source
                 page.keyboard.press('Escape')
             else:
                 expect(approve).to_be_visible()
+                # Not even hidden: for a coordinator it stands hidden until the rules are read.
+                expect(panel.locator('button', has_text='Request exception')).to_have_count(0)
                 with page.expect_response(lambda response: response.url.endswith('/api/commands')
                                           and response.request.post_data_json.get('kind') == 'exception.approve') as decision:
                     approve.click()

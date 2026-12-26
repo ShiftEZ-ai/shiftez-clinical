@@ -344,6 +344,7 @@ def test_published_eligibility_impact_is_a_warning_with_undo(browser, live_serve
         panel = open_person(page, person(h))
         section(panel, 'Clinics').get_by_role('button', name=f'End {name}', exact=True).click()
         dialog = page.get_by_role('dialog', name=f'End {name}')
+        expect(dialog).to_be_visible()
         expect(dialog.locator('.dialog-head p')).to_have_count(0)
         dialog.get_by_label('Last day').fill('2026-10-03')
         dialog.get_by_label('Reason').fill('End synthetic credential before the published duty')

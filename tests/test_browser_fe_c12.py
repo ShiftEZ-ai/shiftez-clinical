@@ -509,6 +509,7 @@ def test_configuration_explanations_sit_behind_help_and_no_empty_review_step(bro
         open_config(page, 'Duty types')
         page.get_by_role('button', name='New duty type').first.click()
         dialog = page.get_by_role('dialog')
+        expect(dialog).to_be_visible()
         expect(dialog.locator('.stepper')).not_to_contain_text('Review')
         expect(dialog.get_by_text('All supported purposes reserve', exact=False)).to_have_count(0)
         expect(dialog.get_by_role('button', name='About Participation and time')).to_have_attribute('data-tip', re.compile('All supported purposes reserve'))
@@ -565,6 +566,7 @@ def test_a_person_panel_puts_ended_records_behind_show_ended_and_add_rank_knows_
         expect(clinics.get_by_role('button', name='Hide ended')).to_have_attribute('aria-expanded', 'true')
         panel.get_by_role('button', name='Add rank', exact=True).click()
         dialog = page.get_by_role('dialog', name='Add rank', exact=True)
+        expect(dialog).to_be_visible()
         expect(dialog.get_by_label('Person', exact=True)).to_have_count(0)
         expect(dialog.locator('.relationship-person')).to_be_visible()
     finally:

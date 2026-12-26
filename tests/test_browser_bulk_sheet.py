@@ -1978,6 +1978,7 @@ def test_an_empty_calendar_type_offers_paste_that_only_adds_rows(browser, live_s
         page.get_by_role('listbox', name='Record types').get_by_role('option', name=re.compile('^Academic calendar entries')).click()
         main.get_by_role('button', name='Paste from Excel').click()
         dialog = page.get_by_role('dialog', name='Paste from Excel')
+        expect(dialog).to_be_visible()
         expect(dialog.get_by_label('Mode', exact=True)).to_have_count(0)
         expect(dialog.locator('button[type=submit]')).to_have_text('Review 0 new rows')
         dialog.get_by_label('Pasted').fill('Programme\tName\tType\tFrom\tLast day\n'

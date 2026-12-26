@@ -241,6 +241,7 @@ def test_rules_toolbar_sorts_rule_names_and_lines_by_who(browser, live_server, h
             assert names == sorted(names, key=str.casefold), names
         item = page.locator('.rt-item').filter(has=page.get_by_role('button', name='Duties per week lines', exact=True))
         item.get_by_role('button', name='Duties per week lines', exact=True).click()
+        expect(item.locator('.rt-ln-who').first).to_be_visible()
         labels = item.locator('.rt-ln-who').all_inner_texts()
         assert labels == ['Alpha rank', 'Zulu rank'], labels
     finally:

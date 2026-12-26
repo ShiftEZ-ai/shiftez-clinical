@@ -33,6 +33,7 @@ def test_a_role_triggers_cover_for_each_selected_supervisor_and_reads_back(brows
         trigger = pop.get_by_role('group', name='Who triggers cover')
         add_filter(trigger)
         row = trigger.locator('.cond-line').first
+        expect(row.get_by_label('Filter on', exact=True).locator('option')).not_to_have_count(0)
         fields = [t.strip() for t in row.get_by_label('Filter on', exact=True).locator('option').all_inner_texts()]
         assert set(offered) <= set(fields) and 'Person' not in fields
         pick(page, row, 'Role', [role])

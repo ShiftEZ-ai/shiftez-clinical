@@ -135,6 +135,7 @@ def test_the_same_words_are_one_item_with_their_sessions_as_chips(browser, live_
         head = page.locator('#schedule-view .wk-rowhead').filter(has_text='Fictional two-place clinic · same words').locator('.iss-mark')
         head.click()
         pop = page.get_by_role('dialog', name=re.compile('^Issues: '))
+        expect(pop.locator('.iss-row').first).to_be_visible()
         texts = [t.strip() for t in pop.locator('.iss-row .iss-text').all_text_contents()]
         words = [re.sub(r' · .*$', '', t) for t in texts]
         assert len(words) == len(set(words)), texts  # no sentence twice

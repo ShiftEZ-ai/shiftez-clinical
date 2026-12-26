@@ -18,9 +18,11 @@ def test_multiple_patterns_share_one_review_and_save_in_planner(browser,live_ser
         planner_tool(page, 'Add recurring sessions')
         form = page.get_by_role('dialog')
         # One field for one or several: always the shared multiple-choice picker (C-07), never a mode toggle.
+        expect(form).to_be_visible()
         expect(form.get_by_label('Choose several',exact=True)).to_have_count(0)
         form.get_by_role('button',name='Recurring sessions: Choose recurring sessions',exact=True).click()
         picker=page.locator('.picker')
+        expect(picker.get_by_role('option')).not_to_have_count(0)
         expect(picker.get_by_text(future['name'],exact=True)).to_have_count(0)
         # Two choices: each is one tick, with no Select all on a list of three or fewer (X-37).
         expect(picker.get_by_role('option')).to_have_count(2)

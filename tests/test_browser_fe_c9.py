@@ -249,6 +249,7 @@ def test_a_rank_that_has_not_started_is_withdrawn_and_its_end_defaults_to_its_st
         expect(row).to_contain_text('Upcoming')
         row.get_by_role('button', name=f'End {rank_name}', exact=True).click()
         dialog = page.get_by_role('dialog', name=f'End {rank_name}', exact=True)
+        expect(dialog).to_be_visible()
         expect(dialog.locator('.dialog-head p')).to_have_count(0)
         expect(dialog.get_by_label('Last day', exact=True)).to_have_value('Sat 1 Jul 2028')
         dialog.get_by_role('button', name='Cancel', exact=True).click()

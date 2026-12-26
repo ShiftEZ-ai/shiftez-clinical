@@ -52,6 +52,7 @@ def test_rules_filter_is_the_shared_builder_with_groups_saved_as_a_view(browser,
         navigate(page, 'rules')
         main = page.locator('#main')
         families = main.locator('section.rt-q .rt-qhead h3')
+        expect(families.first).to_be_visible()
         names = families.all_inner_texts()
         assert len(names) >= 3, names
         pop = toolbar(main, 'Filter')

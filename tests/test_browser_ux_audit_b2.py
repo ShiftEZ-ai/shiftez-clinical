@@ -293,6 +293,7 @@ def test_coordinator_records_leave_in_one_place_with_a_type_and_dates_that_follo
         navigate(page, 'requests')
         page.get_by_role('button', name='New request', exact=True).click()
         dialog = page.get_by_role('dialog', name='New request')
+        expect(dialog.get_by_role('radio', name=re.compile('^Record leave or absence'))).to_be_visible()
         expect(dialog.get_by_role('radio', name=re.compile('^Leave An approver'))).to_have_count(0)  # one way in
         dialog.get_by_role('radio', name=re.compile('^Record leave or absence')).check()
         dialog.get_by_label('Staff 01(test)', exact=True).check()

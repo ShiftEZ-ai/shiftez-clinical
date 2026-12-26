@@ -656,6 +656,7 @@ def test_planner_explains_workload_and_clinic_conflict(browser, cp_server, h):
         expect(panel.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)
         page.get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog')
+        expect(dialog).to_be_visible()
         expect(dialog.get_by_role('button', name=APPLY_ALL)).to_have_count(0)
         assert not h.detail(workspace)['shifts'][0]['participants']
     finally:

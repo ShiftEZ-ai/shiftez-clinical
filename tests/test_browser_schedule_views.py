@@ -476,6 +476,7 @@ def test_print_sheet_has_a_footer_and_recurring_updates_keep_help_out_of_the_way
         show(page, f"schedule/week/2026-10-14?edit={d['id']}")
         planner_tool(page, 'Update recurring sessions')
         form = page.get_by_role('dialog', name='Update recurring sessions')
+        expect(form).to_be_visible()
         expect(form.locator('.notice.warning')).to_have_count(0)
         expect(form.get_by_role('button', name='How dates carry over', exact=True)).to_be_visible()
     finally:

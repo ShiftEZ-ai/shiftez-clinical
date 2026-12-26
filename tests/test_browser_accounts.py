@@ -50,6 +50,7 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         expect(profile.locator(f'option[value="{shared}"]')).to_have_count(0)
         profile.click()
         picker = page.get_by_role("listbox", name="Their staff profile")
+        expect(picker.get_by_role("option")).not_to_have_count(0)
         expect(picker.get_by_role("option", name=re.compile("Fictional Shared Profile"))).to_have_count(0)
         search = page.get_by_role("combobox", name="Search Their staff profile")
         search.fill("Caf\u00e9 Profile")

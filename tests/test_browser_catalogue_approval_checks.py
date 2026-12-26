@@ -333,6 +333,7 @@ def test_standalone_proposal_stays_discoverable_and_can_be_checked_in_catalogue_
         expect(menu.get_by_role('menuitem', name='Withdraw', exact=True)).to_be_visible()
         menu.get_by_role('menuitem', name='Review', exact=True).click()
         review = page.get_by_role('dialog', name='Review ' + title, exact=True)
+        expect(review).to_be_visible()
         expect(review.get_by_role('button', name='Activate', exact=True)).to_have_count(0)
         review.get_by_role('button', name='Close dialog', exact=True).click()
     finally:
@@ -387,6 +388,7 @@ def test_pending_rules_preserve_read_only_independence_withdraw_and_decline(brow
         expect(menu.get_by_role('menuitem', name='Decline', exact=True)).to_have_count(0)
         menu.get_by_role('menuitem', name='Review', exact=True).click()
         review = page.get_by_role('dialog', name='Review Own proposal', exact=True)
+        expect(review).to_be_visible()
         expect(review.get_by_role('button', name='Activate', exact=True)).to_have_count(0)
         review.get_by_role('button', name='Close dialog', exact=True).click()
         # Withdrawal records the proposer's reason; Undo puts it back waiting (U-15).

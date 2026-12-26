@@ -109,8 +109,8 @@ def test_give_a_role_offers_only_new_roles_and_its_message_undoes_it(browser, li
         dialog = page.get_by_role('dialog', name='Give a role to ' + target['display_name'])
         # The role they hold already (Staff) is not offered again; the form has no preamble.
         options = dialog.get_by_label('Role', exact=True).locator('option')
-        expect(options.filter(has_text=re.compile('^Staff$'))).to_have_count(0)
         expect(options.filter(has_text='Credentialer')).to_have_count(1)
+        expect(options.filter(has_text=re.compile('^Staff$'))).to_have_count(0)
         expect(dialog.locator('.dialog-head p')).to_have_count(0)
         dialog.get_by_label('Role', exact=True).select_option('credentialer')
         dialog.get_by_label('Reason', exact=True).fill('Fictional credential cover')
@@ -146,6 +146,7 @@ def test_link_a_sign_in_to_a_person_and_its_message_undoes_it(browser, live_serv
         page.get_by_role('menuitem', name='Link to a person', exact=True).click()
         dialog = page.get_by_role('dialog', name='Link a person to ' + name)
         picker = dialog.get_by_label('Their staff profile', exact=True)
+        expect(picker.locator(f'option[value="{person}"]')).to_have_count(1)
         expect(picker.locator(f'option[value="{unranked}"]')).to_have_count(0)
         picker.select_option(person)
         dialog.get_by_label('Reason', exact=True).fill('Fictional invitation without a staff profile')

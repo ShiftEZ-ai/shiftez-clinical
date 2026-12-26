@@ -16,6 +16,7 @@ def test_segment_editor_preview_and_staffing_option_never_autosave(browser,live_
         open_session(page)
         page.get_by_role('button',name='Edit session',exact=True).click()
         form=page.locator('.dock-panel')
+        expect(form.locator('form')).to_be_visible()
         expect(form.get_by_label('Specify off-cover gaps',exact=True)).to_have_count(0)
         form.get_by_role('checkbox',name=re.compile('^Keep assigned — ')).check()
         before=h.detail(w)

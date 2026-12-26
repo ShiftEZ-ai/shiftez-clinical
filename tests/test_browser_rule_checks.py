@@ -31,13 +31,21 @@ def checked_rule_server(h, request):
     return request.getfixturevalue('live_server')
 
 
-def test_rule_editor_checks_before_save_and_recovers_after_correction(browser, live_server, h, monkeypatch):
+@pytest.fixture
+def server_without_hour_limits(monkeypatch, request):
+    """The solver knows no limit of hours. Said before the server starts: it is a process of its own, which takes no
+    later change."""
     from packages.domain import solver_rules
     monkeypatch.setattr(solver_rules, "SUPPORTED_RULES", solver_rules.SUPPORTED_RULES - {"max_hours"})
-    context, page = sign_in(browser, live_server, 'coordinator')
+    return request.getfixturevalue('live_server')
+
+
+def test_rule_editor_checks_before_save_and_recovers_after_correction(browser, server_without_hour_limits, h):
+    context, page = sign_in(browser, server_without_hour_limits, 'coordinator')
     navigate(page, 'rules')
     page.get_by_role('button', name='Add rule', exact=True).click()
     dialog = page.get_by_role('dialog')
+    expect(dialog.get_by_label('Rule title', exact=True)).to_be_visible()
     expect(dialog.get_by_role('radio', name='Maximum hours', exact=True)).to_have_count(0)
     dialog.get_by_label('Rule title', exact=True).fill('FM clinic balancing')
     dialog.get_by_label('Policy owner', exact=True).fill('FM coordinator')
