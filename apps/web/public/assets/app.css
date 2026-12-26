@@ -944,9 +944,9 @@ p>.icon-button[data-help]{vertical-align:middle;margin-block:calc(-1 * var(--spa
 .scheduling-history .actions>span{flex:1;min-width:160px}
 .toolbar{display:flex;justify-content:flex-start;align-items:flex-end;gap:var(--space-2-5);flex-wrap:wrap;margin-bottom:var(--space-4)}
 .toolbar .field{min-width:150px;flex:0 1 260px}
-.toolbar .field:has(>input[type=search])>label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.toolbar .field>label:has(~input[type=search]){position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .toolbar .field:has(>select),.toolbar .field:has(>.date-box){display:flex;flex-direction:row;align-items:center;gap:var(--space-2)}
-.toolbar .field:has(>select)>label,.toolbar .field:has(>.date-box)>label{margin:0;white-space:nowrap;font-size:var(--text-xs);color:var(--muted)}
+.toolbar .field>label:has(~select),.toolbar .field>label:has(~.date-box){margin:0;white-space:nowrap;font-size:var(--text-xs);color:var(--muted)}
 .toolbar{align-items:center;margin-bottom:var(--space-3)}.toolbar .field{flex:0 1 240px}
 .filters{display:flex;gap:var(--space-2-5);flex-wrap:wrap;align-items:flex-end}
 .period-strip{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3-5);padding:var(--space-2-5) var(--space-3-5);margin-bottom:var(--space-3);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
@@ -1473,7 +1473,7 @@ body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{
    full width (D78). planner_week.ts marks the first line `wk-first`; a team clears with its head row. */
 .wk-cell{--wk-clear:0px}
 .wk-cell:has(>.wk-check-hit){--wk-clear:calc(var(--pill-h) - 5px)}
-.wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:var(--pill-h)}
+.wk-cell>.wk-check-hit~.wk-cell-mark,.wk-cell>.wk-cell-mark:has(~.wk-check-hit){right:var(--pill-h)}
 .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) * 2 - 5px)}
 .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--pill-h) - 5px)}
 .wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:var(--wk-clear)}
@@ -4732,7 +4732,7 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 /* Eight short tabs fit one row at the 1024 panel width (557px): a little less padding than the shared tab row. */
 .person-panel .page-tabs [role=tab]{padding-inline:calc(var(--space-2) - var(--space-px))}
 /* Nine tabs (a developer also has Access) stay on one row beside a 1024px page. */
-.person-panel .page-tabs:has([role=tab]:nth-of-type(9)) [role=tab]{padding-inline:calc(var(--space-1) + var(--space-px))}
+.person-panel .page-tabs:has([role=tab]:nth-of-type(9)) .tab-one{padding-inline:calc(var(--space-1) + var(--space-px))}
 .person-panel .rule-facts a{color:var(--accent-text)}
 .person-panel .which-rule .form-grid{grid-template-columns:minmax(0,1fr)}
 .ph{display:flex;flex-direction:column;gap:var(--space-4);min-width:0;container:ph/inline-size}

@@ -4152,7 +4152,7 @@ export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onS
   o:{activation?:Activation;cls?:string;panelsCls?:string}={}):HTMLElement{
   const id='tabs-'+(++fieldSequence),list=tabStrip(label,o.cls||'rule-tabs page-tabs',o.activation),body=el('div',{class:o.panelsCls||'tab-panels'});
   const entries=items.map(([key,text,build])=>{
-    const tab=el('button',{type:'button',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
+    const tab=el('button',{type:'button',class:'tab-one',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});
     list.append(tab);body.append(panel);return {key,tab,panel,build,built:false};});
   const wrap=el('div',{class:'page-tabs-wrap'},list,body);

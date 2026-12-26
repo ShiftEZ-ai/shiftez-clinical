@@ -66,11 +66,11 @@
 @media (hover:hover){
 .wb-schedule .wk-grid:not(.mo):not(:has(.wk-check:checked)) .wk-cell:not(:hover,:focus-within)>.wk-check-hit{opacity:0}
 }
-.wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-cell-mark)>.wk-check-hit{top:var(--pill-h)}
+.wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-check-hit:has(~.wk-cell-mark),.wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-cell-mark~.wk-check-hit{top:var(--pill-h)}
 .wb-schedule .wk-grid:not(.mo) .wk-cell>:is(.wk-coverage-state,small){flex:1 1 100%}
 .wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-cell-mark{top:0}
 .wb-schedule .wk-grid:not(.mo)>.wk-row>.wk-cell:has(>.wk-cell-mark){padding-inline-end:var(--space-7)}
-.wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:0}
+.wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-check-hit~.wk-cell-mark,.wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-cell-mark:has(~.wk-check-hit){right:0}
 .wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-first:not(.team-box),.wb-schedule .wk-grid:not(.mo) .wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:0}
 .wb-schedule .wk-cell>.team-box.box{flex:0 1 auto;flex-flow:row wrap;gap:var(--space-px);border:0;padding:0}
 .wb-schedule .wk-cell>.team-box.box>.tm-kids{flex-flow:row wrap;gap:var(--space-px);margin:0;padding:0;border:0}
@@ -100,9 +100,9 @@
 .wb-schedule .sg-grid .wk-toggle .gt-count{margin-inline-start:var(--space-1);border:0;padding:0;background:none;font-weight:500}
 /* A double booking keeps its duty: the mark alone, its words are in the chip's card and its name. */
 .wb-schedule .sg-grid .pg-chip>.clash-tag{font-size:0;gap:0;order:-1}
-.wb-schedule .sg-grid .pg-chip:has(>.clash-tag){box-shadow:inset 0 0 0 1px var(--err)}.wb-schedule .sg-grid .pg-chip:has(>.clash-tag)>.wb-icon{display:none}
+.wb-schedule .sg-grid .pg-chip:has(>.clash-tag){box-shadow:inset 0 0 0 1px var(--err)}.wb-schedule .sg-grid .pg-chip>.wb-icon:has(~.clash-tag),.wb-schedule .sg-grid .pg-chip>.clash-tag~.wb-icon{display:none}
 /* A must-fix mark stands where the duty's icon does; a trainee's supervisor is a second line. */
-.wb-schedule .sg-grid .pg-chip:has(>.iss-mark)>.wb-icon{display:none}
+.wb-schedule .sg-grid .pg-chip>.wb-icon:has(~.iss-mark),.wb-schedule .sg-grid .pg-chip>.iss-mark~.wb-icon{display:none}
 .wb-schedule .sg-grid .pg-chip>.iss-mark{order:-1;margin:0}
 .wb-schedule .sg-grid .pg-chip:has(>.pr){flex-wrap:wrap;justify-content:center;height:auto}
 .wb-schedule .sg-grid .pg-chip>.pr{order:1;flex:1 1 100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -127,7 +127,7 @@
 .wb-schedule .wk-cell .pchip.gap{container-type:normal}
 .wb-schedule .wk-cell>.wk-open-row{flex:0 1 auto}
 /* The mark beside the names says it, and reads it out. */
-.wb-schedule .wk-grid:not(.mo) .wk-cell:has(.iss-mark,.pchip.gap)>.wk-coverage-state>[aria-hidden]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.wb-schedule .wk-grid:not(.mo) .wk-cell:has(.iss-mark,.pchip.gap)>.wk-coverage-state>.wk-coverage-word{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .wb-schedule .pchip.gap{background:transparent;border-color:var(--err);color:var(--err-text)}
 .wb-schedule .pchip.gap:hover{background:var(--err-soft)}
 .wb-schedule .pchip:has(>.iss-mark:not(.warning)){background:var(--err-soft);color:var(--err-text)}

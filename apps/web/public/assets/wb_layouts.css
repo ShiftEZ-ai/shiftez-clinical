@@ -72,7 +72,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-ico:has(>.wl-code){width:auto;min-width:var(--space-5);padding-inline:var(--space-0-5)}
 .wl-line .wl-ico:has(>.wl-code){min-width:var(--space-6);justify-items:start;padding:0}
 .wl-line .wl-more{flex:none;color:var(--muted)}
-.wl-line:has(.wl-more.truncate) b{flex:none;max-width:100%}
+.wl-line>b:has(~.wl-more.truncate){flex:none;max-width:100%}
 .wl-line .wl-more.truncate{flex:1 1 0;min-width:0}
 .wl-line.bad{background:var(--err-soft);color:var(--err-text)}
 .wl-line.short{background:var(--warn-soft);color:var(--warn-text)}

@@ -12,7 +12,10 @@ from .test_web_css_tokens import PUBLIC
 # Every style file: some are linked by index.html, the others load with the page that needs them.
 SHEETS = {path.name: path.read_text(encoding='utf-8') for path in sorted((PUBLIC / 'assets').glob('*.css'))}
 
-PLENTIFUL = {'', '*', 'div', 'span', '.pchip', '.pchip-name', '.wk-cell'}
+# What a Schedule holds hundreds of: by tag, by an attribute (looked up by its name alone, whatever the value) or by class.
+PLENTIFUL = {'', '*', 'div', 'span', 'b', 'small', 'strong', 'button', 'input', 'label', 'svg', '[role=tab]', '[role=row]',
+             '[role=gridcell]', '[aria-hidden]', '[aria-hidden=true]', '.icon', '.wb-icon', '.sr-only', '.pchip', '.pchip-name',
+             '.wk-cell', '.wk-cell-mark'}
 
 
 def split(text, separators):
@@ -54,10 +57,12 @@ def broad(selector):
 
 def test_the_check_reads_selectors_as_the_browser_does():
     for selector in ('body:has(.dock-panel) .t td.a>:not(.b,.c)', '.page:not(:has(>div>.x))>div:has(>.y)', '.n:has(>.b)>span',
-                     '.c:has(.l) .pchip', '.p:has(>.t)>:is(.pchip-name,.pl-narrow)', 'html:has(dialog:modal) :is(.a,div)'):
+                     '.c:has(.l) .pchip', '.p:has(>.t)>:is(.pchip-name,.pl-narrow)', 'html:has(dialog:modal) :is(.a,div)', '.f:has(>.x)>label',
+                     '.l:has([role=tab]:nth-of-type(9)) [role=tab]', '.c:has(.x)>.y>[aria-hidden]', '.t:is(:hover,:has(.x))>.y>svg:first-child'):
         assert broad(selector), selector
     for selector in ('.t>span:has(~.b)', 'body:has(.dock-panel) .t :is(.button,.why)', '.n:is(.a,.b)>span', '.a:has(>.b) td.c',
-                     'html:has(.x) #main', '.a:has(+.b) [data-col=when]', '.page>div:has(>.y):not(:has(>.x))'):
+                     'html:has(.x) #main', '.a:has(+.b) [data-col=when]', '.page>div:has(>.y):not(:has(>.x))',
+                     '.f>label:has(~.x)', '.l:has([role=tab]:nth-of-type(9)) .tab-one'):
         assert not broad(selector), selector
 
 
