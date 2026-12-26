@@ -442,6 +442,14 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .panel.flush{padding:0;overflow:hidden}
 .section-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-4);margin-bottom:var(--space-3-5)}
 *+.section-head{margin-top:var(--space-6)}
+/* What's new (releases.ts) */
+.rel-head,.rel-row,.rel-items li{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.rel-head h3{margin:0}.rel-head .button{margin-left:auto}
+.rel-text{white-space:pre-line;overflow-wrap:anywhere;min-width:0}
+.rel-items,.rel-list{list-style:none;padding:0}.rel-items{margin:var(--space-3) 0 0}
+.rel-items li{align-items:flex-start;flex-wrap:nowrap}.rel-items li+li{margin-top:var(--space-2)}.rel-items .badge{flex:none}
+.rel-row{gap:var(--space-3);padding:var(--space-3) var(--space-4)}.rel-row+.rel-row{border-top:1px solid var(--line-soft)}
+.rel-about{flex:1 1 220px;min-width:0}.rel-about p{margin:var(--space-1) 0 0}
 .section-head h2{margin:0}
 .section-head p{font-size:var(--text-sm);margin:calc(var(--space-1) - var(--space-px)) 0 0}
 .two-column{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,1fr);gap:var(--space-4)}

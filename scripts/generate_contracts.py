@@ -86,7 +86,9 @@ CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.Depar
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
 CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
-CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.FeatureFlagList]
+CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.OfferedFeature, s.FeatureFlagList]
+CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList,
+            s.FeatureRolloutInput, s.FeatureRolloutEntry, s.RolloutOrganisation, s.FeatureRolloutList]
 CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
             s.PlatformOrganisationChanged]
@@ -312,6 +314,10 @@ def render():
     content += "export const SWAP_LIMITS = " + json.dumps(s.SWAP_LIMITS) + " as const;\n"
     content += "export const ACCOUNT_ONBOARDING_LIMITS = " + json.dumps(s.ACCOUNT_ONBOARDING_LIMITS) + " as const;\n"
     content += "export const FEATURE_FLAG_KEY_PATTERN = " + json.dumps(s.FEATURE_FLAG_KEY_PATTERN) + " as const;\n"
+    content += "export const RELEASE_LIMITS = " + json.dumps(s.RELEASE_LIMITS) + " as const;\n"
+    content += "export const RELEASE_VERSION_PATTERN = " + json.dumps(s.RELEASE_VERSION_PATTERN) + " as const;\n"
+    content += "export const RELEASE_ITEM_KINDS = " + json.dumps(s.RELEASE_ITEM_KINDS) + " as const;\n"
+    content += "export const ROLLOUT_STAGES = " + json.dumps(s.ROLLOUT_STAGES) + " as const;\n"
     content += "export const FEATURE_FLAG_LIMITS = " + json.dumps(s.FEATURE_FLAG_LIMITS) + " as const;\n"
     content += "export const MONITOR_LIMITS = " + json.dumps(s.MONITOR_LIMITS) + " as const;\n"
     content += "export const MAX_COUNT_BUCKETS = " + str(s.MAX_COUNT_BUCKETS) + ";\n"

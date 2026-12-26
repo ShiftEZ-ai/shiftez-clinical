@@ -140,6 +140,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "access.installation_admin": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     # Session roles carry an installation grant from any organisation; the service also admits one from this organisation.
     "feature_flags.read": ("admin",),
+    # Release notes and feature rollouts belong to the installation, not to one organisation.
+    "releases.manage": SYSTEM_ROLES,
     "department.create": SYSTEM_ROLES,
     "platform.organisations": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
@@ -250,7 +252,7 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
 APP_ROUTE_PARTS: tuple[str, ...] = (
     "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
-    "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
+    "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "releases", "reports", "requests",
     "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
 )
 Strength = Literal['low', 'medium', 'high', 'critical']
@@ -616,6 +618,8 @@ class Me(Schema):
     department: dict[str, Any]
     organisation: dict[str, Any]
     can_edit_organisation_settings: bool
+    # Optional features that are on for this organisation (services/feature_flags.py).
+    features: list[str]
     clear_leaver_absence_notes: bool | None = Field(default=None,
         description="The organisation's setting, for whoever may remove a leaver's personal details; null for everyone else.")
     catalogue_version: Literal[1, 2]
@@ -4804,8 +4808,102 @@ class FeatureFlagEntry(Schema):
     updated_at: AwareDatetime
 
 
+class OfferedFeature(Schema):
+    """A feature whose rollout has reached this organisation, and whether the organisation uses it."""
+    flag_key: str
+    name: str
+    description: str
+    enabled: bool
+
+
 class FeatureFlagList(Schema):
     flags: list[FeatureFlagEntry]
+    offered: list[OfferedFeature]
+
+
+# Release notes and rollouts are platform data, written by the Developer role and read across organisations.
+RELEASE_LIMITS = {'title': 120, 'summary': 1000, 'items': 50, 'item': 500, 'feature_name': 80, 'feature_description': 300,
+                  'organisations': 1000}
+RELEASE_VERSION_PATTERN = r'^(0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})$'
+ReleaseVersion = Annotated[str, StringConstraints(max_length=20, pattern=RELEASE_VERSION_PATTERN)]
+ReleaseItemKind = Literal['new', 'improved', 'fixed', 'security']
+RELEASE_ITEM_KINDS: tuple[ReleaseItemKind, ...] = get_args(ReleaseItemKind)
+RolloutStage = Literal['off', 'gradual', 'everyone']
+ROLLOUT_STAGES: tuple[RolloutStage, ...] = get_args(RolloutStage)
+
+
+class ReleaseItem(Schema):
+    kind: ReleaseItemKind
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=RELEASE_LIMITS['item'])]
+
+
+class ReleaseNoteInput(Schema):
+    # None: these are the first notes for this version.
+    expected_revision: int | None = Field(default=None, ge=1)
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=RELEASE_LIMITS['title'])]
+    summary: Annotated[str, StringConstraints(strip_whitespace=True, max_length=RELEASE_LIMITS['summary'])] = ''
+    items: list[ReleaseItem] = Field(default_factory=list, max_length=RELEASE_LIMITS['items'])
+    published: bool = Field(strict=True)
+
+    @model_validator(mode='after')
+    def published_notes_say_something(self):
+        if self.published and not (self.items or self.summary):
+            raise ValueError('Add a summary or one change before publishing')
+        return self
+
+
+class ReleaseNoteEntry(Schema):
+    id: ID
+    revision: int
+    version: str
+    title: str
+    summary: str
+    items: list[ReleaseItem]
+    published_at: AwareDatetime | None
+    updated_at: AwareDatetime
+    # The running server is older than this version: only whoever manages releases sees its notes yet.
+    upcoming: bool
+
+
+class ReleaseList(Schema):
+    version: str
+    can_manage: bool
+    releases: list[ReleaseNoteEntry]
+
+
+class FeatureRolloutInput(Schema):
+    expected_revision: int | None = Field(default=None, ge=1)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=RELEASE_LIMITS['feature_name'])]
+    description: Annotated[str, StringConstraints(strip_whitespace=True,
+                                                  max_length=RELEASE_LIMITS['feature_description'])] = ''
+    stage: RolloutStage
+    # Both apply to the gradual stage only and are kept when the stage changes.
+    percent: int = Field(default=0, ge=0, le=100, strict=True)
+    organisation_ids: list[ID] = Field(default_factory=list, max_length=RELEASE_LIMITS['organisations'])
+
+
+class FeatureRolloutEntry(Schema):
+    id: ID
+    revision: int
+    flag_key: str
+    name: str
+    description: str
+    stage: RolloutStage
+    percent: int
+    organisation_ids: list[ID]
+    # Organisations the rollout reaches now; one of them may still have switched the feature off for itself.
+    reached: int
+    updated_at: AwareDatetime
+
+
+class RolloutOrganisation(Schema):
+    id: ID
+    name: str
+
+
+class FeatureRolloutList(Schema):
+    rollouts: list[FeatureRolloutEntry]
+    organisations: list[RolloutOrganisation]
 
 
 # What a plan can limit, in words. A limit stops growth only: nothing already saved is hidden, changed or removed.

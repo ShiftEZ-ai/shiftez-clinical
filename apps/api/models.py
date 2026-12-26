@@ -141,6 +141,35 @@ class OrganisationFeatureFlag(Record, Base):
                                        name="uq_organisation_feature_flags_organisation_id_flag_key"),)
 
 
+class ReleaseNote(Record, Base):
+    """What one version of the product changed, for every organisation (services/releases.py)."""
+    __tablename__ = "release_notes"
+    version: Mapped[str] = mapped_column(String(20), unique=True)
+    title: Mapped[str] = mapped_column(String(120))
+    summary: Mapped[str] = mapped_column(String(1000), default="", server_default="")
+    items: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    published: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # The first publication, kept while the notes are taken back so that Undo restores the date readers saw.
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+
+
+class FeatureRollout(Record, Base):
+    """How far one optional feature has been rolled out across organisations (services/feature_flags.py)."""
+    __tablename__ = "feature_rollouts"
+    flag_key: Mapped[str] = mapped_column(String(64), unique=True)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    stage: Mapped[str] = mapped_column(String(10), default="off", server_default="off")
+    percent: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    organisation_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (CheckConstraint("stage IN ('off', 'gradual', 'everyone')", name="ck_feature_rollouts_stage"),
+                      CheckConstraint("percent BETWEEN 0 AND 100", name="ck_feature_rollouts_percent"))
+
+
 class BillingPlan(Record, Base):
     """A plan organisations can choose. Money is in the currency's smallest unit; a missing limit is no limit."""
     __tablename__ = "billing_plans"

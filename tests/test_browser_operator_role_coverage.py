@@ -25,7 +25,7 @@ PAGES = {
     'home': 'Home', 'schedule': 'Schedule',
     'requests': 'Requests', 'people': 'People', 'programmes': 'Programmes', 'insights': 'Insights',
     'rules': 'Rules', 'configuration': 'Configuration', 'access': 'Access & approvals', 'system': 'System',
-    'console': 'Console', 'inbox': 'Inbox', 'feedback': 'My feedback',
+    'console': 'Console', 'inbox': 'Inbox', 'feedback': 'My feedback', 'releases': 'What’s new',
 }
 # Pages each role may open (the route boundary). The sidebar shows the same pages except NAV_HIDDEN.
 ROLE_PAGES = {
@@ -41,10 +41,10 @@ ROLE_PAGES = {
     'auditor': set('home schedule requests people insights access system inbox'.split()),
     'programme_lead': set('home schedule requests people programmes insights access system inbox'.split()),  # System › Bulk editor
 }
-ROLE_PAGES = {role: pages | {'feedback'} for role, pages in ROLE_PAGES.items()}
+ROLE_PAGES = {role: pages | {'feedback', 'releases'} for role, pages in ROLE_PAGES.items()}
 # Staff keep four pages in the sidebar (Insights is a link on Home); a coordinator's Configuration holds only the setup
-# guide and leaves the sidebar once setup is complete. My feedback is on the account menu for every role.
-NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')} | {(role, 'feedback') for role in ROLE_NAMES}
+# guide and leaves the sidebar once setup is complete. My feedback and What's new are on the account menu for every role.
+NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')} | {(role, page) for role in ROLE_NAMES for page in ('feedback', 'releases')}
 # Tabs of merged pages, in order; a page with one tab for a role shows no tab strip (empty list).
 ROLE_TABS = {
     'admin': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': ['People & roles', 'Review routes', 'Role history'], 'system': ['Imports', 'Bulk editor', 'Audit log']},

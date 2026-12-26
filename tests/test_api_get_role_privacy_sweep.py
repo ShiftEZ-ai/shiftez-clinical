@@ -75,7 +75,7 @@ class GetSpec:
     object_scoped: bool = False
     # True for installation-wide routes not scoped to one department object.
     installation_scoped: bool = False
-    # The platform pages alone name organisations by id. Every other marker of another organisation still fails the sweep.
+    # The platform pages and the rollouts alone name organisations by id. Every other marker of another organisation still fails the sweep.
     cross_organisation_ids: bool = False
     # The refusal a neighbour gets for this department's record.
     foreign: tuple[int, str] = (404, "NOT_FOUND")
@@ -209,6 +209,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/operations": GetSpec(OPERATOR | AUDITOR),
     "/api/operator/pwa": GetSpec(OPERATOR, installation_scoped=True),
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),
+    "/api/feature-rollouts": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    "/api/releases": GetSpec(ALL, installation_scoped=True),
     # Needs both the Admin and the Installation admin role; tests/test_organisation_settings.py opens it with both.
     "/api/organisation": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
     "/api/organisation/members": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),

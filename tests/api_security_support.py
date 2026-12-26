@@ -631,6 +631,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "token": MISSING_TOKEN,
             "kind": "services",
             "flag_key": "pilot_planner",
+            "version": "0.0.1",
             "object_id": service_id,
         }
 

@@ -32,7 +32,7 @@ def test_me_contract_requires_strict_nonnegative_bulk_counts_and_generates_them(
              'duty_types': [{'id': identifier(), 'created_at': '2026-10-18T00:00:00+00:00', 'colour': ''}],
              'environment': 'dev', 'deployment': 'local', 'production_qualified': False,
              'version': '0.0.0', 'release': 'synthetic', 'catalogue_version': 2,
-             'bulk_staged_count': 0, 'bulk_review_count': 0}
+             'bulk_staged_count': 0, 'bulk_review_count': 0, 'features': []}
     assert getattr(s.Me.model_validate(value), field) == 0
     schema = s.Me.model_json_schema()
     assert set(schema['required']) == set(value)

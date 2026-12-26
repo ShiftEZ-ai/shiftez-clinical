@@ -3788,6 +3788,13 @@
         "title": "Can Edit Organisation Settings",
         "type": "boolean"
       },
+      "features": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Features",
+        "type": "array"
+      },
       "clear_leaver_absence_notes": {
         "anyOf": [
           {
@@ -3927,6 +3934,7 @@
       "department",
       "organisation",
       "can_edit_organisation_settings",
+      "features",
       "catalogue_version",
       "roles",
       "permissions",
@@ -124494,6 +124502,36 @@
     "title": "FeatureFlagEntry",
     "type": "object"
   },
+  "OfferedFeature": {
+    "additionalProperties": false,
+    "description": "A feature whose rollout has reached this organisation, and whether the organisation uses it.",
+    "properties": {
+      "flag_key": {
+        "title": "Flag Key",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "description": {
+        "title": "Description",
+        "type": "string"
+      },
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "flag_key",
+      "name",
+      "description",
+      "enabled"
+    ],
+    "title": "OfferedFeature",
+    "type": "object"
+  },
   "FeatureFlagList": {
     "$defs": {
       "FeatureFlagEntry": {
@@ -124557,6 +124595,36 @@
         ],
         "title": "FeatureFlagEntry",
         "type": "object"
+      },
+      "OfferedFeature": {
+        "additionalProperties": false,
+        "description": "A feature whose rollout has reached this organisation, and whether the organisation uses it.",
+        "properties": {
+          "flag_key": {
+            "title": "Flag Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "flag_key",
+          "name",
+          "description",
+          "enabled"
+        ],
+        "title": "OfferedFeature",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -124567,12 +124635,611 @@
         },
         "title": "Flags",
         "type": "array"
+      },
+      "offered": {
+        "items": {
+          "$ref": "#/$defs/OfferedFeature"
+        },
+        "title": "Offered",
+        "type": "array"
       }
     },
     "required": [
-      "flags"
+      "flags",
+      "offered"
     ],
     "title": "FeatureFlagList",
+    "type": "object"
+  },
+  "ReleaseItem": {
+    "additionalProperties": false,
+    "properties": {
+      "kind": {
+        "enum": [
+          "new",
+          "improved",
+          "fixed",
+          "security"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "text": {
+        "maxLength": 500,
+        "minLength": 1,
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "text"
+    ],
+    "title": "ReleaseItem",
+    "type": "object"
+  },
+  "ReleaseNoteInput": {
+    "$defs": {
+      "ReleaseItem": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "new",
+              "improved",
+              "fixed",
+              "security"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "ReleaseItem",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "expected_revision": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected Revision"
+      },
+      "title": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Title",
+        "type": "string"
+      },
+      "summary": {
+        "default": "",
+        "maxLength": 1000,
+        "title": "Summary",
+        "type": "string"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/$defs/ReleaseItem"
+        },
+        "maxItems": 50,
+        "title": "Items",
+        "type": "array"
+      },
+      "published": {
+        "title": "Published",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "title",
+      "published"
+    ],
+    "title": "ReleaseNoteInput",
+    "type": "object"
+  },
+  "ReleaseNoteEntry": {
+    "$defs": {
+      "ReleaseItem": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "new",
+              "improved",
+              "fixed",
+              "security"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "ReleaseItem",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "version": {
+        "title": "Version",
+        "type": "string"
+      },
+      "title": {
+        "title": "Title",
+        "type": "string"
+      },
+      "summary": {
+        "title": "Summary",
+        "type": "string"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/$defs/ReleaseItem"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "published_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Published At"
+      },
+      "updated_at": {
+        "format": "date-time",
+        "title": "Updated At",
+        "type": "string"
+      },
+      "upcoming": {
+        "title": "Upcoming",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "revision",
+      "version",
+      "title",
+      "summary",
+      "items",
+      "published_at",
+      "updated_at",
+      "upcoming"
+    ],
+    "title": "ReleaseNoteEntry",
+    "type": "object"
+  },
+  "ReleaseList": {
+    "$defs": {
+      "ReleaseItem": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "new",
+              "improved",
+              "fixed",
+              "security"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "ReleaseItem",
+        "type": "object"
+      },
+      "ReleaseNoteEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/$defs/ReleaseItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "upcoming": {
+            "title": "Upcoming",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "version",
+          "title",
+          "summary",
+          "items",
+          "published_at",
+          "updated_at",
+          "upcoming"
+        ],
+        "title": "ReleaseNoteEntry",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "version": {
+        "title": "Version",
+        "type": "string"
+      },
+      "can_manage": {
+        "title": "Can Manage",
+        "type": "boolean"
+      },
+      "releases": {
+        "items": {
+          "$ref": "#/$defs/ReleaseNoteEntry"
+        },
+        "title": "Releases",
+        "type": "array"
+      }
+    },
+    "required": [
+      "version",
+      "can_manage",
+      "releases"
+    ],
+    "title": "ReleaseList",
+    "type": "object"
+  },
+  "FeatureRolloutInput": {
+    "additionalProperties": false,
+    "properties": {
+      "expected_revision": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected Revision"
+      },
+      "name": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "description": {
+        "default": "",
+        "maxLength": 300,
+        "title": "Description",
+        "type": "string"
+      },
+      "stage": {
+        "enum": [
+          "off",
+          "gradual",
+          "everyone"
+        ],
+        "title": "Stage",
+        "type": "string"
+      },
+      "percent": {
+        "default": 0,
+        "maximum": 100,
+        "minimum": 0,
+        "title": "Percent",
+        "type": "integer"
+      },
+      "organisation_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 1000,
+        "title": "Organisation Ids",
+        "type": "array"
+      }
+    },
+    "required": [
+      "name",
+      "stage"
+    ],
+    "title": "FeatureRolloutInput",
+    "type": "object"
+  },
+  "FeatureRolloutEntry": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "flag_key": {
+        "title": "Flag Key",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "description": {
+        "title": "Description",
+        "type": "string"
+      },
+      "stage": {
+        "enum": [
+          "off",
+          "gradual",
+          "everyone"
+        ],
+        "title": "Stage",
+        "type": "string"
+      },
+      "percent": {
+        "title": "Percent",
+        "type": "integer"
+      },
+      "organisation_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "title": "Organisation Ids",
+        "type": "array"
+      },
+      "reached": {
+        "title": "Reached",
+        "type": "integer"
+      },
+      "updated_at": {
+        "format": "date-time",
+        "title": "Updated At",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "revision",
+      "flag_key",
+      "name",
+      "description",
+      "stage",
+      "percent",
+      "organisation_ids",
+      "reached",
+      "updated_at"
+    ],
+    "title": "FeatureRolloutEntry",
+    "type": "object"
+  },
+  "RolloutOrganisation": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "name"
+    ],
+    "title": "RolloutOrganisation",
+    "type": "object"
+  },
+  "FeatureRolloutList": {
+    "$defs": {
+      "FeatureRolloutEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "flag_key": {
+            "title": "Flag Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "stage": {
+            "enum": [
+              "off",
+              "gradual",
+              "everyone"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "percent": {
+            "title": "Percent",
+            "type": "integer"
+          },
+          "organisation_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Organisation Ids",
+            "type": "array"
+          },
+          "reached": {
+            "title": "Reached",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "flag_key",
+          "name",
+          "description",
+          "stage",
+          "percent",
+          "organisation_ids",
+          "reached",
+          "updated_at"
+        ],
+        "title": "FeatureRolloutEntry",
+        "type": "object"
+      },
+      "RolloutOrganisation": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "RolloutOrganisation",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "rollouts": {
+        "items": {
+          "$ref": "#/$defs/FeatureRolloutEntry"
+        },
+        "title": "Rollouts",
+        "type": "array"
+      },
+      "organisations": {
+        "items": {
+          "$ref": "#/$defs/RolloutOrganisation"
+        },
+        "title": "Organisations",
+        "type": "array"
+      }
+    },
+    "required": [
+      "rollouts",
+      "organisations"
+    ],
+    "title": "FeatureRolloutList",
     "type": "object"
   },
   "BillingPlanInput": {

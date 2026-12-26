@@ -97,14 +97,17 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
                                                          'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'}])
         elif since == 'too old':
             page.evaluate('() => {for (const r of rotaEarly.replies.values()) r.at -= 60000;}')
+        # The last route taken away ends interception, and Playwright then reports none of the requests just going out:
+        # both stay until the page's own requests are counted.
+        page.route(PUBLICATIONS, lambda route: route.continue_())
         for route in held:
             route.continue_()
-        page.unroute(PUBLICATIONS)
-        page.unroute(bundle_file('app.js'))
         expect_loaded(page, 'insights')
         sections_drawn(page)
         again = early & {url.removeprefix(live_server) for url in asked}  # the page may also ask for what was not read early
         assert again == (set() if since == 'nothing' else early)
+        page.unroute(PUBLICATIONS)
+        page.unroute(bundle_file('app.js'))
         shown = page.locator('#main').inner_text()
         page.reload()
         expect_loaded(page, 'insights')

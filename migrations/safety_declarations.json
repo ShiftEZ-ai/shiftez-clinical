@@ -828,5 +828,10 @@
     "class": "destructive",
     "sha256": "6655add5fb52db90c16b260e382e48bda039b8177c3129dfac05c862464a7e11",
     "review": "Creates the empty billing_plans and organisation_subscriptions relations, with forced row-level security on the second one only, and widens the role_bindings role CHECK to accept the billing role. No existing row changes and nobody receives the role; the class reflects the replaced CHECK and the row-security statements, which the source classifier does not prove additive. Confirm this revision after a verified backup."
+  },
+  "0183_releases_and_rollouts": {
+    "class": "additive",
+    "sha256": "bb209df9380e402b2c972d845361325f6b24fa6f53810a244eca137f5b48f4bd",
+    "review": "Creates the empty platform-owned release_notes and feature_rollouts relations. No existing table, column or row changes."
   }
 }

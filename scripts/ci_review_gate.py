@@ -60,6 +60,7 @@ CRITICAL_PATHS = (
     "apps/api/services/independence.py",
     "apps/api/services/leave_disclosure.py",
     "apps/api/services/person_accounts.py",
+    "apps/api/services/releases.py",
     "apps/api/services/workspace_access.py",
 )
 REVIEWERS = {"OWNER", "MEMBER", "COLLABORATOR"}

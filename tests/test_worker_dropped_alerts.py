@@ -175,7 +175,8 @@ def test_a_check_this_version_dropped_stays_final(h, clock, monkeypatch):
 
 
 @BOTH
-def test_a_pass_between_two_looks_costs_nothing(h):
+def test_a_pass_between_two_looks_costs_nothing(h, clock):
+    # The clock stands still: the first pass of each minute also looks for due cover alerts, which costs reads of its own.
     engine, sent, passes = h.app.state.engine, [], []
 
     def one_pass():
