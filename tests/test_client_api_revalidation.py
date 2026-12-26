@@ -2,6 +2,7 @@
 sends If-None-Match and a 304 answers with the kept reply; sign-out forgets it; no read goes to the browser's HTTP
 cache (cache 'no-store': kept replies live in this tab's memory only, so a reload reads in full)."""
 import json
+import os
 import subprocess
 
 import pytest
@@ -141,6 +142,87 @@ def test_due_renewal_waits_for_the_tab_that_has_it(client_modules, result):
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == {'requests': [True, True, False], 'sent': [['/auth/refresh', 'POST']],
                                      'stamped': result == "success"}
+
+
+REFRESH = """
+      const [answer,ask]=process.argv.slice(1), sent=[], expired=[], timers=[], storage=new Map([[api.ROTATED,'1']]);
+      globalThis.document={cookie:'rota_csrf=old',createElement:()=>({setAttribute(){},classList:{add(){},remove(){},contains:()=>false}})};
+      globalThis.window=new EventTarget();
+      window.addEventListener('session-expired',e=>expired.push(e.detail.code));
+      globalThis.localStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};
+      const realSet=setTimeout;  // the one later question (ASK_AGAIN) is asked on demand
+      globalThis.setTimeout=(f,ms)=>ms===3_000?(timers.push(f),0):realSet(f,ms);
+      const headers={'X-Session-Id':'session'}, codes={401:'SESSION_EXPIRED',403:'CSRF_FAILED',429:'RATE_LIMITED',503:'UNAVAILABLE'};
+      const refusal=status=>new Response(JSON.stringify({error:{code:codes[status],message:'Refused'}}),{status});
+      globalThis.fetch=async path=>{
+        sent.push(path);
+        if(path==='/auth/refresh'){
+          if(answer==='network')throw new TypeError('no answer');
+          if(answer==='proxy')return new Response('<html>',{status:403});
+          if(answer==='other-tab'){document.cookie='rota_csrf=new';return refusal(401);}
+          if(answer!=='200')return refusal(Number(answer));
+          document.cookie='rota_csrf=new';return new Response('{}',{headers});
+        }
+        if(path==='/auth/session')return new Response(null,{status:204,headers});
+        if(path==='/api/ask'||path==='/api/export')return document.cookie==='rota_csrf=new'?new Response('{"data":true}'):refusal(403);
+        return new Response('{}',{headers});
+      };
+      const {recentErrors}=await import(new URL('feedback_context.js',process.env.API_JS));
+      const errors=()=>recentErrors().map(e=>e.message).filter(m=>m.includes('/auth/refresh'));
+"""
+
+
+def refresh(client_modules, body, *args):
+    api = (client_modules / 'api.js').as_uri()
+    script = f"const api=await import({json.dumps(api)});" + REFRESH + body
+    out = subprocess.run(['node', '--input-type=module', '-e', script, *args], env={**os.environ, 'API_JS': api},
+                         capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@pytest.mark.parametrize(("answer", "thrown", "recorded"), [
+    ("200", None, []),
+    ("401", [401, "SESSION_EXPIRED"], ["POST /auth/refresh · 401 SESSION_EXPIRED"]),
+    ("403", [403, "CSRF_FAILED"], ["POST /auth/refresh · 403 CSRF_FAILED"]),
+    ("429", None, ["POST /auth/refresh · 429 RATE_LIMITED"]),
+    ("503", None, ["POST /auth/refresh · 503 UNAVAILABLE"]),
+    ("network", None, ["POST /auth/refresh · no response"]),
+    ("proxy", None, ["POST /auth/refresh · 403 UNEXPECTED_RESPONSE"]),
+    ("other-tab", None, ["POST /auth/refresh · 401 SESSION_EXPIRED"]),
+])
+def test_due_renewal_reports_a_refusal_and_keeps_a_session_the_server_could_not_judge(client_modules, answer, thrown, recorded):
+    """The start shows a thrown refusal as the sign-in. Every failure is recorded, sent once and asked again at the next open."""
+    got = refresh(client_modules, """
+      const thrown=await api.rotateIfDue().then(()=>null,e=>[e.status,e.code]);
+      console.log(JSON.stringify({thrown,sent,errors:errors(),stamped:Number(storage.get(api.ROTATED))>1}));
+    """, answer)
+    assert got == {'thrown': thrown, 'sent': ['/auth/refresh'], 'errors': recorded, 'stamped': answer == '200'}
+
+
+@pytest.mark.parametrize("ask", ["question", "download"])
+@pytest.mark.parametrize("answer", ["200", "401", "403", "429", "503", "network"])
+def test_a_question_whose_renewal_fails_ends_the_session_only_on_a_refusal(client_modules, answer, ask):
+    """Busy, down or no answer: the page stays, one later question follows, and only then is the page covered."""
+    got = refresh(client_modules, """
+      await api.request('/api/me');
+      const run=ask==='question'?api.request('/api/ask',{method:'POST',question:true,body:'{}'})
+        :api.downloadBlob('/api/export',{method:'POST',body:{}});
+      const said=await run.then(()=>null,e=>e.message),first=[...expired];
+      await new Promise(done=>realSet(done,timers.length?1_050:0));  // FAULT_APART
+      for(const f of timers.splice(0))f();
+      await new Promise(done=>realSet(done,20));
+      console.log(JSON.stringify({said,first,expired,renewals:sent.filter(p=>p==='/auth/refresh').length,waiting:timers.length}));
+      process.exit(0);
+    """, answer, ask)
+    if answer == "200":
+        assert got == {'said': None, 'first': [], 'expired': [], 'renewals': 1, 'waiting': 0}
+    elif answer in {"401", "403"}:
+        assert got.pop('said').startswith('Your sign-in needs renewing. Sign in again to continue the ')
+        assert got == {'first': ['CSRF_FAILED'], 'expired': ['CSRF_FAILED'], 'renewals': 1, 'waiting': 0}
+    else:
+        assert got == {'said': 'Your sign-in could not be renewed just now. Try again in a moment.', 'first': [],
+                       'expired': ['SIGN_IN_UNCHECKED'], 'renewals': 2, 'waiting': 0}
 
 
 @pytest.mark.parametrize("case", ["adopt-new", "adopt-same", "reject-different", "still-expired"])

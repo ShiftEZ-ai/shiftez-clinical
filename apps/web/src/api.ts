@@ -464,7 +464,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     const said=list.length&&list.every(own)&&details?details:`${error.message}${details?' '+details:''}`;
     if(csrfFailed&&!path.startsWith('/auth/')&&!signingOut){
       if(!unsure)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
-      throw new ApiError(error.code,question?'Your sign-in needs renewing. Sign in again to continue the check.'
+      throw new ApiError(error.code,question&&unsure?RENEWAL_UNAVAILABLE:question?'Your sign-in needs renewing. Sign in again to continue the check.'
         :'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
     if(!signingOut&&!unsure&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     throw new ApiError(error.code,(reading&&READ_PLAIN[error.code])||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,error.details);
@@ -1866,21 +1866,37 @@ export const oidcDepartments=(continuation:string)=>request<OIDCDepartmentChoice
 export const oidcChoose=(continuation:string,department_id:string)=>startSession<OIDCDepartmentSession>('/auth/oidc/department',JSON.stringify({continuation,department_id} satisfies OIDCDepartmentChoice));
 export const oidcCancel=(continuation:string)=>request<{cancelled:boolean}>('/auth/oidc/cancel',{method:'POST',body:JSON.stringify({continuation} satisfies OIDCContinuation)});
 export const ROTATED='rota.rotated';
+const RENEWAL_UNAVAILABLE='Your sign-in could not be renewed just now. Try again in a moment.';
 const ROTATE_MS=12*3_600_000;
 const rotatedNow=()=>{try{localStorage.setItem(ROTATED,String(Date.now()));}catch{/* storage unavailable */}};
 
-/** The caller holds the session lock while the server replaces the pair and the browser installs it. */
+/** The server's own refusal of a renewal: the session, its key or its access no longer holds. Anything else (busy, down, no
+ *  answer, a network's own page) says nothing about the session. */
+const renewalRefused=(e:unknown):e is ApiError=>e instanceof ApiError&&[401,403].includes(e.status)&&e.code!=='UNEXPECTED_RESPONSE';
+/** The caller holds the session lock while the server replaces the pair and the browser installs it. Throws when the server
+ *  does not renew, and keeps the reason for a diagnostic report; ROTATED then stays, so the next open asks again. */
 async function refreshSession(expected:string|null,signal:AbortSignal){
   const token=csrf();if(!token||signal.aborted)return;
   const headers=clientHeaders({'X-CSRF-Token':token,Accept:'application/json'});
   if(expected)headers.set(SESSION_HEADER,expected);
-  const response=await fetch('/auth/refresh',{method:'POST',signal,headers,credentials:'same-origin',cache:'no-store'});
+  let response:Response;
+  try{response=await fetch('/auth/refresh',{method:'POST',signal,headers,credentials:'same-origin',cache:'no-store'});}
+  catch{recordError('POST /auth/refresh · no response','network');throw new ApiError('RENEWAL_UNAVAILABLE',RENEWAL_UNAVAILABLE,0);}
+  recordRequest(response.headers.get('X-Correlation-ID'));
+  if(!response.ok){
+    const said=(await response.json().catch(()=>null))?.error,code=typeof said?.code==='string'?said.code:'UNEXPECTED_RESPONSE',now=csrf();
+    recordError(`POST /auth/refresh · ${response.status} ${code}`,'network');
+    if(now&&now!==token)return;  // another tab renewed meanwhile (no locks here): the refusal was for the key before
+    throw new ApiError(code,PLAIN[code]||RENEWAL_UNAVAILABLE,response.status);
+  }
   unread(response);  // its headers say everything
   const id=response.headers.get(SESSION_HEADER),current=csrf();
-  if(response.ok&&id&&(!expected||id===expected)&&current&&current!==token)rotatedNow();
+  if(id&&(!expected||id===expected)&&current&&current!==token)rotatedNow();
 }
 
-/** Recheck the rotation clock under the origin-wide lock. Tabs that arrive during renewal wait for that attempt. */
+/** Recheck the rotation clock under the origin-wide lock. Tabs that arrive during renewal wait for that attempt.
+ *  Throws only the server's own refusal, which the start shows as the sign-in with its reason. A server that is busy or
+ *  down leaves the present session in use: it still holds, and the next open tries again. */
 export async function rotateIfDue(){
   const generation=sessionGeneration;
   try{await sessionDeadline('/auth/refresh',async signal=>{
@@ -1897,7 +1913,7 @@ export async function rotateIfDue(){
       await rotate();return true;
     });
     if(!tookLock)await sessionLock(async()=>{},signal);
-  });}catch{/* the next ordinary read reports an ended session */}
+  });}catch(e){if(renewalRefused(e)&&generation===sessionGeneration&&!signingOut)throw e;}
 }
 
 /** While the server cannot say whether the session still holds, the page stays open only for a moment: until a check sent
@@ -1963,7 +1979,7 @@ async function askRotation(before:SessionBinding,generation:number,owner?:AbortS
       if(!await proves(before.id,token,signal)||!currentSession()||csrf()!==token)return false;
       sessionBinding={id:before.id,csrf:token};return true;
     },signal);
-  });}catch{return csrf()===before.csrf?false:null;}
+  });}catch(e){return csrf()===before.csrf&&(!renew||renewalRefused(e))?false:null;}
 }
 /** A stream holds the credentials it opened with, even if a later read has already reconciled this tab. */
 export function sessionRecovery(){
@@ -2062,7 +2078,7 @@ export async function downloadBlob(path:string,options:BinaryDownloadOptions={},
     recordError(`${method} ${path.split('?')[0]} · ${response.status} ${error.code}`,'network');
     if(csrfFailed&&!path.startsWith('/auth/')&&!signingOut){
       if(!unsure)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
-      throw new ApiError(error.code,'Your sign-in needs renewing. Sign in again to continue the download.',response.status,error.details);
+      throw new ApiError(error.code,unsure?RENEWAL_UNAVAILABLE:'Your sign-in needs renewing. Sign in again to continue the download.',response.status,error.details);
     }
     if(!signingOut&&!unsure&&response.status===401)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     const retryAfter=response.headers.get('Retry-After');
