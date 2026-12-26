@@ -94,6 +94,11 @@ def _time_option(instant: datetime, zone: ZoneInfo) -> dict:
     return {'instant': instant.isoformat(), 'utc_offset': offset}
 
 
+def day_words(day: date) -> str:
+    """A date in a sentence of the server: Sat 30 Oct 2027."""
+    return f'{day:%a} {day.day} {day:%b %Y}'
+
+
 class LocalTimeUnresolved(ValueError):
     def __init__(self, local: datetime, zone: ZoneInfo, candidates: list[datetime]):
         super().__init__(LOCAL_TIME_UNRESOLVED)
@@ -118,7 +123,7 @@ class LocalTimeUnresolved(ValueError):
 
     def words(self) -> str:
         """What is wrong with the time a person typed, naming its day and time, and what to do."""
-        day = lambda d: f'{d:%a} {d.day} {d:%b %Y}'
+        day = day_words
         clock = f'{self.wall:%H:%M}'
         if self.candidates:
             return f'Clocks go back on {day(self.wall)}, so {clock} happens twice. Enter another time.'
@@ -226,8 +231,72 @@ def configured_wall_duration(definition: dict) -> timedelta | None:
     return timedelta(minutes=(b - a) % 1440 or 1440)
 
 
-def within_duty_duration_limit(start, end, maximum_minutes):
-    return (aware(end) - aware(start)) <= timedelta(minutes=maximum_minutes)
+def repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
+    """How much longer a duty really lasts than its times on the wall say: the hour that comes twice when the clocks go
+    back during it, else nothing."""
+    # Two folds with the same ZoneInfo compare equal in Python. Key the cache by instant.
+    return _repeated_time(aware(start), aware(end), zone)
+
+
+@lru_cache(maxsize=16384)
+def _repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
+    local = zone_info(zone)
+    return max(timedelta(0), start.astimezone(local).utcoffset() - end.astimezone(local).utcoffset())
+
+
+def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str, maximum_minutes: int) -> list[dict]:
+    """Staffing and reserved rooms or equipment count minutes from the start of the duty. When the clocks go back during
+    it, those minutes are times on the wall: a row that reaches the end on the wall lasts until the end, and later
+    boundaries move with the clock. A time that comes twice means the first of its two moments, for the end of one row and
+    the start of the next alike. Returns the rows with real minutes; any other duty gets its own rows back. Apply it once.
+    `maximum_minutes` is the maximum of the definition that holds these rows."""
+    if all(row.get('to_minute') is None and not row.get('from_minute') for row in rows):
+        return rows
+    if not zone:
+        raise ValueError('Minutes of a duty need the time zone they are read in')
+    repeated = repeated_time(start, end, zone)
+    if not repeated:
+        return rows
+    minute, local, start, end = timedelta(minutes=1), zone_info(zone), aware(start), aware(end)
+    first, last = start.astimezone(local), end.astimezone(local)
+    clock, real = first.replace(tzinfo=None), (end - start) // minute
+    wall = real - repeated // minute
+    # Two kinds keep their stored minutes, but only while the maximum covers the real length, so that rows can reach the
+    # real end: a duty that begins and ends inside the hour that comes twice, where the wall says nothing useful, and rows
+    # of which one begins after the end on the wall, so written for the real length.
+    if real <= maximum_minutes and (
+            all(t.replace(fold=0).utcoffset() != t.replace(fold=1).utcoffset() for t in (first, last))
+            or any(row.get('from_minute', 0) >= wall for row in rows)):
+        return rows
+
+    def moment(value):
+        return ((clock + value * minute).replace(tzinfo=local, fold=0).astimezone(UTC) - start) // minute
+
+    def begin(value):  # from the end on the wall onwards it is outside the session, as on any other date
+        return 0 if not value else real if value >= wall else moment(value)
+
+    def last(value):  # beyond the real end it stays, so that the check reports it as outside the session
+        return value if value is None or value > real else None if value >= wall else moment(value)
+    return [{**row, 'from_minute': begin(row.get('from_minute', 0)), 'to_minute': last(row.get('to_minute'))} for row in rows]
+
+
+def within_duty_duration_limit(start: datetime, end: datetime, maximum_minutes: int, zone: str) -> bool:
+    """Whether a duty is within its type's maximum: by its times on the wall or by its real length. A 12-hour night
+    therefore stays a 12-hour night when the clocks change. Hours worked, rest and pay always count the real length."""
+    return aware(end) - aware(start) <= timedelta(minutes=maximum_minutes) + repeated_time(start, end, zone)
+
+
+def duration_refusal(name: str, start: datetime, end: datetime, maximum_minutes: int, zone: str) -> str:
+    """The limit that a duty breaks, where it is set, and why this date differs from others."""
+    hours = lambda span: f'{span.total_seconds() / 3600:.2f}'.rstrip('0').rstrip('.')
+    longer = ', because the clocks go back during it' if repeated_time(start, end, zone) else ''
+    return (f'This session lasts {hours(aware(end) - aware(start))} hours{longer}. The duty type {name} allows '
+            f'{hours(timedelta(minutes=maximum_minutes))} (Configuration › Duty types).')
+
+
+def configured_duration_refusal(name: str, definition: dict) -> str:
+    timing = definition['default_timing']
+    return f'These are not the full hours of the duty type {name}, {timing["start_time"]}–{timing["end_time"]} (Configuration › Duty types).'
 
 
 def configured_duration_matches(definition: dict, start: datetime, end: datetime, zone: str) -> bool:

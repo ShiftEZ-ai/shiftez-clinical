@@ -47,7 +47,7 @@ _KIND_ALIASES = {'policy': 'policies', 'scheduling_fact': 'scheduling_facts', 'e
                  'department_settings': 'department', 'organisation_settings': 'organisation'}
 # Manifest sources that project a record the audit names differently.
 _SOURCE_KIND_ALIASES = {'rotation_leave_availability': 'availability', 'types': 'assignment_types',
-                        '_duty_capabilities': 'capabilities', '_duty_categories': 'categories'}
+                        '_duty_capabilities': 'capabilities', '_duty_categories': 'categories', '_duty_programmes': 'programmes'}
 
 
 def _actor_key(row):

@@ -138,3 +138,22 @@ def test_domain_rule_map_shows_the_catalogue_number(h):
     assert row['adjustable'] and not row['safety']
     assert row['number'] == {'field': 'max', 'value': 6, 'unit': 'duties', 'stricter': 'lower'}
     assert row['department_value'] == 6
+
+
+def test_the_rule_map_sends_no_private_key_of_a_line(h):
+    """The server marks a line that names people by a tag (`_who_group`). Such a mark is for the server alone."""
+    from .test_tags_atomic import ref, save
+    tag = save(h, fields={'name': 'Synthetic crew', 'labels': ['people']}, add=[ref('people', h.seed['people'][0])])['record']
+    group = {'id': str(uuid.uuid4()), 'who': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [tag['id']]}]},
+             'numbers': {'max': {'value': 1, 'level': 'mandatory'}}}
+    made = h.command('coordinator', 'rule.propose', {'catalogue_id': 'duties_per_week', 'lines': [group], 'reason': 'Synthetic weekly limit'})['record']
+    h.command('approver', 'policy.activate', {'reason': 'Synthetic activation'}, made['id'], made['revision'])
+    workspace = h.workspace()
+    [marked] = next(p for p in h.snapshot(workspace)['policies'] if p['id'] == made['id'])['definition']['rule']['lines']
+    assert marked['_who_group'] is True
+    [sent] = next(r for r in h.get('coordinator', f"/api/workspaces/{workspace['id']}/rule-map")['rules'] if r['id'] == made['id'])['lines']
+    assert sent['id'] == group['id'] and sent['numbers']['max']['value'] == 1 and 'binding_value' in sent
+
+    def keys(value):
+        return ({*value}.union(*map(keys, value.values())) if isinstance(value, dict) else set().union(*map(keys, value)) if isinstance(value, list) else set())
+    assert not [key for key in keys(sent) if key.startswith('_')]

@@ -125,9 +125,9 @@ export function clashDialog(list:Clash[],own:(c:Clash)=>(()=>void)|undefined,oth
     });});
 }
 
-export function timingProblems(p:Pick<SeriesOverlapPreview,'unresolved_times'|'invalid_duration_dates'|'conflict_check_incomplete'>):string[]{
+export function timingProblems(p:Pick<SeriesOverlapPreview,'unresolved_times'|'invalid_duration_dates'|'invalid_duration_reasons'|'conflict_check_incomplete'>):string[]{
   return [...(p.unresolved_times||[]).map(i=>`${formatDay(i.occurrence_on,'UTC')} · ${i.field} time ${i.occurrence_on===i.time.date?'':formatDay(i.time.date)+' '}${i.time.time} ${i.time.kind==='ambiguous'?'happens twice':'doesn’t exist'}.`),
-    ...(p.invalid_duration_dates||[]).map(d=>`${formatDay(d,'UTC')} · the session duration is invalid.`),
+    ...(p.invalid_duration_dates||[]).map(d=>`${formatDay(d,'UTC')} · ${p.invalid_duration_reasons?.[d]||'This date does not fit the duty type.'}`),
     ...(p.conflict_check_incomplete?['Some sessions could not be checked for double bookings.']:[])];
 }
 

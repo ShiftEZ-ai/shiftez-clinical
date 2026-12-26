@@ -370,7 +370,14 @@ def test_recurring_preview_keeps_valid_days_and_saves_clock_change_decisions(h):
 
     first_fold, second_fold = [option['instant'] for option in issues[1]['time']['choices']]
     value['definition']['excluded_dates'] = [spring]
+    # From the first 01:30 the duty keeps its times on the wall and lasts two real hours: it fits (#4621).
     value['definition']['time_overrides'] = {autumn: {'start': first_fold}}
+    kept = preview(h, value)
+    assert kept.get('unresolved_times', []) == kept.get('invalid_duration_dates', []) == []
+    longer = next(row for row in kept['occurrences'] if row['occurrence_on'] == autumn)
+    assert aware(longer['end']) - aware(longer['start']) == timedelta(hours=2)
+    # Two hours on the wall do not: the choices stay on offer.
+    value['definition']['time_overrides'] = {autumn: {'start': first_fold, 'end': '2027-11-07T08:30:00Z'}}
     too_long = preview(h, value)
     assert too_long.get('unresolved_times', []) == issues[1:]
     assert {row['occurrence_on'] for row in too_long['occurrences']} == dates - {spring, autumn}
@@ -440,7 +447,7 @@ def test_series_reports_duration_crossing_a_fold_between_ordinary_endpoints(h):
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).timezone = ZONE
     typ = h.configure('assignment_types', {'name': 'Synthetic two-hour duty', 'starts_on': '2020-01-01',
-        'definition': {'maximum_duration_minutes': 180, 'default_timing': {'start_time': '00:30', 'end_time': '02:30'}}})['record']
+        'definition': {'maximum_duration_minutes': 180}})['record']
     value = candidate(h, weekday=6)
     value.update(starts_on='2027-10-31', ends_on='2027-11-16', assignment_type_id=typ['id'])
     value['definition'].update(anchor=value['starts_on'], timezone=ZONE, default_person_ids=[], usual_assignees_fixed=False,
@@ -451,7 +458,7 @@ def test_series_reports_duration_crossing_a_fold_between_ordinary_endpoints(h):
     assert autumn in {shift['occurrence_on'] for shift in before}
     with transaction(h.app.state.engine, write=True) as db:
         duty_type = db.get(m.AssignmentType, typ['id'])
-        duty_type.definition = {**duty_type.definition, 'maximum_duration_minutes': 120}
+        duty_type.definition = {**duty_type.definition, 'maximum_duration_minutes': 119}
 
     expected = {'2027-10-31', '2027-11-14'}
     for overrides in ({}, {autumn: {'start': '2027-11-07T04:30:00Z'}}):
@@ -467,6 +474,13 @@ def test_series_reports_duration_crossing_a_fold_between_ordinary_endpoints(h):
     assert refusal['details'].get('invalid_duration_dates', []) == [autumn]
     assert h.detail(rota)['shifts'] == before
 
+    with transaction(h.app.state.engine, write=True) as db:
+        duty_type = db.get(m.AssignmentType, typ['id'])
+        duty_type.definition = {**duty_type.definition, 'maximum_duration_minutes': 120}
+    # Two hours on the wall are within two hours, on the date of the change as on every other (#4621).
+    value['definition']['time_overrides'] = {}
+    checked = preview(h, value, saved)
+    assert checked.get('invalid_duration_dates', []) == [] and {row['occurrence_on'] for row in checked['occurrences']} == expected | {autumn}
     value['definition']['excluded_dates'] = [autumn]
     row = save(h, value, row=saved)['record']
     new_rota = h.command('coordinator', 'workspace.create', {'name': 'Synthetic recurring exclusion',

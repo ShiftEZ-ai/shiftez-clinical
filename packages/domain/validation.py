@@ -16,12 +16,13 @@ from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
-from .time import configured_duration_matches, aware, duration_hours, local_clock, local_midnight, overlaps, parse_date, union_hours, zone_info
+from .time import (configured_duration_matches, aware, duration_hours, duration_refusal, duty_minutes, local_clock, local_midnight, overlaps, parse_date, union_hours,
+                   within_duty_duration_limit, zone_info)
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
 from .input_manifest import digest
-from .conditions import (EvaluationSnapshot, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
+from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
                          scope_matches_throughout, without_level)
@@ -66,7 +67,10 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 94: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
 # 94: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
 # 95: work a rest limit does not concern no longer hides the duty it names (#4906).
-ENGINE_VERSION = "manual-core-95"
+# 96: a duty keeps its times on the wall when the clocks change, for its length, staffing and equipment (#4621, #4981).
+# 96: a night over the week's end counts its hours in each week under that week's strength (#4751).
+# 96: an open draft holds every mandatory limit on today's lists, and continuity counts today's trainees (#4592).
+ENGINE_VERSION = "manual-core-96"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -492,6 +496,18 @@ def effective_issued_definition(issued, current, *, draft=False):
     return effective
 
 
+def staffing_rows(data, shift, definition):
+    """The staffing rows of a duty's stored definition, as every reader must see them on its own date (`time.duty_minutes`)."""
+    return duty_minutes(definition.get('requirements') or (), shift['start'], shift['end'],
+                        (data.get('organisation') or {}).get('timezone'), maximum_duration_minutes(definition))
+
+
+def on_its_date(data, shift, definition):
+    """A duty type's stored settings with their staffing rows on this duty's date. Resolved settings have them already."""
+    dated = staffing_rows(data, shift, definition)
+    return definition if dated is (definition.get('requirements') or ()) else {**definition, 'requirements': dated}
+
+
 def _effective_type_definition_parts(data, shift):
     issued = shift['type_snapshot']['definition']
     operational = bool(data.get('operational'))
@@ -506,6 +522,11 @@ def _effective_type_definition_parts(data, shift):
 
 def _effective_type_definition_view(data, shift):
     """Read-only view for internal domain readers that never mutate the resolved definition."""
+    return on_its_date(data, shift, _stored_type_definition_view(data, shift))
+
+
+def _stored_type_definition_view(data, shift):
+    """The same settings with their minutes as stored: what the contract validates. A converted row may pass the maximum."""
     issued, current, operational, published, prepared = _effective_type_definition_parts(data, shift)
     cache = data.get('_line_index_cache')
     if cache is not None:
@@ -534,7 +555,7 @@ def effective_type_definition(data, shift):
         key = id(issued), id(current), operational, published
         entry = definitions.get(key)
         if entry is not None and entry[0] is issued and entry[1] is current:
-            return pickle.loads(entry[2])
+            return on_its_date(data, shift, pickle.loads(entry[2]))
     if operational and published:
         effective = effective_issued_definition(issued, current)
     else:
@@ -545,8 +566,8 @@ def effective_type_definition(data, shift):
         # Retain the sources so their identities cannot be reused during this run.
         encoded = pickle.dumps(effective, protocol=pickle.HIGHEST_PROTOCOL)
         definitions[key] = issued, current, encoded
-        return pickle.loads(encoded)
-    return effective
+        return on_its_date(data, shift, pickle.loads(encoded))
+    return on_its_date(data, shift, effective)
 
 
 def type_may_reserve(data, shift):
@@ -718,7 +739,8 @@ def lead_qualified(data, person_id, shift, lead, a, b):
         return leadership.qualified(data, person_id, shift, a, b)
     return ((not lead['capability_ids'] or bool(set(lead['capability_ids']) & capabilities_for(data, person_id, shift, a, b)))
             and (not lead['category_ids'] or bool(set(lead['category_ids']) & categories_for(data, person_id, a, b, for_duty=True)))
-            and conditions_match(data, lead.get('conditions'), person_id, shift, a, b))
+            # A duty type's own requirement: its conditions name today's lists in an open draft, like its ranks and skills.
+            and conditions_match(safety_scope_inputs(data, {'_current_safety_scope': True}), lead.get('conditions'), person_id, shift, a, b))
 
 
 def department_memberships(data, person_id, department_id, a, b):
@@ -876,7 +898,8 @@ def _required_programme_spec(data, definition, shift, memberships):
 def active_programme_memberships(data, person_id, dept, a, b, *, allowed_programme_ids=()):
     """Return active programme_memberships rows covering [a, b) in department `dept`."""
     zone = data["organisation"]["timezone"]
-    programmes = data.get("programmes") or {}
+    # Whether a programme runs is asked of today's list, as for a duty's ranks and skills.
+    programmes = data["_duty_programmes"] if "_duty_programmes" in data else data.get("programmes") or {}
     allowed = set(allowed_programme_ids)
     matched = []
     for row in person_rows(data, "programme_memberships", person_id):
@@ -1092,30 +1115,29 @@ def qualified(data, person_id, shift, definition, a, b):
     dates_cache = data.get('_person_dates_cache')
     person = data.get('people', {}).get(person_id) if dates_cache is not None else None
     if person is not None and person.get('active', True) and a < b:
-        duty_cats = data.get('_duty_categories')
-        if duty_cats is None:
+        duty_cats, duty_progs = data.get('_duty_categories'), data.get('_duty_programmes')
+        if duty_cats is None and duty_progs is None:
             dkey = ('points', person_id)
             points = dates_cache.get(dkey)
             if points is None:
                 from .conditions import _change_points
                 points = dates_cache[dkey] = _change_points(data, person_id)
         else:
-            dkey = ('duty_points', person_id, id(duty_cats))
+            dkey = ('duty_points', person_id, id(duty_cats), id(duty_progs))
             entry = dates_cache.get(dkey)
-            if entry is None or entry[0] is not duty_cats:
+            if entry is None or entry[0] is not duty_cats or entry[1] is not duty_progs:
                 from .conditions import _change_points
                 base = dates_cache.get(('points', person_id))
                 if base is None:
                     base = dates_cache[('points', person_id)] = _change_points(data, person_id)
                 zone = data['organisation']['timezone']
-                extra = {local_midnight(str(duty_cats[r['category_id']][f]), zone)
-                         for r in person_rows(data, 'memberships', person_id)
-                         if r['category_id'] in duty_cats
-                         for f in ('starts_on', 'ends_on') if duty_cats[r['category_id']].get(f)}
+                held = [(duty_cats or {}).get(r['category_id']) for r in person_rows(data, 'memberships', person_id)]
+                held += [(duty_progs or {}).get(r.get('programme_id')) for r in person_rows(data, 'programme_memberships', person_id)]
+                extra = {local_midnight(str(row[f]), zone) for row in held if row for f in ('starts_on', 'ends_on') if row.get(f)}
                 points = tuple(sorted(set(base) | extra)) if extra else base
-                dates_cache[dkey] = (duty_cats, points)
+                dates_cache[dkey] = (duty_cats, duty_progs, points)
             else:
-                points = entry[1]
+                points = entry[2]
         idx_a = bisect_right(points, a)
         if idx_a == bisect_left(points, b):
             sup = definition.get('supervision') or {}
@@ -1126,6 +1148,7 @@ def qualified(data, person_id, shift, definition, a, b):
                     bool(sup.get('programme_required')),
                     tuple(sup.get('trainee_category_ids') or ()) if sup.get('programme_required') else (),
                     id(duty_cats) if duty_cats is not None else None,
+                    id(duty_progs) if duty_progs is not None else None,
                     idx_a)
             if failures_cache is not None:
                 failures = failures_cache.get(ikey)
@@ -1207,7 +1230,42 @@ def _policy_scope_key(policy):
             freeze_key(policy['definition']['scope']))
 
 
+def week_parts(data, policy, entries):
+    """Hours a week whose strength can change from week to week: a duty over the week's end is one part for each week.
+
+    Each part is matched by the times of the whole duty and under the strength of its own week, and counts its own hours.
+    Entries are (duty, participation, start, end, ...); any other rule gets them back unchanged."""
+    rule = policy['definition']['rule']
+    if (rule['kind'] != 'max_hours' or rule['window'] != 'week'
+            or not has_session_lines(scope_tree(policy['definition']['scope']), {OUTRANKED, INHERITED_LEVEL})):
+        return entries
+    zone, week_start = data['organisation']['timezone'], data['organisation']['week_start']
+    cache = data.get('_line_index_cache')
+    kept = {} if cache is None else cache.setdefault('week_parts', {})
+    rows, split = [], False
+    for row in entries:
+        shift, participant, a, b, *rest = row
+        weeks = sorted(workload_windows(a, b, rule, zone, week_start)) if a < b else ()
+        if len(weeks) < 2 or COUNTED in shift:
+            rows.append(row)
+            continue
+        split = True
+        for first, last in weeks:
+            lo, hi = max(a, first), min(b, last)
+            # Answers are kept by a duty's identity: the same duty gives the same part again.
+            known = kept.get((shift['id'], a, b, first))
+            if known is None or known[0] is not shift:
+                known = kept[shift['id'], a, b, first] = shift, {
+                    **shift, COUNTED: (lo.astimezone(zone_info(zone)).date(), a, b)}
+            rows.append((known[1], participant, lo, hi, *rest))
+    return sorted(rows, key=lambda row: (row[2], row[3])) if split else entries
+
+
 def policy_applies(data, policy, person_id, shift, a, b):
+    sid = shift['id'] if shift is not None else None
+    if shift is not None and COUNTED in shift:
+        day, a, b = shift[COUNTED]
+        sid = sid, day
     cache = data.get('_policy_applies_cache')
     if cache is None:
         return _policy_applies(data, policy, person_id, shift, a, b)
@@ -1223,7 +1281,7 @@ def policy_applies(data, policy, person_id, shift, a, b):
     # at every trial. The solver asks about everyone everywhere once, where keeping them would only cost memory.
     if not entry[1] and not data.get('_policy_applies_people'):
         return _policy_applies(data, policy, person_id, shift, a, b)
-    key = (shift['id'], a, b, person_id is None) if entry[1] else (shift['id'], a, b, person_id)
+    key = (sid, a, b, person_id is None) if entry[1] else (sid, a, b, person_id)
     if key not in entry[2]:
         entry[2][key] = _policy_applies(data, policy, person_id, shift, a, b)
     return entry[2][key]
@@ -1737,6 +1795,8 @@ def counting_policy(policy):
 def workload_matches(data, policy, person_id, shift, a, b):
     """Known person scope selects institutional work without filtering out other departments."""
     # Greedy trials change participants, while these dated scope facts stay fixed for the run.
+    if shift is not None and COUNTED in shift:
+        _, a, b = shift[COUNTED]
     cache = data.get('_workload_matches_cache')
     # A must counts all work of its line in the window or run it is in force for, also where its strength has changed.
     scope = policy['definition']['scope']
@@ -1872,9 +1932,37 @@ def resource_sessions(data, shifts, resource_id, a, b):
     return [t for c, d, t in rows[lo:hi] if a < d]
 
 
-def location_type_allowed(definition, location):
+def duty_room(data, location_id):
+    """The kind of a room and every place around it, as a duty type reads them: today's where they moved since the draft."""
+    if moved := (data.get('_duty_places') or {}).get('rooms', {}).get(location_id):
+        return moved['kind'], moved['areas']
+    return data['locations'][location_id].get('location_type_id'), ancestor_ids(data, location_id)
+
+
+def duty_room_kind(data, location_id):
+    """The dates of a room's kind; the draft's list does not have to know a kind that was added later."""
+    kinds, today = data.get("location_types") or {}, duty_room(data, location_id)[0]
+    return kinds.get(today) or (data.get("_duty_places") or {}).get("kinds", {}).get(today) or kinds.get(
+        data["locations"][location_id].get("location_type_id"))
+
+
+def duty_places(data, shifts):
+    """The rooms and pools that moved since the draft and that a duty type of these duties asks about."""
+    moved = data.get('_duty_places') or {}
+    rooms, pools = {}, {}
+    for shift in shifts if moved else ():
+        definition, room = _effective_type_definition_view(data, shift), moved['rooms'].get(shift['location_id'])
+        asked = {demand['resource_pool_id'] for demand in definition.get('resources') or ()}
+        pools.update({ident: moved['pools'][ident] for ident in asked & moved['pools'].keys()})
+        if room and (definition.get('allowed_location_type_ids') or any(
+                moved['pools'].get(ident, data.get('resource_pools', {}).get(ident, {}).get('location_id')) for ident in asked)):
+            rooms[shift['location_id']] = room
+    return {'rooms': rooms, 'pools': pools} if rooms or pools else {}
+
+
+def location_type_allowed(data, definition, location_id):
     allowed = definition.get("allowed_location_type_ids") or []
-    return not allowed or location["location_type_id"] in allowed
+    return not allowed or duty_room(data, location_id)[0] in allowed
 
 
 def location_authorities(data, location_id):
@@ -1894,8 +1982,7 @@ def location_authorities(data, location_id):
 def location_validity_findings(data, location_id, start, end):
     """Dated location type and ancestor checks shared with overtime eligibility."""
     zone = data["organisation"]["timezone"]
-    loc = data["locations"][location_id]
-    if not valid_dates(data["location_types"][loc["location_type_id"]], start, end, zone):
+    if not valid_dates(duty_room_kind(data, location_id), start, end, zone):
         yield "LOCATION_TYPE_INACTIVE", "Location type is not active for the session interval"
     if any(not valid_dates(row, start, end, zone)
            for chain in location_authorities(data, location_id) for row in chain):
@@ -1978,7 +2065,7 @@ def _closures_by_location(data):
 
 
 def validate_session_setup(data, shift, shifts, definition, add):
-    """Assignment-independent checks shared by validation and solver preflight."""
+    """Assignment-independent checks shared by validation and solver preflight. `definition`: as stored, not on its date."""
     zone = data['organisation']['timezone']
     focus = data.get('_focus_set')
     if focus is None:
@@ -2006,8 +2093,8 @@ def validate_session_setup(data, shift, shifts, definition, add):
         add('CONFIGURED_DURATION_REQUIRED', 'Book the complete configured duration; configure a shorter duty type instead', sid)
     if in_focus and definition.get('session_unit_basis', 'fixed') != 'fixed':
         add('FIXED_SESSION_UNITS_REQUIRED', 'Update this duty type to count session units per complete assignment', sid)
-    if duration_hours(start, end) * 60 > maximum_duration_minutes(definition):
-        add("DURATION_LIMIT", "Session exceeds the assignment type's maximum duration", sid)
+    if not within_duty_duration_limit(start, end, maximum_duration_minutes(definition), zone):
+        add("DURATION_LIMIT", duration_refusal(typ.get("name", ""), start, end, maximum_duration_minutes(definition), zone), sid)
     if attribute_issue := attribute_finding(authored, shift["attributes"],
                                             cache=data.get('_line_index_cache'), canonical=typ["definition"]):
         add(*attribute_issue, sid)
@@ -2018,9 +2105,9 @@ def validate_session_setup(data, shift, shifts, definition, add):
         if service_id not in services or not valid_dates(services[service_id], start, end, zone):
             add("SERVICE_INACTIVE", "A supported service is inactive during this session", sid)
     loc = data["locations"][shift["location_id"]]
-    if not location_type_allowed(definition, loc):
+    if not location_type_allowed(data, definition, shift["location_id"]):
         add("LOCATION_TYPE", "Location type is not permitted for this assignment type", sid)
-    if not valid_dates(data["location_types"][loc["location_type_id"]], start, end, zone):
+    if not valid_dates(duty_room_kind(data, shift["location_id"]), start, end, zone):
         add("LOCATION_TYPE_INACTIVE", "Location type is not active for the session interval", sid)
     loc_id_key = loc["id"]
     la_cache = data.get("_eval_location_authorities")
@@ -2082,6 +2169,7 @@ def coverage_boundary_inputs(data):
     dated_rows = (data["memberships"], data.get("programme_memberships", []), data["policies"],
                   data.get("rotations", []), data["eligibilities"], data["grants"],
                   data.get("_duty_capabilities", {}).values(), data.get("_duty_categories", {}).values(),
+                  data.get("_duty_programmes", {}).values(),
                   *(source.get(key, {}).values() for source in (data, data.get('_current_safety_scope_inputs') or {})
                     for key in ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')))
     authority_bounds = {_midnight(value, zone)
@@ -2724,6 +2812,7 @@ def pair_scope(data, policy, pid):
 def workload_gaps(data, rule, selected, focus, names=None):
     """Latest-end rest/travel gaps beside a focus duty, with the scope (`pair_scope`), ancestor and unknown-place gates."""
     kind = rule['kind']
+    data = safety_scope_inputs(data, rule)
     required = rule['hours'] if kind == 'min_rest' else rule['minutes'] / 60
     pairs = workload_predecessors(selected)
     if names is not None:
@@ -2780,6 +2869,7 @@ def workload_selected(data, policy, pid, entries):
     """The counted institutional duties and external duties lacking the classification this rule needs."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     kind = rule['kind']
+    entries = week_parts(data, policy, entries)
     if kind == 'min_rest':
         selected = list(entries)
     else:
@@ -3186,11 +3276,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         issued = shift['type_snapshot']['definition']
         effective = effective_issued_definition(issued, data['types'][type_id]['definition'])
         start = aware(shift['start'])
-        requirements = [row for row in issued.get('requirements') or []
+        requirements = [row for row in staffing_rows(data, shift, issued)
                         if start + timedelta(minutes=row.get('from_minute', 0)) <= a
                         and b <= (start + timedelta(minutes=row['to_minute'])
                                   if row.get('to_minute') is not None else aware(shift['end']))]
-        current_requirements = [row for row in effective.get('requirements') or []
+        current_requirements = [row for row in staffing_rows(data, shift, effective)
                                 if start + timedelta(minutes=row.get('from_minute', 0)) <= a
                                 and b <= (start + timedelta(minutes=row['to_minute'])
                                           if row.get('to_minute') is not None else aware(shift['end']))]
@@ -3731,11 +3821,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if extra_cover and person_ids and '_overtime_originals' not in data:
             data['_overtime_originals'] = {p['id']: p for p in raw_policies}
         if setup_cache is None:
-            validate_session_setup(data, shift, shifts, definition, add)
+            validate_session_setup(data, shift, shifts, _stored_type_definition_view(data, shift), add)
         else:
             if sid not in setup_cache:
                 setup = []
-                validate_session_setup(data, shift, shifts, definition,
+                validate_session_setup(data, shift, shifts, _stored_type_definition_view(data, shift),
                                        lambda *args, **kwargs: setup.append((args, kwargs)))
                 setup_cache[sid] = setup
             for args, kwargs in setup_cache[sid]:
@@ -4245,7 +4335,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 focal = observed[0]
             else:
                 focal = [
-                    (s, p, a, b) for s, p, a, b in entries if s["id"] in focus
+                    (s, p, a, b) for s, p, a, b in week_parts(data, policy, entries) if s["id"] in focus
                     and policy_applies(data, policy, pid, s, a, b)
                     and (p_include_ot or not p["overtime"])]
             names = None

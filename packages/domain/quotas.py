@@ -25,7 +25,7 @@ from .weekends import presence_weekends
 from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          personal_count_bucket, personal_scope_visible,
-                         quota_target_scope, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
+                         quota_target_scope, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import aware, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
 
@@ -460,6 +460,7 @@ def departmental_dates(data, person_id, scope, first, last, *, budget=None, reas
     from .conditions import rule_holds, _condition_points
     from .fairness import AWAY
     from .validation import category_scope_ids, person_rows
+    data = safety_scope_inputs(data, scope)
     ranks = category_scope_ids(scope)
     programme_id = scope.get('programme_id')
     tree, zone = scope_tree(scope), data['organisation']['timezone']
@@ -540,7 +541,8 @@ def departmental_days(data, person_id, scope, first, last, *, budget=None):
 def calendar_working_dates(data, calendar_id, first, last, cache, *, weekend=None):
     from .resources import closed_intervals
 
-    key = ('proration_calendar', calendar_id, tuple(weekend) if weekend is not None else None, first, last)
+    # One report reads advice with the draft's calendars and a mandatory limit with today's.
+    key = ('proration_calendar', '_working_days' in data, calendar_id, tuple(weekend) if weekend is not None else None, first, last)
     if key not in cache:
         working = set()
         calendar = data.get('operating_calendars', {}).get(calendar_id)
@@ -592,6 +594,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     from .recurrence import series_candidate_allowed, usual_assignee_ids
     from .validation import effective_type_definition, every_day_all_day, person_rows, qualified, supervision_scope
 
+    data = safety_scope_inputs(data, policy['definition']['scope'])
     rule = policy['definition']['rule']
     policy = {**policy, '_throughout': True}  # every day, and the proof that there is none
     full = dated(policy, starts_on=first.isoformat(), ends_on=last.isoformat(), comparison='maximum')
@@ -924,7 +927,8 @@ def _date_reader(data, conditions, cache):
     from .conditions import scope_applies
     if not conditions:
         return lambda day: True
-    known = cache.setdefault(('counts_on', json.dumps(conditions, sort_keys=True)), {})
+    # One report reads advice with the draft's date sets and a mandatory limit with today's: each keeps its own answers.
+    known = cache.setdefault(('counts_on', id(data.get('date_sets')), json.dumps(conditions, sort_keys=True)), {})
 
     def read(day):
         if day not in known:
@@ -1123,6 +1127,7 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
 def window_proration(data, policy, pid, amount, cache, budget):
     """Resolve a person's lower bound once, before any scheduler consumes the report."""
     from .conditions import quota_day_scope
+    data = safety_scope_inputs(data, policy['definition']['scope'])
     rule = policy['definition']['rule']
     if explicit_proration(rule):
         return explicit_window_proration(data, policy, pid, amount, cache, budget)
@@ -1317,7 +1322,8 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
             or rule['overtime'] == 'only' and not p.get('overtime', False)
             or rule['metric'] == 'lead_turns' and not p.get('team_lead')
             or scope.get('service_id') and scope['service_id'] not in shift['service_ids']
-            or scope.get('location_id') and scope['location_id'] not in ancestor_ids(data, shift['location_id'])):
+            or scope.get('location_id') and scope['location_id'] not in ancestor_ids(
+                safety_scope_inputs(data, scope), shift['location_id'])):
         return None
     start, end = aware(p['start']), aware(p['end'])
     if policy.get('_live_zero'):
@@ -1853,7 +1859,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                    "balance_between_people": policy["definition"].get("balance_between_people", True),
                    "overtime": rule["overtime"],
                    "assignment_type_ids": list(rule["assignment_type_ids"]), "participation": list(rule["participation"]),
-                   "scope": dict(policy.get('_count_scope', scope)), "exception_id": exc["id"] if exc else None,
+                   # Which lists it was read with is no part of a report.
+                   "scope": {key: value for key, value in policy.get('_count_scope', scope).items() if key != '_current_safety_scope'},
+                   "exception_id": exc["id"] if exc else None,
                    "line": (policy.get("template_line") or {}).get("line"), "line_id": (policy.get("template_line") or {}).get("id"),
                    "slot": (policy.get("template_line") or {}).get("slot"),
                    **({'count_bucket': policy['count_bucket']} if 'count_bucket' in policy else {})}

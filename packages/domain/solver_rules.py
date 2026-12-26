@@ -57,7 +57,12 @@ from .rule_serialization import stored_definition
 # 95: work a rest limit does not concern no longer hides the duty it names (#4906).
 # 95: a kept duty with a typed reason is left out of the limit the reason covers, as in the check (#4934).
 # 95: a neighbouring rota's breach raises a limit only where this rota's kept work already shares it (#4903).
-COMPILER_VERSION = 'cp-sat-95'
+# 96: a duty keeps its times on the wall when the clocks change, for its length, staffing and equipment (#4621, #4981).
+# 96: a line that names people by a tag is built like one that names them one by one (#4788).
+# 96: a booking kept during leave with a typed reason is cover (#4838).
+# 96: a night over the week's end counts its hours in each week under that week's strength (#4751).
+# 96: mandatory limits and the pairings of supervision continuity are built on today's lists in an open draft (#4592).
+COMPILER_VERSION = 'cp-sat-96'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

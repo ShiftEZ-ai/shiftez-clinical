@@ -56,7 +56,8 @@ def prepare(db, actor, source, target):
             'end': local_midnight(date.fromisoformat(str(row.get('ends_on') or target.ends_on)), data['organisation']['timezone']).isoformat()}
         return allowed(pid, interval, interval)
     bundles = plan(source.id, fork.base_content, fork.fork_content, source_content, content,
-                   fork.session_map, assignment_allowed=allowed, adjustment_allowed=adjustment_allowed)
+                   fork.session_map, assignment_allowed=allowed, adjustment_allowed=adjustment_allowed,
+                   organisation=data['organisation'])
     for bundle in bundles:
         adjustment = bundle.get('yours') or bundle.get('before') or {}
         person = data['people'].get(bundle.get('person_id') or adjustment.get('person_id'), {})

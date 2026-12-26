@@ -6,7 +6,7 @@ from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
 from .validation import (_effective_type_definition_view, _qualification_key, qualification_failures, qualified, within_dates, blocking_restrictions,
                           capabilities_for, is_trainee, person_rows, is_open_extra_cover,
-                          effective_type_definition)
+                          coverage_boundaries, coverage_boundary_inputs, effective_type_definition, rule_coverage_people)
 from datetime import date, timedelta
 from collections import Counter
 
@@ -21,8 +21,18 @@ def placement_exclusions(evidence, *, retained):
     return [reason for reason in evidence['exclusions'] if not retained or reason['code'] != 'OVERTIME_NOT_ALLOWED']
 
 
+def _booked_cover(data, shift, people, inputs):
+    """The parts of the duty between the check's own cuts, each with those of these booked people who cover it."""
+    points = sorted(coverage_boundaries(data, shift, shift['start'], shift['end'], inputs=inputs))
+    return [(a, b, people & {p['person_id'] for p in rule_coverage_people(
+        data, shift, a, b, overlap_pairs=data.get('_kept_overlap_pairs'))}) for a, b in zip(points, points[1:])]
+
+
 def direct_coverage_shortages(data, evidence, editable):
-    """Prove distinct headcount/capability upper bounds, never full feasibility."""
+    """Prove distinct headcount/capability upper bounds, never full feasibility.
+
+    A booked person covers as the check counts them, part by part: during leave with a stored reason, or on one side of a
+    break. That holds for a booking the run may move too: the rota as it stands is a plan. A new placement needs the whole duty."""
     from .generation_scope import population_allows
     check = data.get('_check_budget')
     indexed = {(row['shift_id'], row['person_id']): row for row in evidence}
@@ -30,6 +40,7 @@ def direct_coverage_shortages(data, evidence, editable):
     checked_at = clock_now().isoformat()
     rule_names = {p['id']: p['name'] for p in data['policies']}
     capabilities = data.get('_duty_capabilities') or data.get('capabilities', {})
+    boundary_inputs = None
     for shift in data['shifts']:
         if check is not None:
             check()
@@ -53,7 +64,13 @@ def direct_coverage_shortages(data, evidence, editable):
             candidates.append({'person_id': pid, 'exclusions': reasons})
         definition = effective_type_definition(data, shift)
         supervision = definition.get('supervision')
-        available = [c for c in candidates if not c['exclusions']]
+        parts = [(start, end, frozenset())]
+        partial = {c['person_id'] for c in candidates if c['exclusions'] and c['person_id'] in existing}
+        if partial:
+            boundary_inputs = boundary_inputs or coverage_boundary_inputs(data)
+            parts = _booked_cover(data, shift, partial, boundary_inputs)
+        covering = frozenset().union(*(people for _, _, people in parts))
+        available = [c for c in candidates if not c['exclusions'] or c['person_id'] in covering]
         # A pool containing only whole-duty trainees cannot supervise itself.
         # Keep this necessary condition conservative when ranks change mid-duty.
         if supervision and available and all(
@@ -88,18 +105,27 @@ def direct_coverage_shortages(data, evidence, editable):
                     f'definition.requirements.{position}.capabilities.{clause_index}.minimum')
                     for lo, hi in zip(points, points[1:]))
             for lo, hi, minimum, capability, path in checks:
-                considered = []
-                for candidate in candidates:
-                    if check is not None:
-                        check()
-                    reasons = list(candidate['exclusions'])
-                    pid = candidate['person_id']
-                    if capability and capability not in capabilities_for(data, pid, shift, lo, hi):
-                        reasons.append({'code': 'CAPABILITY_NOT_GRANTED', 'capability_id': capability,
-                            'existing_record_ids': [g['id'] for g in data['grants']
-                                if g['person_id'] == pid and g['capability_id'] == capability]})
-                    considered.append({'person_id': pid, 'exclusions': reasons})
-                eligible = [p['person_id'] for p in considered if not p['exclusions']]
+                # The part with the fewest people bounds the whole interval. Different people may cover different parts.
+                considered = eligible = None
+                for a, b, covers in parts:
+                    a, b = max(a, lo), min(b, hi)
+                    if a >= b:
+                        continue
+                    judged = []
+                    for candidate in candidates:
+                        if check is not None:
+                            check()
+                        pid = candidate['person_id']
+                        reasons = [r for r in candidate['exclusions']
+                                   if pid not in covers or r['code'] == 'SUPERVISION_UNAVAILABLE']
+                        if capability and capability not in capabilities_for(data, pid, shift, a, b):
+                            reasons.append({'code': 'CAPABILITY_NOT_GRANTED', 'capability_id': capability,
+                                'existing_record_ids': [g['id'] for g in data['grants']
+                                    if g['person_id'] == pid and g['capability_id'] == capability]})
+                        judged.append({'person_id': pid, 'exclusions': reasons})
+                    here = [p['person_id'] for p in judged if not p['exclusions']]
+                    if eligible is None or len(here) < len(eligible):
+                        considered, eligible = judged, here
                 if len(eligible) >= minimum:
                     continue
                 label = capabilities.get(capability, {}).get('name') if capability else None

@@ -8470,6 +8470,8 @@ class SeriesOverlapPreview(Schema):
     # Clock-change fields appear only when set, so older clients keep the original preview contract.
     unresolved_times: list[SeriesTimeIssue] = Field(default_factory=list, exclude_if=lambda value: not value)
     invalid_duration_dates: list[date] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # Why each of those dates does not fit: the length it has, the limit and the duty type that sets it.
+    invalid_duration_reasons: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     conflict_check_incomplete: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
@@ -8493,6 +8495,8 @@ class SeriesOverlapPreviewItem(Schema):
     # Clock-change fields appear only when set, so older clients keep the original preview contract.
     unresolved_times: list[SeriesTimeIssue] = Field(default_factory=list, exclude_if=lambda value: not value)
     invalid_duration_dates: list[date] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # Why each of those dates does not fit: the length it has, the limit and the duty type that sets it.
+    invalid_duration_reasons: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     conflict_check_incomplete: bool = Field(default=False, exclude_if=lambda value: not value)
 
 

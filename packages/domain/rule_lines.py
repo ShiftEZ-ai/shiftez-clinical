@@ -1613,7 +1613,7 @@ def tier(line):
     who = line.get('who')
     if not who or not who.get('conditions'):
         return 1
-    if line.get('who_group'):  # people named by a tag (conditions.with_tags)
+    if line.get('_who_group'):  # people named by a tag (conditions.with_tags)
         return 2
     return 3 if scope_people({'conditions': who}) else 2
 
@@ -1630,7 +1630,7 @@ def unconditional_people(line):
     while len(who.get('conditions') or []) == 1 and 'conditions' in who['conditions'][0]:
         who = who['conditions'][0]
     conditions = who.get('conditions') or []
-    return (not line.get('who_group') and len(conditions) == 1 and conditions[0].get('field') == 'person_ids'
+    return (not line.get('_who_group') and len(conditions) == 1 and conditions[0].get('field') == 'person_ids'
             and conditions[0].get('op', 'any') == 'any')
 
 

@@ -138,7 +138,7 @@ export function seriesClockEditor(form:HTMLFormElement,zone:string,days:()=>Seri
           if(current.start!==stamps.start||current.end!==stamps.end||body!==JSON.stringify(proposal({...values(),[day]:stamps})))
             throw new Error('The times changed. Check them again.');
           if(result.invalid_duration_dates?.includes(day)||result.unresolved_times?.some(i=>i.occurrence_on===day))
-            throw new Error('These times do not fit the duty duration. Adjust the start or end, or exclude the date.');
+            throw new Error([result.invalid_duration_reasons?.[day]||'These times do not fit the duty type.','Adjust the start or end, or exclude the date.'].join(' '));
           const evaluated=result.occurrences.find(o=>o.occurrence_on===day);
           if(!evaluated||Date.parse(evaluated.start)!==Date.parse(stamps.start)||Date.parse(evaluated.end)!==Date.parse(stamps.end))
             throw new Error('This occurrence was not checked with those times. Review the current pattern.');
@@ -153,10 +153,10 @@ export function seriesClockEditor(form:HTMLFormElement,zone:string,days:()=>Seri
     const chosen=values(),issues=p.unresolved_times||[],invalid=p.invalid_duration_dates||[];
     const clockDates=new Set(issues.map(i=>i.occurrence_on)),dates=new Set([...clockDates,...invalid]),n=clockDates.size;
     const summary=[n?`${n} ${n===1?'date falls':'dates fall'} on a clock change. Choose a time for each or exclude it.`:'',
-      invalid.length?'The session duration is invalid. Change the weekly hours or exclude the affected dates.':''].filter(Boolean).join(' ');
+      invalid.length?'Some dates do not fit the duty type. Change the weekly hours or exclude them.':''].filter(Boolean).join(' ');
     reason(summary);
     const saved=new Set(p.conflicts.filter(c=>!unsaved(c,'this')).map(c=>c.occurrence_on||c.date));
-    const key=JSON.stringify([p.occurrences,issues,invalid,chosen,[...saved]]);
+    const key=JSON.stringify([p.occurrences,issues,invalid,p.invalid_duration_reasons,chosen,[...saved]]);
     if(key===previous)return;previous=key;
     const list=el('ul',{class:'impact-list'});
     const occurrences=new Map(p.occurrences.map(o=>[o.occurrence_on,o]));
@@ -165,7 +165,7 @@ export function seriesClockEditor(form:HTMLFormElement,zone:string,days:()=>Seri
     const dayLabel=(day:string)=>formatDay(day,zone,spansYears);
     for(const day of daysShown){
       const own=issues.filter(i=>i.occurrence_on===day),row=occurrences.get(day),affected=dates.has(day);
-      const words=own.length?[...new Set(own.map(i=>(day===i.time.date?'':i.field+' time '+dayLabel(i.time.date)+' ')+issueWords(i.time)))].join(' · '):invalid.includes(day)?'the session duration is invalid. Change the weekly hours or exclude this date.'
+      const words=own.length?[...new Set(own.map(i=>(day===i.time.date?'':i.field+' time '+dayLabel(i.time.date)+' ')+issueWords(i.time)))].join(' · '):invalid.includes(day)?(p.invalid_duration_reasons?.[day]||'This date does not fit the duty type.')+' Change the weekly hours or exclude this date.'
         :row?`${formatTime(row.start,zone)}–${formatTime(row.end,zone)}`
         :'';
       const line=el('li',{class:affected?'notice warning':''},el('span',{},`${dayLabel(day)} · ${words}`));

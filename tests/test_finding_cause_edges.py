@@ -186,6 +186,28 @@ def test_matching_template_keeps_its_usual_assignee_condition_context(cause_data
     assert data['recurring_series'] == source
 
 
+@pytest.mark.parametrize('maximum,named', [(720, True), (719, False)])
+def test_a_night_on_the_date_the_clocks_go_back_is_offered_like_any_other(cause_data, maximum, named):
+    """12 hours by the wall and 13 in fact: the session can be saved (#4621), so the hint must name it."""
+    from packages.domain.finding_causes import quota_shortfalls
+
+    data, pid = cause_data
+    [shift] = data['shifts']
+    data['organisation']['timezone'] = 'Europe/London'
+    data['workspace'].update(starts_on='2026-10-19', ends_on='2026-10-26')
+    type_definition(data, maximum_duration_minutes=maximum)
+    data['shifts'], data['focus_ids'] = [], []
+    series_id = uid('ended-saturday-night')
+    data['recurring_series'] = [{'id': series_id, 'name': 'Saturday night', 'revision': 1, 'active': True,
+        'department_id': data['workspace']['department_id'], 'assignment_type_id': shift['assignment_type_id'],
+        'location_id': shift['location_id'], 'starts_on': '2026-09-01', 'ends_on': '2026-10-01',
+        'definition': SeriesDefinition(timezone='Europe/London', anchor='2026-09-06', service_ids=shift['service_ids'],
+            days=[{'weekday': 5, 'start_time': '20:00', 'end_time': '08:00'}]).model_dump(mode='json')}]
+    quota(data, pid, starts_on='2026-10-19', ends_on='2026-10-26', overtime='exclude')
+    [short] = quota_shortfalls(data)
+    assert (short['required'], short['possible'], short['series_ids']) == (1, 0, [series_id] if named else [])
+
+
 @pytest.mark.parametrize('blocker', [None, 'eligibility', 'restriction', 'occupied', 'cancelled', 'moved'])
 def test_personal_extension_needs_a_new_eligible_place(cause_data, blocker):
     from packages.domain.finding_causes import quota_shortfalls

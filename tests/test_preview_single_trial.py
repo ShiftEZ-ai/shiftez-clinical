@@ -479,8 +479,8 @@ def test_the_fingerprint_changes_with_every_field_of_every_record_it_covers(cove
         if token(data, **{kind: {**data[kind], field: value}}) == data['fingerprint']:
             missed.append((kind, field))
     for kind, fields in FIELDS.items():
-        if kind in ('organisation', 'department', 'workspace'):
-            continue
+        if kind in ('organisation', 'department', 'workspace', '_duty_programmes'):
+            continue  # a programme counts where a duty type asks for it: tests/test_duty_type_reads_today.py
         held = data.get(kind)
         rows = list(held.values()) if isinstance(held, dict) else list(held or [])
         # A stored record where the rota has one the manifest keeps, else a synthetic one of this kind.

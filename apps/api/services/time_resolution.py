@@ -2,7 +2,7 @@
 from datetime import date
 
 from apps.api.errors import Problem, require
-from packages.domain.time import LOCAL_TIME_UNRESOLVED, LocalTimeChoiceMismatch, LocalTimeUnresolved, local_midnight, local_stamp
+from packages.domain.time import LOCAL_TIME_UNRESOLVED, LocalTimeChoiceMismatch, LocalTimeUnresolved, day_words, local_midnight, local_stamp
 
 
 def resolve(local, zone, choice=None, *, include_unresolved=False, whole_day=False):
@@ -27,14 +27,23 @@ def resolve(local, zone, choice=None, *, include_unresolved=False, whole_day=Fal
         raise ValueError('Dated instants must be representable in UTC') from None
 
 
-def require_series_times(issues, invalid_duration_dates):
+def require_series_times(issues, invalid_duration_dates, reasons):
+    """`reasons`: the sentence of each refused date, as the preview shows it (series_conflicts.duration_reasons)."""
+    invalid = {'invalid_duration_dates': invalid_duration_dates, **({'invalid_duration_reasons': reasons} if reasons else {})}
     require(not issues, 'SERIES_TIME_UNRESOLVED',
             f'Cannot expand recurring template: {LOCAL_TIME_UNRESOLVED}',
-            details={'unresolved_times': issues, **({'invalid_duration_dates': invalid_duration_dates}
-                                                    if invalid_duration_dates else {})})
-    require(not invalid_duration_dates, 'SERIES_DURATION_INVALID',
-            'The occurrence must match the configured duty duration and elapsed limit. Exclude the affected date or change the template.',
-            details={'invalid_duration_dates': invalid_duration_dates})
+            details={'unresolved_times': issues, **(invalid if invalid_duration_dates else {})})
+    require(not invalid_duration_dates, 'SERIES_DURATION_INVALID', _refused_dates(invalid_duration_dates, reasons), details=invalid)
+
+
+def _refused_dates(dates, reasons):
+    """The first refused date with its reason, how many more there are, and what to do."""
+    if not dates:
+        return ''
+    first, more = date.fromisoformat(str(dates[0])), len(dates) - 1
+    why = reasons.get(first.isoformat(), 'This date does not fit the duty type.')
+    others = f' {more} more {"date does" if more == 1 else "dates do"} not fit.' if more else ''
+    return f'{day_words(first)}: {why}{others} Change the weekly hours or exclude {"these dates" if more else "this date"}.'
 
 
 def resolve_batch(value, zone):

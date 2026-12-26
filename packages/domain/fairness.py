@@ -17,7 +17,7 @@ import math
 from functools import lru_cache, reduce
 
 from .conditions import (_month_shift, _source_points, change_points, conditions_match, counting_key, counting_views,
-                         freeze_key, scope_tree, selector_sources, scope_matches_throughout)
+                         freeze_key, published_places, safety_scope_inputs, scope_tree, selector_sources, scope_matches_throughout)
 from . import leadership
 from .time import aware, duration_hours, local_midnight, local_stamp, parse_date, zone_info
 from .score_normalization import goal_cost, share_satisfaction
@@ -676,7 +676,7 @@ def _goal_intervals(data, policy, pid, first, last):
     department, zone = data['workspace']['department_id'], data['organisation']['timezone']
     memberships = [r for r in person_rows(data, 'memberships', pid) if r['department_id'] == department]
     a, b = local_midnight(first, zone), local_midnight(last, zone)
-    points = sorted(set(change_points(data, pid, a, b)) |
+    points = sorted(set(change_points(safety_scope_inputs(data, policy['definition']['scope']), pid, a, b)) |
                     _source_points(selector_sources(data.get('policies', []), scope_tree(policy['definition']['scope']),
                                                    data.get('_line_index_cache')), a, b, zone))
     result = []
@@ -702,7 +702,7 @@ def people_matching(data, tree, scope, a, b):
                       and (not r.get('ends_on') or str(data['workspace']['starts_on']) < str(r['ends_on']))})
     result = []
     for pid in members:
-        points = change_points(data, pid, a, b)
+        points = change_points(safety_scope_inputs(data, scope or {}), pid, a, b)
         if any((scope is None or scope_matches_throughout(data, scope, pid, None, lo, hi)) and (tree is None or conditions_match(data, tree, pid, None, lo, hi))
                for lo, hi in zip(points, points[1:] + [b])):
             result.append(pid)
@@ -771,7 +771,7 @@ def supervision_eligible(data, policy, people):
         a, b = aware(shift['start']), aware(shift['end'])
         day_bounds = {instant for span in authority_intervals(context, a, b) for instant in span}
         def matches(pid):
-            points = sorted(day_bounds | set(change_points(context, pid, a, b)))
+            points = sorted(day_bounds | set(change_points(safety_scope_inputs(context, policy['definition']['scope']), pid, a, b)))
             return any(goal_applies(context, policy, pid, shift, lo, hi)
                        for lo, hi in zip(points, points[1:] + [b]) if lo < hi)
         hits = {pid for pid in left if matches(pid)
@@ -961,7 +961,7 @@ def eligible_people(data, policy, people):
     shifts = focused
     historical = data.get('_fair_share_history_shifts', []) if policy is not None else []
     shifts = [(shift, data) for shift in shifts] + [
-        (shift, {**data, 'locations': shift.get('_fair_share_locations', data.get('locations', {})),
+        (shift, {**data, **published_places(data, shift.get('_fair_share_locations')),
                  '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}})
         for shift in historical]
     history = (data.get('fairness_history') or {}).get(goal_identity(policy), {}) if policy else {}
@@ -1009,7 +1009,7 @@ def eligible_people(data, policy, people):
             if policy:
                 view = measured(shift, context)
                 if not goal_applies(context, policy, pid, shift, a, b, measured=view):
-                    points = change_points(context, pid, a, b)
+                    points = change_points(safety_scope_inputs(context, policy['definition']['scope']), pid, a, b)
                     if policy['definition']['rule']['metric'] == 'supervision':
                         from .validation import authority_intervals
                         points = sorted(set(points) | {instant for span in authority_intervals(context, a, b) for instant in span})

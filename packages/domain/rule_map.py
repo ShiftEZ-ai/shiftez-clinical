@@ -1026,7 +1026,7 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off
             scoped.append({**entry, 'applied': reason is None, 'unapplied_reason': reason})
     shown_rule = original['definition']['rule'] if scoped else rule
     lines = shown_rule.get('lines') or []
-    displayed_lines = [{**line, 'binding_value': _one_changed(
+    displayed_lines = [{**stored_definition(line), 'binding_value': _one_changed(
         bindings.get((catalogue['id'], line.get('_source_identity', line['id']), slot)) for slot in line['numbers'])}
         for line in lines if dated(line)]
     number = rule_number(shown_rule)

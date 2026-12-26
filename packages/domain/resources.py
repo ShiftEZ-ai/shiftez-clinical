@@ -1,7 +1,7 @@
 """Opening-window and fungible-resource evaluation, shared by every planner path.
 
 No holiday, equipment quantity or clinical entitlement is inferred from a label.
-Calendars use explicit local day windows; resource reservations use elapsed instants.
+Calendars use explicit local day windows; resource reservations use elapsed instants, resolved by `time.duty_minutes`.
 """
 
 from .recurrence import inactive
@@ -9,7 +9,7 @@ from calendar import day_name
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from .time import aware, local_midnight, local_stamp, overlaps, duration_hours
+from .time import aware, duty_minutes, local_midnight, local_stamp, overlaps, duration_hours
 from .date_sets import DateSetRangeError, matching_date_sets, prepare_date_sets
 
 
@@ -138,12 +138,13 @@ def check_calendar(data, calendar_id, start, end, shift_id, add, owner):
             extra={**owner, "calendar_id": calendar_id}, explanation=explanation)
 
 
-def resource_intervals(shift, definition):
+def resource_intervals(shift, definition, zone):
     demands = definition.get("resources", [])
     if not demands:
         return
+    from .validation import maximum_duration_minutes
     start, end = aware(shift["start"]), aware(shift["end"])
-    for demand in demands:
+    for demand in duty_minutes(demands, start, end, zone, maximum_duration_minutes(definition)):
         a = start + timedelta(minutes=demand["from_minute"])
         b = start + timedelta(minutes=demand["to_minute"]) if demand.get("to_minute") is not None else end
         yield demand, a, b, min(b, end)
@@ -172,6 +173,7 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
 
     Without pools, each duty's checks read only its own envelope, definition and the fixed catalogue: `replay`, private
     to trials on one immutable snapshot, keeps them by duty object so an unchanged duty repeats them without work."""
+    from .validation import duty_room
     report = add
     preview = data.get("_preview_openings")
     current = preview if preview is not None else data.get("_current_openings")
@@ -218,7 +220,7 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
             for source in opening_sources:
                 for location_id in ancestor_ids(source, shift["location_id"]):
                     opening(source, "locations", location_id, start, end, sid, {"location_id": location_id})
-        for demand, a, requested_end, b in resource_intervals(shift, definitions[sid]) if reserves else ():
+        for demand, a, requested_end, b in resource_intervals(shift, definitions[sid], data["organisation"]["timezone"]) if reserves else ():
             pool_id = demand["resource_pool_id"]
             pool = pools.get(pool_id)
             if sid in focus and (a >= end or requested_end > end):
@@ -236,7 +238,8 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
             if not valid_dates(pool, a, b, data["organisation"]["timezone"]):
                 report("RESOURCE_INACTIVE", "Required resource pool is inactive or outside its effective interval", sid,
                     a=a, b=b, extra={"resource_pool_id": pool_id})
-            if pool.get("location_id") and pool["location_id"] not in ancestor_ids(data, shift["location_id"]):
+            area = (data.get("_duty_places") or {}).get("pools", {}).get(pool_id, pool.get("location_id"))
+            if area and area not in duty_room(data, shift["location_id"])[1]:
                 report("RESOURCE_LOCATION", "This pool is limited to a different location subtree", sid,
                     a=a, b=b, extra={"resource_pool_id": pool_id})
             for source in opening_sources:
@@ -253,14 +256,14 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
                                               "capacity": pool["capacity"]})
 
 
-def resource_report(snapshot):
-    """Frozen configured reservations, never inventory availability or consumption."""
+def resource_report(snapshot, zone):
+    """Frozen configured reservations in the publication's time zone, never inventory availability or consumption."""
     pools = snapshot.get("resource_pools", {})
     rows = {}
     for shift in snapshot["shifts"]:
         if inactive(shift):
             continue
-        for demand, start, _, end in resource_intervals(shift, shift["type_snapshot"]["definition"]):
+        for demand, start, _, end in resource_intervals(shift, shift["type_snapshot"]["definition"], zone):
             if start >= end:
                 continue
             pid = demand["resource_pool_id"]

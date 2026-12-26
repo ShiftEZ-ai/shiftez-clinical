@@ -328,7 +328,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
     from packages.domain.leadership import ordered_group_memberships
     from packages.domain.recurrence import inactive
     from packages.domain.validation import (coverage_eligible, cover_role_changed, cover_role_context,
-                                            effective_type_definition)
+                                            effective_type_definition, on_its_date)
     unchanged = [(a, b) for a, b in matched if b and b['id'] not in changed and not inactive(b)]
     drift = any(issued_snapshot.get(key) != data['organisation'].get(key)
                 for key in ('input_revision', 'availability_revision'))
@@ -351,7 +351,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
         lines = evidence.get('lines', ())
         for old, sh in unchanged:
             definition = effective_type_definition(inputs, sh)
-            issued_definition = issued_type_definition(old)
+            issued_definition = on_its_date(inputs, old, issued_type_definition(old))
             legacy_role_duty = (drift and not has_cover and (
                 definition.get('supervision') or any(r.get('capabilities') for r in definition['requirements'])
                 or any(p.get('team_lead') for p in sh['participants'])

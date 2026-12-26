@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
-from .conditions import conditions_match, counting_views
+from .conditions import conditions_match, counting_views, safety_scope_inputs
 from .recurrence import inactive
 from .solver_provenance import policy_name
 from .time import aware, local_midnight
@@ -201,7 +201,14 @@ def _supervisor_matches(data, rule, sup_id, shift, a, b):
     conds = rule.get('supervisor_conditions')
     if not conds:
         return True
-    return conditions_match(data, conds, sup_id, shift, a, b)
+    return conditions_match(safety_scope_inputs(data, rule), conds, sup_id, shift, a, b)
+
+
+def _trainee_ranks(data, policy):
+    """A mandatory rule counts the pairings of today's trainees, as a new draft does. A safety kind keeps either list."""
+    if policy['definition']['severity'] != 'mandatory' or '_duty_categories' not in data:
+        return data
+    return {**data, 'categories': data['_duty_categories'], '_categories_cache': {}}
 
 
 def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
@@ -230,6 +237,7 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
         same_supervisor = bool(rule.get('same_supervisor', True))
         mandatory = policy['definition']['severity'] == 'mandatory'
         subjects = _continuity_subjects(data, policy, rota_start, rota_end, zone)
+        ranks = _trainee_ranks(data, policy)
 
         for pid in subjects:
             check()
@@ -253,7 +261,7 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
                     definition = effective_type_definition(data, shift)
                     if not definition.get('supervision'):
                         continue
-                    intervals = trainee_intervals(data, shift, participant)
+                    intervals = trainee_intervals(ranks, shift, participant)
                     if not intervals:
                         continue
                     sup_participant = next((p for p in shift['participants'] if p['person_id'] == sup_id), None)
@@ -367,6 +375,7 @@ def add_supervision_continuity_constraints(
         same_supervisor = bool(rule.get('same_supervisor', True))
         mandatory = policy['definition']['severity'] == 'mandatory'
         subjects = _continuity_subjects(data, policy, rota_start, rota_end, zone)
+        ranks = _trainee_ranks(data, policy)
 
         for pid in subjects:
             check()
@@ -392,7 +401,7 @@ def add_supervision_continuity_constraints(
                         participant = participants.get((sid, pid))
                         if participant is None:
                             continue
-                        intervals = trainee_intervals(data, shift, participant)
+                        intervals = trainee_intervals(ranks, shift, participant)
                         if not intervals:
                             continue
                         if (sid, pid) in pairs_by_shift_trainee:
@@ -429,7 +438,7 @@ def add_supervision_continuity_constraints(
                         sup_id = participant.get('supervisor_person_id')
                         if not sup_id or sup_id == pid:
                             continue
-                        intervals = trainee_intervals(data, shift, participant)
+                        intervals = trainee_intervals(ranks, shift, participant)
                         if not intervals:
                             continue
                         sup_part = next((p for p in shift['participants'] if p['person_id'] == sup_id), None)

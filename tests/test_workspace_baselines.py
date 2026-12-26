@@ -290,7 +290,7 @@ def test_current_safety_rule_binds_a_definition_added_after_capture(h, source):
         assert ident not in safety["text"]
         if source == "tag_rename":
             [captured] = rows[frozen["id"]]["sentences"]
-            assert captured["who"] == "Captured rest group"
+            assert captured["who"] == "Renamed rest group"  # a mandatory limit reads today's lists and names
 
 
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)

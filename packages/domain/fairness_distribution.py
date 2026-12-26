@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import timedelta
 from fractions import Fraction
 
-from .conditions import scope_matches_throughout
+from .conditions import safety_scope_inputs, scope_matches_throughout
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .time import aware
 
@@ -102,6 +102,7 @@ def counted_groups(data, policy, entries=None, *, include_history=True):
     from .fairness import contribution, local_day, goal_identity
     check = data.get('_check_budget', lambda: None)
     rule = policy['definition']['rule']
+    lists = safety_scope_inputs(data, policy['definition']['scope'])
     people = _people(data, policy)
     who, partners = set(people['who']), set(people['partners'])
     groups = defaultdict(lambda: {'total': [], 'selected': []})
@@ -126,13 +127,13 @@ def counted_groups(data, policy, entries=None, *, include_history=True):
             for partner, joint in pairs.items():
                 check()
                 if partner in partners and partner != pid and scope_matches_throughout(
-                        data, {'conditions': rule['partners']}, partner, shift, a, b):
+                        lists, {'conditions': rule['partners']}, partner, shift, a, b):
                     groups[pid, bucket, partner]['total'].append((Fraction(1), joint))
             continue
         coefficient = Fraction(str(contribution(rule['metric'], shift, participant)))
         groups[pid, bucket, None]['total'].append((coefficient, attendance))
         if rule['distribution'] == 'share' and scope_matches_throughout(
-                data, {'conditions': rule['within']}, pid, shift, a, b):
+                lists, {'conditions': rule['within']}, pid, shift, a, b):
             groups[pid, bucket, None]['selected'].append((coefficient, attendance))
     if include_history:
         history = (data.get('fairness_history') or {}).get(goal_identity(policy), {})

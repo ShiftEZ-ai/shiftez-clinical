@@ -342,6 +342,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
     operational = workspace.status == 'published'
     baseline = domain_snapshot(db, workspace, operational=operational, _event_currency=baseline_events)
     from .policies import check_policy
+    from apps.api.workspace_baselines import binds_on_todays_lists
     from packages.domain.solver_rules import COMPILER_VERSION
     overrides, fact_overrides, bindings = [], [], []
     safety_ids = set()
@@ -356,7 +357,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         s.PolicyInput.model_validate({key: candidate[key] for key in s.PolicyInput.model_fields},
                                      context={"stored_quota": change.definition is None})
         overrides.append(candidate)
-        if s.safety_rule(definition):
+        if binds_on_todays_lists(definition):
             safety_ids.add(policy.id)
         bindings.append({'policy_id': policy.id, 'revision': policy.revision,
             'source_hash': snapshot_hash(record(policy)), 'checked_hash': snapshot_hash(candidate),
@@ -372,7 +373,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         checked = check_policy(db, actor, definition, preview=False, stored_quota=True)
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve fact settings before checking', 422, checked['issues'])
         fact_overrides.append(candidate)
-        if s.safety_rule(definition):
+        if binds_on_todays_lists(definition):
             safety_ids.add(fact.id)
         bindings.append({'policy_id': fact.id, 'fact_id': fact.id, 'revision': fact.revision,
             'source_hash': snapshot_hash(record(fact)), 'checked_hash': snapshot_hash(candidate), 'temporary_change': False})

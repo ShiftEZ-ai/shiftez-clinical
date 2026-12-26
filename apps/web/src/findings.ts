@@ -18,10 +18,11 @@ import {jobStop,jobStopWords,offersReport,type StopKind} from './job_stops.js';
 const PLAIN:Readonly<Record<string,string>>=FINDING_MESSAGES;
 /** A finding code in the contract's plain words ('' when the contract has none). */
 export const plainCode=(code:unknown)=>PLAIN[String(code)]||'';
-/** A closed day carries the calendar's reason and the owning place in the server's words. */
+/** Two carry the server's own words: a closed day its calendar's reason and place, a session that is too long its length,
+ *  the limit and the duty type that sets it. */
 export function findingMessage(f:Finding):string{
   const closure=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length;
-  return (closure?String(f.message||''):'')||plainCode(f.code)||String(f.message||f.code||'');
+  return (closure||f.code==='DURATION_LIMIT'?String(f.message||''):'')||plainCode(f.code)||String(f.message||f.code||'');
 }
 /** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
 export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};

@@ -505,7 +505,7 @@ def test_leave_type_only_edit_records_and_attributes_the_availability(h):
 
 @pytest.mark.parametrize('source,recorded', [
     ('rotation_leave_availability', 'availability'), ('types', 'assignment_types'),
-    ('_duty_capabilities', 'capabilities'), ('_duty_categories', 'categories')])
+    ('_duty_capabilities', 'capabilities'), ('_duty_categories', 'categories'), ('_duty_programmes', 'programmes')])
 def test_sources_named_differently_by_the_audit_find_their_actor(h, source, recorded):
     ident, actor = uuid.uuid4().hex, h.seed['identities']['coordinator']
 

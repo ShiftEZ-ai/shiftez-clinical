@@ -13,7 +13,7 @@ from packages.domain.recurrence import (SeriesResourceUnknown, expand_dated, fix
                                         occurrence_participants, stored_series_definition, template_bookings,
                                         usable_occurrences, with_series_state)
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS, assignment_fixed
-from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, local_midnight,
+from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, day_words, duration_refusal, local_midnight,
                                   local_stamp, within_duty_duration_limit)
 from packages.domain.participation import shifted_segments
 from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, attached_to, qualified_supervisor, trainee_intervals,
@@ -2004,8 +2004,8 @@ def require_session_setup(typ, definition, start, end, zone, service_ids, attrib
     require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
             'Update this duty type to count session units per complete assignment')
     s.validate_attributes(definition, attributes)
-    require(within_duty_duration_limit(start, end, definition.maximum_duration_minutes),
-            "DURATION_LIMIT", "Duration exceeds the assignment type's maximum")
+    require(within_duty_duration_limit(start, end, definition.maximum_duration_minutes, zone),
+            "DURATION_LIMIT", duration_refusal(typ.name, start, end, definition.maximum_duration_minutes, zone))
     require(len(service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
     require(definition.purpose != "staffed" or bool(service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
 
@@ -2279,7 +2279,9 @@ def series_left_out(db, actor, series, definition, occurrences):
         code, message = 'VALUE_INVALID', safe_message(str(refusal))
     else:
         return None
-    return {'series_id': series.id, 'name': series.name, 'code': code, 'message': s.FINDING_MESSAGES.get(code, message)}
+    return {'series_id': series.id, 'name': series.name, 'code': code,
+            # This limit's own sentence says more: the length, the limit and a clock change. It concerns one date.
+            'message': f"{day_words(occurrence['occurrence_on'])}: {message}" if code == 'DURATION_LIMIT' else s.FINDING_MESSAGES.get(code, message)}
 
 
 def require_added(count, left_out):
@@ -4040,7 +4042,9 @@ def series_occurrences(snapshot, series, definition, start, end, *, time_issues=
                                     occurrences, issues, invalid_dates)
         issues.sort(key=lambda issue: (issue['occurrence_on'], issue['field'] == 'end'))
         if time_issues is None:
-            require_series_times(issues, invalid_dates)
+            from .series_conflicts import duration_reasons
+            require_series_times(issues, invalid_dates, duration_reasons(
+                definition, snapshot['types'][series.assignment_type_id], invalid_dates, snapshot['organisation']['timezone']))
         return usable
     except SeriesResourceUnknown as error:
         require(False, 'RESOURCE_UNKNOWN', str(error), 422, {'resource_pool_id': error.pool_id})

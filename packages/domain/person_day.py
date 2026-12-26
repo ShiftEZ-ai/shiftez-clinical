@@ -9,7 +9,7 @@ from itertools import combinations
 from .conditions import (ScopeContextLimit, SubjectContextBudgetExhausted, _requirements, absolute_values, scope_applies,
                          selector_scopes)
 from .time import LocalTimeUnresolved, aware, zone_info
-from .validation import (ancestor_ids, applicable_restriction_intervals, person_rows, policy_applies, scope_intervals,
+from .validation import (ancestor_ids, applicable_restriction_intervals, duty_room, person_rows, policy_applies, scope_intervals,
                          within_dates)
 
 CLOCK_FIELDS = ('weekdays', 'start_time', 'end_time')
@@ -63,14 +63,14 @@ def _possible_sessions(data, scope, person_id, department_id, a, b, kind=None, c
         return (definition.get('purpose', 'staffed'), bool(definition.get('allow_shared_services')),
                 tuple(sorted(definition.get('allowed_location_type_ids') or ())), str([definition.get(field) for field in counted]))
     types = [(tid, *setup(data['types'][tid])) for tid in [kind] * bool(kind) or distinct('types', 'assignment_type_ids', lambda _, row: setup(row))]
-    places = distinct('locations', 'location_ids', lambda _, row: row.get('location_type_id'), lambda lid: set(ancestor_ids(data, lid)))
+    places = distinct('locations', 'location_ids', lambda lid, _: duty_room(data, lid)[0], lambda lid: set(ancestor_ids(data, lid)))
     clinics = distinct('services', 'service_ids', lambda sid, _: frozenset(skills.get(sid, ())))
     for size in range(min(MAX_CLINICS, len(clinics)) + 1):
         for tid, purpose, shared, permitted, _ in types:
             if size == 0 and purpose == 'staffed' or size > 1 and not shared:
                 continue
             for lid in places:
-                if permitted and data['locations'][lid].get('location_type_id') not in permitted:
+                if permitted and duty_room(data, lid)[0] not in permitted:
                     continue
                 for service_ids in combinations(clinics, size):
                     # Nobody is known yet as the usual person of a session that does not exist.

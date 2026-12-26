@@ -514,7 +514,7 @@ class FindingCauses:
                 if (series['id'], day) in self.existing_occurrences or not lo <= row['start'] < row['end'] <= hi:
                     continue
                 if not (configured_duration_matches(writer, row['start'], row['end'], zone)
-                        and within_duty_duration_limit(row['start'], row['end'], maximum_duration_minutes(writer))):
+                        and within_duty_duration_limit(row['start'], row['end'], maximum_duration_minutes(writer), zone)):
                     continue
                 usual, _ = occurrence_participants(definition, row, data, bookings)
                 for p in usual:

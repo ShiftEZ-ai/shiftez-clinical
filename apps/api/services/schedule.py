@@ -47,6 +47,11 @@ def zone_of(db, department_id):
     return db.get(m.Organisation, db.get(m.Department, department_id).organisation_id).timezone
 
 
+def publication_zone(db, pub):
+    """The time zone a publication was issued in; an older one without it uses its department's."""
+    return pub.snapshot.get("timezone") or zone_of(db, pub.department_id)
+
+
 def in_force_shifts(pub, shifts, zone, before=None):
     """The publication's sessions (snapshot dicts or Shift rows) in force: starting before its effective end, or before
     `before` (the first day of a replacement that is being planned or checked)."""
@@ -76,7 +81,7 @@ def in_force_snapshot(db, pub):
     """The publication's snapshot as in force (duties and wishes trimmed). The stored snapshot never changes."""
     if not pub.effective_until:
         return pub.snapshot
-    zone = pub.snapshot.get("timezone") or zone_of(db, pub.department_id)
+    zone = publication_zone(db, pub)
     result = {**pub.snapshot, "shifts": in_force_shifts(pub, pub.snapshot.get("shifts", []), zone),
               "effective_until": pub.effective_until.isoformat()}
     if 'wishes' in result:

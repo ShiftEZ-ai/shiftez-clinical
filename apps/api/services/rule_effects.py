@@ -811,7 +811,8 @@ def review(db, actor, policy_id, *, decision=None):
         or_(matches(frozen, (m.Job.read_metadata, 'input_snapshot')),
             matches(m.Job.result_summary['result'], (m.Job.result_summary, 'result')))]
     safety_selectors = {}
-    if s.safety_rule(policy.definition):
+    from apps.api.workspace_baselines import binds_on_todays_lists
+    if binds_on_todays_lists(policy.definition):
         from apps.api.workspace_baselines import safety_selector_currency
         selector_currency = safety_selector_currency(db, actor)
         safety_selectors[policy.id] = selector_currency

@@ -563,21 +563,21 @@ def test_previous_handover_checks_and_proposals_are_stale():
     assert application_recheckable({'input_manifest': {'components': {'toolchain': digest(current)}},
                                     'quota_policy_limit': 7}, {})
     for validator in ('manual-core-65', 'manual-core-66', 'manual-core-67', 'manual-core-68', 'manual-core-69', 'manual-core-70',
-                      'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74', 'manual-core-90', 'manual-core-91', 'manual-core-92', 'manual-core-93', 'manual-core-94'):
+                      'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74', 'manual-core-90', 'manual-core-91', 'manual-core-92', 'manual-core-93', 'manual-core-94', 'manual-core-95'):
         old = digest({**current, 'validator': validator})
         snapshot = {'input_manifest': {'components': {'toolchain': old}}, 'quota_policy_limit': 7}
         assert not application_recheckable(snapshot, {})
     cp = {'generation_engine': 'cp_sat', 'compiler_version': current['compiler']}
     assert application_recheckable(cp, {'algorithm_version': current['compiler']})
     for compiler in ('cp-sat-56', 'cp-sat-57', 'cp-sat-58', 'cp-sat-59', 'cp-sat-60', 'cp-sat-61', 'cp-sat-62', 'cp-sat-63', 'cp-sat-64',
-                     'cp-sat-69', 'cp-sat-73', 'cp-sat-74', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94'):
+                     'cp-sat-69', 'cp-sat-73', 'cp-sat-74', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94', 'cp-sat-95'):
         assert not application_recheckable({'generation_engine': 'cp_sat', 'compiler_version': compiler},
                                            {'algorithm_version': compiler})
         assert not application_recheckable({**cp, 'compiler_version': compiler}, {'algorithm_version': current['compiler']})
         assert not application_recheckable(cp, {'algorithm_version': compiler})
     assert application_recheckable({}, {'algorithm_version': ALGORITHM_VERSION})
     for algorithm in ('bounded-greedy-46', 'bounded-greedy-47', 'bounded-greedy-48', 'bounded-greedy-49', 'bounded-greedy-50',
-                      'bounded-greedy-51', 'bounded-greedy-52', 'bounded-greedy-53', 'bounded-greedy-70', 'bounded-greedy-71', 'bounded-greedy-72', 'bounded-greedy-73', 'bounded-greedy-74'):
+                      'bounded-greedy-51', 'bounded-greedy-52', 'bounded-greedy-53', 'bounded-greedy-70', 'bounded-greedy-71', 'bounded-greedy-72', 'bounded-greedy-73', 'bounded-greedy-74', 'bounded-greedy-75'):
         assert not application_recheckable({}, {'algorithm_version': algorithm})
     assert _obsolete_published_check({'scope': 'published_changes', 'published_check_version': 6})
     assert _obsolete_published_check({'scope': 'published_changes', 'published_check_version': 7})
@@ -598,7 +598,7 @@ def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):
         token = workspace.validation['fingerprint']
         assert current_check(db, workspace, token)
         db.expunge(workspace)
-        for previous in ('manual-core-69', 'manual-core-70', 'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74', 'manual-core-90', 'manual-core-91', 'manual-core-92', 'manual-core-93', 'manual-core-94'):
+        for previous in ('manual-core-69', 'manual-core-70', 'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74', 'manual-core-90', 'manual-core-91', 'manual-core-92', 'manual-core-93', 'manual-core-94', 'manual-core-95'):
             workspace.validation = {**workspace.validation, 'engine_version': previous}
             assert not current_check(db, workspace, token)
 
@@ -606,7 +606,7 @@ def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):
 @pytest.mark.parametrize('previous', ['bounded-greedy-49', 'cp-sat-60', 'bounded-greedy-50', 'cp-sat-61',
                                       'bounded-greedy-51', 'cp-sat-62', 'bounded-greedy-52', 'cp-sat-63', 'cp-sat-64',
                                       'bounded-greedy-53', 'cp-sat-69', 'cp-sat-73', 'cp-sat-74',
-                                      'bounded-greedy-70', 'bounded-greedy-71', 'bounded-greedy-72', 'bounded-greedy-73', 'bounded-greedy-74', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94'])
+                                      'bounded-greedy-70', 'bounded-greedy-71', 'bounded-greedy-72', 'bounded-greedy-73', 'bounded-greedy-74', 'bounded-greedy-75', 'cp-sat-90', 'cp-sat-91', 'cp-sat-92', 'cp-sat-93', 'cp-sat-94', 'cp-sat-95'])
 def test_pre_handover_job_cannot_be_applied(h, previous):
     assert_stale_job_refused(h, previous)
 

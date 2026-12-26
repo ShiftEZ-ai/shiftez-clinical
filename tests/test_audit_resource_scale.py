@@ -48,7 +48,7 @@ def test_sparse_reservations_have_linear_overlap_budget(monkeypatch, count, path
     if path == 'validation':
         assert findings(source) == []
     else:
-        row, = resources.resource_report(source)['rows']
+        row, = resources.resource_report(source, 'UTC')['rows']
         assert row['peak_required_units'] == 1
         assert row['sessions'] == count
         assert row['unit_hours'] == round(count / 3, 4)
@@ -69,7 +69,7 @@ def test_quantities_adjacency_duplicate_demands_and_focus():
         ('POOLED_RESOURCE_CAPACITY', 'b', {'a': origin + timedelta(minutes=60),
             'b': origin + timedelta(minutes=90),
             'extra': {'resource_pool_id': 'pool', 'required_units': 4, 'capacity': 3}})]
-    row, = resources.resource_report(source)['rows']
+    row, = resources.resource_report(source, 'UTC')['rows']
     assert row['peak_required_units'] == 4
     assert row['unit_hours'] == 5
     assert row['sessions'] == 3
@@ -95,7 +95,7 @@ def test_sweep_matches_independent_interval_oracle():
                     'extra': {'resource_pool_id': 'pool', 'required_units': total, 'capacity': 3}})
                     for sid in sorted({sid for sid, _ in live} & focus))
         assert findings(source, focus) == expected
-        assert resources.resource_report(source)['rows'][0]['peak_required_units'] == peak
+        assert resources.resource_report(source, 'UTC')['rows'][0]['peak_required_units'] == peak
 
 
 @pytest.mark.cpu_budget
@@ -104,6 +104,6 @@ def test_sparse_resource_cpu_budget():
     source = snapshot([(str(i), 40*i, 40*i+20, 1) for i in range(1000)], capacity=1)
     started = time.process_time()
     assert findings(source) == []
-    assert resources.resource_report(source)['rows'][0]['peak_required_units'] == 1
+    assert resources.resource_report(source, 'UTC')['rows'][0]['peak_required_units'] == 1
     budget = 0.5 * (7 if coverage.Coverage.current() else 1)
     assert time.process_time() - started < budget
