@@ -8,6 +8,7 @@ from collections import Counter, OrderedDict
 from datetime import date, datetime, timedelta
 from functools import cache
 from threading import Lock
+from types import SimpleNamespace
 from weakref import ref
 from zoneinfo import ZoneInfo
 from sqlalchemy import Integer, String, bindparam, case, cast, false, func, literal, or_, select, union_all
@@ -730,7 +731,15 @@ def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *,
     by_workspace = {}
     for r in rows:
         by_workspace.setdefault(r['workspace_id'], []).append(r)
-    frozen = {r['id']: r for p in pubs for r in frozen_series_states(by_workspace.get(p.workspace_id, []), p)}
+    frozen = {r['id']: r for r in rows}
+    frozen_ids = {workspace_id for workspace_id, workspace_rows in by_workspace.items() if any(
+        (row.get('series_snapshot') or {}).get('definition', {}).get(key)
+        for row in workspace_rows for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable'))}
+    if frozen_ids:
+        evidence = dict(db.execute(select(m.Publication.workspace_id, m.Publication.snapshot['shifts']).where(
+            m.Publication.id.in_([p.id for p in pubs if p.workspace_id in frozen_ids]))).all())
+        frozen.update({row['id']: row for workspace_id in frozen_ids for row in frozen_series_states(
+            by_workspace[workspace_id], SimpleNamespace(snapshot={'shifts': evidence.get(workspace_id) or []}))})
     return [{**frozen[r['id']], "publication_id": owner[r["workspace_id"]]} for r in rows
             if person_id is None or not inactive(frozen[r['id']])]
 

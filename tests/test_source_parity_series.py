@@ -1,7 +1,12 @@
 """Frozen recurring assignees and explicit absence-derived closure."""
-import pytest
 import time
+from datetime import date
 
+import pytest
+from sqlalchemy import event
+
+from apps.api.db import transaction
+from apps.api.services import schedule, schedule_view
 from packages.domain.cp_sat import generate as cp_generate
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.recurrence import usual_assignee_ids, with_series_state, series_candidate_allowed
@@ -19,6 +24,39 @@ def series(h, **options):
 def leave(h, start='2026-10-05T00:00:00+02:00', end='2026-10-06T00:00:00+02:00', person=None):
     return h.command('coordinator', 'availability.record', {'person_id': person or h.seed['people'][0],
         'kind': 'recorded_leave', 'start': start, 'end': end, 'private_reason': 'Confidential synthetic leave'})['record']
+
+
+def test_published_series_state_reads_publication_snapshots_in_one_batch(h):
+    first = series(h, usual_assignees_fixed=True)
+    first_workspace = materialise(h, first)
+    h.publish(first_workspace)
+
+    second = template(h, days=(0,), starts_on='2026-10-11', ends_on='2026-10-19',
+                      definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-11',
+                                  'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
+                                  'service_ids': [h.seed['services'][0]], 'default_person_ids': [h.seed['people'][0]],
+                                  'usual_assignees_fixed': True})
+    second_workspace = materialise(h, second, h.workspace(start='2026-10-11', end='2026-10-19'))
+    h.publish(second_workspace)
+
+    statements = []
+    with transaction(h.app.state.engine) as db:
+        publications = schedule.current_publications(db, [h.seed['department_id']], date(2026, 10, 3),
+                                                     date(2027, 10, 4), light=True)
+        assert len(publications) == 2
+
+        def capture(_connection, _cursor, statement, *_args):
+            if 'snapshot' in statement.lower() and 'publication' in statement.lower():
+                statements.append(statement)
+
+        event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+        try:
+            schedule_view.published_shifts(db, publications, 'Etc/GMT-2', date(2026, 10, 3), date(2027, 10, 4),
+                                           person_id=h.seed['people'][0])
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+
+    assert len(statements) == 1
 
 
 def test_default_series_behavior_and_frozen_usual_identity_are_preserved(h):
