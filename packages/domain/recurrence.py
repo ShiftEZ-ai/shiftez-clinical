@@ -566,16 +566,20 @@ def fixed_series_participants(definition, occurrence, snapshot, existing_person_
     return participants, skipped
 
 
-def template_bookings(snapshot):
+def template_bookings(snapshot, *, until=None):
+    """Who is booked while this draft's sessions run. A last night belongs to the draft and ends after its last day:
+    `until`, its end, adds the bookings that begin between the two."""
     bookings = {}
     zone = snapshot['organisation']['timezone']
     lo, hi = (local_midnight(date.fromisoformat(str(snapshot['workspace'][key])), zone)
               for key in ('starts_on', 'ends_on'))
+    if until is not None:
+        hi = max(hi, until)
     for shift in snapshot['shifts']:
         if not inactive(shift):
             for p in shift['participants']:
                 start, end = aware(p['start']), aware(p['end'])
-                # Every saved occurrence lies within this draft; neighbouring history cannot overlap it.
+                # Neighbouring history that no session of this draft can meet is left out.
                 # Keep overnight bookings crossing either boundary. The full validator still reads all history.
                 if start < hi and lo < end:
                     bookings.setdefault(p['person_id'], []).append((shift['id'], start, end))

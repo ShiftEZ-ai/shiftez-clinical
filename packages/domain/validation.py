@@ -3288,6 +3288,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             added_keys.append(key)
         outside = bool(rule and a is not None and b is not None and rota_start is not None
                        and (a < rota_start or rota_end < b))
+        if outside and rota_start <= a and shift in focus and shift in shifts_by_id:
+            # A duty belongs to the rota it starts in, also in its hours after the rota's last day.
+            duty = shifts_by_id[shift]
+            outside = not (aware(duty['start']) < rota_end and b <= aware(duty['end']))
         remediation_type = remediation_type_for(
             code, policy=policy, detail=extra, cause=(explanation or {}).get('cause'))
         findings.append({"code": code, "message": message, "severity": severity,

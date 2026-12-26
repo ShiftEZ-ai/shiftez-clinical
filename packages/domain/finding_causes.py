@@ -293,7 +293,7 @@ def quota_shortfalls(data):
                          'required': required, 'possible': possible})
     return rows
 
-DIAGNOSTIC_VERSION = 'finding-causes-v3'
+DIAGNOSTIC_VERSION = 'finding-causes-v4'
 
 COVERAGE_CODES = frozenset({'COVERAGE_GAP', 'OPEN_EXTRA_COVER', 'COVERAGE_TARGET',
                            'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP',
@@ -462,7 +462,10 @@ class FindingCauses:
 
     @cached_property
     def bookings(self):
-        return template_bookings(self.data)
+        from .overlap import MAX_DUTY_DURATION
+        workspace, zone = self.data['workspace'], self.data['organisation']['timezone']
+        # The last night of the draft may run on by the longest duty.
+        return template_bookings(self.data, until=local_midnight(date.fromisoformat(str(workspace['ends_on'])), zone) + MAX_DUTY_DURATION)
 
     def pattern(self, series, first, last, extension):
         data, workspace = self.data, self.data['workspace']
@@ -511,7 +514,7 @@ class FindingCauses:
             sid = f"{series['id']}:{day}"
             participants = []
             if extension:
-                if (series['id'], day) in self.existing_occurrences or not lo <= row['start'] < row['end'] <= hi:
+                if (series['id'], day) in self.existing_occurrences or not lo <= row['start'] < hi:
                     continue
                 if not (configured_duration_matches(writer, row['start'], row['end'], zone)
                         and within_duty_duration_limit(row['start'], row['end'], maximum_duration_minutes(writer))):

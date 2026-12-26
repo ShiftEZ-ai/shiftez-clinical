@@ -18,7 +18,7 @@ OCTOBER = {'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}
     (WEEK, '2026-10-05', '2026-10-05', '2026-10-06', ['+1 day'], '2026-10-10'),
     # Its last day: the day before, no shortcut left.
     (WEEK, '2026-10-10', '2026-10-10', '2026-10-09', [], '2026-10-10'),
-    # Sessions over several days: the last copy has to fit too.
+    # Sessions that start on several days: the last copy has to start in the rota too.
     (WEEK, '2026-10-05', '2026-10-08', '2026-10-06', ['+1 day'], '2026-10-07'),
     # They fill the rota: nothing to propose.
     (WEEK, '2026-10-04', '2026-10-10', '', [], '2026-10-04'),
@@ -28,6 +28,16 @@ def test_copy_proposes_only_days_the_rota_holds(client_modules, rota, first, las
                f"console.log(JSON.stringify(m.copyDays({json.dumps(rota)},{json.dumps(first)},{json.dumps(last)},'2026-11-14')));")
     assert (got['day'], [label for label, _ in got['presets']], got['max']) == (day, presets, top)
     assert got['min'] == rota['starts_on']
+
+
+def test_a_night_can_be_copied_to_the_last_day_of_the_rota(client_modules):
+    """It belongs to the rota it starts in, so its morning after the rota's last day is no reason to leave that day out."""
+    nights = [{'start': f'2026-10-{day:02}T18:00:00+00:00', 'end': f'2026-10-{day + 1:02}T06:00:00+00:00'} for day in (6, 5)]
+    got = node(client_modules, 'planner_logic.js', f"""
+        const days = nights => m.startDays(nights, 'Etc/GMT-2'), nights = {json.dumps(nights)};
+        const may = nights => m.copyDays({json.dumps(WEEK)}, ...days(nights), '2026-11-05').max;
+        console.log(JSON.stringify([days(nights), may(nights), may(nights.slice(1)), days([])]));""")
+    assert got == [['2026-10-05', '2026-10-06'], '2026-10-09', '2026-10-10', []]
 
 
 def test_a_place_over_its_limit_is_named_and_leads_to_a_session(client_modules):
