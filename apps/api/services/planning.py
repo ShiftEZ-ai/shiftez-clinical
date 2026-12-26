@@ -24,7 +24,7 @@ from packages.domain.rule_map import (ADJUSTABLE, adjustable, adjusted_rule, adj
 from packages.domain.validation_scope import ASSIGNMENT_FIELDS
 from packages.domain.assignment_override import assignment_reason_allowed, retained_override_reason, ZERO_LIMIT_FINDING_CODES
 
-from apps.api import input_changes, models as m, snapshots
+from apps.api import input_changes, models as m, snapshots, undo_copies
 from apps.api.db import require_compatible_formats
 from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
 from apps.api.errors import Problem, require, safe_message, unique_violation, validation_issues
@@ -619,7 +619,7 @@ def assignment_reply_available(db, command, *, workspace=None, row=None, service
         if change is None:
             return False
         current = workspace_content(db, workspace)
-        target = change.before_snapshot
+        target = undo_copies.content(change.before_snapshot)
         return _participant_only_snapshot(target, current)
     if command.kind == 'draft.move':
         value = s.DraftMove.model_validate(command.payload)
@@ -973,7 +973,8 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             change.before_snapshot = {**change.before_snapshot, '_edit_action': edit_action}
     else:
         change = m.ChangeSet(id=m.uid(), workspace_id=workspace.id,
-                             before_snapshot={**before, '_edit_action': edit_action} if undoable and edit_action else before,
+                             before_snapshot=undo_copies.stored(
+                                 {**before, '_edit_action': edit_action} if undoable and edit_action else before),
                              resulting_content_revision=workspace.content_revision,
                              actor_id=actor.identity_id, reason=reason, undone=not undoable)
         db.add(change)
@@ -3867,11 +3868,12 @@ def undo(db, actor, command):
             "STALE_UNDO", "This edit can no longer be undone", 409)
     require(target is not None, "NO_UNDO", "Nothing left to undo", 409)
     change = db.get(m.ChangeSet, target.id)
-    current = with_baseline_marker(db, workspace, workspace_content(db, workspace), change.before_snapshot)
-    require_change_authority(db, actor, workspace, current, after=change.before_snapshot)
+    before = undo_copies.content(change.before_snapshot)
+    current = with_baseline_marker(db, workspace, workspace_content(db, workspace), before)
+    require_change_authority(db, actor, workspace, current, after=before)
     from .workspace_inputs import require_history_safety
-    require_history_safety(db, workspace, current, change.before_snapshot)
-    content_changed = put_back(db, actor, workspace, change.before_snapshot, current)
+    require_history_safety(db, workspace, current, before)
+    content_changed = put_back(db, actor, workspace, before, current)
     change.undone = True
     unapplied = []
     # Undoing an applied auto-schedule proposal: it is no longer applied (the panel then offers a fresh run).
@@ -3996,17 +3998,18 @@ def redo(db, actor, command):
     step = db.scalar(latest_change(workspace, m.ChangeSet))
     require(step is not None and step.before_snapshot.get('_undo_of') and step.actor_id == actor.identity_id, 'NO_REDO',
             'Nothing to redo: Redo follows your own Undo, until the rota changes again', 409)
-    current = with_baseline_marker(db, workspace, workspace_content(db, workspace), step.before_snapshot)
-    require_change_authority(db, actor, workspace, current, after=step.before_snapshot)
+    target = undo_copies.content(step.before_snapshot)
+    current = with_baseline_marker(db, workspace, workspace_content(db, workspace), target)
+    require_change_authority(db, actor, workspace, current, after=target)
     # Redo places people again: every association it restores needs authority now, before REDO_BLOCKED can name
     # anyone. A cancelled session's links count too: Reopen later makes them active without naming anyone again.
     present = {row['id']: row for row in current['shifts']}
-    require_pairing_authority(db, actor, workspace, [row for row in step.before_snapshot['shifts']
+    require_pairing_authority(db, actor, workspace, [row for row in target['shifts']
                                                      if present.get(row['id']) != row], saved_sessions(current))
     from .workspace_inputs import require_history_safety
-    require_history_safety(db, workspace, current, step.before_snapshot)
-    require_redo_placements(db, actor, workspace, step.before_snapshot, current)
-    content_changed = put_back(db, actor, workspace, step.before_snapshot, current)
+    require_history_safety(db, workspace, current, target)
+    require_redo_placements(db, actor, workspace, target, current)
+    content_changed = put_back(db, actor, workspace, target, current)
     # An auto-schedule proposal its Undo took off the draft is applied again, at the content Redo just made.
     receipt_column, _, _ = job_reconciliation_columns()
     revision = workspace.content_revision + int(content_changed)

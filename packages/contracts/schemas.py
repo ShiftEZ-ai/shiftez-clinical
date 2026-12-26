@@ -598,6 +598,9 @@ CANDIDATE_TIER_WRITES = False
 # Reader first (DELIVERY.md, Rollback-safe stored formats): rules may hold per-line overtime limits and
 # converted overtime pins, but nothing writes them until a follow-up enables this after every rollback target reads them.
 OVERTIME_LINE_LIMIT_WRITES = False
+# Reader first (issue 4447): Undo reads copies that hold each duty type and series once (apps/api/undo_copies.py).
+# Nothing writes them until a follow-up enables this after every rollback target reads them.
+UNDO_SHARED_PARTS_WRITES = False
 
 
 class Me(Schema):
