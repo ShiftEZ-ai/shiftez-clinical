@@ -278,6 +278,7 @@ JOB_PAYLOADS = dict.fromkeys((
 
 # The key before ':' identifies the writer module or storage mechanism.
 FORMATS_BY_WRITER = {
+    "api/services/organisation_export:EXPORT_FORMAT": scoped("organisations"),
     "api/baseline_manifest:MANIFEST_FORMAT": scoped("workspace_baseline_manifests"),
     "api/serialization:CANDIDATE_EVIDENCE_VERSION": scoped("job_candidate_evidence"),
     "api/publication_rules:FORMAT": scoped("publication_rules"),
