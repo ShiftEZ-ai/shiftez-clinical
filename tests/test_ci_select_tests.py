@@ -284,6 +284,17 @@ def test_changed_tests_always_run_and_deleted_tests_never(small):
     assert "tests/test_deleted.py" not in chosen
 
 
+def test_a_shared_browser_helper_selects_its_importers(repository, seed):
+    chosen = select(["tests/browser_seed.py"], repository, seed, budget=BUDGET)
+    assert chosen["tests/test_browser_a11y.py"] == "full"
+
+
+def test_the_shared_browser_harness_runs_every_browser_test(planned, repository, tmp_path, capsys, api_calls):
+    _, _, plan = planned(tmp_path, ["tests/test_browser.py"], repository, tmp_path, GH_TOKEN="")
+    assert files_of(plan["browser"]) == {(path, "full") for path in browser_tests(repository.tests)}
+    assert plan["test_blast_radius"]["triggered"] and api_calls == []
+
+
 @pytest.fixture
 def pages(small):
     """Twenty browser tests that all load every web module, as the preloaded page does. Test 7 names a drawn class."""

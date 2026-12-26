@@ -224,6 +224,16 @@ def web_blast_radius(changed, repository, history, threshold, root=None):
     return [(path, reach) for path, reach in found.items() if reach > 0 and reach >= threshold]
 
 
+def test_blast_radius(changed, repository, threshold):
+    """The changed test helpers that are imported by enough browser tests to require all of them."""
+    browser = {path for path in repository.tests if is_browser(path)}
+    if not browser:
+        return []
+    return [(path, len(repository.importers.get(path, ()) & browser) / len(browser))
+            for path in changed if path in repository.importers
+            and len(repository.importers[path] & browser) / len(browser) >= threshold]
+
+
 def words(text):
     return frozenset(word for word in WORD.findall(text) if len(word) > 3)
 
@@ -377,7 +387,9 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
     cost = durations(history)  # What plan_shards() packs, or a plan would take longer than its budget says.
     spent = sum(cost(path, depth) for path, depth in chosen.items())
 
-    sources = [path for path in changed if path not in repository.tests and path != CONFTEST]
+    # A changed test file is usually only its own source. Shared helpers such as test_browser.py are different: their
+    # importers are product tests too, so keep them in the graph and let their reach select those tests.
+    sources = [path for path in changed if path != CONFTEST and (path not in repository.tests or repository.importers[path])]
     users = {source: set(history["sources"].get(source, ())) for source in sources}
     edited = words(edited)
     distances = repository.distances([path for path in sources if path.endswith(".py")])
@@ -394,12 +406,13 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
             rank[test] = (not named, not direct, -scores[test], distances.get(test, math.inf), cost(test), test)
     browser_tests = [test for test in repository.tests if is_browser(test)]
     browser_scores = relevance(browser_tests, sources, edited, repository, users, cost)
+    shared_browser_source = any(repository.importers.get(source, set()).intersection(browser_tests) for source in sources)
 
     # Web changes share what the required tests leave in proportion to the related test time on each side. Python keeps
     # its guaranteed share as far as it has related tests, but gets no more than the same change without web code would.
     # Other product changes run only the closest browser tests.
     python_room, room = python_budget - spent, 0
-    if any(source.startswith(PRODUCT) for source in sources):
+    if any(source.startswith(PRODUCT) for source in sources) or shared_browser_source:
         room = budget * browser_floor
     if changes_web(sources):
         related = [sum(cost(test) for test in tests if found[test] > 0 and chosen.get(test) != "full")
@@ -630,7 +643,7 @@ def main():
     workers = setting("CI_PR_WEB_MAX_WORKERS", WEB_WORKERS, int, 1, MATRIX_LIMIT) if web else fixed
     if draft:
         workers = min(workers, fixed)
-    blast = []
+    blast, test_blast = [], []
     if selected is None:
         repository = Repository()
         selection = dict.fromkeys(repository.tests, "full")
@@ -639,11 +652,13 @@ def main():
         selection = select(changed, repository, history, budget=workers * target * cores, edited=edited,
                            python_budget=fixed * target * cores,
                            browser_floor=setting("CI_PR_BROWSER_FLOOR", BROWSER_FLOOR, float, 0, 0.5))
-    if web and not draft:
+    if selected is not None and not draft:
         threshold = setting("CI_PR_WEB_BLAST_THRESHOLD", WEB_BLAST_THRESHOLD, float, 0, 1, above_low=True)
         full_web_workers = setting("CI_PR_FULL_WEB_WORKERS", FULL_WEB_WORKERS, int, 1, MATRIX_LIMIT)
-        blast = web_blast_radius(changed, repository, history, threshold)
-    if blast:  # The Python tests stay as selected above.
+        test_blast = test_blast_radius(changed, repository, threshold)
+        if web:
+            blast = web_blast_radius(changed, repository, history, threshold)
+    if blast or test_blast:  # The Python tests stay as selected above.
         selection.update((path, "full") for path in repository.tests if is_browser(path))
         workers = full_web_worker_limit(full_web_workers)
     plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores)
@@ -677,6 +692,21 @@ def main():
         }
         print(note)
         write_summary("Web blast-radius escalation", note)
+    if test_blast:
+        browser_count = sum(is_browser(path) for path in selection)
+        details = ", ".join(f"{path} ({reach:.0%})" for path, reach in test_blast)
+        note = (f"Shared browser-test escalation: {details} >= {threshold * 100:g}%; "
+                f"{browser_count} browser tests across {len(plan['browser'])} shards.")
+        plan["test_blast_radius"] = {
+            "triggered": True,
+            "threshold": threshold,
+            "files": [{"path": path, "reach": reach} for path, reach in test_blast],
+            "browser_tests": browser_count,
+            "browser_shards": len(plan["browser"]),
+            "note": note,
+        }
+        print(note)
+        write_summary("Shared browser-test escalation", note)
     options.plan.write_text(json.dumps(plan), encoding="utf-8")
     buckets = ("tests", "browser")
     for bucket in buckets:
