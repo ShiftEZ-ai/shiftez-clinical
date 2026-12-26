@@ -120,10 +120,10 @@ def test_agenda_compute_and_format_normal_tight_and_streak_without_mutation(clie
     assert got['a2'] == {'rest_before_hours': 16, 'rest_after_hours': 11.5, 'consecutive_duty_days': 3, 'tight_turnaround': True}
     assert got['a3'] == {'rest_before_hours': 11.5, 'rest_after_hours': 64.5, 'consecutive_duty_days': 3, 'tight_turnaround': True}
     assert got['a4'] == {'rest_before_hours': 64.5, 'rest_after_hours': None, 'consecutive_duty_days': 1, 'tight_turnaround': False}
-    assert got['normalText'] == '16 h after · 3 days in a row'
+    assert got['normalText'] == 'Rest 16 h after · 3 days in a row'
     assert 'turnaround-meta' in got['normalClass'] and 'tight' not in got['normalClass']
     assert got['normalIconCount'] == 0
-    assert got['tightText'] == 'Tight turnaround · 16 h before · 11.5 h after · 3 days in a row'
+    assert got['tightText'] == 'Tight turnaround · Rest 16 h before · 11.5 h after · 3 days in a row'
     assert 'turnaround-meta' in got['tightClass'] and 'tight' in got['tightClass']
     assert got['tightAttr'] == 'tight'
     assert got['tightIconCount'] == 1
@@ -222,7 +222,7 @@ def test_phone_schedule_agenda_items_show_turnaround_only_for_own_active_duties(
     };
     """
     got = run_node(client_modules, body)
-    assert 'Tight turnaround · 11.5 h before · 2 days in a row' in got['ownText']
+    assert 'Tight turnaround · Rest 11.5 h before · 2 days in a row' in got['ownText']
     assert 'Tight turnaround' not in got['colText']
     assert 'before' not in got['colText']
     assert 'days in a row' not in got['colText']
@@ -252,9 +252,9 @@ def test_swap_card_turnaround_renders_viewer_gaps_and_omits_when_absent(client_m
     };
     """
     got = run_node(client_modules, body)
-    assert got['tightText'] == 'Tight turnaround · 11.5 h before · 16.5 h after · 4 days in a row'
+    assert got['tightText'] == 'Tight turnaround · Rest 11.5 h before · 16.5 h after · 4 days in a row'
     assert 'request-turnaround' in got['tightClass'] and 'tight' in got['tightClass']
-    assert got['normalText'] == '24 h before · 24 h after · 2 days in a row'
+    assert got['normalText'] == 'Rest 24 h before · 24 h after · 2 days in a row'
     assert 'request-turnaround' in got['normalClass'] and 'tight' not in got['normalClass']
     assert got['absentIsNull'] is True
 

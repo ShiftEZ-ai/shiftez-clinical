@@ -80,8 +80,10 @@ export function turnaroundParts(
   o:{includeIsolated?:boolean}={},
 ):{tight:boolean;parts:string[]}|null{
   if(!t)return null;
-  const before=t.rest_before_hours!=null?`${formatRestHours(t.rest_before_hours)} before`:'';
-  const after=t.rest_after_hours!=null?`${formatRestHours(t.rest_after_hours)} after`:'';
+  // Name the measure once so compact phone rows cannot make a gap look like a
+  // clock time or a duty duration.
+  const before=t.rest_before_hours!=null?`Rest ${formatRestHours(t.rest_before_hours)} before`:'';
+  const after=t.rest_after_hours!=null?`${before?'':'Rest '}${formatRestHours(t.rest_after_hours)} after`:'';
   const days=Math.max(1,Math.round(t.consecutive_duty_days||1));
   const streak=days>=2?`${days} days in a row`:'1 day';
   if(!before&&!after&&days<2)return o.includeIsolated?{tight:false,parts:['No adjacent duties','1 day']}:null;
