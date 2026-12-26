@@ -158,7 +158,7 @@ def _get(db, model, ident):
     return db.get(model, ident) if ident is not None else None
 
 
-def describe(db, event, publication, identity, *, wishes=None, rota_label=None, cover_duty=None):
+def describe(db, event, publication, identity, *, wishes=None, rota_label=None, cover_duty=None, workspace=None):
     """Plain notification text: what happened, to whom, and where to look. Never private reasons."""
     own = identity.person_id and identity.person_id == event.payload.get("person_id")
     if event.kind == "rule":
@@ -268,7 +268,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
     if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
         return overtaken_changes(db, event)
     if event.kind == "review":
-        workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
+        workspace = workspace or _get(db, m.Workspace, event.payload.get("workspace_id"))
         if event.payload.get("action") == "submitted":
             return f"{workspace.name if workspace else 'A rota'}: ready for review", "Open Schedule to review the pending step."
         return f"{workspace.name if workspace else 'A rota'}: review step done", "Open Schedule to see the next step."
@@ -389,6 +389,13 @@ def recipients_of(db, event, publication, roles, identities=None):
         if (access['visibility'] == 'private' or access['purpose'] == 'sandbox') and workspace.created_by != identity.id:
             return set()
         return {identity.id}
+    if event.kind == "review":
+        workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
+        if workspace is None:
+            return set()
+        from apps.api.services.reviews import next_review_audience
+        targets = next_review_audience(db, workspace)
+        return targets if identities is None else targets.intersection(identities)
     if event.kind == "feedback":
         identity_id = event.payload.get("reporter_identity_id")
         identity = db.get(m.Identity, identity_id) if identity_id in roles else None
@@ -410,7 +417,13 @@ def recipients_of(db, event, publication, roles, identities=None):
     if publication:
         from apps.api.services.notification_audience import publication_audience
         person_changes = (set(event.payload['person_changes'])
-                          if event.payload.get('supersedes_id') and 'person_changes' in event.payload else None)
+                          if (event.payload.get('supersedes_id') or event.payload.get('replaces_publication_id'))
+                          and 'person_changes' in event.payload else None)
+        if person_changes is not None and event.payload.get('replaces_publication_id'):
+            # A replacement keeps the publication notice for every person on the new rota,
+            # while the change details remain limited to people whose duties changed.
+            person_changes |= set(db.scalars(select(m.PublicationPerson.person_id).where(
+                m.PublicationPerson.publication_id == publication.id)))
         return publication_audience(db, publication, roles, identities, exclude_identity_id=publication.published_by,
                                     person_changes=person_changes, event=event).identities
     elif event.kind == "swap":
@@ -482,13 +495,18 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
     remaining = sorted(targets - done)
     wishes = publication_wishes(db, publication) if publication and publication.current and remaining else {}
     labels = publication_labels(db, publication) if publication and remaining else None
+    review_workspace = (_get(db, m.Workspace, event.payload.get("workspace_id"))
+                        if event.kind == "review" else None)
+    review_identities = ({identity.id: identity for identity in db.scalars(
+        select(m.Identity).where(m.Identity.id.in_(remaining)))} if event.kind == "review" and remaining else {})
     for identity_id in remaining:
-        identity = db.get(m.Identity, identity_id)
+        identity = review_identities.get(identity_id) if event.kind == "review" else db.get(m.Identity, identity_id)
         label = None
         if labels:
             swap_people, named, neutral = labels
             label = named if may_name_swap(roles.get(identity_id, ()), identity.person_id if identity else None, swap_people) else neutral
-        title, message = describe(db, event, publication, identity, wishes=wishes, rota_label=label, cover_duty=cover_duty)
+        title, message = describe(db, event, publication, identity, wishes=wishes, rota_label=label,
+                                 cover_duty=cover_duty, workspace=review_workspace)
         db.add(m.Notification(outbox_id=event.id, identity_id=identity_id, title=title, message=message,
             **({"source_kind": "department_content", "source_id": content.id} if content is not None else {})))
     db.flush()

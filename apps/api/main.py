@@ -2519,11 +2519,18 @@ def create_app(settings: Settings | None = None, engine=None):
             require(workspace.status == 'approved', 'WORKFLOW_STATE', 'Only an approved candidate can be published', 409)
             snapshot = publication_snapshot(db, workspace, evaluation=workspace.validation)
             previous = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None
+            replaces = db.get(m.Publication, workspace.replaces_publication_id) if workspace.replaces_publication_id else None
             context = SimpleNamespace(id=None, department_id=workspace.department_id, workspace_id=workspace.id,
                                       snapshot=snapshot, sequence=None, starts_on=workspace.starts_on,
                                       ends_on=workspace.ends_on, supersedes_id=workspace.base_publication_id,
+                                      replaces_publication_id=workspace.replaces_publication_id,
                                       effective_until=previous.effective_until if previous else None)
             changes = published_changes.personal_changes(db, previous, context) if previous else None
+            if replaces is not None:
+                changes = published_changes.replacement_changes(db, replaces, context, workspace.starts_on)
+                new_people = {participant['person_id'] for shift in snapshot.get('shifts', [])
+                              for participant in shift.get('participants', []) if participant.get('person_id')}
+                changes = {**changes, **{person_id: {} for person_id in new_people}}
             return notification_audience.preview(db, actor, context, person_changes=changes)
 
     @app.get("/api/workspaces")

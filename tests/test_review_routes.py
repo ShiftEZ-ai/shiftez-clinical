@@ -3,15 +3,31 @@ from datetime import UTC, datetime, timedelta
 import copy
 import uuid
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import IntegrityError
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity, route
+from apps.worker.main import deliver_notifications
 
 
 def submitted(h):
     return h.lifecycle(h.shift(h.workspace())["workspace"], "submit")["workspace"]
+
+
+def test_submitting_a_rota_notifies_the_first_reviewer_once(h):
+    w = submitted(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(
+            m.Outbox.event_key.like(f"review:{w['id']}:%"),
+            m.Outbox.payload["action"].as_string() == "submitted"))
+        assert event is not None and event.payload['action'] == 'submitted'
+        deliver_notifications(db, event)
+        notes = list(db.scalars(select(m.Notification).where(
+            m.Notification.outbox_id == event.id)))
+    assert h.seed['identities']['approver'] in {note.identity_id for note in notes}
+    assert len(notes) == len({note.identity_id for note in notes})
+    assert notes[0].title.endswith('ready for review')
 
 
 def test_effective_route_requires_all_sequential_reviewers(h):
@@ -319,3 +335,137 @@ def test_a_self_approval_permission_never_passes_through_a_delegation(h):
     refused = h.command("approver", "workspace.approve", {"reason": "Delegated review", "delegation_id": d["id"]},
                         w["id"], w["revision"], status=403)
     assert refused["error"]["code"] == "SELF_APPROVAL"
+
+
+def test_review_notice_uses_the_pending_route_step_and_excludes_contributors(h):
+    identity(h, "programme", ["programme_lead"])
+    identity(h, "next_approver", ["approver"])
+    route(h, [{"key": "programme", "label": "Programme review", "role": "programme_lead"},
+              {"key": "clinical", "label": "Clinical review", "role": "approver"}])
+    w = submitted(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        first = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"review:{w['id']}:{w['content_revision']}:programme"))
+        assert first is not None
+        deliver_notifications(db, first)
+        notes = list(db.scalars(select(m.Notification).where(m.Notification.outbox_id == first.id)))
+    assert {note.identity_id for note in notes} == {h.seed["identities"]["programme"]}
+    w = h.lifecycle(w, "approve", "programme")["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        old = db.scalar(select(m.Outbox).where(m.Outbox.id == first.id))
+        second = db.scalar(select(m.Outbox).where(
+            m.Outbox.event_key == f"review:{w['id']}:{w['content_revision']}:clinical"))
+        assert old.state == "superseded" and second is not None
+        deliver_notifications(db, second)
+        notes = list(db.scalars(select(m.Notification).where(m.Notification.outbox_id == second.id)))
+    assert {note.identity_id for note in notes} == {
+        h.seed["identities"]["approver"], h.seed["identities"]["next_approver"]}
+    assert h.seed["identities"]["coordinator"] not in {note.identity_id for note in notes}
+
+
+def test_review_notice_is_settled_on_final_approval_and_resubmission_is_one_new_notice(h):
+    w = submitted(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        first = db.scalar(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{w['id']}:%")))
+        assert first is not None
+    w = h.lifecycle(w, "approve", "approver")["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        assert db.get(m.Outbox, first.id).state == "superseded"
+        assert db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.like(f"review:{w['id']}:%"),
+                                                 m.Outbox.state.in_(("queued", "retry")))) is None
+    w = h.lifecycle(w, "reopen")["workspace"]
+    w = h.lifecycle(w, "submit")["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        active = list(db.scalars(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{w['id']}:%"),
+                                                        m.Outbox.state.in_(("queued", "retry")))) )
+        assert len(active) == 1
+
+
+def test_submitter_is_excluded_even_when_self_approval_is_allowed(h):
+    submitter = identity(h, "self_reviewer", ["coordinator", "approver"], h.seed["people"][2])
+    h.command("admin", "self_approval.grant", {
+        "role": "approver", "actions": ["rota.approve"], "starts_on": "2026-01-01",
+        "ends_on": "2027-01-01", "reason": "Synthetic self approval coverage"})
+    w = h.command("self_reviewer", "workspace.create", {
+        "name": "Self approval rota", "starts_on": "2026-10-04", "ends_on": "2026-10-11"})["workspace"]
+    w = h.shift(w, people=[h.seed["people"][2]], role="self_reviewer")["workspace"]
+    w = h.command("self_reviewer", "workspace.submit", {"reason": "Ready for review"}, w["id"], w["revision"])["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event_row = db.scalar(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{w['id']}:%")))
+        deliver_notifications(db, event_row)
+        notes = {note.identity_id for note in db.scalars(select(m.Notification).where(m.Notification.outbox_id == event_row.id))}
+    assert submitter not in notes
+    assert h.seed["identities"]["approver"] in notes
+
+
+@pytest.mark.parametrize("action", ["returned", "reopened", "archived", "approved"])
+def test_review_notice_is_settled_by_every_review_end(h, action):
+    w = submitted(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        event_id = db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.like(f"review:{w['id']}:%")))
+    if action == "approved":
+        h.lifecycle(w, "approve", "approver")
+    elif action == "returned":
+        h.lifecycle(w, "reopen", "approver")
+    elif action == "reopened":
+        h.lifecycle(w, "reopen", "coordinator")
+    else:
+        h.command("coordinator", "workspace.archive", {"reason": "Archive submitted test rota"}, w["id"], w["revision"])
+    with transaction(h.app.state.engine, write=True) as db:
+        settled = db.get(m.Outbox, event_id)
+        assert settled.state == "superseded"
+        assert db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.like(f"review:{w['id']}:%"),
+                                                   m.Outbox.state.in_(("queued", "retry")))) is None
+
+
+def test_review_audience_stays_bounded_for_a_medium_department(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        people = [m.Person(organisation_id=h.seed["organisation_id"], display_name=f"Synthetic notice person {n:03}")
+                  for n in range(150)]
+        db.add_all(people)
+    for n in range(2):
+        identity(h, f"notice_reviewer_{n:02}", ["approver"])
+
+    def deliver_and_count(workspace):
+        with transaction(h.app.state.engine, write=True) as db:
+            event_row = db.scalar(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{workspace['id']}:%")))
+        statements = []
+
+        def count_statement(*args):
+            statements.append(args[2])
+
+        event.listen(h.app.state.engine, "before_cursor_execute", count_statement)
+        try:
+            with transaction(h.app.state.engine, write=True) as db:
+                deliver_notifications(db, event_row)
+        finally:
+            event.remove(h.app.state.engine, "before_cursor_execute", count_statement)
+        return len(statements)
+
+    two = submitted(h)
+    two_statements = deliver_and_count(two)
+    for n in range(2, 12):
+        identity(h, f"notice_reviewer_{n:02}", ["approver"])
+    twelve = submitted(h)
+    twelve_statements = deliver_and_count(twelve)
+    assert twelve_statements - two_statements <= 20, (two_statements, twelve_statements)
+
+
+def test_review_notice_rechecks_route_before_page_and_approval(h):
+    review = route(h, [{"key": "clinical", "label": "Clinical review", "role": "approver"}])
+    w = submitted(h)
+    h.command("approver", "review_route.retire", {"reason": "Route changed after notice"}, review["id"], review["revision"])
+    path = "/api/workspaces/" + w["id"] + "?view=compact"
+    assert h.get("approver", path)["review_progress"]["can_decide"] is False
+    assert h.lifecycle(w, "approve", "approver", status=409)["error"]["code"] in {
+        "STALE_REVIEW_ROUTE", "REVIEW_ROUTE_REQUIRED"}
+
+
+def test_review_notice_rechecks_prior_decisions_before_page_and_approval(h):
+    identity(h, "reviewer_two", ["approver"])
+    route(h, [{"key": "clinical", "label": "Two reviewers", "approvals_required": 2}])
+    w = h.lifecycle(submitted(h), "approve", "approver")["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, w["id"]).submitted_fingerprint = "stale-review-fingerprint"
+    path = "/api/workspaces/" + w["id"] + "?view=compact"
+    assert h.get("reviewer_two", path)["review_progress"]["can_decide"] is False
+    assert h.lifecycle(w, "approve", "reviewer_two", status=409)["error"]["code"] == "STALE_APPROVAL"

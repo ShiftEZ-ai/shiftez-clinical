@@ -4641,7 +4641,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         from .common import neutral_rota_name
         outbox(db, actor, "publication:" + publication.id, "publication",
                {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name),
-                "supersedes_id": workspace.base_publication_id, 'person_changes': person_changes})
+                "supersedes_id": workspace.base_publication_id,
+                "replaces_publication_id": workspace.replaces_publication_id,
+                'person_changes': person_changes})
         # Other rotas planned for these days are now out of date: they overlap a published rota without a decision.
         outdated = schedule.overlaps(db, workspace.department_id, workspace)["drafts"]
         return {"workspace": record(workspace), "publication_id": publication.id, "sequence": sequence,

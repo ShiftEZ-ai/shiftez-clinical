@@ -11,6 +11,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.worker.main import deliver_notifications
 from packages.domain import time as domain_time
 
 DAY4, DAY9 = ("2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"), ("2026-10-09T08:00:00+02:00", "2026-10-09T12:00:00+02:00")
@@ -130,6 +131,24 @@ def test_replace_from_a_date_end_to_end(h, publication_clock):
     # The coverage check of P reads P as in force.
     assert {c["shift_id"] for c in h.get("coordinator", f"/api/publications/{pid}/coverage")["evaluation"]["coverage"]} == {
         s["id"] for s in h.get("coordinator", f"/api/publications/{pid}")["snapshot"]["shifts"]}
+
+
+def test_replacement_notifies_people_whose_later_duties_end(h):
+    pid = published_rota(h)
+    qid = h.publish(replacement(h, pid))['publication_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f'publication:{qid}'))
+        assert event is not None
+        assert event.payload['supersedes_id'] is None
+        assert event.payload['replaces_publication_id'] == pid
+        changes = event.payload['person_changes']
+        assert h.seed['people'][0] in changes
+        assert len(changes[h.seed['people'][0]]['removed']) == 1
+        deliver_notifications(db, event)
+        notes = list(db.scalars(select(m.Notification).where(m.Notification.outbox_id == event.id)))
+    staff_note = next(note for note in notes if note.identity_id == h.seed['identities']['staff'])
+    assert staff_note.title == 'Your duties in Replacement changed'
+    assert 'Was:' in staff_note.message and 'Now: No duty' in staff_note.message
 
 
 def test_a_replacement_must_start_inside_the_rota_it_replaces(h):
@@ -321,3 +340,95 @@ def test_migration_keeps_existing_publications_and_guards_new_ones(tmp_path):
             db.execute(text("UPDATE publications SET current = 0 WHERE id = 'p0'"))
     finally:
         engine.dispose()
+
+
+def test_replacement_audience_covers_old_changed_unchanged_and_new_people_once(h):
+    from .governance_support import identity
+    a, b, c = h.seed["people"]
+    identity(h, "staff_b", ["staff"], b)
+    identity(h, "staff_c", ["staff"], c)
+    pid = published_rota(h)
+    q = h.command("coordinator", "workspace.create", {"name": "Replacement matrix", "starts_on": "2026-10-08",
+        "ends_on": "2026-10-15", "replaces_publication_id": pid})["workspace"]
+    q = h.shift(q, "2026-10-09T08:00:00+02:00", "2026-10-09T12:00:00+02:00", people=[b])["workspace"]
+    q = h.shift(q, "2026-10-09T13:00:00+02:00", "2026-10-09T17:00:00+02:00", people=[a, c])["workspace"]
+    qid = h.publish(q)["publication_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"publication:{qid}"))
+        assert event.payload["replaces_publication_id"] == pid
+        assert set(event.payload["person_changes"]) == {a, c}
+        deliver_notifications(db, event)
+        notes = {note.identity_id: note for note in db.scalars(select(m.Notification).where(m.Notification.outbox_id == event.id))}
+    assert h.seed["identities"]["staff"] in notes
+    assert "Was:" in notes[h.seed["identities"]["staff"]].message
+    assert h.seed["identities"]["staff_b"] in notes
+    assert notes[h.seed["identities"]["staff_b"]].title == "Replacement matrix published"
+    assert h.seed["identities"]["staff_c"] in notes
+    assert notes[h.seed["identities"]["staff_c"]].title == "Replacement matrix published"
+
+
+def test_replacement_does_not_report_a_duty_that_started_before_the_takeover(h):
+    person = h.seed["people"][0]
+    old = h.workspace("Overnight predecessor", "2026-10-04", "2026-10-11")
+    old = h.shift(old, "2026-10-07T23:00:00+02:00", "2026-10-08T02:00:00+02:00", people=[person])["workspace"]
+    old_id = h.publish(old)["publication_id"]
+    replacement_workspace = h.command("coordinator", "workspace.create", {
+        "name": "Overnight replacement", "starts_on": "2026-10-08", "ends_on": "2026-10-15",
+        "replaces_publication_id": old_id})["workspace"]
+    replacement_workspace = h.shift(replacement_workspace, "2026-10-08T08:00:00+02:00",
+                                    "2026-10-08T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
+    new_id = h.publish(replacement_workspace)["publication_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"publication:{new_id}"))
+        assert person not in event.payload["person_changes"]
+        deliver_notifications(db, event)
+        assert not db.scalar(select(m.Notification.id).where(m.Notification.outbox_id == event.id,
+                                                             m.Notification.identity_id == h.seed["identities"]["staff"]))
+
+
+def test_replacement_chain_only_reports_the_current_predecessor_once(h):
+    first = published_rota(h)
+    second = h.publish(replacement(h, first))["publication_id"]
+    third_workspace = replacement(h, second, start="2026-10-09", end="2026-10-16",
+                                 people=[h.seed["people"][2]])
+    third = h.publish(third_workspace)["publication_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"publication:{third}"))
+        assert event.payload["replaces_publication_id"] == second
+        assert event.payload["supersedes_id"] is None
+        assert len(event.payload["person_changes"]) == len(set(event.payload["person_changes"]))
+        assert h.seed["people"][0] not in event.payload["person_changes"]
+
+
+def test_replacement_notifies_from_an_archived_predecessor_workspace(h):
+    pid = published_rota(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        publication = db.get(m.Publication, pid)
+        workspace = db.get(m.Workspace, publication.workspace_id)
+        workspace_id, revision = workspace.id, workspace.revision
+    h.command("coordinator", "workspace.archive", {"reason": "Archive predecessor history"}, workspace_id, revision)
+    qid = h.publish(replacement(h, pid))["publication_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"publication:{qid}"))
+        deliver_notifications(db, event)
+        notes = {note.identity_id: note for note in db.scalars(
+            select(m.Notification).where(m.Notification.outbox_id == event.id))}
+    assert h.seed["identities"]["staff"] in notes
+    assert "Now: No duty" in notes[h.seed["identities"]["staff"]].message
+
+
+@pytest.mark.parametrize("action", ["withdraw", "archive"])
+def test_withdrawn_or_archived_replacement_draft_sends_no_publication_notice(h, action):
+    pid = published_rota(h)
+    draft = replacement(h, pid)
+    if action == "withdraw":
+        draft = h.lifecycle(draft, "submit")["workspace"]
+        h.lifecycle(draft, "reopen", "approver")
+    else:
+        h.command("coordinator", "workspace.archive", {"reason": "Archive replacement draft"},
+                  draft["id"], draft["revision"])
+    with transaction(h.app.state.engine, write=True) as db:
+        assert db.scalar(select(m.Publication.id).where(m.Publication.workspace_id == draft["id"])) is None
+        assert db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.like(f"publication:%"),
+                                                   m.Outbox.payload["workspace_id"].as_string() == draft["id"])) is None
+    assert [row["id"] for row in h.get("coordinator", "/api/publications")["publications"]] == [pid]

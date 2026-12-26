@@ -173,7 +173,7 @@ def _publication_ids(db, event):
     def visit(value):
         if isinstance(value, dict):
             for key, child in value.items():
-                if key == "publication_id" and isinstance(child, str):
+                if key in {"publication_id", "replaces_publication_id", "supersedes_id"} and isinstance(child, str):
                     ids.add(child)
                 visit(child)
         elif isinstance(value, list):

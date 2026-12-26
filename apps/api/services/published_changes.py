@@ -23,7 +23,7 @@ from packages.domain.participation import replaced_participants
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.validation import STAFFING_RULE_KINDS
-from .common import bump_inputs, expected, history, outbox, scoped
+from .common import bump_inputs, expected, history, outbox, scoped, supersede_outbox
 from .workspace_access import access_record
 from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
 from .planning_preparation import command_id
@@ -1076,6 +1076,23 @@ def on_reviewed(db, actor, workspace, reason):
                     outbox(db, actor, key, 'absence_approved',
                            {'person_id': person, 'workspace_id': workspace.id,
                             'start': spans[0]['start'], 'end': spans[-1]['end'], 'spans': spans})
+    if workspace.status in {'draft', 'approved'}:
+        # A return, final approval, withdrawal, or archive settles every pending seat notice.
+        supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',))
+    if workspace.status == 'submitted':
+        # Swap automation writes this event itself after submitting its amendment.
+        automated = db.scalar(select(m.Identity.id).where(
+            m.Identity.id == actor.identity_id, m.Identity.issuer == swaps.SWAP_AUTOMATION_ISSUER))
+        if not automated:
+            # Replace the previous seat notice when the next sequential step opens.
+            supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',))
+            pending = reviews.progress(db, workspace, stale_inputs=False).get('pending_step')
+            if pending is not None:
+                decisions = reviews.decisions(db, workspace)
+                action = 'submitted' if not decisions else 'step'
+                key = f'review:{workspace.id}:{workspace.content_revision}:{pending["key"]}'
+                outbox(db, actor, key, 'review',
+                       {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key']})
 
 
 def absences_by_person(row, workspace, status=None):
@@ -1107,16 +1124,22 @@ def materialize_absences(db, actor, workspace, row, reason):
 
 
 def on_published(db, actor, workspace, publication, row, reason):
-    if not workspace.base_publication_id:
+    previous = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None
+    if previous is not None:
+        person_changes = personal_changes(db, previous, publication)
+    elif workspace.replaces_publication_id:
+        previous = db.get(m.Publication, workspace.replaces_publication_id)
+        person_changes = replacement_changes(db, previous, publication, workspace.starts_on)
+    else:
         return {}
-    person_changes = personal_changes(db, db.get(m.Publication, workspace.base_publication_id), publication)
     if row:
         row.changes = [{**c, 'status': 'published'} if c['workspace_id'] == workspace.id else c for c in row.changes]
         row.revision += 1
         history(db, actor, 'publication_change_lists', row, reason)
         from .carried_changes import continue_waiting
         continue_waiting(db, actor, workspace, publication, row, reason)
-    continue_open_offers(db, actor, workspace.base_publication_id, publication)
+    if workspace.base_publication_id:
+        continue_open_offers(db, actor, workspace.base_publication_id, publication)
     return person_changes
 
 
@@ -1135,6 +1158,15 @@ def personal_changes(db, previous, publication):
     """Own before/after duties, prepared once per publication for bounded notification delivery."""
     before, after = (schedule.in_force_snapshot(db, pub)['shifts'] for pub in (previous, publication))
     return personal_shift_changes(before, after, previous.snapshot, publication.snapshot)
+
+
+def replacement_changes(db, previous, publication, starts_on):
+    """Compare only the predecessor duties that fall on or after a replacement date."""
+    zone = previous.snapshot.get('timezone') or schedule.zone_of(db, publication.department_id)
+    start = local_midnight(starts_on, zone)
+    before = [shift for shift in previous.snapshot.get('shifts', []) if aware(shift['start']) >= start]
+    return personal_shift_changes(before, publication.snapshot.get('shifts', []),
+                                  previous.snapshot, publication.snapshot)
 
 
 def personal_shift_changes(before, after, before_snapshot, after_snapshot):
